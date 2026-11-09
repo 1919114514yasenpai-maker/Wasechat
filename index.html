@@ -53,7 +53,7 @@
     <!-- PWA & iOS/iPadOS Web Push Support -->
     <link rel="manifest" href="/manifest.json" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Wasechat" />
     <link rel="apple-touch-icon" href="/pwa_icon_512.jpg" />
     
@@ -99,13 +99,16 @@
     <link rel="canonical" href="https://wasechat-c6d1f.web.app/" />
     <style>
       html, body, #root {
-        height: 100% !important; /* fallback */
+        position: fixed !important;
+        inset: 0 !important;
+        height: 100% !important;
         height: 100dvh !important;
         width: 100% !important;
         width: 100dvw !important;
         margin: 0 !important;
         padding: 0 !important;
         overflow: hidden !important;
+        -webkit-overflow-scrolling: touch;
       }
     </style>
   </head>

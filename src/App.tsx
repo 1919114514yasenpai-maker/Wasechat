@@ -2953,18 +2953,20 @@ export default function App() {
       <div className={`hidden md:flex flex-col w-64 border-r ${styles.sidebarClass} p-5 shrink-0 h-full overflow-hidden`} style={getCustomInlineStyle('card')}><RenderSideBar /></div>
 
       <div className="flex-1 flex flex-col h-full min-h-0 overflow-hidden relative">
-        <div className={`h-16 border-b ${styles.headerClass} px-4 flex items-center justify-between shadow-sm shrink-0 z-30`} style={getCustomInlineStyle('card')}>
-          <div className="flex items-center gap-3">
-            <button onClick={()=>setIsMobileSidebarOpen(true)} className="md:hidden p-2.5 rounded-xl border border-purple-500 bg-[#7c3aed] hover:bg-purple-700 text-white transition shadow-md flex items-center justify-center font-bold" style={getCustomInlineStyle('primary')} aria-label="メニュー"><Icon name="Menu" size={18}/></button>
-            <div className="font-black text-[16px] tracking-wide">{room==='timeline'?'タイムライン':room==='messages'?'トーク':room==='shop'?'ショップ':room==='news'?'公式ニュース':room==='sticker_maker'?'自作スタンプスタジオ':room==='notification_test'?'iPad通知テスト':publicRooms[room]||'トークルーム'}</div>
-          </div>
-          <div className="flex items-center gap-2 md:gap-4">
-            <button onClick={() => setNotificationsOpen(true)} className="p-2 relative bg-transparent border-0 cursor-pointer text-slate-500 hover:text-purple-500 transition">
-              <Icon name="Bell" size={20} />
-              {notifications.length > 0 && <div className="absolute top-1.5 right-1.5 w-2.5 h-2.5 bg-red-500 rounded-full border border-white dark:border-slate-900 animate-pulse" />}
-            </button>
-            <button onClick={()=>setIsTweetFormOpen(true)} className="py-2 px-4 bg-[#7c3aed] text-white rounded-full text-xs font-extrabold flex items-center gap-1.5 shadow-sm" style={getCustomInlineStyle('primary')}><Icon name="Plus" size={16}/><span className="hidden sm:inline">投稿する</span></button>
-            <div onClick={()=>setProfileTarget(loginUser.id)} className="cursor-pointer">{renderAvatarBox(loginUser.id, false, "w-8 h-8 font-black text-[10px]")}</div>
+        <div className={`border-b ${styles.headerClass} px-4 flex items-center justify-between shadow-sm shrink-0 z-30 pt-[env(safe-area-inset-top,0px)]`} style={getCustomInlineStyle('card')}>
+          <div className="h-14 flex items-center justify-between w-full">
+            <div className="flex items-center gap-3">
+              <button onClick={()=>setIsMobileSidebarOpen(true)} className="md:hidden p-2 rounded-xl border border-purple-500 bg-[#7c3aed] hover:bg-purple-700 text-white transition shadow-md flex items-center justify-center font-bold" style={getCustomInlineStyle('primary')} aria-label="メニュー"><Icon name="Menu" size={18}/></button>
+              <div className="font-black text-[16px] tracking-wide truncate max-w-[150px] sm:max-w-none">{room==='timeline'?'タイムライン':room==='messages'?'トーク':room==='shop'?'ショップ':room==='news'?'公式ニュース':room==='sticker_maker'?'自作スタンプスタジオ':room==='notification_test'?'iPad通知テスト':publicRooms[room]||'トークルーム'}</div>
+            </div>
+            <div className="flex items-center gap-2 md:gap-4">
+              <button onClick={() => setNotificationsOpen(true)} className="p-2 relative bg-transparent border-0 cursor-pointer text-slate-500 hover:text-purple-500 transition">
+                <Icon name="Bell" size={20} />
+                {notifications.length > 0 && <div className="absolute top-1.5 right-1.5 w-2.5 h-2.5 bg-red-500 rounded-full border border-white dark:border-slate-900 animate-pulse" />}
+              </button>
+              <button onClick={()=>setIsTweetFormOpen(true)} className="py-2 px-3.5 bg-[#7c3aed] text-white rounded-full text-xs font-extrabold flex items-center gap-1 shadow-sm" style={getCustomInlineStyle('primary')}><Icon name="Plus" size={16}/><span className="hidden sm:inline">投稿する</span></button>
+              <div onClick={()=>setProfileTarget(loginUser.id)} className="cursor-pointer">{renderAvatarBox(loginUser.id, false, "w-8 h-8 font-black text-[10px]")}</div>
+            </div>
           </div>
         </div>
 
@@ -3003,7 +3005,7 @@ export default function App() {
                   )}
                 </div>
               </div>
-              <div id="timeline-container" className="flex-1 overflow-y-auto min-h-0 p-4 pb-28 space-y-4 relative">
+              <div id="timeline-container" className="flex-1 overflow-y-auto min-h-0 p-4 pb-36 md:pb-8 space-y-4 relative">
                 <div className="max-w-xl mx-auto space-y-4">
                   {firebaseError && (
                     <div className={`p-4 rounded-xl border text-xs font-bold leading-relaxed shadow-sm ${theme === 'dark' ? 'bg-amber-950/40 border-amber-900/50 text-amber-300' : 'bg-amber-50 border-amber-200 text-amber-700'}`}>
@@ -4864,11 +4866,67 @@ export default function App() {
           )}
 
         </div>
+
+        {/* Mobile Bottom Navigation Bar (Always visible on smartphone/mobile) */}
+        <nav 
+          className={`md:hidden fixed bottom-0 left-0 right-0 z-40 border-t ${styles.headerClass} shadow-2xl backdrop-blur-md pb-[env(safe-area-inset-bottom,0px)]`}
+          style={getCustomInlineStyle('card')}
+        >
+          <div className="h-14 grid grid-cols-5 items-center px-1">
+            {/* 1. Timeline */}
+            <button 
+              onClick={() => { setRoom('timeline'); setSelectedBlog(null); }}
+              className={`flex flex-col items-center justify-center gap-0.5 h-full ${room === 'timeline' ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
+            >
+              <Icon name="Sparkles" size={20} />
+              <span className="text-[10px] leading-tight">タイムライン</span>
+            </button>
+
+            {/* 2. Messages */}
+            <button 
+              onClick={() => { setRoom('messages'); setSelectedBlog(null); }}
+              className={`flex flex-col items-center justify-center gap-0.5 h-full relative ${room === 'messages' ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
+            >
+              <Icon name="MessageSquare" size={20} />
+              <span className="text-[10px] leading-tight">トーク</span>
+            </button>
+
+            {/* 3. Post (+) Center Action */}
+            <button 
+              onClick={() => setIsTweetFormOpen(true)}
+              className="flex flex-col items-center justify-center h-full -mt-2"
+              aria-label="投稿する"
+            >
+              <span className="w-10 h-10 rounded-full bg-[#7c3aed] text-white flex items-center justify-center shadow-lg active:scale-95 transition" style={getCustomInlineStyle('primary')}>
+                <Icon name="Plus" size={22} />
+              </span>
+            </button>
+
+            {/* 4. Notification Test */}
+            <button 
+              onClick={() => { setRoom('notification_test'); setSelectedBlog(null); }}
+              className={`flex flex-col items-center justify-center gap-0.5 h-full ${room === 'notification_test' ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
+            >
+              <Icon name="BellRing" size={20} />
+              <span className="text-[10px] leading-tight">通知</span>
+            </button>
+
+            {/* 5. Menu */}
+            <button 
+              onClick={() => setIsMobileSidebarOpen(true)}
+              className="flex flex-col items-center justify-center gap-0.5 h-full text-slate-500 dark:text-slate-400 font-medium"
+              aria-label="メニューを開く"
+            >
+              <Icon name="Menu" size={20} />
+              <span className="text-[10px] leading-tight">メニュー</span>
+            </button>
+          </div>
+        </nav>
       </div>
 
       {isMobileSidebarOpen && (
         <div className="md:hidden fixed inset-0 bg-black/80 z-[100] animate-fadeIn flex justify-start">
-          <div className={`w-72 h-full ${styles.sidebarClass} border-r p-4 flex flex-col overflow-hidden`} style={getCustomInlineStyle('card')}><RenderSideBar/></div>
+          <div className={`w-72 h-full ${styles.sidebarClass} border-r p-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] flex flex-col overflow-hidden`} style={getCustomInlineStyle('card')}><RenderSideBar/></div>
           <div className="flex-1" onClick={()=>setIsMobileSidebarOpen(false)}></div>
         </div>
       )}
