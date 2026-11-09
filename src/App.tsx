@@ -2945,7 +2945,7 @@ export default function App() {
     );
   };
 
-
+  const isChatRoom = room.startsWith('room_') || room.startsWith('public') || room.startsWith('pri_') || room.startsWith('dm_') || !!publicRooms[room];
 
   return (
     <div className={`w-full h-full flex overflow-hidden ${styles.bgMain} font-sans transition-colors duration-300`} style={getCustomInlineStyle('bg')}>
@@ -2955,7 +2955,17 @@ export default function App() {
       <div className="flex-1 flex flex-col h-full min-h-0 overflow-hidden relative">
         <div className={`border-b ${styles.headerClass} px-4 flex items-center justify-between shadow-sm shrink-0 z-30 pt-[env(safe-area-inset-top,0px)]`} style={getCustomInlineStyle('card')}>
           <div className="h-14 flex items-center justify-between w-full">
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2">
+              {isChatRoom && (
+                <button 
+                  onClick={() => setRoom('messages')} 
+                  className="p-2 rounded-xl border border-purple-500/40 bg-purple-600/15 hover:bg-purple-600/25 text-purple-600 dark:text-purple-300 transition flex items-center justify-center font-bold shrink-0 cursor-pointer"
+                  aria-label="トーク一覧に戻る"
+                  title="トーク一覧に戻る"
+                >
+                  <Icon name="ArrowLeft" size={18} />
+                </button>
+              )}
               <button onClick={()=>setIsMobileSidebarOpen(true)} className="md:hidden p-2 rounded-xl border border-purple-500 bg-[#7c3aed] hover:bg-purple-700 text-white transition shadow-md flex items-center justify-center font-bold" style={getCustomInlineStyle('primary')} aria-label="メニュー"><Icon name="Menu" size={18}/></button>
               <div className="font-black text-[16px] tracking-wide truncate max-w-[150px] sm:max-w-none">{room==='timeline'?'タイムライン':room==='messages'?'トーク':room==='shop'?'ショップ':room==='news'?'公式ニュース':room==='sticker_maker'?'自作スタンプスタジオ':room==='notification_test'?'iPad通知テスト':publicRooms[room]||'トークルーム'}</div>
             </div>
@@ -3130,7 +3140,7 @@ export default function App() {
             </div>
           )}
 
-          {(room.startsWith('room_') || room.startsWith('public') || room.startsWith('pri_') || room.startsWith('dm_')) && (
+          {isChatRoom && (
             <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn w-full relative min-h-0">
               {room.startsWith('pri_') && (
                 <div className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 py-3 flex items-center justify-between shrink-0 z-20">
@@ -3330,8 +3340,8 @@ export default function App() {
                   );
                 })}
               </div>
-              <div className={`p-4 border-t ${styles.bgCard} border-slate-200 dark:border-slate-800 z-30`} style={getCustomInlineStyle('card')}>
-                <div className="flex gap-2.5 items-center relative">
+              <div className={`p-2.5 sm:p-4 border-t ${styles.bgCard} border-slate-200 dark:border-slate-800 z-30 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] shrink-0`} style={getCustomInlineStyle('card')}>
+                <div className="flex gap-2 items-center relative">
                   {isStickerMenuOpen && (
                     <div className={`absolute bottom-full mb-3 left-0 w-72 h-80 ${styles.bgCardInner} border ${styles.borderMain} rounded-2xl shadow-xl flex flex-col overflow-hidden z-50`}>
                       <div className={`flex border-b overflow-x-auto no-scrollbar`}>
@@ -3352,9 +3362,9 @@ export default function App() {
                     </div>
                   )}
 
-                  <button onClick={()=>setIsStickerMenuOpen(!isStickerMenuOpen)} className="p-2.5 text-slate-500 hover:text-amber-500 bg-transparent border-0 cursor-pointer"><Icon name="Smile" size={20}/></button>
+                  <button onClick={()=>setIsStickerMenuOpen(!isStickerMenuOpen)} className="p-2 sm:p-2.5 text-slate-500 hover:text-amber-500 bg-transparent border-0 cursor-pointer shrink-0" aria-label="スタンプ"><Icon name="Smile" size={20}/></button>
                   
-                  <button onClick={()=>chatFileInputRef.current?.click()} className="p-2.5 text-slate-500 hover:text-purple-500 bg-transparent border-0 cursor-pointer">
+                  <button onClick={()=>chatFileInputRef.current?.click()} className="p-2 sm:p-2.5 text-slate-500 hover:text-purple-500 bg-transparent border-0 cursor-pointer shrink-0" aria-label="画像送信">
                     <Icon name="Image" size={18}/>
                     <input ref={chatFileInputRef} type="file" accept="image/*" className="hidden" onChange={(e:any)=>{
                       const file = e.target.files[0];
@@ -3369,9 +3379,9 @@ export default function App() {
                     }}/>
                   </button>
 
-                  <input className={`flex-1 p-3 ${styles.bgInput} rounded-2xl text-xs outline-none border focus:ring-1 focus:ring-purple-500`} placeholder="メッセージを入力..." value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleSendMessage();}} />
-                  <button onClick={()=>setIsAnonymousPost(!isAnonymousPost)} className={`p-2.5 rounded-xl transition ${isAnonymousPost?'bg-purple-600 text-white shadow-sm':'text-slate-400 bg-black/5 dark:bg-white/5'} border-0 cursor-pointer`}><Icon name="EyeOff" size={16}/></button>
-                  <button onClick={handleSendMessage} className="p-3 bg-blue-500 hover:bg-blue-600 text-white rounded-2xl shadow transition border-0 cursor-pointer" style={getCustomInlineStyle('primary')}><Icon name="Send" size={16}/></button>
+                  <input className={`flex-1 p-2.5 sm:p-3 ${styles.bgInput} rounded-2xl text-[16px] sm:text-xs outline-none border focus:ring-1 focus:ring-purple-500 min-w-0`} placeholder="メッセージを入力..." value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleSendMessage();}} />
+                  <button onClick={()=>setIsAnonymousPost(!isAnonymousPost)} className={`p-2 sm:p-2.5 rounded-xl transition ${isAnonymousPost?'bg-purple-600 text-white shadow-sm':'text-slate-400 bg-black/5 dark:bg-white/5'} border-0 cursor-pointer shrink-0`} title="匿名切替"><Icon name="EyeOff" size={16}/></button>
+                  <button onClick={handleSendMessage} className="p-2.5 sm:p-3 bg-blue-500 hover:bg-blue-600 text-white rounded-2xl shadow transition border-0 cursor-pointer shrink-0 flex items-center justify-center" style={getCustomInlineStyle('primary')} aria-label="送信"><Icon name="Send" size={16}/></button>
                 </div>
               </div>
             </div>
@@ -4321,7 +4331,7 @@ export default function App() {
                     )}
                   </div>
                   
-                  <div className="flex-1 overflow-y-auto space-y-1.5 pr-1">
+                  <div className="flex-1 overflow-y-auto space-y-1.5 pr-1 pb-24 md:pb-2">
                     <span className="text-[10px] font-black text-slate-400 block px-1 uppercase tracking-wider mb-2">友達リスト</span>
                     
                     {(() => {
@@ -4867,61 +4877,63 @@ export default function App() {
 
         </div>
 
-        {/* Mobile Bottom Navigation Bar (Always visible on smartphone/mobile) */}
-        <nav 
-          className={`md:hidden fixed bottom-0 left-0 right-0 z-40 border-t ${styles.headerClass} shadow-2xl backdrop-blur-md pb-[env(safe-area-inset-bottom,0px)]`}
-          style={getCustomInlineStyle('card')}
-        >
-          <div className="h-14 grid grid-cols-5 items-center px-1">
-            {/* 1. Timeline */}
-            <button 
-              onClick={() => { setRoom('timeline'); setSelectedBlog(null); }}
-              className={`flex flex-col items-center justify-center gap-0.5 h-full ${room === 'timeline' ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
-            >
-              <Icon name="Sparkles" size={20} />
-              <span className="text-[10px] leading-tight">タイムライン</span>
-            </button>
+        {/* Mobile Bottom Navigation Bar (Visible only on top-level tabs, hidden during active chat room) */}
+        {!isChatRoom && (
+          <nav 
+            className={`md:hidden fixed bottom-0 left-0 right-0 z-40 border-t ${styles.headerClass} shadow-2xl backdrop-blur-md pb-[env(safe-area-inset-bottom,0px)]`}
+            style={getCustomInlineStyle('card')}
+          >
+            <div className="h-14 grid grid-cols-5 items-center px-1">
+              {/* 1. Timeline */}
+              <button 
+                onClick={() => { setRoom('timeline'); setSelectedBlog(null); }}
+                className={`flex flex-col items-center justify-center gap-0.5 h-full ${room === 'timeline' ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
+              >
+                <Icon name="Sparkles" size={20} />
+                <span className="text-[10px] leading-tight">タイムライン</span>
+              </button>
 
-            {/* 2. Messages */}
-            <button 
-              onClick={() => { setRoom('messages'); setSelectedBlog(null); }}
-              className={`flex flex-col items-center justify-center gap-0.5 h-full relative ${room === 'messages' ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
-            >
-              <Icon name="MessageSquare" size={20} />
-              <span className="text-[10px] leading-tight">トーク</span>
-            </button>
+              {/* 2. Messages */}
+              <button 
+                onClick={() => { setRoom('messages'); setSelectedBlog(null); }}
+                className={`flex flex-col items-center justify-center gap-0.5 h-full relative ${room === 'messages' ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
+              >
+                <Icon name="MessageSquare" size={20} />
+                <span className="text-[10px] leading-tight">トーク</span>
+              </button>
 
-            {/* 3. Post (+) Center Action */}
-            <button 
-              onClick={() => setIsTweetFormOpen(true)}
-              className="flex flex-col items-center justify-center h-full -mt-2"
-              aria-label="投稿する"
-            >
-              <span className="w-10 h-10 rounded-full bg-[#7c3aed] text-white flex items-center justify-center shadow-lg active:scale-95 transition" style={getCustomInlineStyle('primary')}>
-                <Icon name="Plus" size={22} />
-              </span>
-            </button>
+              {/* 3. Post (+) Center Action */}
+              <button 
+                onClick={() => setIsTweetFormOpen(true)}
+                className="flex flex-col items-center justify-center h-full -mt-2"
+                aria-label="投稿する"
+              >
+                <span className="w-10 h-10 rounded-full bg-[#7c3aed] text-white flex items-center justify-center shadow-lg active:scale-95 transition" style={getCustomInlineStyle('primary')}>
+                  <Icon name="Plus" size={22} />
+                </span>
+              </button>
 
-            {/* 4. Notification Test */}
-            <button 
-              onClick={() => { setRoom('notification_test'); setSelectedBlog(null); }}
-              className={`flex flex-col items-center justify-center gap-0.5 h-full ${room === 'notification_test' ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
-            >
-              <Icon name="BellRing" size={20} />
-              <span className="text-[10px] leading-tight">通知</span>
-            </button>
+              {/* 4. Notification Test */}
+              <button 
+                onClick={() => { setRoom('notification_test'); setSelectedBlog(null); }}
+                className={`flex flex-col items-center justify-center gap-0.5 h-full ${room === 'notification_test' ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
+              >
+                <Icon name="BellRing" size={20} />
+                <span className="text-[10px] leading-tight">通知</span>
+              </button>
 
-            {/* 5. Menu */}
-            <button 
-              onClick={() => setIsMobileSidebarOpen(true)}
-              className="flex flex-col items-center justify-center gap-0.5 h-full text-slate-500 dark:text-slate-400 font-medium"
-              aria-label="メニューを開く"
-            >
-              <Icon name="Menu" size={20} />
-              <span className="text-[10px] leading-tight">メニュー</span>
-            </button>
-          </div>
-        </nav>
+              {/* 5. Menu */}
+              <button 
+                onClick={() => setIsMobileSidebarOpen(true)}
+                className="flex flex-col items-center justify-center gap-0.5 h-full text-slate-500 dark:text-slate-400 font-medium"
+                aria-label="メニューを開く"
+              >
+                <Icon name="Menu" size={20} />
+                <span className="text-[10px] leading-tight">メニュー</span>
+              </button>
+            </div>
+          </nav>
+        )}
       </div>
 
       {isMobileSidebarOpen && (

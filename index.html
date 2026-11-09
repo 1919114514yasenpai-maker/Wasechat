@@ -98,21 +98,36 @@
     <!-- Canonical Link -->
     <link rel="canonical" href="https://wasechat-c6d1f.web.app/" />
     <style>
-      html, body, #root {
+      html, body {
         position: fixed !important;
-        inset: 0 !important;
-        height: 100% !important;
-        height: 100dvh !important;
+        top: 0 !important;
+        left: 0 !important;
+        right: 0 !important;
+        bottom: 0 !important;
         width: 100% !important;
-        width: 100dvw !important;
+        height: 100% !important;
         margin: 0 !important;
         padding: 0 !important;
         overflow: hidden !important;
         -webkit-overflow-scrolling: touch;
+        background-color: #0b1120;
+      }
+      #root {
+        position: absolute !important;
+        top: 0 !important;
+        left: 0 !important;
+        right: 0 !important;
+        bottom: 0 !important;
+        width: 100% !important;
+        height: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        overflow: hidden !important;
+        background-color: #0b1120;
       }
     </style>
   </head>
-  <body class="transition-colors duration-300 overflow-hidden m-0 p-0 h-full w-full">
+  <body class="transition-colors duration-300 overflow-hidden m-0 p-0 h-full w-full bg-[#0b1120]">
     <div id="root" class="w-full h-full relative overflow-hidden"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
