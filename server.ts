@@ -134,5 +134,5 @@ if (!isFirebaseFunction) {
 }
 
 // Export the Express app as a Cloud Function
-export const api = onRequest(app);
+export const api = onRequest({ cors: true }, app);
 

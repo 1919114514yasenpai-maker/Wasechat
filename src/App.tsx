@@ -2043,7 +2043,7 @@ export default function App() {
     }
   };
 
-  // Stateless push sender calling node server
+  // Stateless push sender calling node server with automatic fallback
   const sendPushNotificationToUser = async (targetUserId: string, title: string, body: string) => {
     try {
       const targetUserSnap = await fb.getDoc(getDocRef('users', targetUserId));
@@ -2051,21 +2051,35 @@ export default function App() {
         const targetUserData: any = targetUserSnap.data();
         const subscription = targetUserData.pushSubscription;
         if (subscription) {
-          const res = await fetch(getPushApiUrl(), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              subscription,
-              title,
-              body
-            })
-          });
-          const data = await res.json();
-          if (data.gone) {
-            // Subscription expired (e.g. user uninstalled or re-installed), clear out
-            await fb.upd(getDocRef('users', targetUserId), {
-              pushSubscription: null
+          const payload = JSON.stringify({ subscription, title, body });
+          let res: any;
+          try {
+            res = await fetch('/api/send-push', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: payload
             });
+            if (!res.ok && res.status === 404) {
+              res = await fetch('https://ais-dev-6ojzjvjuc57edlq5kzxhjo-554926909913.asia-northeast1.run.app/api/send-push', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: payload
+              });
+            }
+          } catch {
+            res = await fetch('https://ais-dev-6ojzjvjuc57edlq5kzxhjo-554926909913.asia-northeast1.run.app/api/send-push', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: payload
+            }).catch(() => null);
+          }
+          if (res && res.ok) {
+            const data = await res.json().catch(() => ({}));
+            if (data.gone) {
+              await fb.upd(getDocRef('users', targetUserId), {
+                pushSubscription: null
+              });
+            }
           }
         }
       }
@@ -4080,17 +4094,30 @@ export default function App() {
 
                         try {
                           showToast("🚨 5秒後にサーバーから本物のWeb Pushを送信します。すぐにiPadをホーム画面に戻してください！（※タスクキル・スワイプ終了はしないでください）");
-                          fetch(getPushApiUrl(), {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            keepalive: true,
-                            body: JSON.stringify({
-                              subscription: sub,
-                              title: '💬 @Mutsu_0120 (DM)',
-                              body: '新着DM: 「24時間いつでも届く本物のバックグラウンドプッシュ通知のテスト成功です！🎉」',
-                              delay: 5000
-                            })
-                          })
+                          const testPayload = JSON.stringify({
+                            subscription: sub,
+                            title: '💬 @Mutsu_0120 (DM)',
+                            body: '新着DM: 「24時間いつでも届く本物のバックグラウンドプッシュ通知のテスト成功です！🎉」',
+                            delay: 5000
+                          });
+                          const runTestPush = async () => {
+                            try {
+                              const r = await fetch('/api/send-push', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                keepalive: true,
+                                body: testPayload
+                              });
+                              if (r.ok || r.status !== 404) return r;
+                            } catch {}
+                            return fetch('https://ais-dev-6ojzjvjuc57edlq5kzxhjo-554926909913.asia-northeast1.run.app/api/send-push', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              keepalive: true,
+                              body: testPayload
+                            });
+                          };
+                          runTestPush()
                           .then(async (res) => {
                             if (!res.ok) {
                               let errorMsg = "";

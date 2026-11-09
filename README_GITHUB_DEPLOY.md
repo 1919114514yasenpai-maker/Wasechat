@@ -1,43 +1,44 @@
-# GitHub経由でFirebase Hostingへ自動デプロイする設定ガイド
+# GitHub経由でFirebase全自動デプロイ（Hosting + Rules + Functions）設定ガイド
 
-GitHubリポジトリへ `push`（`main` または `master` ブランチ）した際に、GitHub Actionsが自動でビルドおよびFirebase Hostingへのデプロイを実行するように設定されています。
+GitHubリポジトリへ `push`（`main` または `master` ブランチ）した際に、GitHub Actionsが自動でビルドし、以下のすべてを Firebase（`wasechat-c6d1f`）へ一括デプロイするように構成されています：
+1. **Firebase Hosting**（Webフロントエンド画面）
+2. **Firestore Security Rules**（`firestore.rules` セキュリティルール）
+3. **Cloud Functions**（`/api/send-push` Web Push通知用バックエンドサーバー）
 
 ---
 
-## ⚠️ エラー「The process '.../npx' failed with exit code 1」の解決方法
+## 1. サービスアカウントに必要な権限（重要）
 
-このエラーは `FirebaseExtended/action-hosting-deploy`（裏で動く `firebase-tools`）が実行途中で失敗した際に出力される汎用エラーです。主な原因と対処法は以下の通りです：
+GitHub Secrets に登録するサービスアカウント（`FIREBASE_SERVICE_ACCOUNT_WASECHAT_C6D1F`）には、Functions や Rules をデプロイするための権限が必要です。
 
-### 原因1: GitHub Secretsにサービスアカウントキーが未登録または空
-GitHub ActionsがFirebaseへの認証を行えずにエラーになります。
-**【解決手順】**
-1. [Google Cloud サービスアカウント管理画面](https://console.cloud.google.com/iam-admin/serviceaccounts?project=wasechat-c6d1f) を開きます。
-2. サービスアカウント（例: `firebase-adminsdk` または作成したアカウント）を選択します。
-3. **「キー」タブ ➔「鍵を追加」➔「新しい鍵を作成」➔「JSON」** を選択してダウンロードします。
-4. GitHubリポジトリの **Settings ➔ Secrets and variables ➔ Actions** を開きます。
-5. **New repository secret** をクリック：
-   - **Name**: `FIREBASE_SERVICE_ACCOUNT_WASECHAT_C6D1F`
-   - **Secret**: ダウンロードしたJSONファイルの中身（最初から最後まで全体）を貼り付けます。
-6. 保存後、GitHub Actionsを再実行します。
+### 一括で付与する場合（一番簡単）
+[Google Cloud Console - IAM 画面](https://console.cloud.google.com/iam-admin/iam?project=wasechat-c6d1f) で、該当のサービスアカウントに以下のいずれかのロールを付与します：
+- **Firebase 管理者** (`roles/firebase.admin`)
+- または **編集者** (`roles/editor`)
 
-### 原因2: サービスアカウントに必要な権限（ロール）が不足している
-サービスアカウントにデプロイ権限がないとHTTP 403で失敗します。
-**【解決手順】**
-[Google Cloud IAM画面](https://console.cloud.google.com/iam-admin/iam?project=wasechat-c6d1f) で該当サービスアカウントに以下のロールが付与されていることを確認してください：
+### 個別に付与する場合
 - **Firebase Hosting 管理者** (`roles/firebasehosting.admin`)
-- （Service Management / Service Account Userなどの基本権限）
-
-### 原因3: firebase.json の rewrite設定（※修正済み）
-存在しないCloud Functions（`/api/**` ➔ `function: api`）を参照していると、Firebase Hostingがルーティング検証でエラーになりデプロイを拒否します。
-今回、`firebase.json` の設定をSPA向け（すべてのパスを `/index.html` にルーティング）にクリーンアップ済みです。
+- **Firebase Rules 管理者** (`roles/firebaserules.admin`)
+- **Cloud Functions 管理者** (`roles/cloudfunctions.admin`)
+- **サービス アカウント ユーザー** (`roles/iam.serviceAccountUser`)
+- **Cloud Build 編集者** (`roles/cloudbuild.builds.editor`)
+- **Artifact Registry 書き込み** (`roles/artifactregistry.writer`)
 
 ---
 
-## 3. GitHubへ変更をプッシュして再実行
+## 2. GitHub Secrets の登録確認
+GitHub リポジトリの **Settings ➔ Secrets and variables ➔ Actions** にて、以下が登録されていることを確認してください：
+- **Name**: `FIREBASE_SERVICE_ACCOUNT_WASECHAT_C6D1F`
+- **Secret**: サービスアカウントの JSON キー全文
+
+---
+
+## 3. GitHubへPushする手順
 
 ```bash
 git add .
-git commit -m "fix: resolve firebase hosting deploy action issues"
+git commit -m "feat: setup full auto deployment for Hosting, Rules, and Functions"
 git push origin main
 ```
-プッシュ後、GitHubリポジトリの **「Actions」** タブを開き、緑色のチェック（成功）になることを確認してください。
+
+プッシュ後、GitHub の **「Actions」** タブでデプロイが開始され、約2〜3分で Hosting、Firestore ルール、Functions のすべてが本番環境に自動反映されます。
