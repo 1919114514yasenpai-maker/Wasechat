@@ -1891,15 +1891,11 @@ export default function App() {
     return base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   };
 
-  // Helper to determine the Web Push API URL dynamically.
-  // If the origin is a personal static Firebase deployment or local environment,
-  // we proxy the requests to the AI Studio backend which runs the active Express server with VAPID keys.
+  // 24/7 Serverless Web Push Gateway (Cloudflare Worker - 100% Free, No Credit Card, 0 Sleep)
+  const CLOUDFLARE_PUSH_API = 'https://wasechat-push.1919114514yasenpai.workers.dev/api/send-push';
+
   const getPushApiUrl = () => {
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    if (origin.includes('localhost') || origin.includes('127.0.0.1') || origin.includes('run.app')) {
-      return '/api/send-push';
-    }
-    return 'https://ais-dev-6ojzjvjuc57edlq5kzxhjo-554926909913.asia-northeast1.run.app/api/send-push';
+    return CLOUDFLARE_PUSH_API;
   };
 
   // Subscribe to real background push notifications (VAPID)
@@ -2043,7 +2039,7 @@ export default function App() {
     }
   };
 
-  // Stateless push sender calling node server with automatic fallback
+  // 24/7 Serverless Web Push Sender with automatic failover
   const sendPushNotificationToUser = async (targetUserId: string, title: string, body: string) => {
     try {
       const targetUserSnap = await fb.getDoc(getDocRef('users', targetUserId));
@@ -2054,24 +2050,38 @@ export default function App() {
           const payload = JSON.stringify({ subscription, title, body });
           let res: any;
           try {
-            res = await fetch('/api/send-push', {
+            // 1. Primary: 24/7 Cloudflare Worker (always awake, 0 latency, free)
+            res = await fetch(CLOUDFLARE_PUSH_API, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: payload
             });
-            if (!res.ok && res.status === 404) {
-              res = await fetch('https://ais-dev-6ojzjvjuc57edlq5kzxhjo-554926909913.asia-northeast1.run.app/api/send-push', {
+            if (!res.ok) {
+              throw new Error(`Cloudflare status ${res.status}`);
+            }
+          } catch (cfErr) {
+            console.warn("Cloudflare Worker push fallback to local/dev:", cfErr);
+            // 2. Secondary fallback
+            try {
+              res = await fetch('/api/send-push', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: payload
               });
+              if (!res.ok && res.status === 404) {
+                res = await fetch('https://ais-dev-6ojzjvjuc57edlq5kzxhjo-554926909913.asia-northeast1.run.app/api/send-push', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: payload
+                });
+              }
+            } catch {
+              res = await fetch('https://ais-dev-6ojzjvjuc57edlq5kzxhjo-554926909913.asia-northeast1.run.app/api/send-push', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: payload
+              }).catch(() => null);
             }
-          } catch {
-            res = await fetch('https://ais-dev-6ojzjvjuc57edlq5kzxhjo-554926909913.asia-northeast1.run.app/api/send-push', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: payload
-            }).catch(() => null);
           }
           if (res && res.ok) {
             const data = await res.json().catch(() => ({}));
@@ -4101,6 +4111,15 @@ export default function App() {
                             delay: 5000
                           });
                           const runTestPush = async () => {
+                            try {
+                              const r = await fetch(CLOUDFLARE_PUSH_API, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                keepalive: true,
+                                body: testPayload
+                              });
+                              if (r.ok) return r;
+                            } catch {}
                             try {
                               const r = await fetch('/api/send-push', {
                                 method: 'POST',

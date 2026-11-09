@@ -1,4 +1,4 @@
-name: Deploy to Firebase on merge (Hosting, Firestore Rules, Functions)
+name: Deploy to Firebase on merge (Hosting and Firestore Rules)
 
 on:
   push:
@@ -15,7 +15,7 @@ permissions:
 jobs:
   build_and_deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -42,11 +42,11 @@ jobs:
         env:
           FIREBASE_SECRET: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_WASECHAT_C6D1F || secrets.FIREBASE_SERVICE_ACCOUNT }}
 
-      - name: Deploy to Firebase (Hosting, Firestore Rules, Functions)
+      - name: Deploy to Firebase (Hosting and Firestore Rules)
         run: |
           echo "$FIREBASE_SECRET" > "$RUNNER_TEMP/gcp-key.json"
           export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/gcp-key.json"
-          npx --yes firebase-tools deploy --project wasechat-c6d1f --non-interactive
+          npx --yes firebase-tools deploy --only hosting,firestore:rules --project wasechat-c6d1f --non-interactive
           rm -f "$RUNNER_TEMP/gcp-key.json"
         env:
           FIREBASE_SECRET: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_WASECHAT_C6D1F || secrets.FIREBASE_SERVICE_ACCOUNT }}
