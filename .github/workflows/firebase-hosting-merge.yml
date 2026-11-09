@@ -31,6 +31,16 @@ jobs:
       - name: Build project
         run: npm run build
 
+      - name: Verify Firebase Credentials
+        run: |
+          if [ -z "$FIREBASE_SECRET" ]; then
+            echo "::error title=Missing Secret::GitHub Secret 'FIREBASE_SERVICE_ACCOUNT_WASECHAT_C6D1F' is not set in Settings > Secrets and variables > Actions."
+            echo "Please see README_GITHUB_DEPLOY.md for setup instructions."
+            exit 1
+          fi
+        env:
+          FIREBASE_SECRET: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_WASECHAT_C6D1F || secrets.FIREBASE_SERVICE_ACCOUNT }}
+
       - name: Deploy to Firebase Hosting
         uses: FirebaseExtended/action-hosting-deploy@v0
         with:

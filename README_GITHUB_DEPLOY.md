@@ -1,70 +1,43 @@
 # GitHub経由でFirebase Hostingへ自動デプロイする設定ガイド
 
-GitHubリポジトリへ `push`（`main` または `master` ブランチ）した際に、GitHub Actionsが自動でビルドおよびFirebase Hostingへのデプロイを実行するように設定しました。
+GitHubリポジトリへ `push`（`main` または `master` ブランチ）した際に、GitHub Actionsが自動でビルドおよびFirebase Hostingへのデプロイを実行するように設定されています。
 
 ---
 
-## 1. 含まれるワークフロー
-- **本番デプロイ (`.github/workflows/firebase-hosting-merge.yml`)**:
-  `main` または `master` ブランチに push / マージされると自動で本番環境（live channel）にデプロイされます。GitHub Actionsタブからの手動実行（workflow_dispatch）にも対応しています。
-- **プレビューデプロイ (`.github/workflows/firebase-hosting-pull-request.yml`)**:
-  Pull Requestが作成されると、動作確認用のプレビューURLを自動生成してPRコメントに投稿します。
+## ⚠️ エラー「The process '.../npx' failed with exit code 1」の解決方法
+
+このエラーは `FirebaseExtended/action-hosting-deploy`（裏で動く `firebase-tools`）が実行途中で失敗した際に出力される汎用エラーです。主な原因と対処法は以下の通りです：
+
+### 原因1: GitHub Secretsにサービスアカウントキーが未登録または空
+GitHub ActionsがFirebaseへの認証を行えずにエラーになります。
+**【解決手順】**
+1. [Google Cloud サービスアカウント管理画面](https://console.cloud.google.com/iam-admin/serviceaccounts?project=wasechat-c6d1f) を開きます。
+2. サービスアカウント（例: `firebase-adminsdk` または作成したアカウント）を選択します。
+3. **「キー」タブ ➔「鍵を追加」➔「新しい鍵を作成」➔「JSON」** を選択してダウンロードします。
+4. GitHubリポジトリの **Settings ➔ Secrets and variables ➔ Actions** を開きます。
+5. **New repository secret** をクリック：
+   - **Name**: `FIREBASE_SERVICE_ACCOUNT_WASECHAT_C6D1F`
+   - **Secret**: ダウンロードしたJSONファイルの中身（最初から最後まで全体）を貼り付けます。
+6. 保存後、GitHub Actionsを再実行します。
+
+### 原因2: サービスアカウントに必要な権限（ロール）が不足している
+サービスアカウントにデプロイ権限がないとHTTP 403で失敗します。
+**【解決手順】**
+[Google Cloud IAM画面](https://console.cloud.google.com/iam-admin/iam?project=wasechat-c6d1f) で該当サービスアカウントに以下のロールが付与されていることを確認してください：
+- **Firebase Hosting 管理者** (`roles/firebasehosting.admin`)
+- （Service Management / Service Account Userなどの基本権限）
+
+### 原因3: firebase.json の rewrite設定（※修正済み）
+存在しないCloud Functions（`/api/**` ➔ `function: api`）を参照していると、Firebase Hostingがルーティング検証でエラーになりデプロイを拒否します。
+今回、`firebase.json` の設定をSPA向け（すべてのパスを `/index.html` にルーティング）にクリーンアップ済みです。
 
 ---
 
-## 2. 初回セットアップ手順
-
-デプロイを実行するために、GitHubリポジトリにFirebaseへのアクセス権限（サービスアカウントキー）を登録します。以下の**方法A**または**方法B**のいずれかを実施してください。
-
-### 【方法A: Firebase CLIで自動設定（推奨・一番簡単）】
-ローカルのターミナル（プロジェクトディレクトリ）で以下を実行するだけです：
+## 3. GitHubへ変更をプッシュして再実行
 
 ```bash
-firebase init hosting:github
-```
-1. 画面の指示に従ってGitHubアカウントを認証します。
-2. デプロイ対象リポジトリ名（例: `ユーザー名/リポジトリ名`）を入力します。
-3. デプロイ前ビルドスクリプトとして `npm run build` を選択します。
-4. これによりGitHub Secretsにサービスアカウントキーが自動登録されます。
-
----
-
-### 【方法B: 手動でGitHub Secretsに設定する場合】
-
-1. **サービスアカウントキー（JSON）を取得**:
-   - [Google Cloud Console - サービスアカウント](https://console.cloud.google.com/iam-admin/serviceaccounts?project=wasechat-c6d1f) にアクセスします。
-   - プロジェクト `wasechat-c6d1f` を選択します。
-   - `firebase-adminsdk` または「サービスアカウントを作成」から新しいサービスアカウントを作成（ロールに **Firebase Hosting 管理者 (roles/firebasehosting.admin)** を付与）します。
-   - 対象サービスアカウントの「キー」タブ ➔「鍵を追加」➔「新しい鍵を作成」➔ **JSON** を選択してダウンロードします。
-
-2. **GitHubリポジトリにSecretを登録**:
-   - お使いのGitHubリポジトリを開きます。
-   - **Settings**（設定） ➔ **Secrets and variables** ➔ **Actions** を開きます。
-   - **New repository secret** ボタンをクリックします。
-   - **Name**: `FIREBASE_SERVICE_ACCOUNT_WASECHAT_C6D1F`（または `FIREBASE_SERVICE_ACCOUNT`）
-   - **Secret**: ダウンロードしたJSONファイルの中身をすべて貼り付けます。
-   - **Add secret** をクリックして保存します。
-
----
-
-## 3. GitHubへPushする手順
-
-ローカルや環境でコミットしてGitHubにプッシュします：
-
-```bash
-# Git初期化（まだの場合）
-git init
 git add .
-git commit -m "feat: configure Firebase Hosting CI/CD via GitHub Actions"
-
-# ブランチ名をmainに変更
-git branch -M main
-
-# リモートリポジトリを追加（ご自身のGitHub URLに変更してください）
-git remote add origin https://github.com/<your-username>/<your-repo-name>.git
-
-# プッシュ
-git push -u origin main
+git commit -m "fix: resolve firebase hosting deploy action issues"
+git push origin main
 ```
-
-プッシュが完了すると、GitHubリポジトリの **「Actions」** タブでデプロイジョブが自動起動し、Firebase Hostingへ反映されます！
+プッシュ後、GitHubリポジトリの **「Actions」** タブを開き、緑色のチェック（成功）になることを確認してください。
