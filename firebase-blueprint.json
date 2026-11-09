@@ -1,0 +1,305 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "User profile database representing personal identity under the Act on the Protection of Personal Information.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Custom registered username." },
+        "authUid": { "type": "string", "description": "Firebase Auth UID." },
+        "name": { "type": "string", "description": "Display name of the user." },
+        "coins": { "type": "integer", "description": "User coin balance." },
+        "role": { "type": "string", "description": "User authorization level (user, admin)." },
+        "isAdmin": { "type": "boolean", "description": "Flag for administration capabilities." },
+        "unlockedStickers": { "type": "object", "description": "Purchased sticker packs mapping." },
+        "unlockedThemes": { "type": "object", "description": "Purchased themes mapping." },
+        "currentTheme": { "type": "string", "description": "ID of the currently active theme." },
+        "status": { "type": "string", "description": "Custom status message." },
+        "avatar": { "type": "string", "description": "Selected avatar icon or emoji." },
+        "time": { "type": "number", "description": "Registration time epoch millisecond." },
+        "authUids": { "type": "array", "description": "Linked Firebase Auth UIDs." }
+      },
+      "required": ["id", "authUid"]
+    },
+    "UserSecret": {
+      "title": "UserSecret",
+      "description": "Secured and isolated credentials for standard account recovery.",
+      "type": "object",
+      "properties": {
+        "pass": { "type": "string", "description": "Hashed or plain password." },
+        "secretQuestion": { "type": "string", "description": "Verification question for recovery." },
+        "secretAnswer": { "type": "string", "description": "Correct answer corresponding to verification question." },
+        "masterKey": { "type": "string", "description": "Emergency administrative account rescue code." }
+      },
+      "required": ["pass"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Standard instant messaging log within a room.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique identifier for the message." },
+        "u": { "type": "string", "description": "Custom userId of the sender." },
+        "t": { "type": "string", "description": "Body content of the message." },
+        "time": { "type": "number", "description": "Creation time epoch millisecond." },
+        "room": { "type": "string", "description": "The destination chat room identifier." },
+        "img": { "type": "string", "description": "Optional attached image data or URL." },
+        "isSticker": { "type": "boolean", "description": "True if the message is a sticker." }
+      },
+      "required": ["id", "u", "t", "time", "room"]
+    },
+    "Tweet": {
+      "title": "Tweet",
+      "description": "Public status updates posted to the user's timeline.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique identifier of the tweet." },
+        "u": { "type": "string", "description": "Custom userId of the author." },
+        "t": { "type": "string", "description": "Main textual content." },
+        "time": { "type": "number", "description": "Creation time epoch millisecond." },
+        "img": { "type": "string", "description": "Optional attached image URL or data." },
+        "isSticker": { "type": "boolean", "description": "True if the tweet represents a sticker." },
+        "isAnonymous": { "type": "boolean", "description": "True if the tweet is posted anonymously." },
+        "likes": { "type": "object", "description": "Map of user IDs who liked the post." }
+      },
+      "required": ["id", "u", "t", "time"]
+    },
+    "Reply": {
+      "title": "Reply",
+      "description": "Replies associated with specific tweets on the timeline.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique reply identifier." },
+        "tweetId": { "type": "string", "description": "Parent tweet identifier." },
+        "u": { "type": "string", "description": "Custom userId of the replier." },
+        "t": { "type": "string", "description": "Content of the reply." },
+        "time": { "type": "number", "description": "Creation time epoch millisecond." },
+        "isAnonymous": { "type": "boolean", "description": "True if the reply is posted anonymously." }
+      },
+      "required": ["id", "tweetId", "u", "t", "time"]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "Metadata for active discussion rooms.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique room ID." },
+        "name": { "type": "string", "description": "Display name of the room." },
+        "creator": { "type": "string", "description": "Custom user ID of the room creator." },
+        "time": { "type": "number", "description": "Creation time epoch millisecond." },
+        "isPrivate": { "type": "boolean", "description": "True if the room is password-protected." },
+        "pass": { "type": "string", "description": "Room access password." },
+        "members": { "type": "array", "description": "Array of member custom user IDs." },
+        "memberUids": { "type": "array", "description": "Array of member Firebase Auth UIDs." }
+      },
+      "required": ["id", "name", "creator", "time"]
+    },
+    "Friend": {
+      "title": "Friend",
+      "description": "Direct social connection tracking between two users.",
+      "type": "object",
+      "properties": {
+        "user": { "type": "string", "description": "Origin custom user ID." },
+        "friend": { "type": "string", "description": "Target custom user ID." },
+        "status": { "type": "string", "description": "Friendship state (requested, accepted, blocked)." },
+        "time": { "type": "number", "description": "Last update time epoch millisecond." }
+      },
+      "required": ["user", "friend", "status", "time"]
+    },
+    "News": {
+      "title": "News",
+      "description": "Official announcements curated by administrators.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique news ID." },
+        "author": { "type": "string", "description": "Admin author identifier." },
+        "title": { "type": "string", "description": "Announcement title." },
+        "content": { "type": "string", "description": "Announcement body." },
+        "time": { "type": "number", "description": "Publication time epoch millisecond." }
+      },
+      "required": ["id", "author", "title", "content", "time"]
+    },
+    "Ban": {
+      "title": "Ban",
+      "description": "User suspension state to prevent spam or bad behavior.",
+      "type": "object",
+      "properties": {
+        "banned": { "type": "boolean", "description": "Banishment status." },
+        "adminId": { "type": "string", "description": "Admin WHO issued the suspension." },
+        "time": { "type": "number", "description": "Ban timestamp." },
+        "reason": { "type": "string", "description": "Why the user was banned." }
+      },
+      "required": ["banned", "adminId", "time"]
+    },
+    "Story": {
+      "title": "Story",
+      "description": "Short-lived media slides that expire after 24 hours.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Story ID." },
+        "u": { "type": "string", "description": "Creator user ID." },
+        "img": { "type": "string", "description": "Story image data URL." },
+        "time": { "type": "number", "description": "Story creation time." }
+      },
+      "required": ["id", "u", "img", "time"]
+    },
+    "Blog": {
+      "title": "Blog",
+      "description": "Long-form articles published by users.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Blog ID." },
+        "u": { "type": "string", "description": "Author user ID." },
+        "title": { "type": "string", "description": "Blog title text." },
+        "content": { "type": "string", "description": "Blog markup content." },
+        "time": { "type": "number", "description": "Publish epoch millisecond." }
+      },
+      "required": ["id", "u", "title", "content", "time"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Abuse/harassment reports compiled by users for admins to review.",
+      "type": "object",
+      "properties": {
+        "reporter": { "type": "string", "description": "Reporting custom userId or anonymous." },
+        "target": { "type": "string", "description": "Violator userId or item ID." },
+        "type": { "type": "string", "description": "Type of resource reported." },
+        "reason": { "type": "string", "description": "Abuse reason category." },
+        "text": { "type": "string", "description": "Specific quote or evidence text." },
+        "time": { "type": "number", "description": "Report timestamp." },
+        "status": { "type": "string", "description": "Adjudication status (pending, resolved, rejected)." }
+      },
+      "required": ["reporter", "target", "type", "reason", "text", "time", "status"]
+    },
+    "Bug": {
+      "title": "Bug",
+      "description": "User reported system defects.",
+      "type": "object",
+      "properties": {
+        "u": { "type": "string", "description": "Reporting user custom ID or anonymous." },
+        "t": { "type": "string", "description": "Report description." },
+        "time": { "type": "number", "description": "Submission timestamp." }
+      },
+      "required": ["u", "t", "time"]
+    },
+    "StampApplication": {
+      "title": "StampApplication",
+      "description": "Applications submitted to sell or list a stamp pack.",
+      "type": "object",
+      "properties": {
+        "u": { "type": "string", "description": "Applicant user ID." },
+        "status": { "type": "string", "description": "Status of the evaluation process." },
+        "time": { "type": "number", "description": "Evaluation request date." }
+      },
+      "required": ["u", "status", "time"]
+    },
+    "ShopTheme": {
+      "title": "ShopTheme",
+      "description": "Skins or layouts listed for sale in the points shop.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Theme asset ID." },
+        "creator": { "type": "string", "description": "Author of this theme skin." },
+        "name": { "type": "string", "description": "Name of this skin design." },
+        "style": { "type": "object", "description": "Styling colors metadata schema." },
+        "price": { "type": "number", "description": "Coin cost of this layout." },
+        "time": { "type": "number", "description": "Release epoch millisecond." }
+      },
+      "required": ["id", "creator", "name", "style", "price", "time"]
+    },
+    "ShopSticker": {
+      "title": "ShopSticker",
+      "description": "Sticker bundles for user purchase.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Sticker bundle pack ID." },
+        "creator": { "type": "string", "description": "Sticker designer ID." },
+        "name": { "type": "string", "description": "Sticker bundle title." },
+        "items": { "type": "array", "description": "Sticker representations list." },
+        "price": { "type": "number", "description": "Coin price." },
+        "time": { "type": "number", "description": "Creation timestamp." }
+      },
+      "required": ["id", "creator", "name", "items", "price", "time"]
+    },
+    "Policy": {
+      "title": "Policy",
+      "description": "Platform guidelines, system configuration or terms.",
+      "type": "object",
+      "properties": {
+        "content": { "type": "string", "description": "Terms of service text markdown." },
+        "time": { "type": "number", "description": "Update timestamp." }
+      },
+      "required": ["content", "time"]
+    }
+  },
+  "firestore": {
+    "/artifacts/{appId}/public/data/users/{userId}": {
+      "schema": "User",
+      "description": "Users registry storing profiles and passwords safely."
+    },
+    "/artifacts/{appId}/public/data/users_secrets/{userId}": {
+      "schema": "UserSecret",
+      "description": "Zero-trust credentials isolation."
+    },
+    "/artifacts/{appId}/public/data/messages/{msgId}": {
+      "schema": "Message",
+      "description": "Messages sent in chat rooms."
+    },
+    "/artifacts/{appId}/public/data/timeline/{tweetId}": {
+      "schema": "Tweet",
+      "description": "Tweets and status updates."
+    },
+    "/artifacts/{appId}/public/data/replies/{replyId}": {
+      "schema": "Reply",
+      "description": "Replies nested under timeline updates."
+    },
+    "/artifacts/{appId}/public/data/rooms/{roomId}": {
+      "schema": "Room",
+      "description": "Standard discussion rooms configurations."
+    },
+    "/artifacts/{appId}/public/data/friends/{docId}": {
+      "schema": "Friend",
+      "description": "Relationships and friendship states."
+    },
+    "/artifacts/{appId}/public/data/news/{docId}": {
+      "schema": "News",
+      "description": "Admin announcements and bulletins."
+    },
+    "/artifacts/{appId}/public/data/bans/{targetId}": {
+      "schema": "Ban",
+      "description": "Banned users index managed strictly by admins."
+    },
+    "/artifacts/{appId}/public/data/stories/{storyId}": {
+      "schema": "Story",
+      "description": "User short story posts."
+    },
+    "/artifacts/{appId}/public/data/blogs/{blogId}": {
+      "schema": "Blog",
+      "description": "User blog articles."
+    },
+    "/artifacts/{appId}/public/data/reports/{reportId}": {
+      "schema": "Report",
+      "description": "User abuse submissions."
+    },
+    "/artifacts/{appId}/public/data/bugs/{bugId}": {
+      "schema": "Bug",
+      "description": "Bug and error reporting submissions."
+    },
+    "/artifacts/{appId}/public/data/stamp_applications/{appId}": {
+      "schema": "StampApplication",
+      "description": "Requests to publish custom items."
+    },
+    "/artifacts/{appId}/public/data/shop_themes/{themeId}": {
+      "schema": "ShopTheme",
+      "description": "Custom skins available for purchase."
+    },
+    "/artifacts/{appId}/public/data/shop_stickers/{stickerId}": {
+      "schema": "ShopSticker",
+      "description": "Custom sticker packs."
+    },
+    "/artifacts/{appId}/public/data/policy/{policyId}": {
+      "schema": "Policy",
+      "description": "Platform policies and guidelines."
+    }
+  }
+}

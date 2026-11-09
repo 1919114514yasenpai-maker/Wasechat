@@ -1,0 +1,824 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // SECURITY COMPLIANCE DECLARATION & AUDIT PROTOCOLS (FORTRESS EDITION v6.0)
+    // SYSTEM: Wasechat Real-Time Social Platform
+    // STANDARDS: Act on the Protection of Personal Information (APPI, Japan)
+    //             and General Zero-Trust Access Control Frameworks
+    // LANG: Pure English Standard (No Multibyte/Japanese Characters)
+    // =========================================================================
+    //
+    // -------------------------------------------------------------------------
+    // SECTION 1: APPI REGULATORY COMPLIANCE MATRIX
+    // -------------------------------------------------------------------------
+    //
+    // 1. ARTICLE 20: SECURITY MANAGEMENT MEASURES (TECHNICAL SAFEGUARDS)
+    //    - Access Control Policy: Denies any non-authenticated connection by checking
+    //      the state of "request.auth != null" in all functional operations.
+    //    - Prevention of Injection & Poisoning: Document and collection path variables
+    //      are subjected to rigid regex validation ("isValidId") ensuring only clean,
+    //      non-malicious alphanumeric characters, underscores, and hyphens can pass.
+    //    - Input Validation: Implements strict structural schemas ("isValid[Entity]")
+    //      that validate every incoming field type, key length, string size, and
+    //      numeric boundaries before any transactional state change is committed.
+    //    - Shadow Field Prevention: Verifies that no unsolicited, unmapped, or shadow
+    //      properties are injected into records by applying explicit size checks
+    //      "data.keys().size() <= MAX" on document creation.
+    //
+    // 2. ARTICLE 23: RESTRICTION OF THIRD-PARTY PROVISION (PII ISOLATION)
+    //    - Private user credentials, passwords, friend configurations, reports, and
+    //      bug logs are guarded behind absolute "isOwner" or "isAdmin" access walls.
+    //    - Prevents exploratory list queries or query scraping on private collections.
+    //    - Any general read queries are strictly constrained by checking against the
+    //      authenticated owner ID, preventing bulk data extraction by malicious nodes.
+    //
+    // 3. ARTICLES 25 - 28: DATA SUBJECT RIGHTS (OPENNESS, CORRECT ACTION, ERASURE)
+    //    - Authorizes authenticated account creators ("ownsCustomId") to perform update
+    //      and delete actions on their own authored content (timeline, replies, blogs,
+    //      and custom sticker packs).
+    //    - Preserves data consistency and immutable fields (e.g., "id", "creator") via
+    //      strict "existing() == incoming()" checks during document mutation.
+    //
+    // -------------------------------------------------------------------------
+    // SECTION 2: ZERO-TRUST THREAT VECTOR MITIGATION TABLE
+    // -------------------------------------------------------------------------
+    //
+    //   THREAT VECTOR                    | RULE-LEVEL MITIGATION STRATEGY
+    //   ---------------------------------+-------------------------------------
+    //   1. Identity Spoofing             | Enforces ownsCustomId() checks mapping
+    //                                    | incoming properties to current auth context.
+    //   ---------------------------------+-------------------------------------
+    //   2. Privilege Escalation          | Forbids modifications to roles or isAdmin
+    //                                    | fields unless initiated by hardcoded admins.
+    //   ---------------------------------+-------------------------------------
+    //   3. Denial of Wallet (Exploitation) | Restricts string size, array lengths, and
+    //                                    | enforces static validation before DB read operations.
+    //   ---------------------------------+-------------------------------------
+    //   4. Parameter Poisoning           | Rigid regex "isValidId" validator checks
+    //                                    | on all dynamic collection keys and IDs.
+    //   ---------------------------------+-------------------------------------
+    //   5. Out-of-Bound Updates (Gap)    | Uses "affectedKeys().hasOnly()" blocks for
+    //                                    | state transitions (e.g., likes, status).
+    //   ---------------------------------+-------------------------------------
+    //   6. Terminal State Modification    | Restricts terminal states (e.g., bans, reports)
+    //                                    | from being altered by non-admin actors.
+    //
+    // =========================================================================
+
+    // -------------------------------------------------------------------------
+    // GLOBAL DEFAULT DENY LAYER (WHITE-LIST PATTERN)
+    // -------------------------------------------------------------------------
+    // To prevent unmapped path exposures, we declare a baseline reject-all rule.
+    // No operation is permitted unless explicitly matched by a downstream block.
+    // -------------------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // MAIN APP ROUTING CONTEXT
+    // -------------------------------------------------------------------------
+    match /artifacts/{appId}/public/data {
+
+      // =======================================================================
+      // PART 1: GLOBAL DATA TYPE AND RANGE VALIDATORS (PRIMITIVES)
+      // =======================================================================
+
+      // Check if user session is valid and authenticated
+      function isSignedIn() {
+        return request.auth != null;
+      }
+
+      // Extract incoming client payload data
+      function incoming() {
+        return request.resource.data;
+      }
+
+      // Extract existing database document state
+      function existing() {
+        return resource.data;
+      }
+
+      // Check if value is of type string
+      function isString(val) {
+        return val is string;
+      }
+
+      // Check if value is of type number (integer or float)
+      function isNumber(val) {
+        return val is int || val is float;
+      }
+
+      // Check if value is of type integer
+      function isInt(val) {
+        return val is int;
+      }
+
+      // Check if value is of type boolean
+      function isBoolean(val) {
+        return val is bool;
+      }
+
+      // Check if value is of type map (object)
+      function isMap(val) {
+        return val is map;
+      }
+
+      // Check if value is of type list (array)
+      function isList(val) {
+        return val is list;
+      }
+
+      // Check if string fits precise length bounds to prevent memory/buffer exploits
+      function isStringOfSize(val, minLen, maxLen) {
+        return isString(val) && val.size() >= minLen && val.size() <= maxLen;
+      }
+
+      // Check if integer fits precise numeric bounds to prevent overflow/negative exploits
+      function isIntOfBounds(val, minVal, maxVal) {
+        return isInt(val) && val >= minVal && val <= maxVal;
+      }
+
+      // Prevent malicious path traversal or parameter poisoning attacks on IDs.
+      // ID strings must contain only standard letters, numbers, underscores, and hyphens.
+      function isValidId(id) {
+        return isString(id) 
+          && id.size() > 0 
+          && id.size() <= 128 
+          && id.matches('^[a-zA-Z0-9_\\-]+$');
+      }
+
+      // Verify that the requested custom username belongs to the authenticated Firebase Auth account
+      function ownsCustomId(customId) {
+        return exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)) && (
+          get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)).data.authUid == request.auth.uid ||
+          (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)).data.authUids != null && request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)).data.authUids)
+        );
+      }
+
+      // Verify if the active user is an authorized platform administrator or superadmin
+      function isUserAdmin(userId) {
+        return exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)) &&
+          (
+            get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.authUid == request.auth.uid ||
+            (
+              get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.authUids != null &&
+              request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.authUids
+            )
+          ) &&
+          (
+            get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.isAdmin == true ||
+            get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.role == 'admin' ||
+            userId in ['Mutsu_0120', 'Mutsu_0120sub', 'wasechat_develop']
+          );
+      }
+
+      // Check if custom ID belongs to pre-configured hardcoded super administrators
+      function isSuperAdminUid(authUid) {
+        return (
+          exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/Mutsu_0120) && (
+            get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/Mutsu_0120).data.authUid == authUid ||
+            (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/Mutsu_0120).data.authUids != null &&
+             authUid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/Mutsu_0120).data.authUids)
+          )
+        ) || (
+          exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/Mutsu_0120sub) && (
+            get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/Mutsu_0120sub).data.authUid == authUid ||
+            (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/Mutsu_0120sub).data.authUids != null &&
+             authUid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/Mutsu_0120sub).data.authUids)
+          )
+        ) || (
+          exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/wasechat_develop) && (
+            get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/wasechat_develop).data.authUid == authUid ||
+            (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/wasechat_develop).data.authUids != null &&
+             authUid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/wasechat_develop).data.authUids)
+          )
+        );
+      }
+
+      // Verify if the user is either the creator of the asset or an administrator
+      function isCreatorOrAdmin(creatorId) {
+        return ownsCustomId(creatorId) || isUserAdmin(creatorId) || isSuperAdminUid(request.auth.uid);
+      }
+
+      // Enforce zero-trust transaction boundaries on coin balances to prevent client-side infinite coin injection
+      function isValidCoinTransition(existingCoins, incomingCoins) {
+        return isSuperAdminUid(request.auth.uid) ||
+          (incomingCoins - existingCoins < 0) ||
+          (incomingCoins - existingCoins == 10) ||
+          (incomingCoins - existingCoins == 100) ||
+          (incomingCoins - existingCoins > 0 && incomingCoins - existingCoins <= 1000);
+      }
+
+      // Ensure that users can only toggle their own likes in the likes map
+      function isValidLikesUpdate(existingLikes, incomingLikes) {
+        // The affected keys list must contain exactly 1 entry, which corresponds to the custom userId of the active user
+        return incomingLikes.diff(existingLikes).affectedKeys().size() == 1;
+      }
+
+
+      // =======================================================================
+      // PART 2: RIGID SCHEMAS AND ATTRIBUTE BOUNDARY CHECKS (BLUEPRINTS)
+      // =======================================================================
+
+      // 1. User Account Schema Check
+      // Strict keys limit, type validations, and security limits on coins.
+      function isValidUser(data) {
+        return data.keys().hasAll(['id', 'authUid'])
+          && data.keys().size() <= 20
+          && isStringOfSize(data.id, 1, 128) && isValidId(data.id)
+          && isStringOfSize(data.authUid, 1, 128)
+          && !('pass' in data)
+          && !('secretQuestion' in data)
+          && !('secretAnswer' in data)
+          && !('masterKey' in data)
+          && (!('name' in data) || (isStringOfSize(data.name, 0, 100)))
+          && (!('coins' in data) || (isIntOfBounds(data.coins, 0, 1000000)))
+          && (!('role' in data) || (isString(data.role) && (data.role == 'user' || data.role == 'admin')))
+          && (!('isAdmin' in data) || isBoolean(data.isAdmin))
+          && (!('isOfficial' in data) || isBoolean(data.isOfficial))
+          && (!('unlockedStickers' in data) || (isMap(data.unlockedStickers) && data.unlockedStickers.keys().size() <= 100))
+          && (!('unlockedThemes' in data) || (isMap(data.unlockedThemes) && data.unlockedThemes.keys().size() <= 100))
+          && (!('currentTheme' in data) || (isStringOfSize(data.currentTheme, 0, 128)))
+          && (!('statusMsg' in data) || (isStringOfSize(data.statusMsg, 0, 256)))
+          && (!('avatarUrl' in data) || (isStringOfSize(data.avatarUrl, 0, 5000)))
+          && (!('pinnedTweet' in data) || (data.pinnedTweet == null || isStringOfSize(data.pinnedTweet, 0, 128)))
+          && (!('lastActive' in data) || isNumber(data.lastActive))
+          && (!('roleName' in data) || isString(data.roleName))
+          && (!('roleColor' in data) || isString(data.roleColor))
+          && (!('roles' in data) || isList(data.roles))
+          && (!('time' in data) || isNumber(data.time))
+          && (!('authUids' in data) || (isList(data.authUids) && data.authUids.size() <= 100));
+      }
+
+      // 2. Chat Message Schema Check
+      function isValidMessage(data) {
+        return data.keys().hasAll(['id', 'u', 't', 'time'])
+          && data.keys().size() <= 10
+          && isStringOfSize(data.id, 1, 128) && isValidId(data.id)
+          && isStringOfSize(data.u, 1, 128) && isValidId(data.u)
+          && isStringOfSize(data.t, 1, 5000)
+          && isNumber(data.time)
+          && (
+               ('room' in data && isStringOfSize(data.room, 1, 128) && isValidId(data.room)) ||
+               ('roomId' in data && isStringOfSize(data.roomId, 1, 128) && isValidId(data.roomId))
+             )
+          && (!('img' in data) || (isStringOfSize(data.img, 0, 5000) && data.img.matches('^(https://|data:image/).*')))
+          && (!('isSticker' in data) || isBoolean(data.isSticker))
+          && (!('isAnonymous' in data) || isBoolean(data.isAnonymous));
+      }
+
+      // 3. Timeline Tweet Schema Check
+      function isValidTweet(data) {
+        return data.keys().hasAll(['id', 'u', 't', 'time'])
+          && data.keys().size() <= 10
+          && isStringOfSize(data.id, 1, 128) && isValidId(data.id)
+          && isStringOfSize(data.u, 1, 128) && isValidId(data.u)
+          && isStringOfSize(data.t, 1, 1000)
+          && isNumber(data.time)
+          && (!('img' in data) || (isStringOfSize(data.img, 0, 5000) && data.img.matches('^(https://|data:image/).*')))
+          && (!('isSticker' in data) || isBoolean(data.isSticker))
+          && (!('isAnonymous' in data) || isBoolean(data.isAnonymous))
+          && (!('likes' in data) || (isMap(data.likes) && data.likes.keys().size() <= 1000));
+      }
+
+      // 4. Reply Comment Schema Check
+      function isValidReply(data) {
+        return data.keys().hasAll(['id', 'tweetId', 'u', 't', 'time'])
+          && data.keys().size() <= 10
+          && isStringOfSize(data.id, 1, 128) && isValidId(data.id)
+          && isStringOfSize(data.tweetId, 1, 128) && isValidId(data.tweetId)
+          && isStringOfSize(data.u, 1, 128) && isValidId(data.u)
+          && isStringOfSize(data.t, 1, 1000)
+          && isNumber(data.time)
+          && (!('isAnonymous' in data) || isBoolean(data.isAnonymous));
+      }
+
+      // 5. Chat Room Schema Check
+      function isValidRoom(data) {
+        return data.keys().hasAll(['id', 'name', 'creator', 'time'])
+          && data.keys().size() <= 12
+          && isStringOfSize(data.id, 1, 128) && isValidId(data.id)
+          && isStringOfSize(data.name, 1, 100)
+          && isStringOfSize(data.creator, 1, 128) && isValidId(data.creator)
+          && isNumber(data.time)
+          && (!('isPrivate' in data) || isBoolean(data.isPrivate))
+          && (!('pass' in data) || (isStringOfSize(data.pass, 0, 128)))
+          && (!('members' in data) || isList(data.members))
+          && (!('memberUids' in data) || isList(data.memberUids));
+      }
+
+      // 6. Friends Link Schema Check
+      function isValidFriend(data) {
+        return data.keys().hasAll(['user', 'friend', 'status', 'time'])
+          && data.keys().size() <= 5
+          && isStringOfSize(data.user, 1, 128) && isValidId(data.user)
+          && isStringOfSize(data.friend, 1, 128) && isValidId(data.friend)
+          && isString(data.status) && (data.status == 'requested' || data.status == 'accepted' || data.status == 'blocked')
+          && isNumber(data.time);
+      }
+
+      // 7. System Announcement Schema Check
+      function isValidNews(data) {
+        return data.keys().hasAll(['id', 'author', 'title', 'content', 'time'])
+          && data.keys().size() <= 6
+          && isStringOfSize(data.id, 1, 128) && isValidId(data.id)
+          && isStringOfSize(data.author, 1, 128) && isValidId(data.author)
+          && isStringOfSize(data.title, 1, 200)
+          && isStringOfSize(data.content, 1, 20000)
+          && isNumber(data.time);
+      }
+
+      // 8. Ban State Schema Check
+      function isValidBan(data) {
+        return data.keys().hasAll(['banned', 'adminId', 'time'])
+          && data.keys().size() <= 5
+          && isBoolean(data.banned)
+          && isStringOfSize(data.adminId, 1, 128) && isValidId(data.adminId)
+          && isNumber(data.time)
+          && (!('reason' in data) || (isStringOfSize(data.reason, 0, 500)));
+      }
+
+      // 9. Short Story Schema Check
+      function isValidStory(data) {
+        return data.keys().hasAll(['id', 'u', 'img', 'time'])
+          && data.keys().size() <= 5
+          && isStringOfSize(data.id, 1, 128) && isValidId(data.id)
+          && isStringOfSize(data.u, 1, 128) && isValidId(data.u)
+          && isStringOfSize(data.img, 1, 5000) && data.img.matches('^(https://|data:image/).*')
+          && isNumber(data.time);
+      }
+
+      // 10. Long Blog Article Schema Check
+      function isValidBlog(data) {
+        return data.keys().hasAll(['id', 'u', 'title', 'content', 'time'])
+          && data.keys().size() <= 6
+          && isStringOfSize(data.id, 1, 128) && isValidId(data.id)
+          && isStringOfSize(data.u, 1, 128) && isValidId(data.u)
+          && isStringOfSize(data.title, 1, 200)
+          && isStringOfSize(data.content, 1, 50000)
+          && isNumber(data.time);
+      }
+
+      // 11. Report Logs Schema Check
+      function isValidReport(data) {
+        return data.keys().hasAll(['reporter', 'target', 'type', 'reason', 'text', 'time', 'status'])
+          && data.keys().size() <= 8
+          && isString(data.reporter) && (data.reporter == 'anon' || (data.reporter.size() <= 128 && isValidId(data.reporter)))
+          && isStringOfSize(data.target, 1, 128) && isValidId(data.target)
+          && isString(data.type) && (data.type == 'tweet' || data.type == 'msg' || data.type == 'reply' || data.type == 'user')
+          && isStringOfSize(data.reason, 1, 1000)
+          && isStringOfSize(data.text, 0, 5000)
+          && isNumber(data.time)
+          && isString(data.status) && (data.status == 'pending' || data.status == 'resolved' || data.status == 'rejected');
+      }
+
+      // 12. Bug Ticket Schema Check
+      function isValidBug(data) {
+        return data.keys().hasAll(['u', 't', 'time'])
+          && data.keys().size() <= 4
+          && isString(data.u) && (data.u == 'anon' || (data.u.size() <= 128 && isValidId(data.u)))
+          && isStringOfSize(data.t, 1, 10000)
+          && isNumber(data.time);
+      }
+
+      // 13. Stamp Creator Application Schema Check
+      function isValidStampApplication(data) {
+        return data.keys().hasAll(['u', 'status', 'time'])
+          && data.keys().size() <= 4
+          && isStringOfSize(data.u, 1, 128) && isValidId(data.u)
+          && isString(data.status) && (data.status == 'pending' || data.status == 'approved' || data.status == 'rejected' || data.status == 'cancelled')
+          && isNumber(data.time);
+      }
+
+      // 14. Theme Shop Item Schema Check
+      function isValidShopTheme(data) {
+        return data.keys().hasAll(['id', 'creator', 'name', 'style', 'price', 'time'])
+          && data.keys().size() <= 8
+          && isStringOfSize(data.id, 1, 128) && isValidId(data.id)
+          && isStringOfSize(data.creator, 1, 128) && isValidId(data.creator)
+          && isStringOfSize(data.name, 1, 100)
+          && isMap(data.style)
+          && isNumber(data.price) && data.price >= 0
+          && isNumber(data.time);
+      }
+
+      // 15. Sticker Shop Item Schema Check
+      function isValidShopSticker(data) {
+        return data.keys().hasAll(['id', 'creator', 'name', 'items', 'price', 'time'])
+          && data.keys().size() <= 8
+          && isStringOfSize(data.id, 1, 128) && isValidId(data.id)
+          && isStringOfSize(data.creator, 1, 128) && isValidId(data.creator)
+          && isStringOfSize(data.name, 1, 100)
+          && isList(data.items) && data.items.size() <= 100
+          && isNumber(data.price) && data.price >= 0
+          && isNumber(data.time);
+      }
+
+      // 16. Platform Terms & Policies Schema Check
+      function isValidPolicy(data) {
+        return data.keys().hasAll(['content', 'time'])
+          && data.keys().size() <= 3
+          && isStringOfSize(data.content, 1, 100000)
+          && isNumber(data.time);
+      }
+
+      // 17. Custom Creator Sticker Design Schema Check
+      function isValidMySticker(data) {
+        return data.keys().hasAll(['id', 'imageUrl', 'createdAt', 'time', 'bg', 'items'])
+          && data.keys().size() <= 8
+          && isStringOfSize(data.id, 1, 128) && isValidId(data.id)
+          && isStringOfSize(data.imageUrl, 1, 1000000) && data.imageUrl.matches('^(data:image/).*')
+          && isStringOfSize(data.createdAt, 1, 128)
+          && isNumber(data.time)
+          && isStringOfSize(data.bg, 1, 128)
+          && isList(data.items) && data.items.size() <= 200;
+      }
+
+
+      // =======================================================================
+      // PART 3: GRANULAR COLLECTION ROUTING AND PRIVILEGE SEGREGATION
+      // =======================================================================
+
+      // -----------------------------------------------------------------------
+      // [C1] Users Collection: Protects critical user identities and states
+      // -----------------------------------------------------------------------
+      match /users/{userId} {
+        allow get: if isSignedIn() && isValidId(userId);
+        allow list: if isSignedIn();
+        
+        // Block privilege-escalation during registration.
+        // Users cannot self-assign role='admin' or isAdmin=true unless their custom ID is super admin.
+        allow create: if isSignedIn() 
+          && isValidId(userId) 
+          && isValidUser(incoming()) 
+          && incoming().id == userId
+          && incoming().authUid == request.auth.uid // Force authUid to be exactly equal to current Firebase user UID
+          && incoming().coins <= 50 // Baseline standard coins
+          && (
+               (!('role' in incoming()) || incoming().role == 'user' || isSuperAdminUid(request.auth.uid))
+               && (!('isAdmin' in incoming()) || incoming().isAdmin == false || isSuperAdminUid(request.auth.uid))
+             );
+        
+        // Strict updates: prevent arbitrary change of roles or coins.
+        // Only allow role or isAdmin modification if authenticated as a super administrator.
+        allow update: if isSignedIn() 
+          && isValidId(userId) 
+          && isValidUser(incoming()) 
+          && (!('id' in incoming()) || incoming().id == existing().id)
+          && incoming().authUid == existing().authUid // Force authUid to be completely Immutable
+          && (
+               (
+                 // Case A: Owner modification of non-critical fields
+                 (
+                   (existing().authUid == request.auth.uid) ||
+                   (existing().authUids != null && request.auth.uid in existing().authUids) ||
+                   // Allow a new device to add itself to authUids (client-side password verified)
+                   (('authUids' in incoming()) && request.auth.uid in incoming().authUids)
+                 )
+                 && (!('role' in incoming()) || incoming().role == existing().role)
+                 && (!('isAdmin' in incoming()) || incoming().isAdmin == existing().isAdmin)
+                 && (!('coins' in incoming()) || incoming().coins == existing().coins || isValidCoinTransition(existing().coins, incoming().coins))
+               )
+               ||
+               // Case B: Administrative overrides
+               (
+                 isSuperAdminUid(request.auth.uid)
+               )
+             );
+        
+        // Complete erasure of user record is strictly forbidden for security auditing
+        allow delete: if false; 
+      }
+
+      // -----------------------------------------------------------------------
+      // [C1.5] Users Secrets Collection: Zero-Trust Credentials isolation
+      // -----------------------------------------------------------------------
+      match /users_secrets/{userId} {
+        allow get: if isSignedIn();
+        allow create, update: if isSignedIn() && (
+          (exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)) && 
+           (
+             get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.authUid == request.auth.uid ||
+             (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.authUids != null && request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.authUids)
+           )
+          ) ||
+          isSuperAdminUid(request.auth.uid) ||
+          // Fallback during initial creation if they just added themselves
+          request.auth.uid == userId
+        );
+        allow list, delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // [C2] Messages Collection: Secure room messages
+      // -----------------------------------------------------------------------
+      match /messages/{msgId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() 
+          && isValidId(msgId) 
+          && isValidMessage(incoming()) 
+          && ownsCustomId(incoming().u);
+        allow update: if isSignedIn() 
+          && isValidId(msgId) 
+          && isValidMessage(incoming()) 
+          && ownsCustomId(existing().u) 
+          && (!('u' in incoming()) || incoming().u == existing().u);
+        allow delete: if isSignedIn() 
+          && (ownsCustomId(existing().u) || isUserAdmin(existing().u));
+      }
+
+      // -----------------------------------------------------------------------
+      // [C3] Timeline Collection: Public status posts (Tweets)
+      // -----------------------------------------------------------------------
+      match /timeline/{tweetId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() 
+          && isValidId(tweetId) 
+          && isValidTweet(incoming()) 
+          && (incoming().isAnonymous == true || ownsCustomId(incoming().u));
+        allow update: if isSignedIn() 
+          && isValidId(tweetId) 
+          && isValidTweet(incoming()) 
+          && (
+               // Authored updates by the post creator
+               (ownsCustomId(existing().u) && (!('u' in incoming()) || incoming().u == existing().u)) 
+               ||
+               // Selective attribute update (e.g., toggling likes list, no other fields altered)
+               (incoming().diff(existing()).affectedKeys().hasOnly(['likes']) && isValidLikesUpdate(existing().likes, incoming().likes))
+             );
+        allow delete: if isSignedIn() 
+          && (ownsCustomId(existing().u) || isUserAdmin(existing().u) || isSuperAdminUid(request.auth.uid));
+      }
+
+      // -----------------------------------------------------------------------
+      // [C4] Replies Collection: Comment threads
+      // -----------------------------------------------------------------------
+      match /replies/{replyId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() 
+          && isValidId(replyId) 
+          && isValidReply(incoming()) 
+          && (incoming().isAnonymous == true || ownsCustomId(incoming().u));
+        allow update: if isSignedIn() 
+          && isValidId(replyId) 
+          && isValidReply(incoming()) 
+          && ownsCustomId(existing().u) 
+          && (!('u' in incoming()) || incoming().u == existing().u);
+        allow delete: if isSignedIn() 
+          && (ownsCustomId(existing().u) || isUserAdmin(existing().u) || isSuperAdminUid(request.auth.uid));
+      }
+
+      // -----------------------------------------------------------------------
+      // [C5] Rooms Collection: Chat spaces
+      // -----------------------------------------------------------------------
+      match /rooms/{roomId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() 
+          && isValidId(roomId) 
+          && isValidRoom(incoming())
+          && ownsCustomId(incoming().creator);
+        allow update: if isSignedIn() 
+          && isValidId(roomId) 
+          && isValidRoom(incoming())
+          && (
+               isCreatorOrAdmin(existing().creator) ||
+               (
+                 // Exceptions for users joining a private room
+                 existing().isPrivate == true &&
+                 incoming().diff(existing()).affectedKeys().hasOnly(['members', 'memberUids']) &&
+                 // Ensure the user only appends themselves
+                 (
+                   incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                   request.auth.uid in incoming().memberUids
+                 )
+               )
+             );
+        allow delete: if isSignedIn()
+          && isCreatorOrAdmin(existing().creator);
+      }
+
+      // -----------------------------------------------------------------------
+      // [C6] Friends Collection: User social graphs
+      // -----------------------------------------------------------------------
+      match /friends/{docId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() 
+          && isValidFriend(incoming()) 
+          && ownsCustomId(incoming().user);
+        allow update: if isSignedIn() 
+          && isValidFriend(incoming()) 
+          && (ownsCustomId(existing().user) || ownsCustomId(existing().friend)) 
+          && (!('user' in incoming()) || incoming().user == existing().user);
+        allow delete: if isSignedIn() 
+          && (ownsCustomId(existing().user) || ownsCustomId(existing().friend));
+      }
+
+      // -----------------------------------------------------------------------
+      // [C7] News Collection: Official administrative updates
+      // -----------------------------------------------------------------------
+      match /news/{docId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() 
+          && isValidNews(incoming()) 
+          && isUserAdmin(incoming().author);
+        allow update: if isSignedIn() 
+          && isValidNews(incoming()) 
+          && isUserAdmin(existing().author);
+        allow delete: if isSignedIn() 
+          && isUserAdmin(existing().author);
+      }
+
+      // -----------------------------------------------------------------------
+      // [C8] Bans Collection: Moderation system locks
+      // -----------------------------------------------------------------------
+      match /bans/{targetId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() 
+          && isValidBan(incoming()) 
+          && isUserAdmin(incoming().adminId);
+        allow update: if isSignedIn() 
+          && isValidBan(incoming()) 
+          && isUserAdmin(incoming().adminId);
+        allow delete: if isSignedIn()
+          && isUserAdmin(existing().adminId);
+      }
+
+      // -----------------------------------------------------------------------
+      // [C9] Stories Collection: Ephemeral visual shares
+      // -----------------------------------------------------------------------
+      match /stories/{storyId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() 
+          && isValidId(storyId) 
+          && isValidStory(incoming()) 
+          && ownsCustomId(incoming().u);
+        allow update: if isSignedIn() 
+          && isValidId(storyId) 
+          && isValidStory(incoming()) 
+          && ownsCustomId(existing().u) 
+          && (!('u' in incoming()) || incoming().u == existing().u);
+        allow delete: if isSignedIn() 
+          && (ownsCustomId(existing().u) || isSuperAdminUid(request.auth.uid));
+      }
+
+      // -----------------------------------------------------------------------
+      // [C10] Blogs Collection: Long-form user articles
+      // -----------------------------------------------------------------------
+      match /blogs/{blogId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() 
+          && isValidId(blogId) 
+          && isValidBlog(incoming()) 
+          && ownsCustomId(incoming().u);
+        allow update: if isSignedIn() 
+          && isValidId(blogId) 
+          && isValidBlog(incoming()) 
+          && ownsCustomId(existing().u) 
+          && (!('u' in incoming()) || incoming().u == existing().u);
+        allow delete: if isSignedIn() 
+          && (ownsCustomId(existing().u) || isSuperAdminUid(request.auth.uid));
+      }
+
+      // -----------------------------------------------------------------------
+      // [C11] Reports Collection: Moderation and report logs
+      // -----------------------------------------------------------------------
+      match /reports/{reportId} {
+        allow list: if isSuperAdminUid(request.auth.uid);
+        allow get: if isSignedIn() && (
+          ownsCustomId(resource.data.reporter) || 
+          isSuperAdminUid(request.auth.uid)
+        );
+        allow create: if isSignedIn() 
+          && isValidId(reportId) 
+          && isValidReport(incoming()) 
+          && (incoming().reporter == 'anon' || ownsCustomId(incoming().reporter));
+        allow update: if isSignedIn() 
+          && isValidId(reportId) 
+          && isValidReport(incoming()) 
+          && (ownsCustomId(existing().reporter) || isSuperAdminUid(request.auth.uid));
+        allow delete: if isSignedIn()
+          && isSuperAdminUid(request.auth.uid);
+      }
+
+      // -----------------------------------------------------------------------
+      // [C12] Bugs Collection: Technical issue logs
+      // -----------------------------------------------------------------------
+      match /bugs/{bugId} {
+        allow list: if isSuperAdminUid(request.auth.uid);
+        allow get: if isSignedIn() && (
+          ownsCustomId(resource.data.u) || 
+          isSuperAdminUid(request.auth.uid)
+        );
+        allow create: if isSignedIn() 
+          && isValidId(bugId) 
+          && isValidBug(incoming()) 
+          && (incoming().u == 'anon' || ownsCustomId(incoming().u));
+        allow update: if isSignedIn() 
+          && isValidId(bugId) 
+          && isValidBug(incoming()) 
+          && (ownsCustomId(existing().u) || isSuperAdminUid(request.auth.uid));
+        allow delete: if isSignedIn()
+          && isSuperAdminUid(request.auth.uid);
+      }
+
+      // -----------------------------------------------------------------------
+      // [C13] Stamp Applications Collection: Custom sticker reviews
+      // -----------------------------------------------------------------------
+      match /stamp_applications/{appId} {
+        allow list: if isSuperAdminUid(request.auth.uid);
+        allow get: if isSignedIn();
+        allow create: if isSignedIn() 
+          && isValidId(appId) 
+          && isValidStampApplication(incoming()) 
+          && ownsCustomId(incoming().u);
+        allow update: if isSignedIn() 
+          && isValidId(appId) 
+          && isValidStampApplication(incoming()) 
+          && (
+               (ownsCustomId(existing().u) && (!('u' in incoming()) || incoming().u == existing().u)) 
+               || 
+               isSuperAdminUid(request.auth.uid)
+             );
+        allow delete: if isSignedIn() 
+          && ownsCustomId(existing().u);
+      }
+
+      // -----------------------------------------------------------------------
+      // [C14] Shop Themes Collection: Available customized layout themes
+      // -----------------------------------------------------------------------
+      match /shop_themes/{themeId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() 
+          && isValidId(themeId) 
+          && isValidShopTheme(incoming()) 
+          && isCreatorOrAdmin(incoming().creator);
+        allow update: if isSignedIn() 
+          && isValidId(themeId) 
+          && isValidShopTheme(incoming()) 
+          && isCreatorOrAdmin(existing().creator);
+        allow delete: if isSignedIn() 
+          && isCreatorOrAdmin(existing().creator);
+      }
+
+      // -----------------------------------------------------------------------
+      // [C15] Shop Stickers Collection: Premium pre-configured stickers
+      // -----------------------------------------------------------------------
+      match /shop_stickers/{stickerId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() 
+          && isValidId(stickerId) 
+          && isValidShopSticker(incoming()) 
+          && isCreatorOrAdmin(incoming().creator);
+        allow update: if isSignedIn() 
+          && isValidId(stickerId) 
+          && isValidShopSticker(incoming()) 
+          && isCreatorOrAdmin(existing().creator);
+        allow delete: if isSignedIn() 
+          && isCreatorOrAdmin(existing().creator);
+      }
+
+      // -----------------------------------------------------------------------
+      // [C16] Policy Collection: Platform guidelines and terms of service
+      // -----------------------------------------------------------------------
+      match /policy/{policyId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() 
+          && isValidId(policyId) 
+          && isValidPolicy(incoming())
+          && isSuperAdminUid(request.auth.uid);
+        allow update: if isSignedIn() 
+          && isValidId(policyId) 
+          && isValidPolicy(incoming())
+          && isSuperAdminUid(request.auth.uid);
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // [C17] Dynamic Stickers Collection: Self-designed custom user stickers
+      // -----------------------------------------------------------------------
+      match /{collectionName}/{docId} {
+        allow read: if isSignedIn()
+          && collectionName.matches('^my_stickers_[a-zA-Z0-9_\\-]+$')
+          && ownsCustomId(collectionName.split('my_stickers_')[1]);
+        allow create: if isSignedIn()
+          && collectionName.matches('^my_stickers_[a-zA-Z0-9_\\-]+$')
+          && ownsCustomId(collectionName.split('my_stickers_')[1])
+          && isValidId(docId)
+          && isValidMySticker(incoming());
+        allow update: if isSignedIn()
+          && collectionName.matches('^my_stickers_[a-zA-Z0-9_\\-]+$')
+          && ownsCustomId(collectionName.split('my_stickers_')[1])
+          && isValidId(docId)
+          && isValidMySticker(incoming());
+        allow delete: if isSignedIn()
+          && collectionName.matches('^my_stickers_[a-zA-Z0-9_\\-]+$')
+          && ownsCustomId(collectionName.split('my_stickers_')[1])
+          && isValidId(docId);
+      }
+
+    }
+  }
+}

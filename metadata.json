@@ -1,0 +1,6 @@
+{
+  "name": "Wasechat",
+  "description": "Wasechatは、暗号化ペアチャット、公開タイムライン、スタンプショップや高度な着せ替え機能を備えた、安心・安全に繋がれる次世代コミュニケーションSNSです。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

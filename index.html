@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="ja" class="dark" style="height: 100%; width: 100%; overflow: hidden; margin: 0; padding: 0;">
+  <head>
+    <script>
+      (function() {
+        var errRegex = /script error|resizeobserver|extension|cross-origin|unhandled rejection/i;
+        
+        function shouldIgnore(msg, filename) {
+          var sMsg = String(msg || "");
+          var sFilename = String(filename || "");
+          if (errRegex.test(sMsg)) return true;
+          if (sMsg === "[object Event]") return true;
+          if (sMsg === "Script error.") return true;
+          if (sFilename.indexOf("chrome-extension") !== -1 || sFilename.indexOf("moz-extension") !== -1) return true;
+          return false;
+        }
+
+        // Intercept via capturing phase of event listeners to suppress error propagation
+        window.addEventListener('error', function(e) {
+          var msg = e.message || "";
+          var filename = e.filename || "";
+          if (shouldIgnore(msg, filename)) {
+            // Silently suppress cross-origin/benign errors to avoid UI warning notifications
+            e.stopImmediatePropagation();
+            e.preventDefault();
+            return true;
+          }
+        }, true);
+
+        window.addEventListener('unhandledrejection', function(e) {
+          var reason = e.reason && (e.reason.message || e.reason) || "";
+          var sReason = String(reason);
+          if (shouldIgnore(sReason)) {
+            // Silently suppress cross-origin/benign promise rejection to avoid UI warning notifications
+            e.stopImmediatePropagation();
+            e.preventDefault();
+            return true;
+          }
+        }, true);
+
+        // Define legacy handler as fallback
+        window.onerror = function(msg, src, line, col, err) {
+          if (shouldIgnore(msg, src)) {
+            return true;
+          }
+          return false;
+        };
+      })();
+    </script>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    
+    <!-- PWA & iOS/iPadOS Web Push Support -->
+    <link rel="manifest" href="/manifest.json" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Wasechat" />
+    <link rel="apple-touch-icon" href="/pwa_icon_512.jpg" />
+    
+    <title>Wasechat - 暗号化ペアチャット・タイムライン・スタンプSNS</title>
+    
+    <script>
+      // Service Worker Registration for PWA & Push Notifications
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('/sw.js')
+            .then((registration) => {
+              console.log('ServiceWorker registration successful with scope: ', registration.scope);
+            })
+            .catch((err) => {
+              console.error('ServiceWorker registration failed: ', err);
+            });
+        });
+      }
+    </script>
+    
+    <!-- SEO Meta Tags -->
+    <meta name="description" content="Wasechat（ワセチャット）は、暗号化ペアチャット、公開タイムライン、スタンプショップや高度な着せ替え機能を備えた、安心・安全に繋がれる次世代コミュニケーションSNSです。" />
+    <meta name="keywords" content="Wasechat, ワセチャット, チャットアプリ, ペアチャット, 暗号化チャット, SNS, タイムライン, スタンプ, 着せ替え" />
+    <meta name="author" content="Wasechat Official" />
+    <meta name="robots" content="index, follow" />
+    
+    <!-- Google Search Console Verification -->
+    <meta name="google-site-verification" content="-dP8VnsMv0JSofr8G2yY01pJAVS81uV042XPFnHtV2w" />
+
+    <!-- Open Graph (OGP) / Facebook -->
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://wasechat-c6d1f.web.app/" />
+    <meta property="og:title" content="Wasechat - 暗号化ペアチャット・タイムライン・スタンプSNS" />
+    <meta property="og:description" content="暗号化ペアチャット、タイムライン、スタンプ、カスタム着せ替えが楽しめる安心設計のコミュニケーションSNS「Wasechat」！" />
+
+    <!-- Twitter -->
+    <meta property="twitter:card" content="summary_large_image" />
+    <meta property="twitter:url" content="https://wasechat-c6d1f.web.app/" />
+    <meta property="twitter:title" content="Wasechat - 暗号化ペアチャット・タイムライン・スタンプSNS" />
+    <meta property="twitter:description" content="暗号化ペアチャット、タイムライン、スタンプ、カスタム着せ替えが楽しめる安心設計のコミュニケーションSNS「Wasechat」！" />
+
+    <!-- Canonical Link -->
+    <link rel="canonical" href="https://wasechat-c6d1f.web.app/" />
+    <style>
+      html, body, #root {
+        height: 100% !important; /* fallback */
+        height: 100dvh !important;
+        width: 100% !important;
+        width: 100dvw !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        overflow: hidden !important;
+      }
+    </style>
+  </head>
+  <body class="transition-colors duration-300 overflow-hidden m-0 p-0 h-full w-full">
+    <div id="root" class="w-full h-full relative overflow-hidden"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

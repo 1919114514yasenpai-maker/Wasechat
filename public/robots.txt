@@ -1,0 +1,6 @@
+# Robots.txt file for Wasechat
+User-agent: *
+Allow: /
+
+# Sitemap URL
+Sitemap: https://wasechat-c6d1f.web.app/sitemap.xml
