@@ -2912,7 +2912,7 @@ export default function App() {
             }
 
             {!(loginUser && dbUsers[loginUser.id]?.isOfficial) && (
-              <button onClick={() => { setRoom('private_rooms'); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${room === 'private_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`} title="プライヴェートルーム"><Icon name="Lock" size={18} /></button>
+              <button onClick={() => { setRoom('private_rooms'); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${room === 'private_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`} title="プライべートルーム"><Icon name="Lock" size={18} /></button>
             )}
 
             <button onClick={() => { setRoom('messages'); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${room === 'messages' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`} title="トーク・友達"><Icon name="MessageSquare" size={18} /></button>
@@ -2972,7 +2972,7 @@ export default function App() {
           {!(loginUser && dbUsers[loginUser.id]?.isOfficial) && (
             <>
               <div className={`${textMutedTheme} text-[10px] font-black px-2 uppercase mb-2 pt-4`}>プライベート</div>
-              <button onClick={()=>{setRoom('private_rooms');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${room==='private_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}><Icon name="Lock" /> プライヴェートルーム</button>
+              <button onClick={()=>{setRoom('private_rooms');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${room==='private_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}><Icon name="Lock" /> プライベートルーム</button>
               
               {joinedPrivateRooms.length > 0 && (
                 <div className="pl-3 pr-1 py-1 space-y-1 mb-2 border-l-2 border-purple-500/20 max-h-32 overflow-y-auto no-scrollbar">
@@ -4521,7 +4521,7 @@ export default function App() {
             </div>
           )}
 
-          {/* プライヴェートルーム（DM風独立画面） */}
+          {/* プライべートルーム（DM風独立画面） */}
           {room === 'private_rooms' && (
             <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-0 md:pb-0 w-full relative min-h-0">
               <div className="max-w-5xl mx-auto w-full flex-1 flex flex-col md:flex-row gap-5 overflow-hidden">
