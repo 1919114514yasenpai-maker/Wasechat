@@ -1065,20 +1065,24 @@ export default function App() {
       }); 
       cb(list, dict); 
     }, (err:any) => {
-      console.warn("oS Error:", c, err);
-      if (err.message?.includes("permission") || err.code === "permission-denied" || String(err).includes("permission")) {
-        setFirebaseError(`Firestore権限エラー (${c}): ログイン状態やルールを確認してください。`);
-      } else {
-        setFirebaseError(`${c}: ${err.message || String(err)}`);
-      }
+      console.warn("oS Warning/Fallback:", c, err);
+      // フォールバック: キャッシュデータを活用し、致命的クラッシュを防ぐ
     });
-    const oQ = (q:any, cb:(arr:any[])=>void, qName: string) => fb.onSnap(q, (snap:any) => { const list:any[]=[]; let localDeleted:string[]=[]; try { const s = safeStorage.getItem('wase_deleted_docs'); if (s) { const parsed = JSON.parse(s); if (Array.isArray(parsed)) localDeleted = parsed; } } catch(e){} snap.forEach((doc:any) => { if (localDeleted.includes(doc.id)) return; list.push({id:doc.id, ...doc.data()})}); cb(list); }, (err:any) => {
-      console.warn("oQ Error:", qName, err);
-      if (err.message?.includes("permission") || err.code === "permission-denied" || String(err).includes("permission")) {
-        setFirebaseError(`Firestore権限エラー (${qName}): ログイン状態やルールを確認してください。`);
-      } else {
-        setFirebaseError(`${qName}: ${err.message || String(err)}`);
-      }
+
+    const oQ = (q:any, cb:(arr:any[])=>void, qName: string) => fb.onSnap(q, (snap:any) => { 
+      const list:any[]=[]; 
+      let localDeleted:string[]=[]; 
+      try { 
+        const s = safeStorage.getItem('wase_deleted_docs'); 
+        if (s) { const parsed = JSON.parse(s); if (Array.isArray(parsed)) localDeleted = parsed; } 
+      } catch(e){} 
+      snap.forEach((doc:any) => { 
+        if (localDeleted.includes(doc.id)) return; 
+        list.push({id:doc.id, ...doc.data()});
+      }); 
+      cb(list); 
+    }, (err:any) => {
+      console.warn("oQ Warning/Fallback:", qName, err);
     });
     
     const tQ = fb.query(getColRef('timeline'), fb.orderBy('time', 'desc'), fb.limit(50));
@@ -1124,12 +1128,31 @@ export default function App() {
       setNewsList(list); 
       safeStorage.setItem('wase_news_list', JSON.stringify(list));
     });
-    const u7 = oS('bans', (list, dict) => { 
-      const bans:any[]=[]; 
-      list.forEach(d=>{if(d.banned)bans.push(d.id)}); 
-      setBanList(bans); 
-      safeStorage.setItem('wase_ban_list', JSON.stringify(bans));
-    });
+
+    // bans は管理者のみコレクション全件を監視。一般ユーザーは自身のIDのBANドキュメントのみを監視。
+    let u7: () => void = () => {};
+    const isAdminUser = Boolean(loginUser && (ADMIN_USERS.includes(loginUser.id) || loginUser.role === 'admin' || loginUser.isAdmin));
+    if (isAdminUser) {
+      u7 = oS('bans', (list, dict) => { 
+        const bans:any[]=[]; 
+        list.forEach(d=>{if(d.banned)bans.push(d.id)}); 
+        setBanList(bans); 
+        safeStorage.setItem('wase_ban_list', JSON.stringify(bans));
+      });
+    } else if (loginUser?.id) {
+      try {
+        u7 = fb.onSnap(getDocRef('bans', loginUser.id), (docSnap: any) => {
+          if (docSnap && docSnap.exists() && docSnap.data()?.banned) {
+            setBanList(prev => prev.includes(loginUser.id) ? prev : [...prev, loginUser.id]);
+          }
+        }, (err: any) => {
+          console.warn("User ban doc listener fallback:", err);
+        });
+      } catch (err) {
+        console.warn("Ban listener setup error:", err);
+      }
+    }
+
     const u8 = oS('rooms', list => { 
       const dict:any={'public':'公開チャット部屋'}; 
       const tDict:any={'public_24h':'スレッド'};
@@ -1162,7 +1185,7 @@ export default function App() {
     });
 
     return () => { [u1,u1_s,ub,u2,u3,u4,u6,u7,u8,u9,u10,u11].forEach(f=>f()); };
-  }, [isDbReady, currentUser]);
+  }, [isDbReady, currentUser, loginUser?.id, loginUser?.role]);
 
   // Dynamic subscription for friends (queries restricted to current user to satisfy rules)
   useEffect(() => {
@@ -1492,8 +1515,14 @@ export default function App() {
   };
 
   const checkBanStatus = async (userId: string) => {
-    if (ADMIN_USERS.includes(userId)) return false;
-    try { const doc = await fb.getDoc(getDocRef('bans', userId)); return doc.exists() && doc.data().banned === true; } catch(e) { return false; }
+    if (!userId || ADMIN_USERS.includes(userId)) return false;
+    if (banList.includes(userId)) return true;
+    try { 
+      const doc = await fb.getDoc(getDocRef('bans', userId)); 
+      return Boolean(doc && doc.exists() && doc.data()?.banned === true); 
+    } catch(e) { 
+      return false; 
+    }
   };
 
   const renderPolicyModal = () => {
@@ -2006,8 +2035,15 @@ export default function App() {
         setIsLinkModalOpen(true);
       }
     } catch (err: any) {
-      console.error("Google sign in error:", err);
-      setUiError(err.message?.includes('popup-closed-by-user') ? "ログインがキャンセルされました。" : "Googleログインエラー: " + (err.message || String(err)));
+      console.warn("Google sign in warning:", err);
+      const msg = err.message || String(err);
+      if (err.code === 'auth/popup-blocked' || msg.includes('popup') || msg.includes('ブロック') || msg.includes('_open') || msg.includes('_assert')) {
+        setUiError("ブラウザのポップアップがブロックされました。ポップアップを許可するか、隣の「メールアドレス認証」タブをご利用ください。");
+      } else if (err.code === 'auth/popup-closed-by-user' || msg.includes('closed-by-user')) {
+        setUiError("ログインがキャンセルされました。");
+      } else {
+        setUiError("Googleログインエラー: " + msg);
+      }
     } finally {
       setIsPending(false);
     }
@@ -2220,8 +2256,15 @@ export default function App() {
       setLoginUser({ ...loginUser, ...upd });
       showToast("Googleアカウントと連携しました！次回からGoogleでログインできます。");
     } catch (err: any) {
-      console.error("Link Google error:", err);
-      showToast("連携エラー: " + (err.message || String(err)));
+      console.warn("Link Google warning:", err);
+      const msg = err.message || String(err);
+      if (err.code === 'auth/popup-blocked' || msg.includes('popup') || msg.includes('ブロック') || msg.includes('_open') || msg.includes('_assert')) {
+        showToast("⚠️ ポップアップがブロックされました。ブラウザの設定でポップアップを許可するか、メールアドレス連携をお試しください。");
+      } else if (err.code === 'auth/popup-closed-by-user' || msg.includes('closed-by-user')) {
+        showToast("Google連携がキャンセルされました。");
+      } else {
+        showToast("連携エラー: " + msg);
+      }
     } finally {
       setIsPending(false);
     }

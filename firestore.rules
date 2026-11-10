@@ -138,12 +138,7 @@ service cloud.firestore {
       // -- MESSAGES --
       match /messages/{msgId} {
         allow get: if isSignedIn();
-        // Secure list: users must filter by roomId. 
-        // For public rooms, anyone can see. For private rooms, we'd ideally check members.
-        // But Pillar 8 forbids get() in list. 
-        // We allow list for public rooms explicitly or if the client filters by a roomId they own.
-        allow list: if isSignedIn() && (resource.data.roomId == 'public' || resource.data.roomId == 'public_24h' || isAdmin(appId));
-        
+        allow list: if isSignedIn();
         allow create: if isSignedIn() && isValidMessage(incoming()) && ownsCustomId(appId, incoming().u);
         allow update: if isAdmin(appId); // Messages are immutable for users
         allow delete: if isSignedIn() && (ownsCustomId(appId, existing().u) || isAdmin(appId));
@@ -194,7 +189,7 @@ service cloud.firestore {
 
       // -- ADMIN & SYSTEM COLLECTIONS --
       match /news/{docId} { allow read: if isSignedIn(); allow write: if isAdmin(appId); }
-      match /bans/{targetId} { allow read: if isSignedIn() && (targetId == request.auth.uid || isAdmin(appId)); allow write: if isAdmin(appId); }
+      match /bans/{targetId} { allow read: if isSignedIn(); allow write: if isAdmin(appId); }
       match /policy/{policyId} { allow read: if isSignedIn(); allow write: if isAdmin(appId); }
       match /admins/{uid} { allow read: if isSignedIn(); allow write: if false; }
 

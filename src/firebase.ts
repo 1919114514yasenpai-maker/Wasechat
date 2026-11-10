@@ -70,7 +70,7 @@ interface FirestoreErrorInfo {
   }
 }
 
-export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): Error {
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -87,8 +87,8 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
     operationType,
     path
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  console.warn('Firestore Warning/Info: ', JSON.stringify(errInfo));
+  return new Error(JSON.stringify(errInfo));
 }
 
 // Helper functions that the UI relies on
@@ -102,50 +102,98 @@ export const fb = {
       if (options) return await setDoc(docRef, data, options);
       return await setDoc(docRef, data);
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, docRef.path);
+      throw handleFirestoreError(error, OperationType.WRITE, docRef.path);
     }
   },
   addDoc: async (colRef: any, data: any) => {
     try {
       return await addDoc(colRef, data);
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, colRef.path);
+      throw handleFirestoreError(error, OperationType.CREATE, colRef.path);
     }
   },
   getDoc: async (docRef: any): Promise<any> => {
     try {
       return (await getDoc(docRef)) as any;
     } catch (error) {
-      handleFirestoreError(error, OperationType.GET, docRef.path);
+      throw handleFirestoreError(error, OperationType.GET, docRef.path);
     }
   },
   upd: async (docRef: any, data: any): Promise<any> => {
     try {
       return (await updateDoc(docRef, data)) as any;
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, docRef.path);
+      throw handleFirestoreError(error, OperationType.UPDATE, docRef.path);
     }
   },
   del: async (docRef: any): Promise<any> => {
     try {
       return (await deleteDoc(docRef)) as any;
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, docRef.path);
+      throw handleFirestoreError(error, OperationType.DELETE, docRef.path);
     }
   },
   onSnap: (ref: any, ...args: any[]) => {
     const onNext = args[0];
     const onError = args[1];
-    return onSnapshot(ref, onNext, (error) => {
-      handleFirestoreError(error, OperationType.GET, ref.path || 'query');
-      if (onError) onError(error);
-    });
+    return onSnapshot(
+      ref, 
+      onNext, 
+      (error) => {
+        const formattedErr = handleFirestoreError(error, OperationType.GET, ref.path || 'query');
+        if (onError) {
+          try {
+            onError(formattedErr);
+          } catch (e) {
+            console.warn("Error inside custom onSnap onError handler:", e);
+          }
+        }
+      }
+    );
   },
   signAnon: signInAnonymously,
   onAuth: onAuthStateChanged,
   googleProvider: new GoogleAuthProvider(),
-  signInGoogle: () => signInWithPopup(auth, new GoogleAuthProvider()),
-  linkGoogle: (user: any) => linkWithPopup(user, new GoogleAuthProvider()),
+  signInGoogle: async () => {
+    try {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      return await signInWithPopup(auth, provider);
+    } catch (err: any) {
+      console.warn("Google sign-in attempt warning:", err);
+      if (err.code === 'auth/popup-blocked' || err.message?.includes('popup') || err.message?.includes('_open') || err.message?.includes('_assert')) {
+        const blockedErr = new Error("ブラウザのポップアップがブロックされました。ブラウザの設定でポップアップを許可するか、メールアドレス認証をご利用ください。");
+        (blockedErr as any).code = 'auth/popup-blocked';
+        throw blockedErr;
+      }
+      if (err.code === 'auth/popup-closed-by-user') {
+        const closedErr = new Error("ログイン画面が閉じられました。");
+        (closedErr as any).code = 'auth/popup-closed-by-user';
+        throw closedErr;
+      }
+      throw err;
+    }
+  },
+  linkGoogle: async (user: any) => {
+    try {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      return await linkWithPopup(user, provider);
+    } catch (err: any) {
+      console.warn("Google link attempt warning:", err);
+      if (err.code === 'auth/popup-blocked' || err.message?.includes('popup') || err.message?.includes('_open') || err.message?.includes('_assert')) {
+        const blockedErr = new Error("ブラウザのポップアップがブロックされました。ブラウザの設定でポップアップを許可するか、メールアドレス連携をご利用ください。");
+        (blockedErr as any).code = 'auth/popup-blocked';
+        throw blockedErr;
+      }
+      if (err.code === 'auth/popup-closed-by-user') {
+        const closedErr = new Error("連携画面が閉じられました。");
+        (closedErr as any).code = 'auth/popup-closed-by-user';
+        throw closedErr;
+      }
+      throw err;
+    }
+  },
   signInEmail: (email: string, pass: string) => signInWithEmailAndPassword(auth, email, pass),
   signUpEmail: (email: string, pass: string) => createUserWithEmailAndPassword(auth, email, pass),
   signOutUser: () => signOut(auth),
@@ -159,7 +207,7 @@ export const fb = {
     try {
       return (await getDocs(q)) as any;
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, q.path || 'query');
+      throw handleFirestoreError(error, OperationType.LIST, q.path || 'query');
     }
   },
   arrayUnion,
