@@ -3103,7 +3103,7 @@ export default function App() {
                   )}
                 </div>
               </div>
-              <div id="timeline-container" className="flex-1 overflow-y-auto min-h-0 p-4 pb-36 md:pb-8 space-y-4 relative">
+              <div id="timeline-container" className="flex-1 overflow-y-auto min-h-0 p-4 pb-4 md:pb-4 space-y-4 relative">
                 <div className="max-w-xl mx-auto space-y-4">
                   {firebaseError && (
                     <div className={`p-4 rounded-xl border text-xs font-bold leading-relaxed shadow-sm ${theme === 'dark' ? 'bg-amber-950/40 border-amber-900/50 text-amber-300' : 'bg-amber-50 border-amber-200 text-amber-700'}`}>
@@ -3195,7 +3195,7 @@ export default function App() {
                       <button onClick={()=>setIsTweetFormOpen(true)} className="mt-3 text-purple-500 hover:underline text-xs font-black bg-transparent border-0 cursor-pointer">最初の写真をアップロード</button>
                     </div>
                   ) : (
-                    <div className="snap-container pb-20 space-y-6">
+                    <div className="snap-container pb-4 space-y-6">
                       {tweets.filter(t => t.img).map(t => {
                         return (
                           <div 
@@ -4447,7 +4447,7 @@ export default function App() {
                     </div>
                   )}
                   
-                  <div className={`flex-1 overflow-y-auto space-y-1.5 ${isFriendListCollapsed ? 'flex flex-col items-center py-1' : 'pr-1 pb-24 md:pb-2'}`}>
+                  <div className={`flex-1 overflow-y-auto space-y-1.5 ${isFriendListCollapsed ? 'flex flex-col items-center py-1' : 'pr-1 pb-2'}`}>
                     {!isFriendListCollapsed && <span className="text-[10px] font-black text-slate-400 block px-1 uppercase tracking-wider mb-2">友達リスト</span>}
                     
                     {(() => {
