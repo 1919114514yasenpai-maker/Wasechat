@@ -3030,7 +3030,7 @@ export default function App() {
   return (
     <div className={`w-full h-full flex overflow-hidden ${styles.bgMain} font-sans transition-colors duration-300`} style={getCustomInlineStyle('bg')}>
       <GlobalStyles />
-      <div className={`hidden md:flex flex-col ${isDesktopSidebarCollapsed ? 'w-16 p-2' : 'w-64 px-3.5 py-2'} border-r ${styles.sidebarClass} shrink-0 h-full overflow-hidden transition-all duration-300 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]`} style={getCustomInlineStyle('card')}><RenderSideBar /></div>
+      <div className={`hidden md:flex flex-col ${isDesktopSidebarCollapsed ? 'w-16 p-2' : 'w-64 px-3.5 py-2'} border-r ${styles.sidebarClass} shrink-0 h-full overflow-hidden transition-all duration-300 pt-[env(safe-area-inset-top,0px)]`} style={getCustomInlineStyle('card')}><RenderSideBar /></div>
 
       <div className="flex-1 flex flex-col h-full min-h-0 overflow-hidden relative">
         <div className={`border-b ${styles.headerClass} px-4 flex items-center justify-between shadow-sm shrink-0 z-30 pt-[env(safe-area-inset-top,0px)]`} style={getCustomInlineStyle('card')}>
@@ -4357,7 +4357,7 @@ export default function App() {
 
           {/* トーク・友達ルーム */}
           {room === 'messages' && (
-            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-0 md:pb-0 w-full relative min-h-0">
+            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn px-4 pt-4 md:px-6 md:pt-6 pb-0 md:pb-0 w-full relative min-h-0">
               <div className="max-w-5xl mx-auto w-full flex-1 flex flex-col md:flex-row gap-5 overflow-hidden">
                 <div className={`w-full ${isFriendListCollapsed ? 'md:w-16 p-2' : 'md:w-80 p-4'} ${styles.bgCard} border ${styles.borderMain} rounded-2xl flex flex-col shrink-0 z-20 transition-all duration-300`}>
                   
