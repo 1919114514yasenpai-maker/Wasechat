@@ -376,6 +376,8 @@ export default function App() {
   const [room, setRoom] = useState('timeline');
   const [theme, setTheme] = useState(() => safeStorage.getItem('wasechat_theme') || 'dark');
   const [activeCustomTheme, setActiveCustomTheme] = useState<any>(() => { try { const s = safeStorage.getItem('wasechat_custom_theme'); return s ? JSON.parse(s) : null; } catch(e) { return null; } });
+  const [isDesktopSidebarCollapsed, setIsDesktopSidebarCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_sidebar_collapsed') === 'true');
+  const [isFriendListCollapsed, setIsFriendListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_friend_list_collapsed') === 'true');
   
   useEffect(() => {
     if (loginUser && activeCustomTheme) {
@@ -2857,7 +2859,6 @@ export default function App() {
 
   const RenderSideBar = () => {
     const isDark = theme === 'dark';
-    const textTheme = isDark ? 'text-white' : 'text-slate-805 bg-transparent';
     const linkTextTheme = isDark ? 'text-white' : 'text-slate-700 bg-transparent';
     const textMutedTheme = isDark ? 'text-purple-400' : 'text-purple-600';
     const hoverBg = isDark ? 'hover:bg-white/10' : 'hover:bg-slate-100';
@@ -2866,10 +2867,81 @@ export default function App() {
     const borderOutline = isDark ? 'border-white/20' : 'border-slate-300';
     const footerBg = isDark ? 'bg-white/5 hover:bg-white/10' : 'bg-slate-100 hover:bg-slate-200/80';
 
+    if (isDesktopSidebarCollapsed) {
+      return (
+        <div className="flex flex-col h-full w-full justify-between items-center py-1 select-none">
+          <div className="space-y-2.5 flex-1 flex flex-col items-center overflow-y-auto no-scrollbar w-full pt-1">
+            <button
+              onClick={() => { setIsDesktopSidebarCollapsed(false); safeStorage.setItem('wase_sidebar_collapsed', 'false'); }}
+              className="p-2.5 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-xl text-white shadow-md hover:scale-105 transition cursor-pointer mb-2"
+              title="メニューを展開する"
+            >
+              <Icon name="PanelLeftOpen" size={20} />
+            </button>
+
+            {!(loginUser && dbUsers[loginUser.id]?.isOfficial) && (
+              <>
+                <button onClick={() => { setIsPublicRoomModalOpen(true); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`} title="公開チャットを探す"><Icon name="Globe" size={18} /></button>
+                <button onClick={() => { setIsThreadRoomModalOpen(true); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`} title="公開スレッドを探す"><Icon name="Flame" size={18} /></button>
+              </>
+            )}
+
+            {[{i:'timeline',n:'Sparkles',l:'タイムライン'},{i:'reels',n:'Tv',l:'画像リール'},{i:'blog_view',n:'BookOpen',l:'ブログ'},{i:'news',n:'Megaphone',l:'公式ニュース'},{i:'shop',n:'Store',l:'着せ替え・スタンプ'},{i:'notification_test',n:'BellRing',l:'iPad通知テスト'}]
+              .map(m => (
+                <button
+                  key={m.i}
+                  onClick={() => { setRoom(m.i); setIsMobileSidebarOpen(false); setSelectedBlog(null); }}
+                  className={`p-2.5 rounded-xl flex items-center justify-center transition ${room === m.i ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}
+                  title={m.l}
+                >
+                  <Icon name={m.n} size={18} />
+                </button>
+              ))
+            }
+
+            {!(loginUser && dbUsers[loginUser.id]?.isOfficial) && (
+              <button onClick={() => { setIsPrivateMode(true); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`} title="プライベートルーム"><Icon name="Lock" size={18} /></button>
+            )}
+
+            <button onClick={() => { setRoom('messages'); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${room === 'messages' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`} title="トーク・友達"><Icon name="MessageSquare" size={18} /></button>
+            <button onClick={() => { setIsKeepModalOpen(true); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`} title="Keep (保存済み)"><Icon name="BookOpen" size={18} /></button>
+            <button onClick={() => { setIsSettingsOpen(true); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`} title="設定・シェア"><Icon name="Settings" size={18} /></button>
+            {isAdmin && <button onClick={() => { setRoom('admin_settings'); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${room === 'admin_settings' ? activeBg : linkTextTheme + ' ' + hoverBg}`} title="管理者設定"><Icon name="Shield" size={18} /></button>}
+          </div>
+
+          <div className="pt-3 border-t border-slate-200 dark:border-white/10 mt-auto flex flex-col items-center gap-2.5 shrink-0 w-full">
+            <button onClick={toggleTheme} className={`p-2.5 rounded-xl flex items-center justify-center border transition ${hoverBg} ${borderOutline} ${isDark ? 'text-white' : 'text-slate-800'}`} title={theme === 'dark' ? 'ライトへ' : 'ダークへ'}>
+              <Icon name={theme === "dark" ? "Sun" : "Moon"} size={16} />
+            </button>
+            {loginUser && (
+              <div onClick={() => setProfileTarget(loginUser.id)} className="cursor-pointer" title={`@${loginUser.id}`}>
+                {renderAvatarBox(loginUser.id, false, "w-9 h-9 text-[10px]")}
+              </div>
+            )}
+            <button onClick={() => { setIsDesktopSidebarCollapsed(false); safeStorage.setItem('wase_sidebar_collapsed', 'false'); }} className="p-2 text-slate-400 hover:text-purple-500 transition cursor-pointer" title="メニューを展開">
+              <Icon name="ChevronRight" size={18} />
+            </button>
+          </div>
+        </div>
+      );
+    }
+
     return (
-      <div className="flex flex-col h-full w-full justify-between">
+      <div className="flex flex-col h-full w-full justify-between select-none">
         <div className="space-y-1.5 flex-1 overflow-y-auto pr-1 scrollbar-thin pb-4">
-          <div className="flex items-center gap-2 mb-6 px-2 pt-2"><span className="p-2 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-xl text-white shadow-md"><Icon name="Zap" size={20} /></span><span className={`font-black text-xl ${isDark ? 'text-white' : 'text-slate-800'}`}>Wasechat</span></div>
+          <div className="flex items-center justify-between mb-6 px-2 pt-2">
+            <div className="flex items-center gap-2">
+              <span className="p-2 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-xl text-white shadow-md"><Icon name="Zap" size={20} /></span>
+              <span className={`font-black text-xl ${isDark ? 'text-white' : 'text-slate-800'}`}>Wasechat</span>
+            </div>
+            <button
+              onClick={() => { setIsDesktopSidebarCollapsed(true); safeStorage.setItem('wase_sidebar_collapsed', 'true'); }}
+              className="hidden md:flex p-1.5 text-slate-400 hover:text-purple-500 hover:bg-purple-600/10 rounded-xl transition cursor-pointer"
+              title="メニューを畳む"
+            >
+              <Icon name="PanelLeftClose" size={18} />
+            </button>
+          </div>
           <div className={`${textMutedTheme} text-[10px] font-black px-2 uppercase mb-2`}>メニュー</div>
           
           {!(loginUser && dbUsers[loginUser.id]?.isOfficial) && (
@@ -2946,12 +3018,20 @@ export default function App() {
   return (
     <div className={`w-full h-full flex overflow-hidden ${styles.bgMain} font-sans transition-colors duration-300`} style={getCustomInlineStyle('bg')}>
       <GlobalStyles />
-      <div className={`hidden md:flex flex-col w-64 border-r ${styles.sidebarClass} p-5 shrink-0 h-full overflow-hidden`} style={getCustomInlineStyle('card')}><RenderSideBar /></div>
+      <div className={`hidden md:flex flex-col ${isDesktopSidebarCollapsed ? 'w-16 p-2' : 'w-64 p-5'} border-r ${styles.sidebarClass} shrink-0 h-full overflow-hidden transition-all duration-300`} style={getCustomInlineStyle('card')}><RenderSideBar /></div>
 
       <div className="flex-1 flex flex-col h-full min-h-0 overflow-hidden relative">
         <div className={`border-b ${styles.headerClass} px-4 flex items-center justify-between shadow-sm shrink-0 z-30 pt-[env(safe-area-inset-top,0px)]`} style={getCustomInlineStyle('card')}>
           <div className="h-14 flex items-center justify-between w-full">
             <div className="flex items-center gap-2">
+              <button 
+                onClick={() => { const next = !isDesktopSidebarCollapsed; setIsDesktopSidebarCollapsed(next); safeStorage.setItem('wase_sidebar_collapsed', String(next)); }} 
+                className="hidden md:flex p-2 rounded-xl border border-purple-500/30 hover:bg-purple-600/10 text-purple-600 dark:text-purple-300 transition items-center justify-center font-bold shrink-0 cursor-pointer"
+                aria-label={isDesktopSidebarCollapsed ? "メニューを展開" : "メニューを畳む"}
+                title={isDesktopSidebarCollapsed ? "メニューを展開" : "メニューを畳む"}
+              >
+                <Icon name={isDesktopSidebarCollapsed ? "PanelLeftOpen" : "PanelLeftClose"} size={18} />
+              </button>
               {isChatRoom && (
                 <button 
                   onClick={() => setRoom('messages')} 
@@ -4267,70 +4347,96 @@ export default function App() {
           {room === 'messages' && (
             <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-2 w-full relative min-h-0">
               <div className="max-w-5xl mx-auto w-full flex-1 flex flex-col md:flex-row gap-5 overflow-hidden">
-                <div className={`w-full md:w-80 ${styles.bgCard} border ${styles.borderMain} rounded-2xl p-4 flex flex-col shrink-0 z-20`}>
-                  <div className="border-b pb-3 mb-3 border-slate-200 dark:border-slate-800">
-                    <h3 className="font-extrabold text-sm flex items-center gap-1 text-purple-600 dark:text-purple-400"><Icon name="Users" size={16} /> 友達を追加</h3>
-                    <div className="mt-2.5 flex gap-1.5">
-                      <input value={friendIdInput} onChange={e=>setFriendIdInput(e.target.value)} placeholder="相手のID..." className={`flex-1 p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-purple-500`} onKeyDown={e=>{if(e.key==='Enter')handleAddFriend();}} />
-                      <button onClick={handleAddFriend} className="px-3 bg-purple-600 hover:bg-purple-750 text-white font-extrabold rounded-xl text-xs select-none shadow-sm" style={getCustomInlineStyle('primary')}>追加</button>
-                    </div>
-
-                    {/* リアルタイムユーザー検索候補 */}
-                    {friendIdInput.trim().length > 0 && (
-                      <div className={`mt-2 p-2 rounded-xl border ${styles.borderMain} max-h-40 overflow-y-auto space-y-1.5 ${styles.bgCardInner} text-xs`}>
-                        <div className="text-[9px] font-black text-slate-400 uppercase px-1 mb-1 flex items-center gap-1"><Icon name="Search" size={10} /> ユーザーの検索結果</div>
-                        {Object.values(dbUsers)
-                          .filter((u: any) => u && u.id && u.id !== loginUser.id && (u.id.toLowerCase().includes(friendIdInput.toLowerCase()) || (u.name && u.name.toLowerCase().includes(friendIdInput.toLowerCase()))))
-                          .map((u: any) => {
-                            const myFriendsSet = new Set<string>();
-                            allFriends.forEach(f => {
-                              if (f.user === loginUser.id) myFriendsSet.add(f.friend);
-                              if (f.friend === loginUser.id) myFriendsSet.add(f.user);
-                            });
-                            const isAlreadyFriend = myFriendsSet.has(u.id);
-
-                            return (
-                              <div key={u.id} className="flex items-center justify-between gap-2 p-1.5 rounded-lg hover:bg-purple-600/10">
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                  {renderAvatarBox(u.id, false, "w-6 h-6 text-[8px]")}
-                                  <div className="truncate text-left min-w-0 flex-1">
-                                    <div className="font-extrabold text-[11px] truncate">@{u.id}</div>
-                                    <div className="text-[9px] opacity-70 truncate">{u.name || 'ユーザー'}</div>
-                                  </div>
-                                </div>
-                                {isAlreadyFriend ? (
-                                  <span className="text-[10px] text-emerald-500 font-bold px-1 select-none shrink-0">友達</span>
-                                ) : (
-                                  <button
-                                    onClick={async (e) => {
-                                      e.stopPropagation();
-                                      try {
-                                        await fb.addDoc(getColRef('friends'), { user: loginUser.id, friend: u.id, time: Date.now() });
-                                        showToast(`@${u.id} を友達に追加しました！`);
-                                        setFriendIdInput('');
-                                      } catch(err) {
-                                        showToast("追加に失敗しました。");
-                                      }
-                                    }}
-                                    className="px-2 py-1 bg-purple-600 text-white font-extrabold rounded-lg text-[9px] border-0 cursor-pointer shrink-0"
-                                  >
-                                    追加
-                                  </button>
-                                )}
-                              </div>
-                            );
-                          })}
-                        {Object.values(dbUsers)
-                          .filter((u: any) => u && u.id && u.id !== loginUser.id && (u.id.toLowerCase().includes(friendIdInput.toLowerCase()) || (u.name && u.name.toLowerCase().includes(friendIdInput.toLowerCase()))))
-                          .length === 0 && (
-                          <div className="text-center py-2 text-[10px] text-slate-400">該当するユーザーはいません</div>
-                        )}
-                      </div>
+                <div className={`w-full ${isFriendListCollapsed ? 'md:w-16 p-2' : 'md:w-80 p-4'} ${styles.bgCard} border ${styles.borderMain} rounded-2xl flex flex-col shrink-0 z-20 transition-all duration-300`}>
+                  
+                  {/* Header Row with Collapse Toggle Button */}
+                  <div className="border-b pb-3 mb-3 border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                    {!isFriendListCollapsed ? (
+                      <>
+                        <h3 className="font-extrabold text-sm flex items-center gap-1 text-purple-600 dark:text-purple-400"><Icon name="Users" size={16} /> 友達・トーク一覧</h3>
+                        <button 
+                          onClick={() => { setIsFriendListCollapsed(true); safeStorage.setItem('wase_friend_list_collapsed', 'true'); }} 
+                          className="hidden md:flex p-1.5 rounded-xl hover:bg-purple-600/10 text-slate-400 hover:text-purple-500 transition cursor-pointer"
+                          title="リストを畳む"
+                        >
+                          <Icon name="PanelLeftClose" size={16} />
+                        </button>
+                      </>
+                    ) : (
+                      <button 
+                        onClick={() => { setIsFriendListCollapsed(false); safeStorage.setItem('wase_friend_list_collapsed', 'false'); }} 
+                        className="w-full flex items-center justify-center p-1 rounded-lg hover:bg-purple-600/10 text-purple-600 dark:text-purple-400 transition cursor-pointer"
+                        title="リストを展開する"
+                      >
+                        <Icon name="PanelLeftOpen" size={18} />
+                      </button>
                     )}
                   </div>
+
+                  {!isFriendListCollapsed && (
+                    <div className="mb-3">
+                      <div className="flex gap-1.5">
+                        <input value={friendIdInput} onChange={e=>setFriendIdInput(e.target.value)} placeholder="相手のID..." className={`flex-1 p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-purple-500`} onKeyDown={e=>{if(e.key==='Enter')handleAddFriend();}} />
+                        <button onClick={handleAddFriend} className="px-3 bg-purple-600 hover:bg-purple-750 text-white font-extrabold rounded-xl text-xs select-none shadow-sm" style={getCustomInlineStyle('primary')}>追加</button>
+                      </div>
+
+                      {/* リアルタイムユーザー検索候補 */}
+                      {friendIdInput.trim().length > 0 && (
+                        <div className={`mt-2 p-2 rounded-xl border ${styles.borderMain} max-h-40 overflow-y-auto space-y-1.5 ${styles.bgCardInner} text-xs`}>
+                          <div className="text-[9px] font-black text-slate-400 uppercase px-1 mb-1 flex items-center gap-1"><Icon name="Search" size={10} /> ユーザーの検索結果</div>
+                          {Object.values(dbUsers)
+                            .filter((u: any) => u && u.id && u.id !== loginUser.id && (u.id.toLowerCase().includes(friendIdInput.toLowerCase()) || (u.name && u.name.toLowerCase().includes(friendIdInput.toLowerCase()))))
+                            .map((u: any) => {
+                              const myFriendsSet = new Set<string>();
+                              allFriends.forEach(f => {
+                                if (f.user === loginUser.id) myFriendsSet.add(f.friend);
+                                if (f.friend === loginUser.id) myFriendsSet.add(f.user);
+                              });
+                              const isAlreadyFriend = myFriendsSet.has(u.id);
+
+                              return (
+                                <div key={u.id} className="flex items-center justify-between gap-2 p-1.5 rounded-lg hover:bg-purple-600/10">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    {renderAvatarBox(u.id, false, "w-6 h-6 text-[8px]")}
+                                    <div className="truncate text-left min-w-0 flex-1">
+                                      <div className="font-extrabold text-[11px] truncate">@{u.id}</div>
+                                      <div className="text-[9px] opacity-70 truncate">{u.name || 'ユーザー'}</div>
+                                    </div>
+                                  </div>
+                                  {isAlreadyFriend ? (
+                                    <span className="text-[10px] text-emerald-500 font-bold px-1 select-none shrink-0">友達</span>
+                                  ) : (
+                                    <button
+                                      onClick={async (e) => {
+                                        e.stopPropagation();
+                                        try {
+                                          await fb.addDoc(getColRef('friends'), { user: loginUser.id, friend: u.id, time: Date.now() });
+                                          showToast(`@${u.id} を友達に追加しました！`);
+                                          setFriendIdInput('');
+                                        } catch(err) {
+                                          showToast("追加に失敗しました。");
+                                        }
+                                      }}
+                                      className="px-2 py-1 bg-purple-600 text-white font-extrabold rounded-lg text-[9px] border-0 cursor-pointer shrink-0"
+                                    >
+                                      追加
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          {Object.values(dbUsers)
+                            .filter((u: any) => u && u.id && u.id !== loginUser.id && (u.id.toLowerCase().includes(friendIdInput.toLowerCase()) || (u.name && u.name.toLowerCase().includes(friendIdInput.toLowerCase()))))
+                            .length === 0 && (
+                            <div className="text-center py-2 text-[10px] text-slate-400">該当するユーザーはいません</div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   
-                  <div className="flex-1 overflow-y-auto space-y-1.5 pr-1 pb-24 md:pb-2">
-                    <span className="text-[10px] font-black text-slate-400 block px-1 uppercase tracking-wider mb-2">友達リスト</span>
+                  <div className={`flex-1 overflow-y-auto space-y-1.5 ${isFriendListCollapsed ? 'flex flex-col items-center py-1' : 'pr-1 pb-24 md:pb-2'}`}>
+                    {!isFriendListCollapsed && <span className="text-[10px] font-black text-slate-400 block px-1 uppercase tracking-wider mb-2">友達リスト</span>}
                     
                     {(() => {
                       const myFriendsSet = new Set<string>();
@@ -4340,13 +4446,28 @@ export default function App() {
                       });
                       const myFriendsArr = Array.from(myFriendsSet);
                       if (myFriendsArr.length === 0) {
-                        return <div className="text-center py-10 text-[10px] text-slate-500 italic">まだ友達がいません。IDを入力して検索・追加しましょう！</div>;
+                        return !isFriendListCollapsed ? <div className="text-center py-10 text-[10px] text-slate-500 italic">まだ友達がいません。IDを入力して検索・追加しましょう！</div> : null;
                       }
                       
                       return myFriendsArr.map(fId => {
                         const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
                         const isCurrentActive = room === dmRoomId;
                         const isOnline = dbUsers[fId] && Date.now() - (dbUsers[fId].lastActive || 0) < 5 * 60 * 1000;
+                        
+                        if (isFriendListCollapsed) {
+                          return (
+                            <div 
+                              key={fId} 
+                              onClick={() => { setRoom(dmRoomId); showToast(`@${fId} との個別チャットに入室しました！`); }}
+                              className={`p-1.5 rounded-xl cursor-pointer relative hover:scale-105 transition ${isCurrentActive ? 'ring-2 ring-purple-500' : ''}`}
+                              title={`@${fId} とチャット`}
+                            >
+                              {renderAvatarBox(fId, false, "w-8 h-8 text-[10px]")}
+                              {isOnline && <span className="w-2 h-2 rounded-full bg-emerald-500 absolute top-1 right-1 border border-black"></span>}
+                            </div>
+                          );
+                        }
+
                         return (
                           <div key={fId} className={`w-full p-3 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`} onClick={() => { setRoom(dmRoomId); showToast(`@${fId} との個別チャットに入室しました！`); }}>
                             <div className="flex items-center gap-2.5 min-w-0">
@@ -4365,6 +4486,15 @@ export default function App() {
                 </div>
 
                 <div className={`flex-1 ${styles.bgCard} border ${styles.borderMain} rounded-2xl p-6 flex flex-col items-center justify-center text-center relative overflow-hidden`}>
+                  {isFriendListCollapsed && (
+                    <button 
+                      onClick={() => { setIsFriendListCollapsed(false); safeStorage.setItem('wase_friend_list_collapsed', 'false'); }}
+                      className="hidden md:flex absolute top-4 left-4 p-2 rounded-xl border border-purple-500/30 bg-purple-600/10 hover:bg-purple-600/20 text-purple-600 dark:text-purple-300 text-xs font-black items-center gap-1.5 cursor-pointer transition shadow-sm"
+                      title="友達リストを展開"
+                    >
+                      <Icon name="PanelLeftOpen" size={16} /> 友達リストを展開
+                    </button>
+                  )}
                   <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 opacity-[0.03] text-purple-600 pointer-events-none select-none">
                     <Icon name="MessageCircle" size={320} />
                   </div>
