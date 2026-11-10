@@ -632,6 +632,12 @@ export default function App() {
   const [transferMode, setTransferMode] = useState<'link' | 'create'>('link');
   const [isLinkPromptDismissed, setIsLinkPromptDismissed] = useState(false);
   
+  // 従来IDログイン専用引き継ぎ強制モーダル用 State
+  const [isEnforcedLegacyLinkModalOpen, setIsEnforcedLegacyLinkModalOpen] = useState(false);
+  const [legacyLinkTab, setLegacyLinkTab] = useState<'google' | 'email'>('google');
+  const [legacyEmailInput, setLegacyEmailInput] = useState('');
+  const [legacyEmailPassInput, setLegacyEmailPassInput] = useState('');
+  
   const [privatePass, setPrivatePass] = useState('');
   const [joinedPrivateRooms, setJoinedPrivateRooms] = useState<string[]>(() => { try { const s = safeStorage.getItem('wasechat_private_rooms'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
   
@@ -1986,7 +1992,15 @@ export default function App() {
 
             setLoginUser(cleanUser); 
             if (cleanUser.pinnedTweet) setPinnedTweetId(cleanUser.pinnedTweet); 
-            showToast("ログイン成功！"); 
+            
+            // 旧IDログインの場合、全操作を制限して専用引き継ぎモーダルを強制表示
+            const isUnlinked = !cleanUser.email && (!cleanUser.authProvider || cleanUser.authProvider === 'legacy') && (!cleanUser.authUid || cleanUser.authUid.startsWith('anon'));
+            if (isUnlinked) {
+              setIsEnforcedLegacyLinkModalOpen(true);
+              showToast("Wasechat IDを確認しました。Googleまたはメール連携を完了してください。");
+            } else {
+              showToast("ログイン成功！"); 
+            }
           } 
           else {
             setUiError("パスワードが違います。大文字・小文字や全角・半角をご確認ください。");
@@ -2324,6 +2338,7 @@ export default function App() {
       setLoginUser(updatedUser);
       safeStorage.setItem('wase_login_user', JSON.stringify(updatedUser));
       safeStorage.setItem('wase_linked_account_' + user.uid, loginUser.id);
+      setIsEnforcedLegacyLinkModalOpen(false);
       showToast("Googleアカウントと連携しました！次回からGoogleでログインできます。🎉");
     } catch (err: any) {
       console.warn("Link Google error:", err);
@@ -2340,6 +2355,163 @@ export default function App() {
     } finally {
       setIsPending(false);
     }
+  };
+
+  // ログイン中の旧アカウントからメールアドレスを連携する
+  const handleLinkCurrentAccountWithEmail = async (email: string, pass: string) => {
+    if (!loginUser) return;
+    setUiError('');
+    if (!email.trim() || !pass.trim()) {
+      setUiError("メールアドレスとパスワードを入力してください。");
+      return;
+    }
+    if (pass.length < 6) {
+      setUiError("パスワードは6文字以上で設定してください。");
+      return;
+    }
+    setIsPending(true);
+    try {
+      let cred;
+      try {
+        cred = await fb.signUpEmail(email.trim(), pass.trim());
+      } catch (signUpErr: any) {
+        if (signUpErr.code === 'auth/email-already-in-use') {
+          cred = await fb.signInEmail(email.trim(), pass.trim());
+        } else {
+          throw signUpErr;
+        }
+      }
+      const user = cred.user;
+      setCurrentUser(user);
+
+      const currentUids = loginUser.authUids || (loginUser.authUid ? [loginUser.authUid] : []);
+      const newUids = currentUids.includes(user.uid) ? currentUids : [...currentUids, user.uid];
+
+      const upd: any = {
+        authUid: user.uid,
+        authUids: newUids,
+        email: user.email || email.trim(),
+        authProvider: 'password'
+      };
+
+      await fb.upd(getDocRef('users', loginUser.id), upd);
+
+      const updatedUser = { ...loginUser, ...upd };
+      setLoginUser(updatedUser);
+      safeStorage.setItem('wase_login_user', JSON.stringify(updatedUser));
+      safeStorage.setItem('wase_linked_account_' + user.uid, loginUser.id);
+      setIsEnforcedLegacyLinkModalOpen(false);
+      showToast("メールアドレスと連携しました！次回からメールアドレスでログインできます。🎉");
+    } catch (err: any) {
+      console.warn("Link Email error:", err);
+      const msg = err.message || String(err);
+      setUiError("連携エラー: " + msg);
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  const renderEnforcedLegacyLinkModal = () => {
+    if (!isEnforcedLegacyLinkModalOpen || !loginUser) return null;
+
+    return (
+      <div className="fixed inset-0 bg-black/95 backdrop-blur-md flex items-center justify-center z-[600] p-4 animate-fadeIn">
+        <div className={`p-6 rounded-3xl w-full max-w-md shadow-2xl space-y-4 border ${styles.bgCard} ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
+          
+          <div className="flex justify-between items-center border-b pb-3 border-slate-200 dark:border-slate-800">
+            <div className="flex items-center gap-2">
+              <div className="p-2 bg-purple-500/20 rounded-2xl text-purple-600 dark:text-purple-400">
+                <Icon name="ShieldCheck" size={20} />
+              </div>
+              <div>
+                <h3 className="font-black text-sm text-slate-800 dark:text-white">アカウント引き継ぎ（連携）</h3>
+                <p className="text-[10px] text-slate-400 font-bold">Wasechat ID: @{loginUser.id}</p>
+              </div>
+            </div>
+            <button 
+              onClick={() => { setIsEnforcedLegacyLinkModalOpen(false); handleLogout(); }}
+              className="text-xs text-slate-400 hover:text-red-500 font-bold bg-transparent border-0 cursor-pointer flex items-center gap-1"
+              title="ログアウトして戻る"
+            >
+              <Icon name="LogOut" size={14} /> ログアウト
+            </button>
+          </div>
+
+          <div className="p-3 bg-amber-500/10 border border-amber-500/20 rounded-2xl text-[11.5px] font-bold text-amber-700 dark:text-amber-300 leading-relaxed">
+            🔒 <strong>データ保護と引き継ぎのお願い</strong><br/>
+            Wasechat ID (@{loginUser.id}) での認証を確認しました。<br/>
+            セキュリティ強化のため、旧IDのみでのデータの読み書き・投稿は一時制限されています。Googleアカウントまたはメールアドレスと連携して引き継ぎを完了してください。
+          </div>
+
+          <div className="flex bg-slate-100 dark:bg-slate-800/90 p-1 rounded-2xl border border-slate-200 dark:border-slate-700">
+            <button
+              onClick={() => { setLegacyLinkTab('google'); setUiError(''); }}
+              className={`flex-1 py-2 text-xs font-black rounded-xl transition cursor-pointer border-0 flex items-center justify-center gap-1.5 ${legacyLinkTab === 'google' ? 'bg-white dark:bg-slate-700 text-purple-600 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 bg-transparent'}`}
+            >
+              <GoogleIcon size={14} /> Googleで引き継ぐ
+            </button>
+            <button
+              onClick={() => { setLegacyLinkTab('email'); setUiError(''); }}
+              className={`flex-1 py-2 text-xs font-black rounded-xl transition cursor-pointer border-0 flex items-center justify-center gap-1.5 ${legacyLinkTab === 'email' ? 'bg-white dark:bg-slate-700 text-purple-600 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 bg-transparent'}`}
+            >
+              <Icon name="Mail" size={14} /> メールで引き継ぐ
+            </button>
+          </div>
+
+          {uiError && (
+            <div className="p-3 bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400 rounded-xl text-[11px] font-bold">
+              {uiError}
+            </div>
+          )}
+
+          {legacyLinkTab === 'google' ? (
+            <div className="space-y-4 pt-2 text-center">
+              <p className="text-xs text-slate-600 dark:text-slate-300 font-medium leading-relaxed">
+                Googleアカウントを連携すると、次回からワンタップでログインでき、パスワード紛失時も簡単に復元できます。
+              </p>
+              <button
+                onClick={handleLinkCurrentAccountWithGoogle}
+                disabled={isPending}
+                className="w-full py-3.5 bg-white hover:bg-slate-50 text-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-white font-extrabold text-xs rounded-2xl shadow-md border border-slate-200 dark:border-slate-700 flex items-center justify-center gap-2 cursor-pointer transition"
+              >
+                <GoogleIcon size={18} />
+                {isPending ? "連携処理中..." : "Googleアカウントと連携して引き継ぎ完了"}
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3 pt-1">
+              <div>
+                <label className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1 uppercase">連携するメールアドレス</label>
+                <input 
+                  type="email"
+                  className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`}
+                  value={legacyEmailInput}
+                  onChange={e => setLegacyEmailInput(e.target.value)}
+                  placeholder="name@example.com"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1 uppercase">パスワード（新規設定または既存）</label>
+                <input 
+                  type="password"
+                  className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`}
+                  value={legacyEmailPassInput}
+                  onChange={e => setLegacyEmailPassInput(e.target.value)}
+                  placeholder="6文字以上"
+                />
+              </div>
+              <button
+                onClick={() => handleLinkCurrentAccountWithEmail(legacyEmailInput, legacyEmailPassInput)}
+                disabled={isPending}
+                className="w-full py-3 bg-[#7c3aed] hover:bg-purple-700 text-white font-extrabold text-xs rounded-2xl shadow-md cursor-pointer transition border-0 mt-2"
+              >
+                {isPending ? "連携処理中..." : "メールアドレスと連携して引き継ぎ完了"}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
   };
 
   // 統一ログアウト処理
@@ -2683,7 +2855,17 @@ export default function App() {
     }
   };
 
+  const checkNeedsLinkGuard = () => {
+    if (isEnforcedLegacyLinkModalOpen || (loginUser && !loginUser.email && (!loginUser.authProvider || loginUser.authProvider === 'legacy') && (!loginUser.authUid || loginUser.authUid.startsWith('anon')))) {
+      setIsEnforcedLegacyLinkModalOpen(true);
+      showToast("⚠️ アカウントの引き継ぎ（Googleまたはメール連携）が必要です。");
+      return true;
+    }
+    return false;
+  };
+
   const handleSendMessage = async () => {
+    if (checkNeedsLinkGuard()) return;
     if ((!input.trim() && !chatSelectedImage) || !loginUser) return; if(await checkBanStatus(loginUser.id).catch(()=>false)) return setLoginUser(null);
     const textToSave = input.trim(); const imageToSave = chatSelectedImage;
     setInput(''); setChatSelectedImage(null);
@@ -2703,6 +2885,7 @@ export default function App() {
   };
 
   const handleSendStickerMessage = async (sticker: string) => {
+    if (checkNeedsLinkGuard()) return;
     if (!loginUser) return; setIsStickerMenuOpen(false);
     const msgId = 'msg_stk_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
     const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: sticker, isSticker: true, time: Date.now(), isAnonymous: isAnonymousPost };
@@ -2826,6 +3009,7 @@ export default function App() {
   };
 
    const handlePostTweet = async (overrideText: any = null, isRT = false, rtImage: string | null = null) => {
+    if (checkNeedsLinkGuard()) return;
     let textToPost = overrideText || tweetInput;
     if (!overrideText) {
       const tags = [...tweetHashtags];
@@ -3481,6 +3665,7 @@ export default function App() {
         {renderPolicyModal()}
         {renderResetPassModal()}
         {renderLinkAccountModal()}
+        {renderEnforcedLegacyLinkModal()}
       </div>
     );
   }
@@ -7215,6 +7400,7 @@ export default function App() {
           />
         </div>
       )}
+      {renderEnforcedLegacyLinkModal()}
     </div>
   );
 }
