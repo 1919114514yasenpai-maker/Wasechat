@@ -977,8 +977,13 @@ export default function App() {
   }, [allMessages, loginUser, joinedPrivateRooms]);
 
   useEffect(() => {
-    if (activeCustomTheme) { document.body.style.backgroundColor = theme === 'dark' ? activeCustomTheme.themeConfig.bgDark : activeCustomTheme.themeConfig.bgLight; }
-    else { document.body.style.backgroundColor = theme === 'dark' ? '#080c14' : '#f1f5f9'; }
+    const bg = activeCustomTheme 
+      ? (theme === 'dark' ? activeCustomTheme.themeConfig.bgDark : activeCustomTheme.themeConfig.bgLight)
+      : (theme === 'dark' ? '#080c14' : '#f1f5f9');
+    document.body.style.backgroundColor = bg;
+    document.documentElement.style.backgroundColor = bg;
+    const rootEl = document.getElementById('root');
+    if (rootEl) rootEl.style.backgroundColor = bg;
     if (theme === 'dark') document.documentElement.classList.add('dark'); else document.documentElement.classList.remove('dark');
   }, [theme, activeCustomTheme]);
 
@@ -3018,7 +3023,7 @@ export default function App() {
   return (
     <div className={`w-full h-full flex overflow-hidden ${styles.bgMain} font-sans transition-colors duration-300`} style={getCustomInlineStyle('bg')}>
       <GlobalStyles />
-      <div className={`hidden md:flex flex-col ${isDesktopSidebarCollapsed ? 'w-16 p-2' : 'w-64 p-5'} border-r ${styles.sidebarClass} shrink-0 h-full overflow-hidden transition-all duration-300`} style={getCustomInlineStyle('card')}><RenderSideBar /></div>
+      <div className={`hidden md:flex flex-col ${isDesktopSidebarCollapsed ? 'w-16 p-2.5' : 'w-64 px-4 py-3'} border-r ${styles.sidebarClass} shrink-0 h-full overflow-hidden transition-all duration-300 pt-[max(0.75rem,env(safe-area-inset-top,0px))] pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]`} style={getCustomInlineStyle('card')}><RenderSideBar /></div>
 
       <div className="flex-1 flex flex-col h-full min-h-0 overflow-hidden relative">
         <div className={`border-b ${styles.headerClass} px-4 flex items-center justify-between shadow-sm shrink-0 z-30 pt-[env(safe-area-inset-top,0px)]`} style={getCustomInlineStyle('card')}>
