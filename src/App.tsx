@@ -378,6 +378,7 @@ export default function App() {
   const [activeCustomTheme, setActiveCustomTheme] = useState<any>(() => { try { const s = safeStorage.getItem('wasechat_custom_theme'); return s ? JSON.parse(s) : null; } catch(e) { return null; } });
   const [isDesktopSidebarCollapsed, setIsDesktopSidebarCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_sidebar_collapsed') === 'true');
   const [isFriendListCollapsed, setIsFriendListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_friend_list_collapsed') === 'true');
+  const [isPrivateListCollapsed, setIsPrivateListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_private_list_collapsed') === 'true');
   
   useEffect(() => {
     if (loginUser && activeCustomTheme) {
@@ -2905,7 +2906,7 @@ export default function App() {
             }
 
             {!(loginUser && dbUsers[loginUser.id]?.isOfficial) && (
-              <button onClick={() => { setIsPrivateMode(true); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`} title="プライベートルーム"><Icon name="Lock" size={18} /></button>
+              <button onClick={() => { setRoom('private_rooms'); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${room === 'private_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`} title="プライヴェートルーム"><Icon name="Lock" size={18} /></button>
             )}
 
             <button onClick={() => { setRoom('messages'); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${room === 'messages' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`} title="トーク・友達"><Icon name="MessageSquare" size={18} /></button>
@@ -2933,11 +2934,11 @@ export default function App() {
 
     return (
       <div className="flex flex-col h-full w-full justify-between select-none">
-        <div className="space-y-1.5 flex-1 overflow-y-auto pr-1 scrollbar-thin pb-4">
-          <div className="flex items-center justify-between mb-6 px-2 pt-2">
+        <div className="space-y-1 flex-1 overflow-y-auto pr-1 scrollbar-thin pb-2">
+          <div className="flex items-center justify-between mb-3 px-2 pt-1">
             <div className="flex items-center gap-2">
-              <span className="p-2 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-xl text-white shadow-md"><Icon name="Zap" size={20} /></span>
-              <span className={`font-black text-xl ${isDark ? 'text-white' : 'text-slate-800'}`}>Wasechat</span>
+              <span className="p-1.5 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-xl text-white shadow-md"><Icon name="Zap" size={18} /></span>
+              <span className={`font-black text-lg ${isDark ? 'text-white' : 'text-slate-800'}`}>Wasechat</span>
             </div>
             <button
               onClick={() => { setIsDesktopSidebarCollapsed(true); safeStorage.setItem('wase_sidebar_collapsed', 'true'); }}
@@ -2965,7 +2966,7 @@ export default function App() {
           {!(loginUser && dbUsers[loginUser.id]?.isOfficial) && (
             <>
               <div className={`${textMutedTheme} text-[10px] font-black px-2 uppercase mb-2 pt-4`}>プライベート</div>
-              <button onClick={()=>{setIsPrivateMode(true);setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${linkTextTheme} ${hoverBg}`}><Icon name="Lock" /> プライベートルーム</button>
+              <button onClick={()=>{setRoom('private_rooms');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${room==='private_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}><Icon name="Lock" /> プライヴェートルーム</button>
               
               {joinedPrivateRooms.length > 0 && (
                 <div className="pl-3 pr-1 py-1 space-y-1 mb-2 border-l-2 border-purple-500/20 max-h-32 overflow-y-auto no-scrollbar">
@@ -3023,11 +3024,11 @@ export default function App() {
   return (
     <div className={`w-full h-full flex overflow-hidden ${styles.bgMain} font-sans transition-colors duration-300`} style={getCustomInlineStyle('bg')}>
       <GlobalStyles />
-      <div className={`hidden md:flex flex-col ${isDesktopSidebarCollapsed ? 'w-16 p-2.5' : 'w-64 px-4 py-3'} border-r ${styles.sidebarClass} shrink-0 h-full overflow-hidden transition-all duration-300 pt-[max(0.75rem,env(safe-area-inset-top,0px))] pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]`} style={getCustomInlineStyle('card')}><RenderSideBar /></div>
+      <div className={`hidden md:flex flex-col ${isDesktopSidebarCollapsed ? 'w-16 p-2' : 'w-64 px-3.5 py-2'} border-r ${styles.sidebarClass} shrink-0 h-full overflow-hidden transition-all duration-300 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]`} style={getCustomInlineStyle('card')}><RenderSideBar /></div>
 
       <div className="flex-1 flex flex-col h-full min-h-0 overflow-hidden relative">
         <div className={`border-b ${styles.headerClass} px-4 flex items-center justify-between shadow-sm shrink-0 z-30 pt-[env(safe-area-inset-top,0px)]`} style={getCustomInlineStyle('card')}>
-          <div className="h-14 flex items-center justify-between w-full">
+          <div className="h-12 flex items-center justify-between w-full">
             <div className="flex items-center gap-2">
               <button 
                 onClick={() => { const next = !isDesktopSidebarCollapsed; setIsDesktopSidebarCollapsed(next); safeStorage.setItem('wase_sidebar_collapsed', String(next)); }} 
@@ -3048,7 +3049,7 @@ export default function App() {
                 </button>
               )}
               <button onClick={()=>setIsMobileSidebarOpen(true)} className="md:hidden p-2 rounded-xl border border-purple-500 bg-[#7c3aed] hover:bg-purple-700 text-white transition shadow-md flex items-center justify-center font-bold" style={getCustomInlineStyle('primary')} aria-label="メニュー"><Icon name="Menu" size={18}/></button>
-              <div className="font-black text-[16px] tracking-wide truncate max-w-[150px] sm:max-w-none">{room==='timeline'?'タイムライン':room==='messages'?'トーク':room==='shop'?'ショップ':room==='news'?'公式ニュース':room==='sticker_maker'?'自作スタンプスタジオ':room==='notification_test'?'iPad通知テスト':publicRooms[room]||'トークルーム'}</div>
+              <div className="font-black text-[16px] tracking-wide truncate max-w-[150px] sm:max-w-none">{room==='timeline'?'タイムライン':room==='messages'?'トーク':room==='private_rooms'?'プライヴェートルーム':room==='shop'?'ショップ':room==='news'?'公式ニュース':room==='sticker_maker'?'自作スタンプスタジオ':room==='notification_test'?'iPad通知テスト':publicRooms[room]||'トークルーム'}</div>
             </div>
             <div className="flex items-center gap-2 md:gap-4">
               <button onClick={() => setNotificationsOpen(true)} className="p-2 relative bg-transparent border-0 cursor-pointer text-slate-500 hover:text-purple-500 transition">
@@ -3163,7 +3164,7 @@ export default function App() {
           )}
 
           {room === 'reels' && (
-            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-2 w-full relative min-h-0">
+            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-0 md:pb-0 w-full relative min-h-0">
               <div className="max-w-6xl mx-auto w-full flex-1 flex flex-col min-h-0 overflow-hidden">
                 
                 {/* ヘッダー・アクション部 */}
@@ -3677,7 +3678,7 @@ export default function App() {
 
           {/* 公式ニュース */}
           {room === 'news' && (
-            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-2 w-full relative min-h-0">
+            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-0 md:pb-0 w-full relative min-h-0">
               <div className="max-w-3xl mx-auto w-full flex-1 flex flex-col overflow-hidden">
                 <div className="flex items-center justify-between mb-4 shrink-0">
                   <h3 className="text-base font-black flex items-center gap-2 text-purple-600 dark:text-purple-400">
@@ -3722,7 +3723,7 @@ export default function App() {
 
           {/* ショップ */}
           {room === 'shop' && (
-            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-2 w-full relative min-h-0">
+            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-0 md:pb-0 w-full relative min-h-0">
               <div className="max-w-4xl mx-auto w-full flex-1 flex flex-col overflow-hidden">
                 <div className="flex items-center justify-between mb-4 shrink-0 flex-wrap gap-2">
                   <div>
@@ -3940,8 +3941,8 @@ export default function App() {
           )}
 
           {room === 'notification_test' && (
-            <div className="flex-1 overflow-y-auto animate-fadeIn p-4 md:p-6 pb-2 w-full relative min-h-0">
-              <div className="max-w-3xl mx-auto w-full space-y-6">
+            <div className="flex-1 overflow-y-auto animate-fadeIn p-4 md:p-6 pb-0 md:pb-0 w-full relative min-h-0 flex flex-col">
+              <div className="max-w-3xl mx-auto w-full space-y-6 flex-1 flex flex-col pb-0">
                 
                 {/* Main Notification Card */}
                 <div className={`${styles.bgCard} border ${styles.borderMain} rounded-3xl p-6 shadow-xl`} style={getCustomInlineStyle('card')}>
@@ -4350,7 +4351,7 @@ export default function App() {
 
           {/* トーク・友達ルーム */}
           {room === 'messages' && (
-            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-2 w-full relative min-h-0">
+            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-0 md:pb-0 w-full relative min-h-0">
               <div className="max-w-5xl mx-auto w-full flex-1 flex flex-col md:flex-row gap-5 overflow-hidden">
                 <div className={`w-full ${isFriendListCollapsed ? 'md:w-16 p-2' : 'md:w-80 p-4'} ${styles.bgCard} border ${styles.borderMain} rounded-2xl flex flex-col shrink-0 z-20 transition-all duration-300`}>
                   
@@ -4514,9 +4515,165 @@ export default function App() {
             </div>
           )}
 
+          {/* プライヴェートルーム（DM風独立画面） */}
+          {room === 'private_rooms' && (
+            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-0 md:pb-0 w-full relative min-h-0">
+              <div className="max-w-5xl mx-auto w-full flex-1 flex flex-col md:flex-row gap-5 overflow-hidden">
+                {/* 左パネル: ルーム管理 & 加入済み一覧 */}
+                <div className={`w-full ${isPrivateListCollapsed ? 'md:w-16 p-2' : 'md:w-80 p-4'} ${styles.bgCard} border ${styles.borderMain} rounded-2xl flex flex-col shrink-0 z-20 transition-all duration-300`}>
+                  
+                  {/* ヘッダー */}
+                  <div className="border-b pb-3 mb-3 border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                    {!isPrivateListCollapsed ? (
+                      <>
+                        <h3 className="font-extrabold text-sm flex items-center gap-1.5 text-purple-600 dark:text-purple-400"><Icon name="Lock" size={16} /> プライヴェートルーム</h3>
+                        <button 
+                          onClick={() => { setIsPrivateListCollapsed(true); safeStorage.setItem('wase_private_list_collapsed', 'true'); }} 
+                          className="hidden md:flex p-1.5 rounded-xl hover:bg-purple-600/10 text-slate-400 hover:text-purple-500 transition cursor-pointer"
+                          title="リストを畳む"
+                        >
+                          <Icon name="PanelLeftClose" size={16} />
+                        </button>
+                      </>
+                    ) : (
+                      <button 
+                        onClick={() => { setIsPrivateListCollapsed(false); safeStorage.setItem('wase_private_list_collapsed', 'false'); }} 
+                        className="w-full flex items-center justify-center p-1 rounded-lg hover:bg-purple-600/10 text-purple-600 dark:text-purple-400 transition cursor-pointer"
+                        title="リストを展開する"
+                      >
+                        <Icon name="PanelLeftOpen" size={18} />
+                      </button>
+                    )}
+                  </div>
+
+                  {!isPrivateListCollapsed && (
+                    <div className="space-y-3 mb-3 border-b pb-3 border-slate-200 dark:border-slate-800">
+                      {/* IDで入室 */}
+                      <div className="space-y-1 select-none">
+                        <span className="text-[10px] font-black text-purple-500 uppercase block">🔑 IDで入室</span>
+                        <div className="flex gap-1.5">
+                          <input 
+                            value={joinPrivateId} 
+                            onChange={e => setJoinPrivateId(e.target.value)} 
+                            placeholder="部屋のIDまたは名前..." 
+                            className={`flex-1 p-2 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-purple-500`} 
+                            onKeyDown={e => { if (e.key === 'Enter') handleJoinPrivateRoom(); }} 
+                          />
+                          <button 
+                            onClick={handleJoinPrivateRoom} 
+                            disabled={isPending} 
+                            className="px-3 bg-purple-600 hover:bg-purple-750 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0 shrink-0"
+                            style={getCustomInlineStyle('primary')}
+                          >
+                            入室
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* 新規部屋を作成 */}
+                      <div className="space-y-1 select-none">
+                        <span className="text-[10px] font-black text-teal-500 uppercase block">＋ 新規部屋作成</span>
+                        <div className="flex gap-1.5">
+                          <input 
+                            value={newPrivateName} 
+                            onChange={e => setNewPrivateName(e.target.value)} 
+                            placeholder="新規部屋の名前..." 
+                            className={`flex-1 p-2 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-teal-500`} 
+                            onKeyDown={e => { if (e.key === 'Enter') handleCreatePrivateRoom(); }} 
+                          />
+                          <button 
+                            onClick={handleCreatePrivateRoom} 
+                            disabled={isPending} 
+                            className="px-3 bg-teal-600 hover:bg-teal-700 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0 shrink-0"
+                          >
+                            作成
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 参加中一覧 */}
+                  <div className="flex-1 overflow-y-auto space-y-2 pr-1">
+                    {!isPrivateListCollapsed && <span className={`text-[10px] font-black ${styles.textMuted} uppercase px-1 mb-1 block select-none`}>加入済みのルーム</span>}
+                    {joinedPrivateRooms.length === 0 ? (
+                      !isPrivateListCollapsed ? <div className="text-center py-8 text-[10px] text-slate-500 italic">加入済みの部屋はありません。上のフォームからID入力または新規作成して入室しましょう！</div> : null
+                    ) : (
+                      joinedPrivateRooms.map(priId => {
+                        const roomData = allRoomsList.find(r => r.id === priId);
+                        const rName = roomData?.name || priId;
+                        const isCurrentActive = room === priId;
+
+                        if (isPrivateListCollapsed) {
+                          return (
+                            <div 
+                              key={priId} 
+                              onClick={() => { setRoom(priId); showToast(`「${rName}」に入室しました`); }}
+                              className={`p-2 rounded-xl cursor-pointer relative hover:scale-105 transition flex items-center justify-center ${isCurrentActive ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-600'}`}
+                              title={`「${rName}」に入室`}
+                            >
+                              <Icon name="Lock" size={16} />
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <div 
+                            key={priId} 
+                            className={`w-full p-2.5 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`}
+                            onClick={() => { setRoom(priId); showToast(`「${rName}」に入室しました`); }}
+                          >
+                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                              <span className="p-1.5 bg-purple-500/10 text-purple-600 dark:text-purple-400 rounded-lg shrink-0">
+                                <Icon name="Lock" size={14} />
+                              </span>
+                              <div className="truncate text-left min-w-0 flex-1">
+                                <div className="font-extrabold text-xs truncate">{rName}</div>
+                                <p className={`truncate text-[9px] ${styles.textMuted} mt-0.5`}>暗号化ルームに入室</p>
+                              </div>
+                            </div>
+                            <button 
+                              onClick={(e) => { e.stopPropagation(); handleLeavePrivateRoom(priId); }} 
+                              className="p-1 text-slate-400 hover:text-rose-500 transition rounded-lg hover:bg-rose-500/10 border-0 cursor-pointer shrink-0 ml-1"
+                              title="非表示・退出"
+                            >
+                              <Icon name="LogOut" size={14} />
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                {/* 右パネル: 部屋選択未完了時のウェルカム表示 */}
+                <div className={`flex-1 ${styles.bgCard} border ${styles.borderMain} rounded-2xl p-6 flex flex-col items-center justify-center text-center relative overflow-hidden`}>
+                  {isPrivateListCollapsed && (
+                    <button 
+                      onClick={() => { setIsPrivateListCollapsed(false); safeStorage.setItem('wase_private_list_collapsed', 'false'); }}
+                      className="hidden md:flex absolute top-4 left-4 p-2 rounded-xl border border-purple-500/30 bg-purple-600/10 hover:bg-purple-600/20 text-purple-600 dark:text-purple-300 text-xs font-black items-center gap-1.5 cursor-pointer transition shadow-sm"
+                      title="ルームリストを展開"
+                    >
+                      <Icon name="PanelLeftOpen" size={16} /> ルームリストを展開
+                    </button>
+                  )}
+                  <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 opacity-[0.03] text-purple-600 pointer-events-none select-none">
+                    <Icon name="Lock" size={320} />
+                  </div>
+                  <div className="p-4 bg-purple-500/10 rounded-full text-purple-600 mb-4 animate-pulse"><Icon name="Lock" size={32} /></div>
+                  <h4 className="font-extrabold text-base mb-2">プライヴェートルーム（暗号化チャット）</h4>
+                  <p className={`text-xs ${styles.textMuted} max-w-sm leading-relaxed mb-6`}>
+                    左側のリストから加入済みの秘密部屋を選択するか、新しい部屋名・部屋IDを入力して入室してください。完全暗号化されたグループチャットを開始できます。
+                  </p>
+                  <button onClick={() => setRoom('timeline')} className="px-6 py-2.5 bg-purple-600 hover:bg-purple-750 text-white rounded-full text-xs font-black shadow-lg shadow-purple-500/10 select-none">タイムラインに戻る</button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* 管理者設定 */}
           {room === 'admin_settings' && isAdmin && (
-            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-2 w-full relative min-h-0">
+            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-0 md:pb-0 w-full relative min-h-0">
               <div className="max-w-4xl mx-auto w-full flex-1 flex flex-col overflow-hidden select-none">
                 <div className="mb-4">
                   <h3 className="text-lg font-black flex items-center gap-2 text-amber-500">
@@ -5460,26 +5617,34 @@ export default function App() {
 
       {isPrivateMode && (
         <div className="fixed inset-0 bg-black/85 flex items-center justify-center z-[150] p-4 animate-fadeIn">
-          <div className={`p-6 rounded-3xl w-full max-w-md shadow-2xl space-y-4 border ${styles.bgCard} ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
-            <div className={`flex justify-between items-center border-b pb-2 ${styles.borderMain}`}>
-              <h3 className="font-black text-sm flex items-center gap-1.5"><Icon name="Lock" /> プライベートルーム管理</h3>
-              <button onClick={()=>setIsPrivateMode(false)} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"><Icon name="X" /></button>
+          <div className={`p-6 rounded-3xl w-full max-w-lg shadow-2xl space-y-4 border ${styles.bgCard} ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
+            <div className={`flex justify-between items-center border-b pb-3 ${styles.borderMain}`}>
+              <h3 className="font-black text-sm flex items-center gap-2 text-purple-600 dark:text-purple-400"><Icon name="Lock" size={18} /> プライヴェートルーム</h3>
+              <div className="flex items-center gap-2">
+                <button onClick={() => { setRoom('private_rooms'); setIsPrivateMode(false); }} className="text-xs bg-purple-600/10 hover:bg-purple-600/20 text-purple-600 dark:text-purple-300 font-extrabold px-3 py-1 rounded-xl transition border border-purple-500/20 cursor-pointer">
+                  フル画面（DM風）で開く
+                </button>
+                <button onClick={()=>setIsPrivateMode(false)} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer p-1"><Icon name="X" size={18} /></button>
+              </div>
             </div>
             
             {/* 加入済み一覧 */}
             <div className="space-y-2">
-              <span className="text-[10px] font-black text-slate-400 uppercase block select-none">登録済みのルーム</span>
+              <span className="text-[10px] font-black text-slate-400 uppercase block select-none">加入済みの秘密部屋</span>
               {joinedPrivateRooms.length === 0 ? (
                 <div className="text-center py-4 text-xs text-slate-400 italic">登録済みの部屋はありません。</div>
               ) : (
-                <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
                   {joinedPrivateRooms.map(roomId => {
                     const roomData = allRoomsList.find(r => r.id === roomId);
                     const rName = roomData?.name || roomId;
                     return (
-                      <div key={roomId} className="flex justify-between items-center p-2 rounded-xl bg-purple-500/5 border border-purple-500/10">
-                        <button onClick={() => { setRoom(roomId); setIsPrivateMode(false); showToast(`「${rName}」に入室しました`); }} className="font-bold text-xs truncate flex-1 text-left hover:text-purple-450 bg-transparent border-0 cursor-pointer flex items-center gap-1.5"><Icon name="DoorOpen" size={14} className="shrink-0" /> <span className="truncate">{rName}</span></button>
-                        <button onClick={() => handleLeavePrivateRoom(roomId)} className="text-rose-500 hover:text-rose-700 bg-transparent border-0 cursor-pointer p-1"><Icon name="LogOut" size={12} /></button>
+                      <div key={roomId} className="flex justify-between items-center p-2.5 rounded-xl bg-purple-500/5 border border-purple-500/10 hover:border-purple-500/30 transition">
+                        <button onClick={() => { setRoom(roomId); setIsPrivateMode(false); showToast(`「${rName}」に入室しました`); }} className="font-bold text-xs truncate flex-1 text-left hover:text-purple-400 bg-transparent border-0 cursor-pointer flex items-center gap-2">
+                          <Icon name="Lock" size={14} className="shrink-0 text-purple-500" />
+                          <span className="truncate">{rName}</span>
+                        </button>
+                        <button onClick={() => handleLeavePrivateRoom(roomId)} className="text-slate-400 hover:text-rose-500 bg-transparent border-0 cursor-pointer p-1 transition" title="非表示・退出"><Icon name="LogOut" size={14} /></button>
                       </div>
                     );
                   })}
@@ -5487,19 +5652,19 @@ export default function App() {
               )}
             </div>
 
-            <div className="border-t border-dashed border-slate-200 dark:border-slate-800 pt-3 flex flex-col md:flex-row gap-3">
+            <div className="border-t border-slate-200 dark:border-slate-800 pt-3 flex flex-col md:flex-row gap-3">
               {/* 入室フォーム */}
-              <div className="flex-1 space-y-2 select-none">
-                <span className="text-[10px] font-black text-purple-400 uppercase block">既存ルームにIDで入室</span>
-                <input className={`w-full p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-purple-500`} placeholder="部屋の名前 または ID" value={joinPrivateId} onChange={e=>setJoinPrivateId(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleJoinPrivateRoom();}} />
-                <button onClick={handleJoinPrivateRoom} disabled={isPending} className="w-full py-2 bg-purple-600 hover:bg-purple-750 text-white rounded-xl text-xs font-black shadow-sm flex items-center justify-center gap-1 cursor-pointer border-0"><Icon name="LogIn" size={12}/> 入室する</button>
+              <div className="flex-1 space-y-1.5 select-none">
+                <span className="text-[10px] font-black text-purple-400 uppercase block">🔑 IDで入室</span>
+                <input className={`w-full p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-purple-500`} placeholder="部屋のIDまたは名前" value={joinPrivateId} onChange={e=>setJoinPrivateId(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleJoinPrivateRoom();}} />
+                <button onClick={handleJoinPrivateRoom} disabled={isPending} className="w-full py-2 bg-purple-600 hover:bg-purple-750 text-white rounded-xl text-xs font-black shadow-sm flex items-center justify-center gap-1 cursor-pointer border-0"><Icon name="LogIn" size={14}/> 入室</button>
               </div>
 
               {/* 新規作成フォーム */}
-              <div className="flex-1 space-y-2 select-none">
-                <span className="text-[10px] font-black text-teal-400 uppercase block">新規秘密部屋を立ち上げ</span>
-                <input className={`w-full p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-teal-500`} placeholder="部屋の名前" value={newPrivateName} onChange={e=>setNewPrivateName(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleCreatePrivateRoom();}} />
-                <button onClick={handleCreatePrivateRoom} disabled={isPending} className="w-full py-2 bg-teal-600 hover:bg-teal-750 text-white rounded-xl text-xs font-black shadow-sm flex items-center justify-center gap-1 cursor-pointer border-0"><Icon name="Plus" size={12}/> 作成する</button>
+              <div className="flex-1 space-y-1.5 select-none">
+                <span className="text-[10px] font-black text-teal-400 uppercase block">＋ 新規部屋作成</span>
+                <input className={`w-full p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-teal-500`} placeholder="新規部屋の名前" value={newPrivateName} onChange={e=>setNewPrivateName(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleCreatePrivateRoom();}} />
+                <button onClick={handleCreatePrivateRoom} disabled={isPending} className="w-full py-2 bg-teal-600 hover:bg-teal-750 text-white rounded-xl text-xs font-black shadow-sm flex items-center justify-center gap-1 cursor-pointer border-0"><Icon name="Plus" size={14}/> 作成</button>
               </div>
             </div>
           </div>
