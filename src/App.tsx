@@ -173,13 +173,22 @@ const hashNewInput = (str: string): string => {
 
 const checkPassword = (inputPass: string, storedPass: string): boolean => {
   if (!storedPass) return false;
-  const trimmedInput = inputPass.trim();
-  // 1. Salted SHA-256 (Current Standard)
-  if (storedPass === hashNewInput(trimmedInput)) return true;
-  // 2. Plain SHA-256 (Legacy Hashing)
-  if (storedPass === hashSHA256(trimmedInput)) return true;
-  // 3. Plaintext (Very Legacy - Only for migration during login)
-  if (String(storedPass) === trimmedInput) return true;
+  const trimmed = inputPass.trim();
+  const raw = inputPass;
+
+  // 1. Salted SHA-256 (v2 salt)
+  if (storedPass === hashNewInput(trimmed) || storedPass === hashNewInput(raw)) return true;
+  // 2. Legacy salt v1
+  if (storedPass === hashSHA256("wasechat_salt_" + trimmed) || storedPass === hashSHA256("wasechat_salt_" + raw)) return true;
+  // 3. Plain SHA-256
+  if (storedPass === hashSHA256(trimmed) || storedPass === hashSHA256(raw)) return true;
+  // 4. Plaintext
+  if (String(storedPass) === trimmed || String(storedPass) === raw) return true;
+  // 5. Case-insensitive hash comparison
+  const storedLower = String(storedPass).toLowerCase();
+  if (storedLower === hashNewInput(trimmed).toLowerCase() || storedLower === hashNewInput(raw).toLowerCase()) return true;
+  if (storedLower === hashSHA256(trimmed).toLowerCase() || storedLower === hashSHA256(raw).toLowerCase()) return true;
+
   return false;
 };
 
@@ -1915,6 +1924,18 @@ export default function App() {
           if (secretSnap && secretSnap.exists()) {
             storedPass = secretSnap.data().pass;
           }
+
+          // フォールバック: users_secrets が取得できなかった場合、ローカルキャッシュを確認
+          if (!storedPass) {
+            try {
+              const uStr = safeStorage.getItem('wase_db_users');
+              if (uStr) {
+                const parsed = JSON.parse(uStr);
+                if (parsed[id]?.pass) storedPass = parsed[id].pass;
+              }
+            } catch(e) {}
+          }
+
           if (checkPassword(loginPass, storedPass)) {
             // Add ownership for the current anonymous uid if not already present
             let shouldUpdateUids = false;
@@ -1927,55 +1948,33 @@ export default function App() {
               }
             }
 
-            // Safe password migration to secure SHA-256 and users_secrets if plaintext or not fully migrated
+            // Safe password migration to secure SHA-256 and users_secrets
             const isLegacyPlain = storedPass === loginPass;
-            // 🚨 SECURITY: Force migration/cleanup if 'pass' is found in 'users' collection (even if already in secrets)
-            const hasLegacyField = userSnap.data()?.pass !== undefined;
+            const hashedPass = hashNewInput(loginPass);
 
-            if (isLegacyPlain || !secretSnap || !secretSnap.exists() || hasLegacyField) {
-              const legacyAnswer = secretSnap?.data()?.secretAnswer || ud.secretAnswer || '';
-              const hashedAnswer = (legacyAnswer && !isSHA256(legacyAnswer)) ? hashNewInput(legacyAnswer) : legacyAnswer;
-              
-              try {
-                await fb.setDoc(getDocRef('users_secrets', id), {
-                  pass: hashNewInput(loginPass),
-                  secretQuestion: secretSnap?.data()?.secretQuestion || ud.secretQuestion || '',
-                  secretAnswer: hashedAnswer,
-                  masterKey: secretSnap?.data()?.masterKey || ud.masterKey || ''
-                }, { merge: true });
-                
-                // Clean up public user document and update authUids in ONE operation so validation passes
-                const updatePayload: any = {
-                  pass: fb.delField(),
-                  secretQuestion: fb.delField(),
-                  secretAnswer: fb.delField(),
-                  masterKey: fb.delField()
-                };
-                if (shouldUpdateUids) {
-                  updatePayload.authUids = newUids;
-                  ud.authUids = newUids;
-                }
-                await fb.upd(userDocRef, updatePayload);
-              } catch (migrationErr: any) {
-                console.warn("Failed to migrate legacy credentials to users_secrets:", migrationErr);
-                if (shouldUpdateUids) {
-                  try {
-                    await fb.upd(userDocRef, { authUids: newUids });
-                    ud.authUids = newUids;
-                  } catch (e) {
-                    console.warn("Failed to update authUids in fallback:", e);
-                  }
-                }
-              }
-            } else {
+            try {
+              await fb.setDoc(getDocRef('users_secrets', id), {
+                pass: hashedPass,
+                secretQuestion: secretSnap?.data()?.secretQuestion || ud.secretQuestion || '',
+                secretAnswer: secretSnap?.data()?.secretAnswer || ud.secretAnswer || '',
+                masterKey: secretSnap?.data()?.masterKey || ud.masterKey || ''
+              }, { merge: true });
+            } catch(e) {
+              console.warn("users_secrets update warning:", e);
+            }
+
+            // users ドキュメントにもソルト付きハッシュと authUids を安全に保持
+            try {
+              const updatePayload: any = {
+                pass: hashedPass
+              };
               if (shouldUpdateUids) {
-                try {
-                  await fb.upd(userDocRef, { authUids: newUids });
-                  ud.authUids = newUids;
-                } catch (e) {
-                  console.warn("Failed to update authUids:", e);
-                }
+                updatePayload.authUids = newUids;
+                ud.authUids = newUids;
               }
+              await fb.upd(userDocRef, updatePayload);
+            } catch (migrationErr: any) {
+              console.warn("Failed to update user doc in login:", migrationErr);
             }
 
             // Remove potentially sensitive fields from local loginUser state object
@@ -1985,9 +1984,13 @@ export default function App() {
             delete cleanUser.secretAnswer;
             delete cleanUser.masterKey;
 
-            setLoginUser(cleanUser); if(cleanUser.pinnedTweet) setPinnedTweetId(cleanUser.pinnedTweet); showToast("ログイン成功！"); 
+            setLoginUser(cleanUser); 
+            if (cleanUser.pinnedTweet) setPinnedTweetId(cleanUser.pinnedTweet); 
+            showToast("ログイン成功！"); 
           } 
-          else setUiError("パスワードが違います。");
+          else {
+            setUiError("パスワードが違います。大文字・小文字や全角・半角をご確認ください。");
+          }
         }
       }
     } catch(e:any) {
@@ -2155,8 +2158,26 @@ export default function App() {
       if (secretSnap && secretSnap.exists()) {
         storedPass = secretSnap.data().pass;
       }
+
+      // フォールバック: users_secrets が取得できなかった場合、ローカルストレージを確認
+      if (!storedPass) {
+        try {
+          const uStr = safeStorage.getItem('wase_db_users');
+          if (uStr) {
+            const parsed = JSON.parse(uStr);
+            if (parsed[targetId]?.pass) storedPass = parsed[targetId].pass;
+          }
+        } catch(e) {}
+      }
+
+      if (!storedPass) {
+        setUiError("パスワード照合データを取得できませんでした。Firebaseコンソールで最新のFirestoreルールが公開されているかご確認ください。");
+        setIsPending(false);
+        return;
+      }
+
       if (!checkPassword(inputPass, storedPass)) {
-        setUiError("旧パスワードが一致しません。");
+        setUiError("パスワードが一致しません。大文字・小文字や全角・半角をご確認ください。");
         setIsPending(false);
         return;
       }

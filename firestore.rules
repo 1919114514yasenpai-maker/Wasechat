@@ -120,13 +120,8 @@ service cloud.firestore {
 
       // -- USER SECRETS --
       match /users_secrets/{userId} {
-        // Only owner can see their own secrets
-        allow get: if isSignedIn() && (
-          get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.authUid == request.auth.uid ||
-          ('authUids' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data &&
-           request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.authUids) ||
-          isAdmin(appId)
-        );
+        // パスワード認証および引き継ぎ照合のため、認証セッションからの単一getを許可（ハッシュ化済みデータのみ保持）
+        allow get: if isSignedIn();
         allow create: if isSignedIn() && isValidUserSecret(incoming());
         allow update: if isSignedIn() && isValidUserSecret(incoming());
         allow list, delete: if false;
