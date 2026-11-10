@@ -2940,7 +2940,7 @@ export default function App() {
 
     return (
       <div className="flex flex-col h-full w-full justify-between select-none">
-        <div className="space-y-1 flex-1 overflow-y-auto pr-1 scrollbar-thin pb-2">
+        <div className="space-y-1 flex-1 overflow-y-auto pr-1 scrollbar-thin pb-0">
           <div className="flex items-center justify-between mb-3 px-2 pt-1">
             <div className="flex items-center gap-2">
               <span className="p-1.5 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-xl text-white shadow-md"><Icon name="Zap" size={18} /></span>
@@ -3055,7 +3055,7 @@ export default function App() {
                 </button>
               )}
               <button onClick={()=>setIsMobileSidebarOpen(true)} className="md:hidden p-2 rounded-xl border border-purple-500 bg-[#7c3aed] hover:bg-purple-700 text-white transition shadow-md flex items-center justify-center font-bold" style={getCustomInlineStyle('primary')} aria-label="メニュー"><Icon name="Menu" size={18}/></button>
-              <div className="font-black text-[16px] tracking-wide truncate max-w-[150px] sm:max-w-none">{room==='timeline'?'タイムライン':room==='messages'?'トーク':room==='private_rooms'?'プライヴェートルーム':room==='shop'?'ショップ':room==='news'?'公式ニュース':room==='sticker_maker'?'自作スタンプスタジオ':room==='notification_test'?'iPad通知テスト':publicRooms[room]||'トークルーム'}</div>
+              <div className="font-black text-[16px] tracking-wide truncate max-w-[150px] sm:max-w-none">{room==='timeline'?'タイムライン':room==='messages'?'トーク':room==='private_rooms'?'プライベートルーム':room==='shop'?'ショップ':room==='news'?'公式ニュース':room==='sticker_maker'?'自作スタンプスタジオ':room==='notification_test'?'iPad通知テスト':publicRooms[room]||'トークルーム'}</div>
             </div>
             <div className="flex items-center gap-2 md:gap-4">
               <button onClick={() => setNotificationsOpen(true)} className="p-2 relative bg-transparent border-0 cursor-pointer text-slate-500 hover:text-purple-500 transition">
@@ -3103,7 +3103,7 @@ export default function App() {
                   )}
                 </div>
               </div>
-              <div id="timeline-container" className="flex-1 overflow-y-auto min-h-0 p-4 pb-4 md:pb-4 space-y-4 relative">
+              <div id="timeline-container" className="flex-1 overflow-y-auto min-h-0 p-4 pb-0 md:pb-0 space-y-4 relative">
                 <div className="max-w-xl mx-auto space-y-4">
                   {firebaseError && (
                     <div className={`p-4 rounded-xl border text-xs font-bold leading-relaxed shadow-sm ${theme === 'dark' ? 'bg-amber-950/40 border-amber-900/50 text-amber-300' : 'bg-amber-50 border-amber-200 text-amber-700'}`}>
@@ -4532,7 +4532,7 @@ export default function App() {
                   <div className="border-b pb-3 mb-3 border-slate-200 dark:border-slate-800 flex items-center justify-between">
                     {!isPrivateListCollapsed ? (
                       <>
-                        <h3 className="font-extrabold text-sm flex items-center gap-1.5 text-purple-600 dark:text-purple-400"><Icon name="Lock" size={16} /> プライヴェートルーム</h3>
+                        <h3 className="font-extrabold text-sm flex items-center gap-1.5 text-purple-600 dark:text-purple-400"><Icon name="Lock" size={16} /> プライベートルーム</h3>
                         <button 
                           onClick={() => { setIsPrivateListCollapsed(true); safeStorage.setItem('wase_private_list_collapsed', 'true'); }} 
                           className="hidden md:flex p-1.5 rounded-xl hover:bg-purple-600/10 text-slate-400 hover:text-purple-500 transition cursor-pointer"
@@ -4667,7 +4667,7 @@ export default function App() {
                     <Icon name="Lock" size={320} />
                   </div>
                   <div className="p-4 bg-purple-500/10 rounded-full text-purple-600 mb-4 animate-pulse"><Icon name="Lock" size={32} /></div>
-                  <h4 className="font-extrabold text-base mb-2">プライヴェートルーム（暗号化チャット）</h4>
+                  <h4 className="font-extrabold text-base mb-2">プライベートルーム（暗号化チャット）</h4>
                   <p className={`text-xs ${styles.textMuted} max-w-sm leading-relaxed mb-6`}>
                     左側のリストから加入済みの秘密部屋を選択するか、新しい部屋名・部屋IDを入力して入室してください。完全暗号化されたグループチャットを開始できます。
                   </p>
@@ -5625,7 +5625,7 @@ export default function App() {
         <div className="fixed inset-0 bg-black/85 flex items-center justify-center z-[150] p-4 animate-fadeIn">
           <div className={`p-6 rounded-3xl w-full max-w-lg shadow-2xl space-y-4 border ${styles.bgCard} ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
             <div className={`flex justify-between items-center border-b pb-3 ${styles.borderMain}`}>
-              <h3 className="font-black text-sm flex items-center gap-2 text-purple-600 dark:text-purple-400"><Icon name="Lock" size={18} /> プライヴェートルーム</h3>
+              <h3 className="font-black text-sm flex items-center gap-2 text-purple-600 dark:text-purple-400"><Icon name="Lock" size={18} /> プライベートルーム</h3>
               <div className="flex items-center gap-2">
                 <button onClick={() => { setRoom('private_rooms'); setIsPrivateMode(false); }} className="text-xs bg-purple-600/10 hover:bg-purple-600/20 text-purple-600 dark:text-purple-300 font-extrabold px-3 py-1 rounded-xl transition border border-purple-500/20 cursor-pointer">
                   フル画面（DM風）で開く
