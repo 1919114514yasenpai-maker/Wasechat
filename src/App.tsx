@@ -2860,7 +2860,7 @@ export default function App() {
 
         {/* ログイン画面右下のバージョン表記 */}
         <div className="fixed bottom-3 right-4 text-[10px] font-mono font-semibold text-slate-400 dark:text-slate-500 select-none opacity-80 z-50 pointer-events-none">
-          Wasechat v3.0.2
+          Wasechat v3.0.3
         </div>
 
         {renderPolicyModal()}
@@ -2940,7 +2940,7 @@ export default function App() {
 
     return (
       <div className="flex flex-col h-full w-full justify-between select-none">
-        <div className="space-y-1 flex-1 overflow-y-auto pr-1 scrollbar-thin pb-0">
+        <div className="space-y-1 flex-1 overflow-y-auto pr-1 scrollbar-thin pb-0 pt-2 px-3.5">
           <div className="flex items-center justify-between mb-3 px-2 pt-1">
             <div className="flex items-center gap-2">
               <span className="p-1.5 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-xl text-white shadow-md"><Icon name="Zap" size={18} /></span>
@@ -3028,9 +3028,9 @@ export default function App() {
   const isChatRoom = room.startsWith('room_') || room.startsWith('public') || room.startsWith('pri_') || room.startsWith('dm_') || !!publicRooms[room];
 
   return (
-    <div className={`w-full h-full flex overflow-hidden ${styles.bgMain} font-sans transition-colors duration-300`} style={getCustomInlineStyle('bg')}>
+    <div className={`w-full h-[100dvh] flex overflow-hidden ${styles.bgMain} font-sans transition-colors duration-300`} style={getCustomInlineStyle('bg')}>
       <GlobalStyles />
-      <div className={`hidden md:flex flex-col ${isDesktopSidebarCollapsed ? 'w-16 p-2' : 'w-64 px-3.5 py-2'} border-r ${styles.sidebarClass} shrink-0 h-full overflow-hidden transition-all duration-300 pt-[env(safe-area-inset-top,0px)]`} style={getCustomInlineStyle('card')}><RenderSideBar /></div>
+      <div className={`hidden md:flex flex-col ${isDesktopSidebarCollapsed ? 'w-16' : 'w-64'} border-r ${styles.sidebarClass} shrink-0 h-full overflow-hidden transition-all duration-300 pt-[env(safe-area-inset-top,0px)]`} style={getCustomInlineStyle('card')}><RenderSideBar /></div>
 
       <div className="flex-1 flex flex-col h-full min-h-0 overflow-hidden relative">
         <div className={`border-b ${styles.headerClass} px-4 flex items-center justify-between shadow-sm shrink-0 z-30 pt-[env(safe-area-inset-top,0px)]`} style={getCustomInlineStyle('card')}>
@@ -3103,7 +3103,7 @@ export default function App() {
                   )}
                 </div>
               </div>
-              <div id="timeline-container" className="flex-1 overflow-y-auto min-h-0 p-4 pb-0 md:pb-0 space-y-4 relative">
+              <div id="timeline-container" className="flex-1 overflow-y-auto min-h-0 p-4 pb-0 md:pb-0 space-y-4 relative pb-[env(safe-area-inset-bottom,0px)]">
                 <div className="max-w-xl mx-auto space-y-4">
                   {firebaseError && (
                     <div className={`p-4 rounded-xl border text-xs font-bold leading-relaxed shadow-sm ${theme === 'dark' ? 'bg-amber-950/40 border-amber-900/50 text-amber-300' : 'bg-amber-50 border-amber-200 text-amber-700'}`}>
@@ -4357,7 +4357,7 @@ export default function App() {
 
           {/* トーク・友達ルーム */}
           {room === 'messages' && (
-            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn px-4 pt-4 md:px-6 md:pt-6 pb-0 md:pb-0 w-full relative min-h-0">
+            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn px-4 pt-4 md:px-6 md:pt-6 pb-0 md:pb-0 w-full relative min-h-0 pb-[env(safe-area-inset-bottom,0px)]">
               <div className="max-w-5xl mx-auto w-full flex-1 flex flex-col md:flex-row gap-5 overflow-hidden">
                 <div className={`w-full ${isFriendListCollapsed ? 'md:w-16 p-2' : 'md:w-80 p-4'} ${styles.bgCard} border ${styles.borderMain} rounded-2xl flex flex-col shrink-0 z-20 transition-all duration-300`}>
                   
