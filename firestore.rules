@@ -38,7 +38,9 @@ service cloud.firestore {
     function ownsCustomId(appId, customId) {
       return isSignedIn() && 
              exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)) &&
-             get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)).data.authUid == request.auth.uid;
+             (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)).data.authUid == request.auth.uid ||
+              ('authUids' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)).data &&
+               request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)).data.authUids));
     }
 
     // -------------------------------------------------------------------------
@@ -47,14 +49,17 @@ service cloud.firestore {
 
     function isValidUser(data) {
       return data.keys().hasAll(['id', 'authUid', 'time']) &&
-             data.keys().hasOnly(['id', 'authUid', 'name', 'coins', 'role', 'isAdmin', 'unlockedStickers', 'unlockedThemes', 'currentTheme', 'status', 'avatar', 'time', 'authUids', 'pinnedTweet', 'pushSubscription', 'lastReadTimes', 'lastActive', 'roleName', 'roleColor', 'roles', 'subIntro', 'ownsCustomId']) &&
+             data.keys().hasOnly(['id', 'authUid', 'name', 'coins', 'role', 'isAdmin', 'unlockedStickers', 'unlockedThemes', 'currentTheme', 'status', 'statusMsg', 'avatar', 'time', 'authUids', 'pinnedTweet', 'pushSubscription', 'lastReadTimes', 'lastActive', 'roleName', 'roleColor', 'roles', 'subIntro', 'ownsCustomId', 'email', 'authProvider']) &&
              data.id is string && data.id.size() <= 32 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
-             data.authUid == request.auth.uid &&
-             data.time is number && // Note: App uses millisecond numbers, not Firestore Timestamps
+             data.authUid is string && data.authUid.size() <= 128 &&
+             data.time is number &&
              (!('name' in data) || (data.name is string && data.name.size() <= 64)) &&
              (!('status' in data) || (data.status is string && data.status.size() <= 140)) &&
+             (!('statusMsg' in data) || (data.statusMsg is string && data.statusMsg.size() <= 140)) &&
              (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 64)) &&
-             (!('authUids' in data) || (data.authUids is list && data.authUids.size() <= 5));
+             (!('email' in data) || (data.email is string && data.email.size() <= 128)) &&
+             (!('authProvider' in data) || (data.authProvider in ['google', 'password', 'anonymous'])) &&
+             (!('authUids' in data) || (data.authUids is list && data.authUids.size() <= 10));
     }
 
     function isValidUserSecret(data) {
@@ -93,16 +98,25 @@ service cloud.firestore {
       // -- USERS --
       match /users/{userId} {
         allow get: if isSignedIn();
-        allow list: if isAdmin(appId);
-        allow create: if isSignedIn() && isValidUser(incoming()) && userId == incoming().id;
-        allow update: if isSignedIn() && (
+        allow list: if isSignedIn();
+        allow create: if isSignedIn() && isValidUser(incoming()) && userId == incoming().id && incoming().authUid == request.auth.uid;
+        allow update: if isSignedIn() && isValidUser(incoming()) && (
           // Admin override
           isAdmin(appId) ||
-          // User self-update: restricted fields
-          (userId == incoming().id && existing().authUid == request.auth.uid && isValidUser(incoming()) &&
-           incoming().authUid == existing().authUid && // Immutable authUid
-           incoming().id == existing().id && // Immutable id
-           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'status', 'avatar', 'currentTheme', 'pinnedTweet', 'pushSubscription', 'lastReadTimes', 'lastActive', 'roleName', 'roleColor', 'roles', 'subIntro']))
+          // User self-update: standard profile fields
+          (userId == incoming().id && 
+           (existing().authUid == request.auth.uid || ('authUids' in existing() && request.auth.uid in existing().authUids)) && 
+           incoming().id == existing().id &&
+           incoming().diff(existing()).affectedKeys().hasOnly([
+             'name', 'status', 'statusMsg', 'avatar', 'currentTheme', 'pinnedTweet', 
+             'pushSubscription', 'lastReadTimes', 'lastActive', 'roleName', 
+             'roleColor', 'roles', 'subIntro', 'authUids', 'email', 'authProvider'
+           ])) ||
+          // Account migration / linking: allowing authenticated user to attach their uid to their account
+          (userId == incoming().id &&
+           incoming().id == existing().id &&
+           incoming().authUid == request.auth.uid &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'authUids', 'email', 'authProvider']))
         );
         allow delete: if isAdmin(appId);
       }
@@ -110,9 +124,14 @@ service cloud.firestore {
       // -- USER SECRETS --
       match /users_secrets/{userId} {
         // Only owner can see their own secrets
-        allow get: if isSignedIn() && (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.authUid == request.auth.uid || isAdmin(appId));
-        allow create: if isSignedIn() && isValidUserSecret(incoming()) && (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.authUid == request.auth.uid);
-        allow update: if isSignedIn() && isValidUserSecret(incoming()) && (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.authUid == request.auth.uid || isAdmin(appId));
+        allow get: if isSignedIn() && (
+          get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.authUid == request.auth.uid ||
+          ('authUids' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data &&
+           request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.authUids) ||
+          isAdmin(appId)
+        );
+        allow create: if isSignedIn() && isValidUserSecret(incoming());
+        allow update: if isSignedIn() && isValidUserSecret(incoming());
         allow list, delete: if false;
       }
 

@@ -23,6 +23,14 @@ const getAvatarColor = (id: string) => {
   let sum = 0; for (let i = 0; i < id.length; i++) sum += id.charCodeAt(i);
   return colors[sum % colors.length];
 };
+const GoogleIcon = ({ size = 18 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" className="shrink-0">
+    <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
+    <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.33 24 12 24Z" />
+    <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.14-1.55.38-2.27V6.58H1.25C.45 8.17 0 9.99 0 12s.45 3.83 1.25 5.42l4.03-3.15Z" />
+    <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98Z" />
+  </svg>
+);
 
 const compressImage = (base64Str: string): Promise<string> => {
   return new Promise((resolve) => {
@@ -266,26 +274,6 @@ const DEFAULT_STICKERS = [
   { id: 'words', name: 'テキストスタンプ', icon: '💬', price: 150, items: ['おはよう', 'こんにちは', 'こんばんは', 'ありがとう', 'ごめん', 'おやすみ', '了解！', '草', '神', 'それな', '？', '！'] }
 ];
 
-const GlobalStyles = () => (
-  <style>{`
-    ::-webkit-scrollbar { width: 6px; height: 6px; }
-    ::-webkit-scrollbar-track { background: transparent; }
-    ::-webkit-scrollbar-thumb { border-radius: 9999px; background: rgba(120, 120, 120, 0.25); }
-    ::selection { background-color: rgba(124, 58, 237, 0.5); color: #ffffff !important; }
-    ::-moz-selection { background-color: rgba(124, 58, 237, 0.5); color: #ffffff !important; }
-    .snap-container { scroll-snap-type: y mandatory; overflow-y: scroll; height: 100%; }
-    .snap-item { scroll-snap-align: start; }
-    .no-scrollbar::-webkit-scrollbar { display: none; }
-    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
-    .sticker-text { font-size: 3rem; line-height: 1.2; font-weight: 900; }
-    @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
-    .animate-fadeIn { animation: fadeIn 0.3s ease-out forwards; }
-    @keyframes storyProgress { from { width: 0%; } to { width: 100%; } }
-    .animate-storyProgress { animation: storyProgress 5s linear forwards; }
-    .checkerboard-bg { background-image: linear-gradient(45deg, #e2e8f0 25%, transparent 25%), linear-gradient(-45deg, #e2e8f0 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #e2e8f0 75%), linear-gradient(-45deg, transparent 75%, #e2e8f0 75%); background-size: 16px 16px; background-position: 0 0, 0 8px, 8px -8px, -8px 0px; background-color: #f8fafc; }
-    .dark .checkerboard-bg { background-image: linear-gradient(45deg, #1e293b 25%, transparent 25%), linear-gradient(-45deg, #1e293b 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #1e293b 75%), linear-gradient(-45deg, transparent 75%, #1e293b 75%); background-color: #0f172a; }
-  `}</style>
-);
 
 const DEFAULT_TERMS = `【Wasechat 利用規約】
 
@@ -621,6 +609,19 @@ export default function App() {
   const [loginId, setLoginId] = useState('');
   const [loginPass, setLoginPass] = useState('');
   const [isRegisterMode, setIsRegisterMode] = useState(false);
+  
+  // Google / Email 認証 & 引き継ぎ用 State
+  const [authTab, setAuthTab] = useState<'google' | 'email' | 'legacy'>('google');
+  const [emailInput, setEmailInput] = useState('');
+  const [emailPassInput, setEmailPassInput] = useState('');
+  const [isEmailRegister, setIsEmailRegister] = useState(false);
+  const [isLinkModalOpen, setIsLinkModalOpen] = useState(false);
+  const [pendingAuthUser, setPendingAuthUser] = useState<any>(null);
+  const [transferIdInput, setTransferIdInput] = useState('');
+  const [transferPassInput, setTransferPassInput] = useState('');
+  const [newWaseIdInput, setNewWaseIdInput] = useState('');
+  const [transferMode, setTransferMode] = useState<'link' | 'create'>('link');
+  const [isLinkPromptDismissed, setIsLinkPromptDismissed] = useState(false);
   
   const [privatePass, setPrivatePass] = useState('');
   const [joinedPrivateRooms, setJoinedPrivateRooms] = useState<string[]>(() => { try { const s = safeStorage.getItem('wasechat_private_rooms'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
@@ -992,15 +993,34 @@ export default function App() {
     let unsub: (() => void) | undefined;
     const initAndAuth = async () => {
       try {
-        await fb.signAnon(fb.auth);
-        unsub = fb.onAuth(fb.auth, (user) => {
+        unsub = fb.onAuth(fb.auth, async (user) => {
           if (user) { 
             setCurrentUser(user); 
             setFirebaseStatus("ready"); 
             setIsDbReady(true); 
             console.log("Wasechat v3.0.2 - PWA Ready");
+
+            // Googleまたはメール認証ユーザーの場合、プロファイルを自動復元
+            if (!user.isAnonymous) {
+              try {
+                const uSnap = await fb.getDocs(fb.query(getColRef('users'), fb.where('authUid', '==', user.uid)));
+                if (uSnap && !uSnap.empty) {
+                  const uData: any = { id: uSnap.docs[0].id, ...uSnap.docs[0].data() };
+                  delete uData.pass;
+                  delete uData.secretQuestion;
+                  delete uData.secretAnswer;
+                  delete uData.masterKey;
+                  setLoginUser((prev: any) => prev || uData);
+                  if (uData.pinnedTweet) setPinnedTweetId(uData.pinnedTweet);
+                }
+              } catch(fetchErr) {
+                console.warn("Auto profile restore error:", fetchErr);
+              }
+            }
           } 
-          else { setFirebaseStatus("connecting"); setIsDbReady(false); }
+          else { 
+            await fb.signAnon(fb.auth);
+          }
         });
       } catch (e:any) { setFirebaseStatus("error"); setFirebaseError(e.message); }
     };
@@ -1673,6 +1693,118 @@ export default function App() {
     );
   };
 
+  const renderLinkAccountModal = () => {
+    if (!isLinkModalOpen || !pendingAuthUser) return null;
+    const authType = pendingAuthUser.providerData?.[0]?.providerId === 'google.com' ? 'Google' : 'メールアドレス';
+    const identifier = pendingAuthUser.email || pendingAuthUser.displayName || '認証済みアカウント';
+
+    return (
+      <div className="fixed inset-0 bg-black/90 backdrop-blur-sm flex items-center justify-center z-[500] p-4 animate-fadeIn">
+        <div className={`p-6 rounded-3xl w-full max-w-md shadow-2xl space-y-4 border ${styles.bgCard} ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
+          <div className={`flex justify-between items-center border-b pb-3 ${styles.borderMain}`}>
+            <h3 className="font-black text-sm flex items-center gap-2">
+              <Icon name="ShieldCheck" className="text-emerald-500" />
+              {authType}認証が完了しました
+            </h3>
+            <button 
+              onClick={() => { setIsLinkModalOpen(false); setPendingAuthUser(null); setUiError(''); }}
+              className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"
+            >
+              <Icon name="X" />
+            </button>
+          </div>
+
+          <div className="p-3 bg-purple-500/10 border border-purple-500/20 rounded-2xl text-[11px] font-bold text-purple-600 dark:text-purple-300 flex items-center gap-2">
+            <Icon name="CheckCircle" size={16} className="text-purple-500 shrink-0" />
+            <div className="truncate">ログイン中: <span className="underline">{identifier}</span></div>
+          </div>
+
+          <p className="text-xs text-slate-600 dark:text-slate-300 font-medium">
+            この認証アカウントに紐付けるWasechatのIDを選択してください。
+          </p>
+
+          {/* モード切り替えタブ */}
+          <div className="flex bg-slate-100 dark:bg-slate-800/80 p-1 rounded-2xl border border-slate-200 dark:border-slate-700/60">
+            <button
+              onClick={() => { setTransferMode('link'); setUiError(''); }}
+              className={`flex-1 py-2 text-xs font-black rounded-xl transition cursor-pointer border-0 ${transferMode === 'link' ? 'bg-white dark:bg-slate-700 text-purple-600 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 bg-transparent'}`}
+            >
+              以前のIDを引き継ぐ
+            </button>
+            <button
+              onClick={() => { setTransferMode('create'); setUiError(''); }}
+              className={`flex-1 py-2 text-xs font-black rounded-xl transition cursor-pointer border-0 ${transferMode === 'create' ? 'bg-white dark:bg-slate-700 text-purple-600 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 bg-transparent'}`}
+            >
+              新しいIDを作る
+            </button>
+          </div>
+
+          {uiError && (
+            <div className="p-3 bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400 rounded-xl text-[11px] font-bold">
+              {uiError}
+            </div>
+          )}
+
+          {transferMode === 'link' ? (
+            <div className="space-y-3 pt-1">
+              <div>
+                <label className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">これまでのWasechat ID</label>
+                <input 
+                  className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`}
+                  value={transferIdInput}
+                  onChange={e => setTransferIdInput(e.target.value)}
+                  placeholder="例: mutsu_0120"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">以前のパスワード</label>
+                <input 
+                  type="password"
+                  className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`}
+                  value={transferPassInput}
+                  onChange={e => setTransferPassInput(e.target.value)}
+                  placeholder="以前設定していたパスワード"
+                />
+              </div>
+              <p className="text-[10px] text-slate-400 font-bold leading-relaxed">
+                ※ 引き継ぎを行うと、これまでのコイン・投稿・スタンプを保持したまま、次回以降ワンクリックでログインできるようになります。
+              </p>
+              <button 
+                onClick={handleConfirmLinkAccount}
+                disabled={isPending}
+                className="w-full py-3 bg-[#7c3aed] hover:bg-purple-700 text-white font-extrabold rounded-xl shadow-md cursor-pointer transition border-0 mt-2"
+              >
+                {isPending ? "引き継ぎ処理中..." : "引き継ぎを完了する"}
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3 pt-1">
+              <div>
+                <label className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">新しいWasechat ID</label>
+                <input 
+                  className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`}
+                  value={newWaseIdInput}
+                  onChange={e => setNewWaseIdInput(e.target.value)}
+                  placeholder="半角英数字（例: taro_2026）"
+                />
+              </div>
+              <p className="text-[10px] text-slate-400 font-bold leading-relaxed">
+                ※ チャットやタイムラインで「@ID」として表示されるあなた固有の識別子です（後から変更不可）。
+              </p>
+              <button 
+                onClick={handleConfirmCreateNewWaseId}
+                disabled={isPending}
+                className="w-full py-3 bg-[#7c3aed] hover:bg-purple-700 text-white font-extrabold rounded-xl shadow-md cursor-pointer transition border-0 mt-2"
+              >
+                {isPending ? "アカウント作成中..." : "このIDで新しく始める（50コインGET）"}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   const handleLoginRegister = async () => {
     setUiError(''); if (!loginId.trim() || !loginPass.trim()) return setUiError("入力を完成させてください。");
     const id = loginId.trim();
@@ -1836,6 +1968,275 @@ export default function App() {
         setUiError(e.message === "offline_force" ? "通信エラーまたはデータベースが現在制限されています。ローカルの仮パスワードが一致しません。" : "パスワードが一致しません（オフラインお試し照合）");
       }
     } finally { setIsPending(false); }
+  };
+
+  // Google ログイン・新規登録
+  const handleGoogleSignIn = async () => {
+    setUiError('');
+    setIsPending(true);
+    try {
+      const cred = await fb.signInGoogle();
+      const user = cred.user;
+      setCurrentUser(user);
+
+      // Firestoreから authUid が一致する既存ユーザーを検索
+      const userQuery = fb.query(getColRef('users'), fb.where('authUid', '==', user.uid));
+      const querySnap = await fb.getDocs(userQuery);
+
+      if (querySnap && !querySnap.empty) {
+        const foundUser: any = { id: querySnap.docs[0].id, ...querySnap.docs[0].data() };
+        delete foundUser.pass;
+        delete foundUser.secretQuestion;
+        delete foundUser.secretAnswer;
+        delete foundUser.masterKey;
+
+        const isBanned = ADMIN_USERS.includes(foundUser.id) ? false : await checkBanStatus(foundUser.id).catch(() => false);
+        if (isBanned) {
+          setUiError("このアカウントは制限されています。");
+          setIsPending(false);
+          return;
+        }
+        setLoginUser(foundUser);
+        if (foundUser.pinnedTweet) setPinnedTweetId(foundUser.pinnedTweet);
+        showToast(`Googleアカウントでログインしました (@${foundUser.id})`);
+      } else {
+        // 初回のGoogle認証ユーザー: 引き継ぎまたは新規ID作成モーダルを表示
+        setPendingAuthUser(user);
+        setTransferMode('link');
+        setIsLinkModalOpen(true);
+      }
+    } catch (err: any) {
+      console.error("Google sign in error:", err);
+      setUiError(err.message?.includes('popup-closed-by-user') ? "ログインがキャンセルされました。" : "Googleログインエラー: " + (err.message || String(err)));
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  // メールアドレス ログイン・新規登録
+  const handleEmailAuthSubmit = async () => {
+    setUiError('');
+    if (!emailInput.trim() || !emailPassInput.trim()) {
+      setUiError("メールアドレスとパスワードを入力してください。");
+      return;
+    }
+    setIsPending(true);
+    try {
+      let cred;
+      if (isEmailRegister) {
+        if (emailPassInput.length < 6) {
+          setUiError("パスワードは6文字以上で設定してください。");
+          setIsPending(false);
+          return;
+        }
+        cred = await fb.signUpEmail(emailInput.trim(), emailPassInput.trim());
+      } else {
+        cred = await fb.signInEmail(emailInput.trim(), emailPassInput.trim());
+      }
+      const user = cred.user;
+      setCurrentUser(user);
+
+      // Firestoreから authUid が一致するユーザーを検索
+      const userQuery = fb.query(getColRef('users'), fb.where('authUid', '==', user.uid));
+      const querySnap = await fb.getDocs(userQuery);
+
+      if (querySnap && !querySnap.empty) {
+        const foundUser: any = { id: querySnap.docs[0].id, ...querySnap.docs[0].data() };
+        delete foundUser.pass;
+        delete foundUser.secretQuestion;
+        delete foundUser.secretAnswer;
+        delete foundUser.masterKey;
+
+        const isBanned = ADMIN_USERS.includes(foundUser.id) ? false : await checkBanStatus(foundUser.id).catch(() => false);
+        if (isBanned) {
+          setUiError("このアカウントは制限されています。");
+          setIsPending(false);
+          return;
+        }
+        setLoginUser(foundUser);
+        if (foundUser.pinnedTweet) setPinnedTweetId(foundUser.pinnedTweet);
+        showToast(`メールアドレスでログインしました (@${foundUser.id})`);
+      } else {
+        // 初回のメール認証ユーザー: 引き継ぎまたは新規ID作成モーダルを表示
+        setPendingAuthUser(user);
+        setTransferMode('link');
+        setIsLinkModalOpen(true);
+      }
+    } catch (err: any) {
+      console.error("Email auth error:", err);
+      let msg = err.message || "エラーが発生しました";
+      if (err.code === 'auth/invalid-email') msg = "メールアドレスの形式が正しくありません。";
+      if (err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') msg = "メールアドレスまたはパスワードが正しくありません。";
+      if (err.code === 'auth/email-already-in-use') msg = "このメールアドレスは既に登録されています。ログインをお試しください。";
+      setUiError(msg);
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  // Google/Email認証済みユーザーが既存の旧Wasechat IDを引き継ぐ
+  const handleConfirmLinkAccount = async () => {
+    if (!pendingAuthUser) return;
+    setUiError('');
+    const targetId = transferIdInput.trim();
+    const inputPass = transferPassInput.trim();
+    if (!targetId || !inputPass) {
+      setUiError("引き継ぎたいIDと以前のパスワードを入力してください。");
+      return;
+    }
+    setIsPending(true);
+    try {
+      const userDocRef = getDocRef('users', targetId);
+      const snap = await fb.getDoc(userDocRef);
+      if (!snap.exists()) {
+        setUiError("指定されたWasechat IDが見つかりません。");
+        setIsPending(false);
+        return;
+      }
+      const ud: any = { id: snap.id, ...snap.data() };
+      let storedPass = ud.pass;
+      const secretSnap = await fb.getDoc(getDocRef('users_secrets', targetId)).catch(() => null);
+      if (secretSnap && secretSnap.exists()) {
+        storedPass = secretSnap.data().pass;
+      }
+      if (!checkPassword(inputPass, storedPass)) {
+        setUiError("旧パスワードが一致しません。");
+        setIsPending(false);
+        return;
+      }
+
+      const currentUids = ud.authUids || (ud.authUid ? [ud.authUid] : []);
+      const newUids = currentUids.includes(pendingAuthUser.uid) ? currentUids : [...currentUids, pendingAuthUser.uid];
+
+      const updatePayload: any = {
+        authUid: pendingAuthUser.uid,
+        authUids: newUids,
+        email: pendingAuthUser.email || '',
+        authProvider: pendingAuthUser.providerData?.[0]?.providerId === 'google.com' ? 'google' : 'password'
+      };
+
+      await fb.upd(userDocRef, updatePayload);
+      const linkedUser = { ...ud, ...updatePayload };
+      delete linkedUser.pass;
+      delete linkedUser.secretQuestion;
+      delete linkedUser.secretAnswer;
+      delete linkedUser.masterKey;
+
+      setLoginUser(linkedUser);
+      setIsLinkModalOpen(false);
+      setPendingAuthUser(null);
+      setTransferIdInput('');
+      setTransferPassInput('');
+      showToast(`アカウントの引き継ぎが完了しました！ (@${targetId})`);
+    } catch (err: any) {
+      console.error("Link account error:", err);
+      setUiError("引き継ぎエラー: " + (err.message || String(err)));
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  // Google/Email認証済みユーザーが新規Wasechat IDを作成する
+  const handleConfirmCreateNewWaseId = async () => {
+    if (!pendingAuthUser) return;
+    setUiError('');
+    const newId = newWaseIdInput.trim();
+    if (!newId) {
+      setUiError("Wasechat IDを入力してください。");
+      return;
+    }
+    if (!/^[a-zA-Z0-9_\-]+$/.test(newId)) {
+      setUiError("IDは半角英数字、アンダースコア、ハイフンのみ使用可能です。");
+      return;
+    }
+    setIsPending(true);
+    try {
+      const userDocRef = getDocRef('users', newId);
+      const snap = await fb.getDoc(userDocRef);
+      if (snap.exists()) {
+        setUiError("このIDは既に使用されています。別のIDをお試しください。");
+        setIsPending(false);
+        return;
+      }
+
+      const newUser: any = {
+        id: newId,
+        name: pendingAuthUser.displayName || newId,
+        coins: 50,
+        unlockedStickers: { 'basic_emoji': true },
+        unlockedThemes: {},
+        time: Date.now(),
+        statusMsg: "よろしくお願いします！",
+        authUid: pendingAuthUser.uid,
+        authUids: [pendingAuthUser.uid],
+        email: pendingAuthUser.email || '',
+        authProvider: pendingAuthUser.providerData?.[0]?.providerId === 'google.com' ? 'google' : 'password'
+      };
+
+      await fb.setDoc(userDocRef, newUser);
+      setLoginUser(newUser);
+      setIsLinkModalOpen(false);
+      setPendingAuthUser(null);
+      setNewWaseIdInput('');
+      showToast(`アカウントを作成しました！ようこそ @${newId} さん！🎉`);
+    } catch (err: any) {
+      console.error("Create new user error:", err);
+      setUiError("アカウント作成エラー: " + (err.message || String(err)));
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  // ログイン中の旧アカウントからGoogleアカウントを連携する
+  const handleLinkCurrentAccountWithGoogle = async () => {
+    if (!loginUser) return;
+    setUiError('');
+    setIsPending(true);
+    try {
+      const cred = await fb.signInGoogle();
+      const user = cred.user;
+      setCurrentUser(user);
+
+      // 既に他のIDで使われていないかチェック
+      const userQuery = fb.query(getColRef('users'), fb.where('authUid', '==', user.uid));
+      const querySnap = await fb.getDocs(userQuery);
+      if (querySnap && !querySnap.empty && querySnap.docs[0].id !== loginUser.id) {
+        showToast("このGoogleアカウントは既に別のアカウント (@" + querySnap.docs[0].id + ") に連携されています。");
+        setIsPending(false);
+        return;
+      }
+
+      const currentUids = loginUser.authUids || (loginUser.authUid ? [loginUser.authUid] : []);
+      const newUids = currentUids.includes(user.uid) ? currentUids : [...currentUids, user.uid];
+
+      const upd = {
+        authUid: user.uid,
+        authUids: newUids,
+        email: user.email || '',
+        authProvider: 'google'
+      };
+
+      await fb.upd(getDocRef('users', loginUser.id), upd);
+      setLoginUser({ ...loginUser, ...upd });
+      showToast("Googleアカウントと連携しました！次回からGoogleでログインできます。");
+    } catch (err: any) {
+      console.error("Link Google error:", err);
+      showToast("連携エラー: " + (err.message || String(err)));
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  // 統一ログアウト処理
+  const handleLogout = async () => {
+    try {
+      await fb.signOutUser();
+    } catch(e) {}
+    setLoginUser(null);
+    showToast("ログアウトしました");
+    try {
+      await fb.signAnon(fb.auth);
+    } catch(e) {}
   };
 
   const handleBuySticker = async (packId: string, price: number) => {
@@ -2804,63 +3205,157 @@ export default function App() {
   if(!isDbReady || !loginUser) {
     return (
       <div className={`w-full h-full ${styles.bgMain} flex flex-col items-center justify-center p-3 overflow-y-auto animate-fadeIn relative`}>
-        <GlobalStyles />
+        
         <button onClick={toggleTheme} className={`absolute top-3 right-3 p-2 rounded-full border transition z-50 ${theme==='dark'?'bg-[#1e152f]/80 border-[#581c87]/40 text-amber-400':'bg-white border-slate-200 text-amber-500 shadow-md'}`}><Icon name={theme==="dark"?"Sun":"Moon"} size={16} /></button>
         <div className={`w-full max-w-[420px] ${theme==='dark'?'bg-[#101622] text-white border-none':'bg-white border text-slate-800'} p-6 rounded-3xl shadow-2xl my-auto`}>
-          <div className="flex items-center gap-2 mb-4"><span className="p-1.5 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-lg text-white shadow"><Icon name="Zap" size={16} /></span><span className="font-black text-lg">Wasechat</span></div>
-          {firebaseStatus !== "ready" ? <div className="mb-4 p-3 bg-purple-900/30 text-purple-300 rounded-2xl text-[11px] flex justify-center items-center font-bold">サーバー接続中...</div> : <div className="mb-4 p-3 bg-emerald-500/10 text-emerald-500 rounded-2xl text-[11px] flex justify-center items-center font-bold">サーバー接続完了</div>}
-          <h2 className="text-xl font-black mb-4 flex items-center gap-1.5 text-purple-600 dark:text-purple-400"><Icon name="LogIn" size={20} /> {isRegisterMode ? "新規作成" : "ログイン"}</h2>
+          <div className="flex items-center gap-2 mb-3">
+            <span className="p-1.5 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-lg text-white shadow"><Icon name="Zap" size={16} /></span>
+            <span className="font-black text-lg">Wasechat</span>
+          </div>
+
+          <div className="flex bg-slate-100 dark:bg-slate-800/90 p-1 rounded-2xl mb-4 border border-slate-200 dark:border-slate-700/60">
+            <button 
+              onClick={() => { setAuthTab('google'); setUiError(''); }}
+              className={`flex-1 py-1.5 text-xs font-black rounded-xl transition cursor-pointer border-0 flex items-center justify-center gap-1.5 ${authTab === 'google' ? 'bg-white dark:bg-slate-700 text-purple-600 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 bg-transparent'}`}
+            >
+              <GoogleIcon size={14} /> Google
+            </button>
+            <button 
+              onClick={() => { setAuthTab('email'); setUiError(''); }}
+              className={`flex-1 py-1.5 text-xs font-black rounded-xl transition cursor-pointer border-0 flex items-center justify-center gap-1.5 ${authTab === 'email' ? 'bg-white dark:bg-slate-700 text-purple-600 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 bg-transparent'}`}
+            >
+              <Icon name="Mail" size={14} /> メール
+            </button>
+            <button 
+              onClick={() => { setAuthTab('legacy'); setUiError(''); }}
+              className={`flex-1 py-1.5 text-xs font-black rounded-xl transition cursor-pointer border-0 flex items-center justify-center gap-1.5 ${authTab === 'legacy' ? 'bg-white dark:bg-slate-700 text-purple-600 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 bg-transparent'}`}
+            >
+              <Icon name="Key" size={14} /> 従来ID
+            </button>
+          </div>
+
           {uiError && <div className="mb-4 p-3 bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400 rounded-xl text-[11px] font-bold">{uiError}</div>}
-          {firebaseError && (
-            <div className={`mb-4 p-3.5 rounded-2xl border text-[10px] leading-relaxed ${theme === 'dark' ? 'bg-rose-950/40 border-rose-900/50 text-rose-300' : 'bg-rose-50 border-rose-200 text-rose-700'}`}>
-              <div className="font-extrabold flex items-center gap-1.5 mb-1.5 text-xs">
-                <Icon name="AlertTriangle" size={13} className="text-rose-500 animate-pulse" /> アクセス権・接続エラーが発生中
-              </div>
-              <p className="mb-2 font-medium whitespace-pre-wrap">{firebaseError}</p>
-              <div className={`border-t pt-2 space-y-1 my-1 ${theme === 'dark' ? 'border-rose-900/30' : 'border-rose-200'}`}>
-                <div className="font-black text-purple-600 dark:text-purple-450">💡 Google Sitesで動かすための解決ガイド:</div>
-                <div className="space-y-1.5 text-left leading-normal pl-0.5">
-                  <div>
-                    <strong>① 埋め込み方法を変更する:</strong> Google Sitesで埋め込む際は、<strong>「埋め込みコード (HTML)」タブを使用せず</strong>、必ず<strong>「URL」タブを選択</strong>して、このアプリの共有URL（<code>https://ais-pre-...</code>）を直接貼り付けてください（※コード貼付だとCookieやローカルストレージ制限でFirebaseが起動しません）。
-                  </div>
-                  <div>
-                    <strong>② Firestoreのルール確認:</strong> Firebase Console の [Firestore Database] ➔ [ルール] タブで、読み書きが全員に許可されているか確認してください（テスト/開発用ルール: <code>allow read, write: if true;</code>）。
-                  </div>
-                  <div>
-                    <strong>③ 匿名ログインを有効化:</strong> Firebase Console の [Authentication] ➔ [Sign-in method] タブで、<strong>【匿名 (Anonymous)】ログインを有効</strong>に設定してください。これが無効だと初期接続でエラーになります。
-                  </div>
+
+          {/* 1. Google認証タブ */}
+          {authTab === 'google' && (
+            <div className="space-y-4 animate-fadeIn">
+              <div className="text-center py-2">
+                <div className="w-12 h-12 mx-auto rounded-2xl bg-purple-500/10 flex items-center justify-center mb-2">
+                  <GoogleIcon size={24} />
                 </div>
+                <h3 className="font-extrabold text-sm mb-1">Googleアカウントで安全にログイン</h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+                  パスワード管理不要。既存のIDをお持ちの方も、初回ログイン後に引き継ぎ可能です。
+                </p>
+              </div>
+
+              <button 
+                onClick={handleGoogleSignIn}
+                disabled={isPending || firebaseStatus !== "ready"}
+                className="w-full py-3 bg-white hover:bg-slate-50 text-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-white font-extrabold text-xs rounded-xl shadow-md border border-slate-200 dark:border-slate-700 flex items-center justify-center gap-2 cursor-pointer transition"
+              >
+                <GoogleIcon size={18} />
+                {isPending ? "認証中..." : "Googleでログイン / 新規登録"}
+              </button>
+            </div>
+          )}
+
+          {/* 2. メールアドレス認証タブ */}
+          {authTab === 'email' && (
+            <div className="space-y-3 animate-fadeIn">
+              <div className="flex justify-between items-center mb-1">
+                <h3 className="text-xs font-black text-purple-600 dark:text-purple-400 flex items-center gap-1">
+                  <Icon name="Mail" size={14} /> {isEmailRegister ? "メールアドレスで新規登録" : "メールアドレスでログイン"}
+                </h3>
+                <button 
+                  onClick={() => { setIsEmailRegister(!isEmailRegister); setUiError(''); }}
+                  className="text-[10px] text-purple-500 hover:underline font-bold bg-transparent border-0 cursor-pointer"
+                >
+                  {isEmailRegister ? "ログインに切り替え" : "新規登録はこちら"}
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-black text-slate-600 dark:text-white mb-1 uppercase">メールアドレス</label>
+                <input 
+                  type="email"
+                  className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`} 
+                  value={emailInput} 
+                  onChange={e => setEmailInput(e.target.value)} 
+                  placeholder="name@example.com"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-black text-slate-600 dark:text-white mb-1 uppercase">パスワード</label>
+                <input 
+                  type="password"
+                  className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`} 
+                  value={emailPassInput} 
+                  onChange={e => setEmailPassInput(e.target.value)} 
+                  placeholder={isEmailRegister ? "6文字以上のパスワード" : "パスワード"}
+                />
+              </div>
+
+              <button 
+                onClick={handleEmailAuthSubmit} 
+                disabled={isPending || firebaseStatus !== "ready"} 
+                className="w-full py-2.5 bg-[#7c3aed] hover:bg-purple-700 text-white font-extrabold rounded-xl shadow-md cursor-pointer transition border-0 mt-1"
+              >
+                {isPending ? "認証処理中..." : (isEmailRegister ? "メールアドレスで登録" : "メールアドレスでログイン")}
+              </button>
+            </div>
+          )}
+
+          {/* 3. 従来のID/パスワード認証タブ（引き継ぎ移行用） */}
+          {authTab === 'legacy' && (
+            <div className="space-y-3 animate-fadeIn">
+              <div className="p-2.5 bg-amber-500/10 border border-amber-500/20 rounded-xl text-[10.5px] font-bold text-amber-600 dark:text-amber-400 leading-relaxed">
+                💡 従来のID/パスワードでログイン後、Googleまたはメールアドレスと連携して安全に引き継ぎできます。
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-black text-slate-600 dark:text-white mb-1 uppercase">Wasechat ID</label>
+                <input className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`} value={loginId} onChange={e=>setLoginId(e.target.value)} placeholder="半角英数字"/>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-black text-slate-600 dark:text-white mb-1 uppercase">パスワード</label>
+                <input className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`} type="password" value={loginPass} onChange={e=>setLoginPass(e.target.value)} placeholder="パスワード"/>
+              </div>
+
+              <button 
+                onClick={handleLoginRegister} 
+                disabled={isPending || firebaseStatus !== "ready"} 
+                className="w-full py-2.5 bg-[#7c3aed] text-white font-extrabold rounded-xl shadow-md cursor-pointer border-0 mt-1"
+              >
+                {isPending ? "確認中..." : (isRegisterMode ? "新規作成してログイン" : "従来のIDでログイン")}
+              </button>
+
+              <div className="flex justify-between items-center text-[10px] pt-1">
+                <button 
+                  onClick={() => { setUiError(''); setIsResetPassModalOpen(true); }} 
+                  className="text-slate-500 hover:text-purple-500 font-bold bg-transparent border-0 cursor-pointer"
+                >
+                  パスワードを忘れた場合
+                </button>
+                <button 
+                  onClick={() => { setIsRegisterMode(!isRegisterMode); setUiError(''); }} 
+                  className="text-purple-500 font-black bg-transparent border-0 cursor-pointer"
+                >
+                  {isRegisterMode ? "既存IDで入る" : "ID新規登録はこちら"}
+                </button>
               </div>
             </div>
           )}
-          <div className="space-y-3 mb-4">
-            <div><label className="block text-[10px] font-black text-slate-600 dark:text-white mb-1.5 uppercase">ID</label><input className={`w-full p-3 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`} value={loginId} onChange={e=>setLoginId(e.target.value)} placeholder="半角英数字"/></div>
-            <div><label className="block text-[10px] font-black text-slate-600 dark:text-white mb-1.5 uppercase">パスワード</label><input className={`w-full p-3 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`} type="password" value={loginPass} onChange={e=>setLoginPass(e.target.value)} placeholder="パスワード"/></div>
-          </div>
-          
-          <div className="text-[10.5px] text-slate-550 dark:text-slate-400 mb-4 leading-normal text-center font-bold">
+
+          <div className="text-[10.5px] text-slate-550 dark:text-slate-400 mt-4 leading-normal text-center font-bold">
             続行することで、
             <button onClick={() => setActivePolicyDoc('terms')} className="text-[#7c3aed] dark:text-purple-400 hover:underline font-black bg-transparent border-0 p-0 cursor-pointer mx-0.5">利用規約</button>
             および
             <button onClick={() => setActivePolicyDoc('privacy')} className="text-[#7c3aed] dark:text-purple-400 hover:underline font-black bg-transparent border-0 p-0 cursor-pointer mx-0.5">プライバシーポリシー</button>
             に同意したとみなされます。
           </div>
-
-          <button onClick={handleLoginRegister} disabled={isPending || firebaseStatus!=="ready"} className="w-full py-3 bg-[#7c3aed] text-white font-extrabold rounded-xl shadow-md cursor-pointer">{isPending ? "確認中..." : (isRegisterMode ? "新規作成してログイン" : "ログインする")}</button>
-          {!isRegisterMode && (
-            <div className="mt-3 text-center">
-              <button 
-                onClick={() => {
-                  setUiError('');
-                  setIsResetPassModalOpen(true);
-                }} 
-                className="text-[10px] text-slate-500 hover:text-purple-500 font-bold bg-transparent border-0 cursor-pointer"
-              >
-                パスワードを忘れた場合
-              </button>
-            </div>
-          )}
-          <button onClick={()=>{setIsRegisterMode(!isRegisterMode);setUiError('');}} className="w-full mt-3 text-[11px] text-purple-500 font-black flex items-center justify-center gap-1"><Icon name="RefreshCw" size={10} /> {isRegisterMode ? "登録済みの方はこちら" : "新規作成はこちら"}</button>
         </div>
 
         {/* ログイン画面右下のバージョン表記 */}
@@ -2870,6 +3365,7 @@ export default function App() {
 
         {renderPolicyModal()}
         {renderResetPassModal()}
+        {renderLinkAccountModal()}
       </div>
     );
   }
@@ -3023,7 +3519,7 @@ export default function App() {
           <div onClick={()=>setProfileTarget(loginUser.id)} className={`flex items-center gap-3 p-2 rounded-2xl border ${borderOutline} ${footerBg} shadow-sm cursor-pointer`}>
             <div className="shrink-0">{renderAvatarBox(loginUser.id, false, "w-10 h-10")}</div>
             <div className="flex-1 min-w-0"><div className={`truncate font-bold text-xs ${isDark ? 'text-white' : 'text-slate-800'}`}>@{loginUser.id}</div><div className="text-[10px] text-amber-500 font-extrabold">🪙 {loginUser.coins||0}</div></div>
-            <button onClick={(e)=>{e.stopPropagation();setLoginUser(null);}} className={`p-2 transition ${isDark ? 'text-white/75 hover:text-red-500' : 'text-slate-500 hover:text-red-550'}`}><Icon name="LogOut" size={16}/></button>
+            <button onClick={(e)=>{e.stopPropagation();handleLogout();}} className={`p-2 transition ${isDark ? 'text-white/75 hover:text-red-500' : 'text-slate-500 hover:text-red-550'}`} title="ログアウト"><Icon name="LogOut" size={16}/></button>
           </div>
         </div>
       </div>
@@ -3034,11 +3530,11 @@ export default function App() {
 
   return (
     <div className={`fixed inset-0 flex overflow-hidden ${styles.bgMain} font-sans transition-colors duration-300`} style={getCustomInlineStyle('bg')}>
-      <GlobalStyles />
-      <div className={`hidden md:flex flex-col ${isDesktopSidebarCollapsed ? 'w-16' : 'w-64'} border-r ${styles.sidebarClass} shrink-0 h-full overflow-hidden transition-all duration-300 pt-[env(safe-area-inset-top,0px)]`} style={getCustomInlineStyle('card')}><RenderSideBar /></div>
+      
+      <div className={`hidden md:flex flex-col ${isDesktopSidebarCollapsed ? 'w-16' : 'w-64'} border-r ${styles.sidebarClass} shrink-0 h-full overflow-hidden transition-all duration-300`} style={getCustomInlineStyle('card')}><RenderSideBar /></div>
 
       <div className="flex-1 flex flex-col h-full min-h-0 overflow-hidden relative">
-        <div className={`border-b ${styles.headerClass} px-4 flex items-center justify-between shadow-sm shrink-0 z-30 pt-[env(safe-area-inset-top,0px)]`} style={getCustomInlineStyle('card')}>
+        <div className={`border-b ${styles.headerClass} px-4 flex items-center justify-between shadow-sm shrink-0 z-30`} style={getCustomInlineStyle('card')}>
           <div className="h-12 flex items-center justify-between w-full">
             <div className="flex items-center gap-2">
               <button 
@@ -3074,6 +3570,32 @@ export default function App() {
         </div>
 
         {selectedHashTag && <div className="bg-cyan-500/10 border-b border-cyan-500/20 px-4 py-2 flex items-center justify-between text-xs font-bold text-cyan-600 dark:text-cyan-400 shrink-0"><span className="flex items-center gap-1.5"><Icon name="Hash" size={14}/>タグ「{selectedHashTag}」で絞り込み中</span><button onClick={()=>setSelectedHashTag('')} className="px-2 py-1 bg-cyan-600 text-white rounded-md text-[10px]">解除</button></div>}
+
+        {/* 未連携アカウントに対する引き継ぎ・保護バナー */}
+        {loginUser && (!loginUser.authProvider || loginUser.authProvider === 'anonymous') && !isLinkPromptDismissed && (
+          <div className="bg-gradient-to-r from-purple-900/90 via-indigo-900/90 to-purple-950/90 text-white px-4 py-2 text-xs flex items-center justify-between shadow border-b border-purple-500/30 shrink-0 z-40 animate-fadeIn">
+            <div className="flex items-center gap-2 min-w-0 pr-2">
+              <span className="p-1 bg-amber-400 text-slate-900 rounded-lg font-black text-[10px] shrink-0"><Icon name="Shield" size={13} /></span>
+              <span className="truncate"><strong>アカウント保護のお願い:</strong> Googleアカウントと連携するとパスワード紛失時も復旧でき、次回からワンタップでログインできます。</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button 
+                onClick={handleLinkCurrentAccountWithGoogle}
+                disabled={isPending}
+                className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-800 rounded-lg font-black text-[11px] flex items-center gap-1.5 shadow cursor-pointer transition border-0"
+              >
+                <GoogleIcon size={13} /> {isPending ? "処理中..." : "Googleと連携"}
+              </button>
+              <button 
+                onClick={() => setIsLinkPromptDismissed(true)} 
+                className="p-1 text-slate-300 hover:text-white bg-transparent border-0 cursor-pointer"
+                title="閉じる"
+              >
+                <Icon name="X" size={14} />
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="flex-1 overflow-hidden relative min-h-0 w-full flex flex-col">
           
@@ -3433,7 +3955,7 @@ export default function App() {
                   );
                 })}
               </div>
-              <div className={`p-2.5 sm:p-4 border-t ${styles.bgCard} border-slate-200 dark:border-slate-800 z-30 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] shrink-0`} style={getCustomInlineStyle('card')}>
+              <div className={`p-2.5 sm:p-4 border-t ${styles.bgCard} border-slate-200 dark:border-slate-800 z-30 shrink-0`} style={getCustomInlineStyle('card')}>
                 <div className="flex gap-2 items-center relative">
                   {isStickerMenuOpen && (
                     <div className={`absolute bottom-full mb-3 left-0 w-72 h-80 ${styles.bgCardInner} border ${styles.borderMain} rounded-2xl shadow-xl flex flex-col overflow-hidden z-50`}>
@@ -5239,7 +5761,7 @@ export default function App() {
 
       {isMobileSidebarOpen && (
         <div className="md:hidden fixed inset-0 bg-black/80 z-[100] animate-fadeIn flex justify-start">
-          <div className={`w-72 h-full ${styles.sidebarClass} border-r p-4 pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] flex flex-col overflow-hidden`} style={getCustomInlineStyle('card')}><RenderSideBar/></div>
+          <div className={`w-72 h-full ${styles.sidebarClass} border-r p-4 flex flex-col overflow-hidden`} style={getCustomInlineStyle('card')}><RenderSideBar/></div>
           <div className="flex-1" onClick={()=>setIsMobileSidebarOpen(false)}></div>
         </div>
       )}

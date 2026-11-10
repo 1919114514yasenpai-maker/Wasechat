@@ -1,5 +1,16 @@
 import { initializeApp } from "firebase/app";
-import { getAuth, signInAnonymously, onAuthStateChanged } from "firebase/auth";
+import { 
+  getAuth, 
+  signInAnonymously, 
+  onAuthStateChanged, 
+  GoogleAuthProvider, 
+  signInWithPopup, 
+  signInWithEmailAndPassword, 
+  createUserWithEmailAndPassword, 
+  signOut, 
+  sendPasswordResetEmail,
+  linkWithPopup
+} from "firebase/auth";
 import { initializeFirestore, collection, doc, setDoc, addDoc, getDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, limit, getDocFromServer, increment, where, getDocs, deleteField, arrayUnion } from "firebase/firestore";
 
 const firebaseConfig = {
@@ -132,6 +143,13 @@ export const fb = {
   },
   signAnon: signInAnonymously,
   onAuth: onAuthStateChanged,
+  googleProvider: new GoogleAuthProvider(),
+  signInGoogle: () => signInWithPopup(auth, new GoogleAuthProvider()),
+  linkGoogle: (user: any) => linkWithPopup(user, new GoogleAuthProvider()),
+  signInEmail: (email: string, pass: string) => signInWithEmailAndPassword(auth, email, pass),
+  signUpEmail: (email: string, pass: string) => createUserWithEmailAndPassword(auth, email, pass),
+  signOutUser: () => signOut(auth),
+  resetEmailPass: (email: string) => sendPasswordResetEmail(auth, email),
   query,
   orderBy,
   limit,

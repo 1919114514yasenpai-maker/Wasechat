@@ -19,7 +19,10 @@
         "time": { "type": "number" },
         "authUids": { "type": "array", "maxItems": 5 },
         "pinnedTweet": { "type": "string", "maxLength": 64 },
-        "pushSubscription": { "type": "object" }
+        "pushSubscription": { "type": "object" },
+        "email": { "type": "string", "maxLength": 128 },
+        "authProvider": { "type": "string", "enum": ["google", "password", "anonymous"] },
+        "statusMsg": { "type": "string", "maxLength": 140 }
       },
       "required": ["id", "authUid", "time"]
     },
