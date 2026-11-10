@@ -2860,7 +2860,7 @@ export default function App() {
 
         {/* ログイン画面右下のバージョン表記 */}
         <div className="fixed bottom-3 right-4 text-[10px] font-mono font-semibold text-slate-400 dark:text-slate-500 select-none opacity-80 z-50 pointer-events-none">
-          Wasechat v3.0.3
+          Wasechat v3.0.5
         </div>
 
         {renderPolicyModal()}
@@ -3028,7 +3028,7 @@ export default function App() {
   const isChatRoom = room.startsWith('room_') || room.startsWith('public') || room.startsWith('pri_') || room.startsWith('dm_') || !!publicRooms[room];
 
   return (
-    <div className={`w-full h-[100dvh] flex overflow-hidden ${styles.bgMain} font-sans transition-colors duration-300`} style={getCustomInlineStyle('bg')}>
+    <div className={`fixed inset-0 flex overflow-hidden ${styles.bgMain} font-sans transition-colors duration-300`} style={getCustomInlineStyle('bg')}>
       <GlobalStyles />
       <div className={`hidden md:flex flex-col ${isDesktopSidebarCollapsed ? 'w-16' : 'w-64'} border-r ${styles.sidebarClass} shrink-0 h-full overflow-hidden transition-all duration-300 pt-[env(safe-area-inset-top,0px)]`} style={getCustomInlineStyle('card')}><RenderSideBar /></div>
 
@@ -3103,7 +3103,7 @@ export default function App() {
                   )}
                 </div>
               </div>
-              <div id="timeline-container" className="flex-1 overflow-y-auto min-h-0 p-4 pb-0 md:pb-0 space-y-4 relative pb-[env(safe-area-inset-bottom,0px)]">
+              <div id="timeline-container" className="flex-1 overflow-y-auto min-h-0 p-4 pb-0 md:pb-0 space-y-4 relative ">
                 <div className="max-w-xl mx-auto space-y-4">
                   {firebaseError && (
                     <div className={`p-4 rounded-xl border text-xs font-bold leading-relaxed shadow-sm ${theme === 'dark' ? 'bg-amber-950/40 border-amber-900/50 text-amber-300' : 'bg-amber-50 border-amber-200 text-amber-700'}`}>
@@ -4357,8 +4357,8 @@ export default function App() {
 
           {/* トーク・友達ルーム */}
           {room === 'messages' && (
-            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn px-4 pt-4 md:px-6 md:pt-6 pb-0 md:pb-0 w-full relative min-h-0 pb-[env(safe-area-inset-bottom,0px)]">
-              <div className="max-w-5xl mx-auto w-full flex-1 flex flex-col md:flex-row gap-5 overflow-hidden">
+            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn px-4 pt-4 md:px-6 md:pt-6 pb-0 md:pb-0 w-full relative min-h-0">
+              <div className="max-w-5xl mx-auto w-full flex-1 flex flex-col md:flex-row gap-5 overflow-hidden h-full">
                 <div className={`w-full ${isFriendListCollapsed ? 'md:w-16 p-2' : 'md:w-80 p-4'} ${styles.bgCard} border ${styles.borderMain} rounded-2xl flex flex-col shrink-0 z-20 transition-all duration-300`}>
                   
                   {/* Header Row with Collapse Toggle Button */}
@@ -5176,7 +5176,7 @@ export default function App() {
         {/* Mobile Bottom Navigation Bar (Visible only on top-level tabs, hidden during active chat room) */}
         {!isChatRoom && (
           <nav 
-            className={`md:hidden fixed bottom-0 left-0 right-0 z-40 border-t ${styles.headerClass} shadow-2xl backdrop-blur-md pb-[env(safe-area-inset-bottom,0px)]`}
+            className={`md:hidden fixed bottom-0 left-0 right-0 z-40 border-t ${styles.headerClass} shadow-2xl backdrop-blur-md `}
             style={getCustomInlineStyle('card')}
           >
             <div className="h-14 grid grid-cols-5 items-center px-1">
