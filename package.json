@@ -16,18 +16,23 @@
     "deploy:rules": "firebase deploy --only firestore:rules",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit && eslint ."
   },
   "dependencies": {
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
+    "@firebase/rules-unit-testing": "^6.0.0",
     "@tailwindcss/vite": "^4.1.14",
+    "@types/jest": "^30.0.0",
     "@vitejs/plugin-react": "^5.0.4",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "firebase": "^12.14.0",
     "firebase-functions": "^7.2.5",
+    "jest": "^30.5.2",
     "lucide-react": "^0.546.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "ts-jest": "^29.4.15",
     "vite": "^6.2.3",
     "web-push": "^3.6.7"
   },

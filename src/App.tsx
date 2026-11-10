@@ -998,7 +998,7 @@ export default function App() {
             setCurrentUser(user); 
             setFirebaseStatus("ready"); 
             setIsDbReady(true); 
-            console.log("Wasechat v3.0.8 - PWA Ready");
+            console.log("Wasechat v3.0.2 - PWA Ready");
           } 
           else { setFirebaseStatus("connecting"); setIsDbReady(false); }
         });
@@ -2865,7 +2865,7 @@ export default function App() {
 
         {/* ログイン画面右下のバージョン表記 */}
         <div className="fixed bottom-3 right-4 text-[10px] font-mono font-semibold text-slate-400 dark:text-slate-500 select-none opacity-80 z-50 pointer-events-none">
-          Wasechat v3.0.8
+          Wasechat v3.0.2
         </div>
 
         {renderPolicyModal()}

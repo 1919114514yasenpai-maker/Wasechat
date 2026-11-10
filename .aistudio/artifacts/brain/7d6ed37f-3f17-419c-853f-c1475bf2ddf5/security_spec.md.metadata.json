@@ -1,0 +1,6 @@
+{
+  "summary":  "Security specification for Wasechat, defining data invariants and test payloads for hardening Firestore rules.",
+  "updatedAt":  "2026-11-10T07:09:24.381333314Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}

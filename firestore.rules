@@ -2,46 +2,207 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Default deny for unmapped paths
+    // -------------------------------------------------------------------------
+    // 0. GLOBAL SAFETY NET
+    // -------------------------------------------------------------------------
     match /{document=**} {
       allow read, write: if false;
     }
 
+    // -------------------------------------------------------------------------
+    // 1. GLOBAL HELPERS
+    // -------------------------------------------------------------------------
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Auth tokens NEVER contain custom claims. Explicitly look up roles.
+    function isAdmin(appId) {
+      return isSignedIn() && exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/admins/$(request.auth.uid));
+    }
+
+    // Helper to verify that the user owns the custom ID 'u'
+    function ownsCustomId(appId, customId) {
+      return isSignedIn() && 
+             exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)) &&
+             get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)).data.authUid == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. ENTITY VALIDATORS (Strict Schema)
+    // -------------------------------------------------------------------------
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['id', 'authUid', 'time']) &&
+             data.keys().hasOnly(['id', 'authUid', 'name', 'coins', 'role', 'isAdmin', 'unlockedStickers', 'unlockedThemes', 'currentTheme', 'status', 'avatar', 'time', 'authUids', 'pinnedTweet', 'pushSubscription', 'lastReadTimes', 'lastActive', 'roleName', 'roleColor', 'roles', 'subIntro', 'ownsCustomId']) &&
+             data.id is string && data.id.size() <= 32 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.authUid == request.auth.uid &&
+             data.time is number && // Note: App uses millisecond numbers, not Firestore Timestamps
+             (!('name' in data) || (data.name is string && data.name.size() <= 64)) &&
+             (!('status' in data) || (data.status is string && data.status.size() <= 140)) &&
+             (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 64)) &&
+             (!('authUids' in data) || (data.authUids is list && data.authUids.size() <= 5));
+    }
+
+    function isValidUserSecret(data) {
+      return data.keys().hasAll(['pass']) &&
+             data.keys().hasOnly(['pass', 'secretQuestion', 'secretAnswer', 'masterKey']) &&
+             data.pass is string && data.pass.size() >= 64 && data.pass.size() <= 128 &&
+             (!('secretQuestion' in data) || (data.secretQuestion is string && data.secretQuestion.size() <= 128)) &&
+             (!('secretAnswer' in data) || (data.secretAnswer is string && data.secretAnswer.size() <= 128)) &&
+             (!('masterKey' in data) || (data.masterKey is string && data.masterKey.size() <= 128));
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['id', 'u', 't', 'time', 'roomId']) &&
+             data.keys().hasOnly(['id', 'u', 't', 'time', 'roomId', 'img', 'isSticker', 'isAnonymous', 'reactions']) &&
+             data.id is string && data.id.matches('^msg_[a-zA-Z0-9_\\-]+$') &&
+             data.u is string && data.u.size() <= 32 &&
+             data.t is string && data.t.size() <= 1000 &&
+             data.roomId is string && data.roomId.size() <= 128 &&
+             (!('img' in data) || (data.img is string && data.img.size() <= 100000));
+    }
+
+    function isValidTweet(data) {
+      return data.keys().hasAll(['id', 'u', 't', 'time']) &&
+             data.keys().hasOnly(['id', 'u', 't', 'time', 'img', 'isSticker', 'isAnonymous', 'likes']) &&
+             data.id is string && data.id.matches('^tweet_[a-zA-Z0-9_\\-]+$') &&
+             data.u is string && data.u.size() <= 32 &&
+             data.t is string && data.t.size() <= 200 &&
+             (!('img' in data) || (data.img is string && data.img.size() <= 100000));
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. APP DATA MATCH BLOCKS
+    // -------------------------------------------------------------------------
     match /artifacts/{appId}/public/data {
 
-      function isSignedIn() {
-        return request.auth != null;
+      // -- USERS --
+      match /users/{userId} {
+        allow get: if isSignedIn();
+        allow list: if isAdmin(appId);
+        allow create: if isSignedIn() && isValidUser(incoming()) && userId == incoming().id;
+        allow update: if isSignedIn() && (
+          // Admin override
+          isAdmin(appId) ||
+          // User self-update: restricted fields
+          (userId == incoming().id && existing().authUid == request.auth.uid && isValidUser(incoming()) &&
+           incoming().authUid == existing().authUid && // Immutable authUid
+           incoming().id == existing().id && // Immutable id
+           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'status', 'avatar', 'currentTheme', 'pinnedTweet', 'pushSubscription', 'lastReadTimes', 'lastActive', 'roleName', 'roleColor', 'roles', 'subIntro']))
+        );
+        allow delete: if isAdmin(appId);
       }
 
-      // App Data Collections - Unrestricted read/write for authenticated app users
-      match /timeline/{tweetId} { allow read, write: if isSignedIn(); }
-      match /messages/{msgId} { allow read, write: if isSignedIn(); }
-      match /replies/{replyId} { allow read, write: if isSignedIn(); }
-      match /rooms/{roomId} { allow read, write: if isSignedIn(); }
-      match /stories/{storyId} { allow read, write: if isSignedIn(); }
-      match /blogs/{blogId} { allow read, write: if isSignedIn(); }
-      match /friends/{docId} { allow read, write: if isSignedIn(); }
-      match /news/{docId} { allow read, write: if isSignedIn(); }
-      match /bans/{targetId} { allow read, write: if isSignedIn(); }
-      match /reports/{reportId} { allow read, write: if isSignedIn(); }
-      match /bugs/{bugId} { allow read, write: if isSignedIn(); }
-      match /stamp_applications/{id} { allow read, write: if isSignedIn(); }
-      match /shop_themes/{themeId} { allow read, write: if isSignedIn(); }
-      match /shop_stickers/{stickerId} { allow read, write: if isSignedIn(); }
-      match /policy/{policyId} { allow read, write: if isSignedIn(); }
-      match /users/{userId} { allow read, write: if isSignedIn(); }
-
-      // Sensitive Credentials Isolation - Prevent query scraping & listing
+      // -- USER SECRETS --
       match /users_secrets/{userId} {
-        allow get, create, update: if isSignedIn();
+        // Only owner can see their own secrets
+        allow get: if isSignedIn() && (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.authUid == request.auth.uid || isAdmin(appId));
+        allow create: if isSignedIn() && isValidUserSecret(incoming()) && (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.authUid == request.auth.uid);
+        allow update: if isSignedIn() && isValidUserSecret(incoming()) && (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.authUid == request.auth.uid || isAdmin(appId));
         allow list, delete: if false;
       }
 
-      // Dynamic Custom User Stickers
-      match /{collectionName}/{docId} {
-        allow read, write: if isSignedIn() && collectionName.matches('^my_stickers_[a-zA-Z0-9_\\-]+$');
+      // -- MESSAGES --
+      match /messages/{msgId} {
+        allow get: if isSignedIn();
+        // Secure list: users must filter by roomId. 
+        // For public rooms, anyone can see. For private rooms, we'd ideally check members.
+        // But Pillar 8 forbids get() in list. 
+        // We allow list for public rooms explicitly or if the client filters by a roomId they own.
+        allow list: if isSignedIn() && (resource.data.roomId == 'public' || resource.data.roomId == 'public_24h' || isAdmin(appId));
+        
+        allow create: if isSignedIn() && isValidMessage(incoming()) && ownsCustomId(appId, incoming().u);
+        allow update: if isAdmin(appId); // Messages are immutable for users
+        allow delete: if isSignedIn() && (ownsCustomId(appId, existing().u) || isAdmin(appId));
       }
 
+      // -- TIMELINE --
+      match /timeline/{tweetId} {
+        allow get: if isSignedIn();
+        allow list: if isSignedIn(); // Public timeline
+        allow create: if isSignedIn() && isValidTweet(incoming()) && ownsCustomId(appId, incoming().u);
+        allow update: if isSignedIn() && (
+          // Like action: only 'likes' field
+          (incoming().diff(existing()).affectedKeys().hasOnly(['likes']) && isValidTweet(incoming())) ||
+          // Edit action: only 't' and 'img' by owner
+          (ownsCustomId(appId, existing().u) && incoming().diff(existing()).affectedKeys().hasOnly(['t', 'img']) && isValidTweet(incoming()) &&
+           incoming().u == existing().u && incoming().id == existing().id) ||
+          isAdmin(appId)
+        );
+        allow delete: if isSignedIn() && (ownsCustomId(appId, existing().u) || isAdmin(appId));
+      }
+
+      // -- REPLIES --
+      match /replies/{replyId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() && ownsCustomId(appId, incoming().u);
+        allow delete: if isSignedIn() && (ownsCustomId(appId, existing().u) || isAdmin(appId));
+      }
+
+      // -- ROOMS --
+      match /rooms/{roomId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() && ownsCustomId(appId, incoming().creator);
+        allow update: if isSignedIn() && (
+          (ownsCustomId(appId, existing().creator) && incoming().id == existing().id) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['members', 'memberUids']) && incoming().id == existing().id) ||
+          isAdmin(appId)
+        );
+        allow delete: if isAdmin(appId);
+      }
+
+      // -- FRIENDS --
+      match /friends/{docId} {
+        allow read: if isSignedIn() && (ownsCustomId(appId, existing().user) || ownsCustomId(appId, existing().friend) || isAdmin(appId));
+        allow list: if isSignedIn() && (ownsCustomId(appId, resource.data.user) || ownsCustomId(appId, resource.data.friend) || isAdmin(appId));
+        allow create: if isSignedIn() && ownsCustomId(appId, incoming().user);
+        allow delete: if isSignedIn() && (ownsCustomId(appId, existing().user) || ownsCustomId(appId, existing().friend) || isAdmin(appId));
+      }
+
+      // -- ADMIN & SYSTEM COLLECTIONS --
+      match /news/{docId} { allow read: if isSignedIn(); allow write: if isAdmin(appId); }
+      match /bans/{targetId} { allow read: if isSignedIn() && (targetId == request.auth.uid || isAdmin(appId)); allow write: if isAdmin(appId); }
+      match /policy/{policyId} { allow read: if isSignedIn(); allow write: if isAdmin(appId); }
+      match /admins/{uid} { allow read: if isSignedIn(); allow write: if false; }
+
+      // -- USER CONTENT --
+      match /stories/{storyId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() && ownsCustomId(appId, incoming().u);
+        allow delete: if isSignedIn() && (ownsCustomId(appId, existing().u) || isAdmin(appId));
+      }
+      match /blogs/{blogId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() && ownsCustomId(appId, incoming().u);
+        allow update: if isSignedIn() && (ownsCustomId(appId, existing().u) || isAdmin(appId));
+        allow delete: if isSignedIn() && (ownsCustomId(appId, existing().u) || isAdmin(appId));
+      }
+
+      // -- FEEDBACK & SHOP --
+      match /reports/{reportId} { allow create: if isSignedIn() && ownsCustomId(appId, incoming().reporter); allow read, write: if isAdmin(appId); }
+      match /bugs/{bugId} { allow create: if isSignedIn(); allow read, write: if isAdmin(appId); }
+      match /stamp_applications/{id} { allow read: if isSignedIn() && (ownsCustomId(appId, existing().u) || isAdmin(appId)); allow create: if isSignedIn() && ownsCustomId(appId, incoming().u); allow write: if isAdmin(appId); }
+      match /shop_themes/{themeId} { allow read: if isSignedIn(); allow write: if isAdmin(appId); }
+      match /shop_stickers/{stickerId} { allow read: if isSignedIn(); allow write: if isAdmin(appId); }
+
+      // -- DYNAMIC COLLECTIONS --
+      match /{collectionName}/{docId} {
+        allow read, write: if isSignedIn() && collectionName.matches('^my_stickers_' + request.auth.uid + '$');
+      }
     }
   }
 }

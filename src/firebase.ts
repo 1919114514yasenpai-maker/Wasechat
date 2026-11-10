@@ -32,18 +32,104 @@ async function testConnection() {
 }
 testConnection();
 
+// Standardized error handling for security auditing
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  }
+}
+
+export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo: auth.currentUser?.providerData?.map(provider => ({
+        providerId: provider.providerId,
+        email: provider.email,
+      })) || []
+    },
+    operationType,
+    path
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
 // Helper functions that the UI relies on
 export const fb = {
   auth,
   db,
   col: collection,
   doc,
-  setDoc,
-  addDoc,
-  getDoc,
-  upd: updateDoc,
-  del: deleteDoc,
-  onSnap: onSnapshot,
+  setDoc: async (docRef: any, data: any, options?: any) => {
+    try {
+      if (options) return await setDoc(docRef, data, options);
+      return await setDoc(docRef, data);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, docRef.path);
+    }
+  },
+  addDoc: async (colRef: any, data: any) => {
+    try {
+      return await addDoc(colRef, data);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, colRef.path);
+    }
+  },
+  getDoc: async (docRef: any): Promise<any> => {
+    try {
+      return (await getDoc(docRef)) as any;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, docRef.path);
+    }
+  },
+  upd: async (docRef: any, data: any): Promise<any> => {
+    try {
+      return (await updateDoc(docRef, data)) as any;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, docRef.path);
+    }
+  },
+  del: async (docRef: any): Promise<any> => {
+    try {
+      return (await deleteDoc(docRef)) as any;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, docRef.path);
+    }
+  },
+  onSnap: (ref: any, ...args: any[]) => {
+    const onNext = args[0];
+    const onError = args[1];
+    return onSnapshot(ref, onNext, (error) => {
+      handleFirestoreError(error, OperationType.GET, ref.path || 'query');
+      if (onError) onError(error);
+    });
+  },
   signAnon: signInAnonymously,
   onAuth: onAuthStateChanged,
   query,
@@ -51,7 +137,15 @@ export const fb = {
   limit,
   increment,
   where,
-  getDocs,
+  getDocs: async (q: any): Promise<any> => {
+    try {
+      return (await getDocs(q)) as any;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, q.path || 'query');
+    }
+  },
   arrayUnion,
-  delField: deleteField
+  delField: deleteField,
+  handleError: handleFirestoreError,
+  Op: OperationType
 };
