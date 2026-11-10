@@ -2857,6 +2857,12 @@ export default function App() {
           )}
           <button onClick={()=>{setIsRegisterMode(!isRegisterMode);setUiError('');}} className="w-full mt-3 text-[11px] text-purple-500 font-black flex items-center justify-center gap-1"><Icon name="RefreshCw" size={10} /> {isRegisterMode ? "登録済みの方はこちら" : "新規作成はこちら"}</button>
         </div>
+
+        {/* ログイン画面右下のバージョン表記 */}
+        <div className="fixed bottom-3 right-4 text-[10px] font-mono font-semibold text-slate-400 dark:text-slate-500 select-none opacity-80 z-50 pointer-events-none">
+          Wasechat.3.0.0
+        </div>
+
         {renderPolicyModal()}
         {renderResetPassModal()}
       </div>
