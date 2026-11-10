@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ja" class="dark" style="height: 100%; width: 100%; overflow: hidden; margin: 0; padding: 0;">
+<html lang="ja" class="dark">
   <head>
     <script>
       (function() {
@@ -53,7 +53,7 @@
     <!-- PWA & iOS/iPadOS Web Push Support -->
     <link rel="manifest" href="/manifest.json" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Wasechat" />
     <link rel="apple-touch-icon" href="/pwa_icon_512.jpg" />
     
@@ -101,22 +101,24 @@
     <style>
       html, body {
         height: 100% !important;
-        height: -webkit-fill-available !important;
-        margin: 0 !important;
-        padding: 0 !important;
-        overflow: hidden !important;
-        background-color: #f1f5f9; /* Fallback light bg */
-      }
-      #root {
-        height: 100% !important;
-        height: -webkit-fill-available !important;
         width: 100% !important;
         margin: 0 !important;
         padding: 0 !important;
         overflow: hidden !important;
-        background-color: transparent !important;
+        background-color: #f1f5f9;
+        -webkit-text-size-adjust: 100%;
       }
-      /* Dark mode override */
+      #root {
+        position: fixed !important;
+        top: 0 !important;
+        left: 0 !important;
+        right: 0 !important;
+        bottom: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        overflow: hidden !important;
+      }
+      /* Dark mode background sync */
       html.dark, html.dark body {
         background-color: #080c14 !important;
       }

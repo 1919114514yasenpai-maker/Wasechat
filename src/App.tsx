@@ -2860,7 +2860,7 @@ export default function App() {
 
         {/* ログイン画面右下のバージョン表記 */}
         <div className="fixed bottom-3 right-4 text-[10px] font-mono font-semibold text-slate-400 dark:text-slate-500 select-none opacity-80 z-50 pointer-events-none">
-          Wasechat v3.0.6
+          Wasechat v3.0.7
         </div>
 
         {renderPolicyModal()}
@@ -3028,7 +3028,7 @@ export default function App() {
   const isChatRoom = room.startsWith('room_') || room.startsWith('public') || room.startsWith('pri_') || room.startsWith('dm_') || !!publicRooms[room];
 
   return (
-    <div className={`fixed inset-0 flex overflow-hidden ${styles.bgMain} font-sans transition-colors duration-300`} style={{ ...getCustomInlineStyle('bg'), height: '100dvh' }}>
+    <div className={`fixed inset-0 flex overflow-hidden ${styles.bgMain} font-sans transition-colors duration-300`} style={getCustomInlineStyle('bg')}>
       <GlobalStyles />
       <div className={`hidden md:flex flex-col ${isDesktopSidebarCollapsed ? 'w-16' : 'w-64'} border-r ${styles.sidebarClass} shrink-0 h-full overflow-hidden transition-all duration-300 pt-[env(safe-area-inset-top,0px)]`} style={getCustomInlineStyle('card')}><RenderSideBar /></div>
 

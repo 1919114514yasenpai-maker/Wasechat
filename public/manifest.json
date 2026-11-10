@@ -4,7 +4,7 @@
   "description": "Wasechat - 暗号化ペアチャット・タイムライン・スタンプSNS",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#000000",
+  "background_color": "#ffffff",
   "theme_color": "#7c3aed",
   "icons": [
     {
