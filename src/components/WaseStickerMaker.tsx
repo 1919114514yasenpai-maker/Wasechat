@@ -1,17 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { fb } from '../firebase';
-import * as LucideIcons from 'lucide-react';
+import Icon from './Icon';
 import { safeStorage } from '../lib/storage';
 
 const ADMIN_USERS = ["Mutsu_0120", "Mutsu_0120sub", "wasechat_develop"];
 const appId = 'c_68da442d1d346823_migration_html-842';
 const STORAGE_KEY = "wase_sticker_maker_my_stickers";
-
-// Lucide Helper
-const Icon = ({ name, size = 20, className = "" }: { name: string; size?: number; className?: string }) => {
-  const Comp = (LucideIcons as any)[name];
-  return Comp ? <Comp size={size} className={`shrink-0 ${className}`} /> : <span className={`w-[${size}px] h-[${size}px] shrink-0 ${className}`} />;
-};
 
 const STICKER_PRESETS = [
   { category: "装飾", items: ["💖", "⭐", "🎉", "🔥", "✨", "🎀", "👑", "🍀", "🌸", "🍔", "🍺", "🐱", "🐶", "🐼", "🚀", "💡"] },

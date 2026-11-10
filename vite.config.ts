@@ -12,12 +12,15 @@ export default defineConfig(() => {
       },
     },
     build: {
+      target: 'es2020',
+      cssMinify: true,
+      minify: 'esbuild' as const,
       rollupOptions: {
         output: {
           manualChunks: {
             vendor: ['react', 'react-dom'],
-            firebase: ['firebase/app', 'firebase/firestore', 'firebase/auth', 'firebase/storage'],
-            ui: ['lucide-react', 'motion']
+            firebase: ['firebase/app', 'firebase/firestore', 'firebase/auth'],
+            icons: ['lucide-react'],
           },
         },
       },

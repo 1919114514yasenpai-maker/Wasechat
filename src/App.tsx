@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, Suspense } from 'react';
 import { fb } from './firebase';
-import * as LucideIcons from 'lucide-react';
-import WaseStickerMaker from './components/WaseStickerMaker';
+import Icon from './components/Icon';
 import { safeStorage } from './lib/storage';
+
+const WaseStickerMaker = React.lazy(() => import('./components/WaseStickerMaker'));
 
 const ADMIN_USERS = ["Mutsu_0120", "Mutsu_0120sub", "wasechat_develop"];
 const appId = 'c_68da442d1d346823_migration_html-842';
@@ -23,11 +24,6 @@ const getAvatarColor = (id: string) => {
   return colors[sum % colors.length];
 };
 
-const Icon = ({ name, size = 20, className = "" }: {name:string, size?:number, className?:string}) => {
-  const Comp = (LucideIcons as any)[name];
-  return Comp ? <Comp size={size} className={`shrink-0 ${className}`} /> : <span className={`w-[${size}px] h-[${size}px] shrink-0 ${className}`}/>;
-};
-
 const compressImage = (base64Str: string): Promise<string> => {
   return new Promise((resolve) => {
     const img = new Image();
@@ -36,17 +32,17 @@ const compressImage = (base64Str: string): Promise<string> => {
       const canvas = document.createElement("canvas");
       let width = img.width;
       let height = img.height;
-      const MAX_WIDTH = 1200;
-      const MAX_HEIGHT = 1200;
+      const MAX_WIDTH = 900;
+      const MAX_HEIGHT = 900;
 
       if (width > height) {
         if (width > MAX_WIDTH) {
-          height *= MAX_WIDTH / width;
+          height = Math.round(height * (MAX_WIDTH / width));
           width = MAX_WIDTH;
         }
       } else {
         if (height > MAX_HEIGHT) {
-          width *= MAX_HEIGHT / height;
+          width = Math.round(width * (MAX_HEIGHT / height));
           height = MAX_HEIGHT;
         }
       }
@@ -55,7 +51,7 @@ const compressImage = (base64Str: string): Promise<string> => {
       canvas.height = height;
       const ctx = canvas.getContext("2d");
       ctx?.drawImage(img, 0, 0, width, height);
-      resolve(canvas.toDataURL("image/jpeg", 0.85));
+      resolve(canvas.toDataURL("image/jpeg", 0.75));
     };
     img.onerror = () => {
       resolve(base64Str);
@@ -1052,11 +1048,11 @@ export default function App() {
       }
     });
     
-    const tQ = fb.query(getColRef('timeline'), fb.orderBy('time', 'desc'), fb.limit(100));
-    const bQ = fb.query(getColRef('blogs'), fb.orderBy('time', 'desc'), fb.limit(50));
-    const mQ = fb.query(getColRef('messages'), fb.where('roomId', '==', 'public'), fb.limit(100));
-    const rQ = fb.query(getColRef('replies'), fb.orderBy('time', 'desc'), fb.limit(200));
-    const sQ = fb.query(getColRef('stories'), fb.orderBy('time', 'desc'), fb.limit(50));
+    const tQ = fb.query(getColRef('timeline'), fb.orderBy('time', 'desc'), fb.limit(50));
+    const bQ = fb.query(getColRef('blogs'), fb.orderBy('time', 'desc'), fb.limit(30));
+    const mQ = fb.query(getColRef('messages'), fb.where('roomId', '==', 'public'), fb.limit(80));
+    const rQ = fb.query(getColRef('replies'), fb.orderBy('time', 'desc'), fb.limit(60));
+    const sQ = fb.query(getColRef('stories'), fb.orderBy('time', 'desc'), fb.limit(30));
 
     const u1 = oQ(tQ, (list) => { 
       setTweets(list); 
@@ -2709,7 +2705,7 @@ export default function App() {
               onClick={(e) => { e.stopPropagation(); setZoomedImage(t.img); }} 
               className={`w-full overflow-hidden rounded-xl border ${styles.borderMain} bg-black/5 mb-4 max-h-[380px] flex items-center justify-center cursor-zoom-in group/zoom relative`}
             >
-              <img src={t.img} className="w-full h-auto max-h-[380px] object-contain rounded-xl transition duration-300 group-hover/zoom:scale-[1.01]" />
+              <img src={t.img} loading="lazy" decoding="async" className="w-full h-auto max-h-[380px] object-contain rounded-xl transition duration-300 group-hover/zoom:scale-[1.01]" />
               <div className="absolute top-3 right-3 bg-black/60 backdrop-blur-xs text-white p-2 rounded-full opacity-0 group-hover/zoom:opacity-100 transition duration-200 pointer-events-none shadow-md">
                 <Icon name="Maximize2" size={14} />
               </div>
@@ -3115,7 +3111,7 @@ export default function App() {
                             onClick={() => setSelectedReelTweet(t)}
                             className="snap-item relative w-full h-[70dvh] max-h-[800px] min-h-[400px] max-w-lg mx-auto bg-black rounded-3xl overflow-hidden cursor-pointer shadow-lg group hover:ring-2 hover:ring-purple-500 transition-all flex flex-col justify-end"
                           >
-                            <img src={t.img} className="absolute inset-0 w-full h-full object-contain md:object-cover group-hover:scale-[1.02] transition duration-500" referrerPolicy="no-referrer" />
+                            <img src={t.img} loading="lazy" decoding="async" className="absolute inset-0 w-full h-full object-contain md:object-cover group-hover:scale-[1.02] transition duration-500" referrerPolicy="no-referrer" />
                             
                             {/* 常時表示のグラデーションオーバレイ */}
                             <div className="absolute inset-x-0 bottom-0 top-1/2 bg-gradient-to-t from-black/90 via-black/40 to-transparent pointer-events-none" />
@@ -3274,7 +3270,7 @@ export default function App() {
                                       }} 
                                       className="relative inline-block cursor-zoom-in overflow-hidden rounded-xl"
                                     >
-                                      <img src={m.img} className="max-w-full max-h-48 object-contain select-none transition duration-200 hover:opacity-95" referrerPolicy="no-referrer" />
+                                      <img src={m.img} loading="lazy" decoding="async" className="max-w-full max-h-48 object-contain select-none transition duration-200 hover:opacity-95" referrerPolicy="no-referrer" />
                                     </div>
                                   )}
                                   {m.t && (
@@ -3844,16 +3840,18 @@ export default function App() {
           )}
 
           {room === 'sticker_maker' && (
-            <WaseStickerMaker
-              loginUser={loginUser}
-              setLoginUser={setLoginUser}
-              theme={theme}
-              setTheme={setTheme}
-              showToast={showToast}
-              onBackToHome={() => setRoom('timeline')}
-              shopStickerPacks={shopStickerPacks}
-              shopThemes={shopThemes}
-            />
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">スタンプスタジオを読み込み中...</div>}>
+              <WaseStickerMaker
+                loginUser={loginUser}
+                setLoginUser={setLoginUser}
+                theme={theme}
+                setTheme={setTheme}
+                showToast={showToast}
+                onBackToHome={() => setRoom('timeline')}
+                shopStickerPacks={shopStickerPacks}
+                shopThemes={shopThemes}
+              />
+            </Suspense>
           )}
 
           {room === 'notification_test' && (
