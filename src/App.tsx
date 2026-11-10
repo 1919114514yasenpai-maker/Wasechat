@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, Suspense } from 'react';
 import { fb } from './firebase';
 import Icon from './components/Icon';
 import { safeStorage } from './lib/storage';
+import { safeCookie } from './lib/cookie';
 
 const WaseStickerMaker = React.lazy(() => import('./components/WaseStickerMaker'));
 
@@ -637,6 +638,10 @@ export default function App() {
   const [legacyLinkTab, setLegacyLinkTab] = useState<'google' | 'email'>('google');
   const [legacyEmailInput, setLegacyEmailInput] = useState('');
   const [legacyEmailPassInput, setLegacyEmailPassInput] = useState('');
+  
+  // Cookie 機能 & 同意用 State
+  const [isCookieConsentAccepted, setIsCookieConsentAccepted] = useState<boolean>(() => safeStorage.getItem('wase_cookie_consent') === 'accepted');
+  const [isCookieModalOpen, setIsCookieModalOpen] = useState(false);
   
   const [privatePass, setPrivatePass] = useState('');
   const [joinedPrivateRooms, setJoinedPrivateRooms] = useState<string[]>(() => { try { const s = safeStorage.getItem('wasechat_private_rooms'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
@@ -2514,6 +2519,121 @@ export default function App() {
     );
   };
 
+  const renderCookieConsentBanner = () => {
+    if (isCookieConsentAccepted) return null;
+    return (
+      <div className="fixed bottom-4 left-4 right-4 md:left-auto md:right-4 md:max-w-md bg-slate-900/95 text-white p-4 rounded-2xl shadow-2xl border border-slate-700/80 z-[700] backdrop-blur-md animate-fadeIn flex flex-col gap-3">
+        <div className="flex items-start gap-3">
+          <div className="text-2xl p-1 shrink-0">🍪</div>
+          <div className="text-xs space-y-1">
+            <h4 className="font-extrabold text-amber-300 flex items-center gap-1.5">
+              <span>Cookieの使用について</span>
+              <span className="text-[9px] bg-amber-500/20 text-amber-400 px-1.5 py-0.5 rounded font-mono">Lax/Secure</span>
+            </h4>
+            <p className="text-slate-300 leading-relaxed font-medium">
+              Wasechatでは、ログイン状態の安全な維持、テーマ設定、オフライン同期のためにCookieを使用しています。
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 justify-end pt-2 border-t border-slate-800">
+          <button 
+            onClick={() => setIsCookieModalOpen(true)} 
+            className="px-3 py-1.5 text-[11px] font-bold text-slate-400 hover:text-white bg-transparent border-0 cursor-pointer transition"
+          >
+            Cookie設定
+          </button>
+          <button 
+            onClick={() => {
+              safeStorage.setItem('wase_cookie_consent', 'accepted');
+              setIsCookieConsentAccepted(true);
+              showToast("Cookieの使用に同意しました 🍪");
+            }} 
+            className="px-4 py-1.5 text-xs font-black bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 rounded-xl shadow cursor-pointer border-0 transition"
+          >
+            同意して利用する
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderCookieModal = () => {
+    if (!isCookieModalOpen) return null;
+    const userCookie = safeCookie.getItem('wase_login_user');
+    const themeCookie = safeCookie.getItem('wasechat_theme');
+    const consentCookie = safeCookie.getItem('wase_cookie_consent');
+
+    return (
+      <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-[800] p-4 animate-fadeIn">
+        <div className={`p-6 rounded-3xl w-full max-w-md shadow-2xl space-y-4 border ${styles.bgCard} ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
+          <div className={`flex justify-between items-center border-b pb-3 ${styles.borderMain}`}>
+            <h3 className="font-black text-sm flex items-center gap-2 text-amber-500">
+              <span className="text-base">🍪</span> Cookie設定とデータ保管状況
+            </h3>
+            <button 
+              onClick={() => setIsCookieModalOpen(false)}
+              className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"
+            >
+              <Icon name="X" />
+            </button>
+          </div>
+
+          <div className="space-y-3 text-xs">
+            <p className="text-slate-600 dark:text-slate-300 leading-relaxed font-medium">
+              Wasechatでは、ブラウザのCookie技術を活用して以下の情報セキュリティと利便性を確保しています：
+            </p>
+            <ul className="list-disc pl-4 space-y-1 text-[11px] text-slate-500 dark:text-slate-400 font-bold">
+              <li>ログインセッションの二重保護（ブラウザ再起動時の自動復元）</li>
+              <li>ダークモード・カスタムテーマ設定の自動保存</li>
+              <li>セキュリティ規約およびCookie同意状態の記憶</li>
+            </ul>
+
+            <div className="p-3 bg-slate-100 dark:bg-slate-800/80 rounded-2xl space-y-2 border border-slate-200 dark:border-slate-700 font-mono text-[10px]">
+              <div className="flex justify-between border-b pb-1 border-slate-200 dark:border-slate-700">
+                <span className="text-slate-500">同意状態 (wase_cookie_consent):</span>
+                <span className="font-bold text-emerald-500">{consentCookie || '未設定'}</span>
+              </div>
+              <div className="flex justify-between border-b pb-1 border-slate-200 dark:border-slate-700">
+                <span className="text-slate-500">ログインセッション (wase_login_user):</span>
+                <span className="font-bold text-purple-500">{userCookie ? '保存済み ✓' : 'なし'}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">テーマ設定 (wasechat_theme):</span>
+                <span className="font-bold text-indigo-500">{themeCookie || 'デフォルト'}</span>
+              </div>
+            </div>
+
+            <div className="pt-2 flex flex-col gap-2">
+              <button 
+                onClick={() => {
+                  safeStorage.setItem('wase_cookie_consent', 'accepted');
+                  setIsCookieConsentAccepted(true);
+                  setIsCookieModalOpen(false);
+                  showToast("Cookieの使用に同意しました 🍪");
+                }}
+                className="w-full py-2.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-black rounded-xl cursor-pointer border-0 transition text-xs shadow-sm"
+              >
+                Cookieの使用に同意する
+              </button>
+              <button 
+                onClick={() => {
+                  safeCookie.removeItem('wase_login_user');
+                  safeCookie.removeItem('wasechat_theme');
+                  safeCookie.removeItem('wase_cookie_consent');
+                  setIsCookieConsentAccepted(false);
+                  showToast("Cookieをクリアしました 🧹");
+                }}
+                className="w-full py-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold rounded-xl cursor-pointer border-0 transition text-xs"
+              >
+                保存されているすべてのCookieをクリア
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   // 統一ログアウト処理
   const handleLogout = async () => {
     try {
@@ -3666,6 +3786,8 @@ export default function App() {
         {renderResetPassModal()}
         {renderLinkAccountModal()}
         {renderEnforcedLegacyLinkModal()}
+        {renderCookieConsentBanner()}
+        {renderCookieModal()}
       </div>
     );
   }
@@ -3815,7 +3937,8 @@ export default function App() {
         </div>
         <div className={`pt-4 border-t ${borderTheme} mt-auto space-y-2.5 shrink-0`}>
           <button onClick={toggleTheme} className={`w-full p-2.5 rounded-xl flex justify-between text-xs font-black border transition ${hoverBg} ${borderOutline} ${isDark ? 'text-white' : 'text-slate-800'} shadow-sm`}><span className="flex gap-2"><Icon name={theme==="dark"?"Sun":"Moon"} size={14} />{theme==='dark'?'ライトへ':'ダークへ'}</span></button>
-          {activeCustomTheme && <button onClick={()=>{setActiveCustomTheme(null); safeStorage.removeItem('wasechat_custom_theme');}} className="w-full p-2 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 rounded-xl text-[10px] font-black transition flex items-center justify-center gap-1"><Icon name="Palette" size={12}/>着せ替え解除</button>}
+          {activeCustomTheme && <button onClick={()=>{setActiveCustomTheme(null); safeStorage.removeItem('wasechat_custom_theme');}} className="w-full p-2 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 rounded-xl text-[10px] font-black transition flex items-center justify-center gap-1 mb-1"><Icon name="Palette" size={12}/>着せ替え解除</button>}
+          <button onClick={() => setIsCookieModalOpen(true)} className="w-full p-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded-xl text-[10px] font-black transition flex items-center justify-center gap-1.5 border border-amber-500/20 cursor-pointer mb-1"><span className="text-xs">🍪</span> Cookie設定・状態</button>
           <div onClick={()=>setProfileTarget(loginUser.id)} className={`flex items-center gap-3 p-2 rounded-2xl border ${borderOutline} ${footerBg} shadow-sm cursor-pointer`}>
             <div className="shrink-0">{renderAvatarBox(loginUser.id, false, "w-10 h-10")}</div>
             <div className="flex-1 min-w-0"><div className={`truncate font-bold text-xs ${isDark ? 'text-white' : 'text-slate-800'}`}>@{loginUser.id}</div><div className="text-[10px] text-amber-500 font-extrabold">🪙 {loginUser.coins||0}</div></div>
@@ -7401,6 +7524,8 @@ export default function App() {
         </div>
       )}
       {renderEnforcedLegacyLinkModal()}
+      {renderCookieConsentBanner()}
+      {renderCookieModal()}
     </div>
   );
 }

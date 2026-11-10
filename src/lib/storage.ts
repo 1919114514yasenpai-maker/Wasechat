@@ -1,23 +1,42 @@
+import { safeCookie } from './cookie';
+
+// Synchronized keys that must persist via both localStorage and Cookies
+const COOKIE_SYNC_KEYS = [
+  'wase_login_user',
+  'wasechat_theme',
+  'wase_cookie_consent',
+  'wase_policy_terms',
+  'wase_policy_privacy'
+];
+
 export const safeStorage = {
-  getItem: (k: string) => {
+  getItem: (k: string): string | null => {
     try {
-      return localStorage.getItem(k);
-    } catch (e) {
-      return null;
-    }
+      const val = localStorage.getItem(k);
+      if (val !== null && val !== undefined) return val;
+    } catch (e) {}
+
+    // Fallback to Cookie if localStorage fails or returns null for key
+    return safeCookie.getItem(k);
   },
-  setItem: (k: string, v: string) => {
+  setItem: (k: string, v: string): void => {
     try {
       localStorage.setItem(k, v);
     } catch (e) {
       if (e instanceof Error && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED')) {
-        console.warn('Storage quota exceeded. Non-critical data might not be saved.');
+        console.warn('Storage quota exceeded. Non-critical data saved to Cookies fallback.');
       }
     }
+
+    // Always mirror essential login and preference keys to browser Cookies
+    if (COOKIE_SYNC_KEYS.includes(k) || k.startsWith('wase_linked_')) {
+      safeCookie.setItem(k, v, 60); // Save for 60 days
+    }
   },
-  removeItem: (k: string) => {
+  removeItem: (k: string): void => {
     try {
       localStorage.removeItem(k);
     } catch (e) {}
+    safeCookie.removeItem(k);
   }
 };
