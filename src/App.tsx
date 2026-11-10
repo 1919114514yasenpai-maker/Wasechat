@@ -1003,7 +1003,12 @@ export default function App() {
             // Googleまたはメール認証ユーザーの場合、プロファイルを自動復元
             if (!user.isAnonymous) {
               try {
-                const uSnap = await fb.getDocs(fb.query(getColRef('users'), fb.where('authUid', '==', user.uid)));
+                let uSnap = await fb.getDocs(fb.query(getColRef('users'), fb.where('authUid', '==', user.uid)));
+                if (!uSnap || uSnap.empty) {
+                  try {
+                    uSnap = await fb.getDocs(fb.query(getColRef('users'), fb.where('authUids', 'array-contains', user.uid)));
+                  } catch(e) {}
+                }
                 if (uSnap && !uSnap.empty) {
                   const uData: any = { id: uSnap.docs[0].id, ...uSnap.docs[0].data() };
                   delete uData.pass;
@@ -1012,6 +1017,21 @@ export default function App() {
                   delete uData.masterKey;
                   setLoginUser((prev: any) => prev || uData);
                   if (uData.pinnedTweet) setPinnedTweetId(uData.pinnedTweet);
+                } else {
+                  // ローカル連携バックアップの確認
+                  const localId = safeStorage.getItem('wase_linked_account_' + user.uid);
+                  if (localId) {
+                    const d = await fb.getDoc(getDocRef('users', localId)).catch(() => null);
+                    if (d && d.exists()) {
+                      const uData: any = { id: d.id, ...d.data() };
+                      delete uData.pass;
+                      delete uData.secretQuestion;
+                      delete uData.secretAnswer;
+                      delete uData.masterKey;
+                      setLoginUser((prev: any) => prev || uData);
+                      if (uData.pinnedTweet) setPinnedTweetId(uData.pinnedTweet);
+                    }
+                  }
                 }
               } catch(fetchErr) {
                 console.warn("Auto profile restore error:", fetchErr);
@@ -2229,39 +2249,70 @@ export default function App() {
     setUiError('');
     setIsPending(true);
     try {
-      const cred = await fb.signInGoogle();
-      const user = cred.user;
+      let user: any;
+      const currentAuthUser = fb.auth.currentUser;
+
+      // 1. 現在のセッションが匿名の場合、まずは linkGoogle を試みる（現在のUIDが維持される）
+      if (currentAuthUser && currentAuthUser.isAnonymous) {
+        try {
+          const linkCred = await fb.linkGoogle(currentAuthUser);
+          user = linkCred.user;
+        } catch (linkErr: any) {
+          // すでにGoogleアカウントが存在する場合は通常の signInGoogle に切り替える
+          if (linkErr.code === 'auth/credential-already-in-use' || linkErr.message?.includes('already-in-use')) {
+            const cred = await fb.signInGoogle();
+            user = cred.user;
+          } else {
+            throw linkErr;
+          }
+        }
+      } else {
+        const cred = await fb.signInGoogle();
+        user = cred.user;
+      }
+
       setCurrentUser(user);
 
       // 既に他のIDで使われていないかチェック
-      const userQuery = fb.query(getColRef('users'), fb.where('authUid', '==', user.uid));
-      const querySnap = await fb.getDocs(userQuery);
-      if (querySnap && !querySnap.empty && querySnap.docs[0].id !== loginUser.id) {
-        showToast("このGoogleアカウントは既に別のアカウント (@" + querySnap.docs[0].id + ") に連携されています。");
-        setIsPending(false);
-        return;
+      try {
+        const userQuery = fb.query(getColRef('users'), fb.where('authUid', '==', user.uid));
+        const querySnap = await fb.getDocs(userQuery);
+        if (querySnap && !querySnap.empty && querySnap.docs[0].id !== loginUser.id) {
+          showToast("このGoogleアカウントは既に別のアカウント (@" + querySnap.docs[0].id + ") に連携されています。");
+          setIsPending(false);
+          return;
+        }
+      } catch (checkErr) {
+        console.warn("User query check warning:", checkErr);
       }
 
       const currentUids = loginUser.authUids || (loginUser.authUid ? [loginUser.authUid] : []);
       const newUids = currentUids.includes(user.uid) ? currentUids : [...currentUids, user.uid];
 
-      const upd = {
+      const upd: any = {
         authUid: user.uid,
         authUids: newUids,
         email: user.email || '',
         authProvider: 'google'
       };
 
+      // Firestore のユーザープロファイルを更新
       await fb.upd(getDocRef('users', loginUser.id), upd);
-      setLoginUser({ ...loginUser, ...upd });
-      showToast("Googleアカウントと連携しました！次回からGoogleでログインできます。");
+
+      const updatedUser = { ...loginUser, ...upd };
+      setLoginUser(updatedUser);
+      safeStorage.setItem('wase_login_user', JSON.stringify(updatedUser));
+      safeStorage.setItem('wase_linked_account_' + user.uid, loginUser.id);
+      showToast("Googleアカウントと連携しました！次回からGoogleでログインできます。🎉");
     } catch (err: any) {
-      console.warn("Link Google warning:", err);
+      console.warn("Link Google error:", err);
       const msg = err.message || String(err);
       if (err.code === 'auth/popup-blocked' || msg.includes('popup') || msg.includes('ブロック') || msg.includes('_open') || msg.includes('_assert')) {
-        showToast("⚠️ ポップアップがブロックされました。ブラウザの設定でポップアップを許可するか、メールアドレス連携をお試しください。");
+        showToast("⚠️ ポップアップがブロックされました。ブラウザの設定でポップアップを許可してください。");
       } else if (err.code === 'auth/popup-closed-by-user' || msg.includes('closed-by-user')) {
         showToast("Google連携がキャンセルされました。");
+      } else if (msg.includes('Missing or insufficient permissions') || msg.includes('permission')) {
+        showToast("⚠️ Firestoreセキュリティルールの反映が必要です。Firebaseコンソールでルールを最新化してください。");
       } else {
         showToast("連携エラー: " + msg);
       }

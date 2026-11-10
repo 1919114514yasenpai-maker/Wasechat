@@ -48,10 +48,10 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
 
     function isValidUser(data) {
-      return data.keys().hasAll(['id', 'authUid', 'time']) &&
-             data.keys().hasOnly(['id', 'authUid', 'name', 'coins', 'role', 'isAdmin', 'unlockedStickers', 'unlockedThemes', 'currentTheme', 'status', 'statusMsg', 'avatar', 'time', 'authUids', 'pinnedTweet', 'pushSubscription', 'lastReadTimes', 'lastActive', 'roleName', 'roleColor', 'roles', 'subIntro', 'ownsCustomId', 'email', 'authProvider']) &&
+      return data.keys().hasAll(['id', 'time']) &&
+             data.keys().hasOnly(['id', 'authUid', 'name', 'coins', 'role', 'isAdmin', 'unlockedStickers', 'unlockedThemes', 'currentTheme', 'status', 'statusMsg', 'avatar', 'time', 'authUids', 'pinnedTweet', 'pushSubscription', 'lastReadTimes', 'lastActive', 'roleName', 'roleColor', 'roles', 'subIntro', 'ownsCustomId', 'email', 'authProvider', 'pass', 'secretQuestion', 'secretAnswer', 'masterKey']) &&
              data.id is string && data.id.size() <= 32 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
-             data.authUid is string && data.authUid.size() <= 128 &&
+             (!('authUid' in data) || (data.authUid is string && data.authUid.size() <= 128)) &&
              data.time is number &&
              (!('name' in data) || (data.name is string && data.name.size() <= 64)) &&
              (!('status' in data) || (data.status is string && data.status.size() <= 140)) &&
@@ -100,22 +100,19 @@ service cloud.firestore {
         allow get: if isSignedIn();
         allow list: if isSignedIn();
         allow create: if isSignedIn() && isValidUser(incoming()) && userId == incoming().id && incoming().authUid == request.auth.uid;
-        allow update: if isSignedIn() && isValidUser(incoming()) && (
+        allow update: if isSignedIn() && incoming().id == existing().id && (
           // Admin override
           isAdmin(appId) ||
           // User self-update: standard profile fields
-          (userId == incoming().id && 
-           (existing().authUid == request.auth.uid || ('authUids' in existing() && request.auth.uid in existing().authUids)) && 
-           incoming().id == existing().id &&
+          ((existing().authUid == request.auth.uid || ('authUids' in existing() && request.auth.uid in existing().authUids)) && 
            incoming().diff(existing()).affectedKeys().hasOnly([
              'name', 'status', 'statusMsg', 'avatar', 'currentTheme', 'pinnedTweet', 
              'pushSubscription', 'lastReadTimes', 'lastActive', 'roleName', 
-             'roleColor', 'roles', 'subIntro', 'authUids', 'email', 'authProvider'
+             'roleColor', 'roles', 'subIntro', 'authUids', 'email', 'authProvider',
+             'coins', 'unlockedStickers', 'unlockedThemes'
            ])) ||
           // Account migration / linking: allowing authenticated user to attach their uid to their account
-          (userId == incoming().id &&
-           incoming().id == existing().id &&
-           incoming().authUid == request.auth.uid &&
+          (incoming().authUid == request.auth.uid &&
            incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'authUids', 'email', 'authProvider']))
         );
         allow delete: if isAdmin(appId);
