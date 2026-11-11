@@ -6,7 +6,7 @@ import { safeCookie } from './lib/cookie';
 
 const WaseStickerMaker = React.lazy(() => import('./components/WaseStickerMaker'));
 
-const ADMIN_USERS = ["Mutsu_0120", "Mutsu_0120sub", "wasechat_develop"];
+const ADMIN_USERS = ["Mutsu_0120", "Mutsu_0120sub", "wasechat_develop", "everychat"];
 const appId = 'c_68da442d1d346823_migration_html-842';
 
 const getColRef = (colName: string) => fb.col(fb.db, 'artifacts', appId, 'public', 'data', colName);
