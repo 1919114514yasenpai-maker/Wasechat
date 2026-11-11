@@ -4017,7 +4017,11 @@ export default function App() {
     );
   };
 
-  const isChatRoom = room.startsWith('room_') || room.startsWith('public') || room.startsWith('pri_') || room.startsWith('dm_') || !!publicRooms[room];
+  const isChatRoom = 
+    room !== 'public_rooms' &&
+    room !== 'thread_rooms' &&
+    room !== 'private_rooms' &&
+    (room === 'public' || room === 'public_24h' || room.startsWith('room_') || (room.startsWith('pri_') && room !== 'private_rooms') || room.startsWith('dm_') || (!!publicRooms[room] && room !== 'public_rooms') || (!!threadRooms[room] && room !== 'thread_rooms'));
 
   return (
     <div className={`fixed inset-0 flex overflow-hidden ${styles.bgMain} font-sans transition-colors duration-300`} style={getCustomInlineStyle('bg')}>
