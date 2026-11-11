@@ -3,7 +3,7 @@ import { fb } from '../firebase';
 import Icon from './Icon';
 import { safeStorage } from '../lib/storage';
 
-const ADMIN_USERS = ["Mutsu_0120", "Mutsu_0120sub", "wasechat_develop"];
+const ADMIN_USERS = ["Mutsu_0120", "Mutsu_0120sub", "wasechat_develop", "everychat"];
 const appId = 'c_68da442d1d346823_migration_html-842';
 const STORAGE_KEY = "wase_sticker_maker_my_stickers";
 
