@@ -370,7 +370,14 @@ export default function App() {
   const [firebaseError, setFirebaseError] = useState("");
   const [currentUser, setCurrentUser] = useState<any>(null);
   
-  const [loginUser, setLoginUser] = useState<any>(null);
+  const [loginUser, setLoginUser] = useState<any>(() => {
+    try {
+      const s = safeStorage.getItem('wase_login_user');
+      return s ? JSON.parse(s) : null;
+    } catch(e) {
+      return null;
+    }
+  });
   const [room, setRoom] = useState('timeline');
   const [theme, setTheme] = useState(() => safeStorage.getItem('wasechat_theme') || 'dark');
   const [activeCustomTheme, setActiveCustomTheme] = useState<any>(() => { try { const s = safeStorage.getItem('wasechat_custom_theme'); return s ? JSON.parse(s) : null; } catch(e) { return null; } });
@@ -378,6 +385,28 @@ export default function App() {
   const [isFriendListCollapsed, setIsFriendListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_friend_list_collapsed') === 'true');
   const [isPrivateListCollapsed, setIsPrivateListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_private_list_collapsed') === 'true');
   
+  // ログインユーザーセッションおよびテーマ設定のCookie/Storage自動同期
+  useEffect(() => {
+    if (loginUser) {
+      try {
+        const cleanToSave = { ...loginUser };
+        delete cleanToSave.pass;
+        delete cleanToSave.secretQuestion;
+        delete cleanToSave.secretAnswer;
+        delete cleanToSave.masterKey;
+        safeStorage.setItem('wase_login_user', JSON.stringify(cleanToSave));
+      } catch(e) {}
+    } else {
+      safeStorage.removeItem('wase_login_user');
+    }
+  }, [loginUser]);
+
+  useEffect(() => {
+    if (theme) {
+      safeStorage.setItem('wasechat_theme', theme);
+    }
+  }, [theme]);
+
   useEffect(() => {
     if (loginUser && activeCustomTheme) {
       if (!loginUser.unlockedThemes?.[activeCustomTheme.id]) {
@@ -2563,6 +2592,8 @@ export default function App() {
     const themeCookie = safeCookie.getItem('wasechat_theme');
     const consentCookie = safeCookie.getItem('wase_cookie_consent');
 
+    const hasSavedSession = Boolean(userCookie || (loginUser && loginUser.id));
+
     return (
       <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-[800] p-4 animate-fadeIn">
         <div className={`p-6 rounded-3xl w-full max-w-md shadow-2xl space-y-4 border ${styles.bgCard} ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
@@ -2595,15 +2626,35 @@ export default function App() {
               </div>
               <div className="flex justify-between border-b pb-1 border-slate-200 dark:border-slate-700">
                 <span className="text-slate-500">ログインセッション (wase_login_user):</span>
-                <span className="font-bold text-purple-500">{userCookie ? '保存済み ✓' : 'なし'}</span>
+                <span className={`font-bold ${hasSavedSession ? 'text-purple-500' : 'text-slate-400'}`}>
+                  {hasSavedSession ? `保存済み (@${loginUser?.id || 'User'}) ✓` : 'なし'}
+                </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">テーマ設定 (wasechat_theme):</span>
-                <span className="font-bold text-indigo-500">{themeCookie || 'デフォルト'}</span>
+                <span className="font-bold text-indigo-500">{themeCookie || theme || 'デフォルト'}</span>
               </div>
             </div>
 
             <div className="pt-2 flex flex-col gap-2">
+              {loginUser && (
+                <button 
+                  onClick={() => {
+                    const cleanToSave = { ...loginUser };
+                    delete cleanToSave.pass;
+                    delete cleanToSave.secretQuestion;
+                    delete cleanToSave.secretAnswer;
+                    delete cleanToSave.masterKey;
+                    safeStorage.setItem('wase_login_user', JSON.stringify(cleanToSave));
+                    safeStorage.setItem('wase_cookie_consent', 'accepted');
+                    setIsCookieConsentAccepted(true);
+                    showToast("現在のログインセッションをCookieに保存・同期しました 🍪");
+                  }}
+                  className="w-full py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-black rounded-xl cursor-pointer border-0 transition text-xs shadow-sm"
+                >
+                  現在のログイン情報をCookieに保存・保護する
+                </button>
+              )}
               <button 
                 onClick={() => {
                   safeStorage.setItem('wase_cookie_consent', 'accepted');
@@ -2611,15 +2662,15 @@ export default function App() {
                   setIsCookieModalOpen(false);
                   showToast("Cookieの使用に同意しました 🍪");
                 }}
-                className="w-full py-2.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-black rounded-xl cursor-pointer border-0 transition text-xs shadow-sm"
+                className="w-full py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 font-black rounded-xl cursor-pointer border-0 transition text-xs shadow-sm"
               >
                 Cookieの使用に同意する
               </button>
               <button 
                 onClick={() => {
-                  safeCookie.removeItem('wase_login_user');
-                  safeCookie.removeItem('wasechat_theme');
-                  safeCookie.removeItem('wase_cookie_consent');
+                  safeStorage.removeItem('wase_login_user');
+                  safeStorage.removeItem('wasechat_theme');
+                  safeStorage.removeItem('wase_cookie_consent');
                   setIsCookieConsentAccepted(false);
                   showToast("Cookieをクリアしました 🧹");
                 }}
