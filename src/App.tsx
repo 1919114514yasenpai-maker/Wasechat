@@ -1961,6 +1961,15 @@ export default function App() {
         } 
         else {
           const ud: any = { id: userSnap.id, ...userSnap.data() };
+
+          // 引き継ぎ済み（Google/Email連携済み）チェック: 連携済み旧IDでのログインを拒否
+          const isAlreadyMigrated = ud.isMigrated || ud.disabledLegacyLogin || (ud.email && ud.authProvider && ud.authProvider !== 'legacy' && ud.authProvider !== 'anonymous');
+          if (isAlreadyMigrated) {
+            setUiError("⚠️ このWasechat IDは既にGoogleまたはメールアドレスアカウントに引き継ぎ済みです。連携済みのGoogleまたはメールアドレスでログインしてください。");
+            setIsPending(false);
+            return;
+          }
+
           let storedPass = ud.pass;
           let secretSnap = await fb.getDoc(getDocRef('users_secrets', id)).catch(() => null);
           if (secretSnap && secretSnap.exists()) {
@@ -2239,7 +2248,9 @@ export default function App() {
         authUid: pendingAuthUser.uid,
         authUids: newUids,
         email: pendingAuthUser.email || '',
-        authProvider: pendingAuthUser.providerData?.[0]?.providerId === 'google.com' ? 'google' : 'password'
+        authProvider: pendingAuthUser.providerData?.[0]?.providerId === 'google.com' ? 'google' : 'password',
+        isMigrated: true,
+        disabledLegacyLogin: true
       };
 
       await fb.upd(userDocRef, updatePayload);
@@ -2364,7 +2375,9 @@ export default function App() {
         authUid: user.uid,
         authUids: newUids,
         email: user.email || '',
-        authProvider: 'google'
+        authProvider: 'google',
+        isMigrated: true,
+        disabledLegacyLogin: true
       };
 
       // Firestore のユーザープロファイルを更新
@@ -2427,7 +2440,9 @@ export default function App() {
         authUid: user.uid,
         authUids: newUids,
         email: user.email || email.trim(),
-        authProvider: 'password'
+        authProvider: 'password',
+        isMigrated: true,
+        disabledLegacyLogin: true
       };
 
       await fb.upd(getDocRef('users', loginUser.id), upd);
