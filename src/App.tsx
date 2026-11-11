@@ -3,6 +3,14 @@ import { fb } from './firebase';
 import Icon from './components/Icon';
 import { safeStorage } from './lib/storage';
 import { safeCookie } from './lib/cookie';
+import { 
+  isPasskeySupported, 
+  registerPasskey, 
+  authenticatePasskey, 
+  getLocalPasskeys, 
+  removeLocalPasskey, 
+  type PasskeyInfo 
+} from './lib/passkey';
 
 const WaseStickerMaker = React.lazy(() => import('./components/WaseStickerMaker'));
 
@@ -386,7 +394,25 @@ export default function App() {
   const [isPrivateListCollapsed, setIsPrivateListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_private_list_collapsed') === 'true');
   const [isPublicListCollapsed, setIsPublicListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_public_list_collapsed') === 'true');
   const [isThreadListCollapsed, setIsThreadListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_thread_list_collapsed') === 'true');
-  
+
+  // 未読メッセージ管理 (ルームIDごとの最終閲覧タイムスタンプ)
+  const [roomLastRead, setRoomLastRead] = useState<Record<string, number>>(() => {
+    try {
+      const raw = safeStorage.getItem('wase_room_last_read');
+      return raw ? JSON.parse(raw) : {};
+    } catch(e) {
+      return {};
+    }
+  });
+
+  // パスキー (WebAuthn) 状態
+  const [isPasskeyAvail, setIsPasskeyAvail] = useState(false);
+  const [savedPasskeys, setSavedPasskeys] = useState<PasskeyInfo[]>(() => getLocalPasskeys());
+
+  useEffect(() => {
+    isPasskeySupported().then(supported => setIsPasskeyAvail(supported));
+  }, []);
+
   // ログインユーザーセッションおよびテーマ設定のCookie/Storage自動同期
   useEffect(() => {
     if (loginUser) {
@@ -651,8 +677,8 @@ export default function App() {
   const [loginPass, setLoginPass] = useState('');
   const [isRegisterMode, setIsRegisterMode] = useState(false);
   
-  // Google / Email 認証 & 引き継ぎ用 State
-  const [authTab, setAuthTab] = useState<'google' | 'email' | 'legacy'>('google');
+  // Google / Email / Passkey 認証 & 引き継ぎ用 State
+  const [authTab, setAuthTab] = useState<'google' | 'email' | 'legacy' | 'passkey'>('google');
   const [emailInput, setEmailInput] = useState('');
   const [emailPassInput, setEmailPassInput] = useState('');
   const [isEmailRegister, setIsEmailRegister] = useState(false);
@@ -1028,6 +1054,18 @@ export default function App() {
     });
     prevMessagesRef.current = allMessages;
   }, [allMessages, loginUser, joinedPrivateRooms]);
+
+  // 現在の部屋を閲覧したときに未読状態をクリア（既読タイムスタンプ更新）
+  useEffect(() => {
+    if (!room || !loginUser) return;
+    const now = Date.now();
+    setRoomLastRead(prev => {
+      if (prev[room] && now - prev[room] < 800) return prev;
+      const next = { ...prev, [room]: now };
+      safeStorage.setItem('wase_room_last_read', JSON.stringify(next));
+      return next;
+    });
+  }, [room, allMessages.length, loginUser]);
 
   useEffect(() => {
     const bg = activeCustomTheme 
@@ -2187,6 +2225,143 @@ export default function App() {
       if (err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') msg = "メールアドレスまたはパスワードが正しくありません。";
       if (err.code === 'auth/email-already-in-use') msg = "このメールアドレスは既に登録されています。ログインをお試しください。";
       setUiError(msg);
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  // 未読件数計算
+  const getUnreadCount = (targetRoomId: string): number => {
+    if (!loginUser || !targetRoomId) return 0;
+    if (room === targetRoomId) return 0; // 現在閲覧中の部屋は未読ゼロ
+    const lastRead = roomLastRead[targetRoomId] || 0;
+    return allMessages.filter(m => {
+      if (!m || m.roomId !== targetRoomId) return false;
+      if (m.u === loginUser.id) return false; // 自分の送信は未読にしない
+      if (deletedDocIds.includes(m.id)) return false;
+      if (threadRooms[m.roomId] && Date.now() - (m.time || 0) >= 24 * 60 * 60 * 1000) return false;
+      return (m.time || 0) > lastRead;
+    }).length;
+  };
+
+  const renderUnreadBadge = (count: number, className = "") => {
+    if (count <= 0) return null;
+    const display = count > 99 ? '99+' : count;
+    return (
+      <span className={`inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-black bg-rose-600 text-white rounded-full min-w-[18px] h-[18px] shadow-sm leading-none shrink-0 ${className}`}>
+        {display}
+      </span>
+    );
+  };
+
+  // パスキーの登録
+  const handleRegisterPasskey = async () => {
+    if (!loginUser) return showToast("ログインしてください");
+    setIsPending(true);
+    setUiError('');
+    try {
+      const passkey = await registerPasskey(loginUser.id, loginUser.name, `${loginUser.id}の端末生体認証`);
+      try {
+        const uRef = getDocRef('users', loginUser.id);
+        await fb.upd(uRef, {
+          passkeys: fb.arrayUnion({ id: passkey.id, createdAt: passkey.createdAt, label: passkey.label })
+        });
+      } catch (e) {
+        console.warn("Could not save passkey to firestore (local cache active)", e);
+      }
+      setSavedPasskeys(getLocalPasskeys());
+      showToast("パスキー（Touch ID / Face ID / 端末生体認証）を登録しました！次回からパスキーでログインできます 🎉");
+    } catch (err: any) {
+      console.warn("Passkey registration error:", err);
+      showToast("パスキー登録エラー: " + (err.message || String(err)));
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  // 登録済みパスキーの削除
+  const handleDeletePasskey = async (credentialId: string) => {
+    if (!loginUser) return;
+    if (!confirm("このパスキーを端末から削除しますか？")) return;
+    removeLocalPasskey(credentialId);
+    setSavedPasskeys(getLocalPasskeys());
+    try {
+      const uRef = getDocRef('users', loginUser.id);
+      const snap = await fb.getDoc(uRef);
+      if (snap.exists()) {
+        const uData: any = snap.data();
+        const updated = (uData.passkeys || []).filter((p: any) => p.id !== credentialId);
+        await fb.upd(uRef, { passkeys: updated });
+      }
+    } catch(e) {}
+    showToast("パスキーを削除しました");
+  };
+
+  // パスキーでログイン
+  const handlePasskeyLogin = async () => {
+    setIsPending(true);
+    setUiError('');
+    try {
+      const localKeys = getLocalPasskeys();
+      const allowIds = localKeys.length > 0 ? localKeys.map(k => k.id) : undefined;
+      const res = await authenticatePasskey(allowIds);
+      
+      let targetUserId = res.userId;
+      if (!targetUserId) {
+        try {
+          const allUsers = Object.values(dbUsers) as any[];
+          const matched = allUsers.find(u => u.passkeys && u.passkeys.some((p: any) => p.id === res.credentialId));
+          if (matched) targetUserId = matched.id;
+        } catch (e) {}
+      }
+
+      if (!targetUserId && localKeys.length > 0) {
+        targetUserId = localKeys[0].userId;
+      }
+
+      if (!targetUserId) {
+        throw new Error("パスキーに紐づくユーザーが見つかりませんでした。別の方法でログインしてください。");
+      }
+
+      let userDoc: any = null;
+      try {
+        const snap = await fb.getDoc(getDocRef('users', targetUserId));
+        if (snap.exists()) userDoc = { id: snap.id, ...snap.data() };
+      } catch (e) {}
+
+      if (!userDoc && dbUsers[targetUserId]) {
+        userDoc = dbUsers[targetUserId];
+      }
+
+      if (!userDoc) {
+        userDoc = {
+          id: targetUserId,
+          name: targetUserId,
+          coins: 50,
+          unlockedThemes: {},
+          unlockedStickers: { 'basic_emoji': true },
+          time: Date.now()
+        };
+      }
+
+      const clean = { ...userDoc };
+      delete clean.pass;
+      delete clean.secretQuestion;
+      delete clean.secretAnswer;
+      delete clean.masterKey;
+
+      setLoginUser(clean);
+      safeStorage.setItem('wase_login_user', JSON.stringify(clean));
+      safeCookie.setItem('wase_login_user', JSON.stringify(clean));
+      showToast(`パスキーでログインしました！ (@${clean.id}) ✨`);
+    } catch (err: any) {
+      console.warn("Passkey login error:", err);
+      const msg = err.message || String(err);
+      if (msg.includes('キャンセル') || msg.includes('cancel') || msg.includes('AbortError')) {
+        setUiError("パスキー認証がキャンセルされました。");
+      } else {
+        setUiError("パスキー認証エラー: " + msg);
+      }
     } finally {
       setIsPending(false);
     }
@@ -3725,15 +3900,21 @@ export default function App() {
             </button>
             <button 
               onClick={() => { setAuthTab('email'); setUiError(''); }}
-              className={`flex-1 py-1.5 text-xs font-black rounded-xl transition cursor-pointer border-0 flex items-center justify-center gap-1.5 ${authTab === 'email' ? 'bg-white dark:bg-slate-700 text-purple-600 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 bg-transparent'}`}
+              className={`flex-1 py-1.5 text-xs font-black rounded-xl transition cursor-pointer border-0 flex items-center justify-center gap-1 ${authTab === 'email' ? 'bg-white dark:bg-slate-700 text-purple-600 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 bg-transparent'}`}
             >
-              <Icon name="Mail" size={14} /> メール
+              <Icon name="Mail" size={13} /> メール
+            </button>
+            <button 
+              onClick={() => { setAuthTab('passkey'); setUiError(''); }}
+              className={`flex-1 py-1.5 text-xs font-black rounded-xl transition cursor-pointer border-0 flex items-center justify-center gap-1 ${authTab === 'passkey' ? 'bg-white dark:bg-slate-700 text-purple-600 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 bg-transparent'}`}
+            >
+              <Icon name="Key" size={13} /> パスキー
             </button>
             <button 
               onClick={() => { setAuthTab('legacy'); setUiError(''); }}
-              className={`flex-1 py-1.5 text-xs font-black rounded-xl transition cursor-pointer border-0 flex items-center justify-center gap-1.5 ${authTab === 'legacy' ? 'bg-white dark:bg-slate-700 text-purple-600 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 bg-transparent'}`}
+              className={`flex-1 py-1.5 text-xs font-black rounded-xl transition cursor-pointer border-0 flex items-center justify-center gap-1 ${authTab === 'legacy' ? 'bg-white dark:bg-slate-700 text-purple-600 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 bg-transparent'}`}
             >
-              <Icon name="Key" size={14} /> 従来ID
+              <Icon name="Lock" size={13} /> 従来ID
             </button>
           </div>
 
@@ -3810,7 +3991,50 @@ export default function App() {
             </div>
           )}
 
-          {/* 3. 従来のID/パスワード認証タブ（引き継ぎ移行用） */}
+          {/* 3. パスキー認証タブ */}
+          {authTab === 'passkey' && (
+            <div className="space-y-4 animate-fadeIn">
+              <div className="text-center py-2">
+                <div className="w-12 h-12 mx-auto rounded-2xl bg-gradient-to-tr from-purple-600 to-indigo-600 flex items-center justify-center mb-2 text-white shadow-lg shadow-purple-500/20">
+                  <Icon name="Key" size={24} />
+                </div>
+                <h3 className="font-extrabold text-sm mb-1">パスキーで安全にログイン</h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium leading-relaxed">
+                  Touch ID、Face ID、Windows Helloなどの生体認証・端末ロックでパスワード不要のログインが可能です。
+                </p>
+              </div>
+
+              {savedPasskeys.length > 0 && (
+                <div className="p-3 bg-purple-500/10 border border-purple-500/20 rounded-2xl text-[11px] space-y-1">
+                  <span className="text-[10px] font-black text-purple-600 dark:text-purple-400 uppercase block">この端末に登録済みのパスキー</span>
+                  {savedPasskeys.map(pk => (
+                    <div key={pk.id} className="flex items-center justify-between font-bold text-slate-700 dark:text-slate-200">
+                      <span className="flex items-center gap-1.5 truncate">
+                        <Icon name="CheckCircle2" size={13} className="text-emerald-500 shrink-0" />
+                        @{pk.userId} ({pk.label || "端末生体認証"})
+                      </span>
+                      <span className="text-[9px] opacity-60 shrink-0">{new Date(pk.createdAt).toLocaleDateString()}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <button 
+                onClick={handlePasskeyLogin}
+                disabled={isPending}
+                className="w-full py-3 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-extrabold text-xs rounded-xl shadow-md flex items-center justify-center gap-2 cursor-pointer transition border-0"
+              >
+                <Icon name="Key" size={16} />
+                {isPending ? "生体認証を待機中..." : "パスキーでログイン"}
+              </button>
+
+              <div className="p-2.5 bg-slate-100 dark:bg-slate-800/60 rounded-xl text-[10.5px] text-slate-500 dark:text-slate-400 font-medium leading-relaxed text-center">
+                💡 初めての方はGoogleまたはメールでログイン後、アプリの「設定」からお使いの端末（Touch ID / Face ID）をパスキーとしてワンクリック登録できます。
+              </div>
+            </div>
+          )}
+
+          {/* 4. 従来のID/パスワード認証タブ（引き継ぎ移行用） */}
           {authTab === 'legacy' && (
             <div className="space-y-3 animate-fadeIn">
               <div className="p-2.5 bg-amber-500/10 border border-amber-500/20 rounded-xl text-[10.5px] font-bold text-amber-600 dark:text-amber-400 leading-relaxed">
@@ -3886,6 +4110,12 @@ export default function App() {
     const borderOutline = isDark ? 'border-white/20' : 'border-slate-300';
     const footerBg = isDark ? 'bg-white/5 hover:bg-white/10' : 'bg-slate-100 hover:bg-slate-200/80';
 
+    const unreadPublic = Object.keys(publicRooms).reduce((acc, rId) => acc + getUnreadCount(rId), 0);
+    const unreadThread = Object.keys(threadRooms).reduce((acc, rId) => acc + getUnreadCount(rId), 0);
+    const unreadPrivate = joinedPrivateRooms.reduce((acc, rId) => acc + getUnreadCount(rId), 0);
+    const myFriendsList = (dbUsers[loginUser?.id || '']?.friends || []) as string[];
+    const unreadDMs = myFriendsList.reduce((acc, fId) => acc + getUnreadCount('dm_' + [loginUser?.id || '', fId].sort().join('_')), 0);
+
     if (isDesktopSidebarCollapsed) {
       return (
         <div className="flex flex-col h-full w-full justify-between items-center py-1 select-none">
@@ -3900,8 +4130,14 @@ export default function App() {
 
             {!(loginUser && dbUsers[loginUser.id]?.isOfficial) && (
               <>
-                <button onClick={() => { setRoom('public_rooms'); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${room === 'public_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`} title="公開チャットを探す"><Icon name="Globe" size={18} /></button>
-                <button onClick={() => { setRoom('thread_rooms'); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${room === 'thread_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`} title="公開スレッドを探す"><Icon name="Flame" size={18} /></button>
+                <button onClick={() => { setRoom('public_rooms'); setIsMobileSidebarOpen(false); }} className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${room === 'public_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`} title="公開チャットを探す">
+                  <Icon name="Globe" size={18} />
+                  {renderUnreadBadge(unreadPublic, "absolute -top-1 -right-1")}
+                </button>
+                <button onClick={() => { setRoom('thread_rooms'); setIsMobileSidebarOpen(false); }} className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${room === 'thread_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`} title="公開スレッドを探す">
+                  <Icon name="Flame" size={18} />
+                  {renderUnreadBadge(unreadThread, "absolute -top-1 -right-1")}
+                </button>
               </>
             )}
 
@@ -3919,10 +4155,16 @@ export default function App() {
             }
 
             {!(loginUser && dbUsers[loginUser.id]?.isOfficial) && (
-              <button onClick={() => { setRoom('private_rooms'); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${room === 'private_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`} title="プライべートルーム"><Icon name="Lock" size={18} /></button>
+              <button onClick={() => { setRoom('private_rooms'); setIsMobileSidebarOpen(false); }} className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${room === 'private_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`} title="プライべートルーム">
+                <Icon name="Lock" size={18} />
+                {renderUnreadBadge(unreadPrivate, "absolute -top-1 -right-1")}
+              </button>
             )}
 
-            <button onClick={() => { setRoom('messages'); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${room === 'messages' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`} title="トーク・友達"><Icon name="MessageSquare" size={18} /></button>
+            <button onClick={() => { setRoom('messages'); setIsMobileSidebarOpen(false); }} className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${room === 'messages' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`} title="トーク・友達">
+              <Icon name="MessageSquare" size={18} />
+              {renderUnreadBadge(unreadDMs, "absolute -top-1 -right-1")}
+            </button>
             <button onClick={() => { setIsKeepModalOpen(true); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`} title="Keep (保存済み)"><Icon name="BookOpen" size={18} /></button>
             <button onClick={() => { setIsSettingsOpen(true); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`} title="設定・シェア"><Icon name="Settings" size={18} /></button>
             {isAdmin && <button onClick={() => { setRoom('admin_settings'); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${room === 'admin_settings' ? activeBg : linkTextTheme + ' ' + hoverBg}`} title="管理者設定"><Icon name="Shield" size={18} /></button>}
@@ -3965,8 +4207,14 @@ export default function App() {
           
           {!(loginUser && dbUsers[loginUser.id]?.isOfficial) && (
             <>
-              <button onClick={()=>{setRoom('public_rooms');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${room==='public_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}><Icon name="Globe" /> 公開チャットを探す</button>
-              <button onClick={()=>{setRoom('thread_rooms');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${room==='thread_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}><Icon name="Flame" /> 公開スレッドを探す</button>
+              <button onClick={()=>{setRoom('public_rooms');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${room==='public_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}>
+                <span className="flex items-center gap-2.5 truncate"><Icon name="Globe" /> 公開チャットを探す</span>
+                {renderUnreadBadge(unreadPublic)}
+              </button>
+              <button onClick={()=>{setRoom('thread_rooms');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${room==='thread_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}>
+                <span className="flex items-center gap-2.5 truncate"><Icon name="Flame" /> 公開スレッドを探す</span>
+                {renderUnreadBadge(unreadThread)}
+              </button>
             </>
           )}
 
@@ -3979,7 +4227,10 @@ export default function App() {
           {!(loginUser && dbUsers[loginUser.id]?.isOfficial) && (
             <>
               <div className={`${textMutedTheme} text-[10px] font-black px-2 uppercase mb-2 pt-4`}>プライベート</div>
-              <button onClick={()=>{setRoom('private_rooms');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${room==='private_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}><Icon name="Lock" /> プライベートルーム</button>
+              <button onClick={()=>{setRoom('private_rooms');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${room==='private_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}>
+                <span className="flex items-center gap-2.5 truncate"><Icon name="Lock" /> プライベートルーム</span>
+                {renderUnreadBadge(unreadPrivate)}
+              </button>
               
               {joinedPrivateRooms.length > 0 && (
                 <div className="pl-3 pr-1 py-1 space-y-1 mb-2 border-l-2 border-purple-500/20 max-h-32 overflow-y-auto no-scrollbar">
@@ -3987,14 +4238,16 @@ export default function App() {
                     const roomData = allRoomsList.find(r => r.id === priId);
                     const name = roomData?.name || priId;
                     const isCurrentActive = room === priId;
+                    const priUnread = getUnreadCount(priId);
                     return (
                       <div key={priId} className="group flex items-center justify-between w-full">
                         <button 
                           onClick={() => { setRoom(priId); setIsMobileSidebarOpen(false); }} 
-                          className={`flex-1 p-2 rounded-xl flex gap-2.5 transition text-left text-xs font-extrabold items-center truncate ${isCurrentActive ? activeBg : linkTextTheme + ' ' + hoverBg}`}
+                          className={`flex-1 p-2 rounded-xl flex gap-2 transition text-left text-xs font-extrabold items-center truncate ${isCurrentActive ? activeBg : linkTextTheme + ' ' + hoverBg}`}
                         >
-                          <Icon name="Lock" size={11} className={isCurrentActive ? "text-purple-500" : "text-slate-400"} />
-                          <span className="truncate">{name}</span>
+                          <Icon name="Lock" size={11} className={isCurrentActive ? "text-purple-500 shrink-0" : "text-slate-400 shrink-0"} />
+                          <span className="truncate flex-1">{name}</span>
+                          {renderUnreadBadge(priUnread)}
                         </button>
                         <button 
                           onClick={() => handleLeavePrivateRoom(priId)} 
@@ -4011,7 +4264,10 @@ export default function App() {
             </>
           )}
 
-          <button onClick={()=>{setRoom('messages');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${room==='messages' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}><Icon name="MessageSquare" /> トーク・友達</button>
+          <button onClick={()=>{setRoom('messages');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${room==='messages' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}>
+            <span className="flex items-center gap-2.5 truncate"><Icon name="MessageSquare" /> トーク・友達</span>
+            {renderUnreadBadge(unreadDMs)}
+          </button>
           
           <button onClick={()=>{setIsKeepModalOpen(true);setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${linkTextTheme} ${hoverBg}`}><Icon name="BookOpen" /> Keep (保存済み)</button>
 
@@ -5514,6 +5770,7 @@ export default function App() {
                         const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
                         const isCurrentActive = room === dmRoomId;
                         const isOnline = dbUsers[fId] && Date.now() - (dbUsers[fId].lastActive || 0) < 5 * 60 * 1000;
+                        const unread = getUnreadCount(dmRoomId);
                         
                         if (isFriendListCollapsed) {
                           return (
@@ -5525,20 +5782,33 @@ export default function App() {
                             >
                               {renderAvatarBox(fId, false, "w-8 h-8 text-[10px]")}
                               {isOnline && <span className="w-2 h-2 rounded-full bg-emerald-500 absolute top-1 right-1 border border-black"></span>}
+                              {unread > 0 && (
+                                <span className="absolute -top-1 -right-1 bg-rose-600 text-white text-[9px] font-black rounded-full min-w-[16px] h-[16px] flex items-center justify-center px-0.5 shadow border border-slate-900 animate-pulse">
+                                  {unread > 99 ? '99+' : unread}
+                                </span>
+                              )}
                             </div>
                           );
                         }
 
                         return (
                           <div key={fId} className={`w-full p-3 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`} onClick={() => { setRoom(dmRoomId); showToast(`@${fId} との個別チャットに入室しました！`); }}>
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              {renderAvatarBox(fId, false, "w-8 h-8 text-[10px]")}
-                              <div className="truncate text-left">
-                                <UserLabel userId={fId} textClassName="font-extrabold text-xs" />
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              <div className="relative shrink-0">
+                                {renderAvatarBox(fId, false, "w-8 h-8 text-[10px]")}
+                                {isOnline && <span className="w-2 h-2 rounded-full bg-emerald-500 absolute -bottom-0.5 -right-0.5 border border-black"></span>}
+                              </div>
+                              <div className="truncate text-left min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <UserLabel userId={fId} textClassName="font-extrabold text-xs" />
+                                </div>
                                 <p className={`truncate text-[9px] ${styles.textMuted} mt-0.5`}>トークルームに入室</p>
                               </div>
                             </div>
-                            {isOnline && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0 shadow-sm animate-pulse"></span>}
+                            <div className="flex items-center gap-2 shrink-0">
+                              {renderUnreadBadge(unread)}
+                              {isOnline && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shadow-sm animate-pulse"></span>}
+                            </div>
                           </div>
                         );
                       });
@@ -5677,6 +5947,7 @@ export default function App() {
                       .map(key => {
                         const rName = publicRooms[key];
                         const isCurrentActive = room === key;
+                        const unread = getUnreadCount(key);
 
                         if (isPublicListCollapsed) {
                           return (
@@ -5687,6 +5958,7 @@ export default function App() {
                               title={`「${rName}」に入室`}
                             >
                               <Icon name="Globe" size={16} />
+                              {renderUnreadBadge(unread, "absolute -top-1 -right-1")}
                             </div>
                           );
                         }
@@ -5709,12 +5981,15 @@ export default function App() {
                                 <p className={`truncate text-[9px] ${styles.textMuted} mt-0.5`}>公開チャットに入室</p>
                               </div>
                             </div>
-                            <button 
-                              onClick={(e) => { e.stopPropagation(); setRoom(key); showToast(`「${rName}」に入室しました`); }} 
-                              className="px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-lg text-[10px] transition border-0 cursor-pointer shrink-0 ml-1"
-                            >
-                              入室
-                            </button>
+                            <div className="flex items-center gap-1.5 shrink-0 ml-1">
+                              {renderUnreadBadge(unread)}
+                              <button 
+                                onClick={(e) => { e.stopPropagation(); setRoom(key); showToast(`「${rName}」に入室しました`); }} 
+                                className="px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-lg text-[10px] transition border-0 cursor-pointer shrink-0"
+                              >
+                                入室
+                              </button>
+                            </div>
                           </div>
                         );
                       })}
@@ -5856,6 +6131,7 @@ export default function App() {
                       .map(key => {
                         const rName = threadRooms[key];
                         const isCurrentActive = room === key;
+                        const unread = getUnreadCount(key);
 
                         if (isThreadListCollapsed) {
                           return (
@@ -5866,6 +6142,7 @@ export default function App() {
                               title={`「${rName}」に入室`}
                             >
                               <Icon name="Flame" size={16} />
+                              {renderUnreadBadge(unread, "absolute -top-1 -right-1")}
                             </div>
                           );
                         }
@@ -5874,7 +6151,7 @@ export default function App() {
                           <div 
                             key={key} 
                             className={`w-full p-2.5 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`}
-                            onClick={() => { setRoom(key); showToast(`「${rName}に入室しました`); }}
+                            onClick={() => { setRoom(key); showToast(`「${rName}」に入室しました`); }}
                           >
                             <div className="flex items-center gap-2 min-w-0 flex-1">
                               <span className="p-1.5 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-lg shrink-0">
@@ -5888,12 +6165,15 @@ export default function App() {
                                 <p className={`truncate text-[9px] ${styles.textMuted} mt-0.5`}>スレッドに入室</p>
                               </div>
                             </div>
-                            <button 
-                              onClick={(e) => { e.stopPropagation(); setRoom(key); showToast(`「${rName}」に入室しました`); }} 
-                              className="px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-lg text-[10px] transition border-0 cursor-pointer shrink-0 ml-1"
-                            >
-                              入室
-                            </button>
+                            <div className="flex items-center gap-1.5 shrink-0 ml-1">
+                              {renderUnreadBadge(unread)}
+                              <button 
+                                onClick={(e) => { e.stopPropagation(); setRoom(key); showToast(`「${rName}」に入室しました`); }} 
+                                className="px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-lg text-[10px] transition border-0 cursor-pointer shrink-0"
+                              >
+                                入室
+                              </button>
+                            </div>
                           </div>
                         );
                       })}
@@ -6020,6 +6300,7 @@ export default function App() {
                         const roomData = allRoomsList.find(r => r.id === priId);
                         const rName = roomData?.name || priId;
                         const isCurrentActive = room === priId;
+                        const unread = getUnreadCount(priId);
 
                         if (isPrivateListCollapsed) {
                           return (
@@ -6030,6 +6311,7 @@ export default function App() {
                               title={`「${rName}」に入室`}
                             >
                               <Icon name="Lock" size={16} />
+                              {renderUnreadBadge(unread, "absolute -top-1 -right-1")}
                             </div>
                           );
                         }
@@ -6049,13 +6331,16 @@ export default function App() {
                                 <p className={`truncate text-[9px] ${styles.textMuted} mt-0.5`}>暗号化ルームに入室</p>
                               </div>
                             </div>
-                            <button 
-                              onClick={(e) => { e.stopPropagation(); handleLeavePrivateRoom(priId); }} 
-                              className="p-1 text-slate-400 hover:text-rose-500 transition rounded-lg hover:bg-rose-500/10 border-0 cursor-pointer shrink-0 ml-1"
-                              title="非表示・退出"
-                            >
-                              <Icon name="LogOut" size={14} />
-                            </button>
+                            <div className="flex items-center gap-1.5 shrink-0 ml-1">
+                              {renderUnreadBadge(unread)}
+                              <button 
+                                onClick={(e) => { e.stopPropagation(); handleLeavePrivateRoom(priId); }} 
+                                className="p-1 text-slate-400 hover:text-rose-500 transition rounded-lg hover:bg-rose-500/10 border-0 cursor-pointer shrink-0"
+                                title="非表示・退出"
+                              >
+                                <Icon name="LogOut" size={14} />
+                              </button>
+                            </div>
                           </div>
                         );
                       })
@@ -6882,6 +7167,7 @@ export default function App() {
                   })
                   .map((key) => {
                     const isCurrent = room === key;
+                    const unread = getUnreadCount(key);
                     return (
                       <div 
                         key={key} 
@@ -6898,7 +7184,7 @@ export default function App() {
                             setRoomSearchQuery('');
                             showToast(`「${publicRooms[key]}」に入室しました！`);
                           }} 
-                          className="font-bold text-xs truncate flex-1 text-left hover:text-purple-400 bg-transparent border-0 cursor-pointer flex items-center gap-2.5"
+                          className="font-bold text-xs truncate flex-1 text-left hover:text-purple-400 bg-transparent border-0 cursor-pointer flex items-center gap-2.5 mr-2"
                         >
                           <Icon name="MessageSquare" size={15} className={`shrink-0 ${isCurrent ? 'text-purple-500' : 'text-slate-400'}`} />
                           <span className="truncate">{publicRooms[key]}</span>
@@ -6908,21 +7194,24 @@ export default function App() {
                             </span>
                           )}
                         </button>
-                        <button
-                          onClick={() => {
-                            setRoom(key);
-                            setIsPublicRoomModalOpen(false);
-                            setRoomSearchQuery('');
-                            showToast(`「${publicRooms[key]}」に入室しました！`);
-                          }}
-                          className={`px-3 py-1 rounded-xl text-xs font-black transition border-0 cursor-pointer ${
-                            isCurrent
-                              ? 'bg-purple-600 text-white shadow-sm'
-                              : 'bg-slate-200 dark:bg-slate-800 hover:bg-purple-600 hover:text-white text-slate-700 dark:text-slate-300'
-                          }`}
-                        >
-                          {isCurrent ? '選択中' : '入室'}
-                        </button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {renderUnreadBadge(unread)}
+                          <button
+                            onClick={() => {
+                              setRoom(key);
+                              setIsPublicRoomModalOpen(false);
+                              setRoomSearchQuery('');
+                              showToast(`「${publicRooms[key]}」に入室しました！`);
+                            }}
+                            className={`px-3 py-1 rounded-xl text-xs font-black transition border-0 cursor-pointer ${
+                              isCurrent
+                                ? 'bg-purple-600 text-white shadow-sm'
+                                : 'bg-slate-200 dark:bg-slate-800 hover:bg-purple-600 hover:text-white text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {isCurrent ? '選択中' : '入室'}
+                          </button>
+                        </div>
                       </div>
                     );
                   })}
@@ -7030,6 +7319,7 @@ export default function App() {
                   })
                   .map((key) => {
                     const isCurrent = room === key;
+                    const unread = getUnreadCount(key);
                     return (
                       <div 
                         key={key} 
@@ -7046,7 +7336,7 @@ export default function App() {
                             setRoomSearchQuery('');
                             showToast(`「${threadRooms[key]}」に入室しました！`);
                           }} 
-                          className="font-bold text-xs truncate flex-1 text-left hover:text-purple-400 bg-transparent border-0 cursor-pointer flex items-center gap-2.5"
+                          className="font-bold text-xs truncate flex-1 text-left hover:text-purple-400 bg-transparent border-0 cursor-pointer flex items-center gap-2.5 mr-2"
                         >
                           <Icon name="Hash" size={15} className={`shrink-0 ${isCurrent ? 'text-purple-500' : 'text-slate-400'}`} />
                           <span className="truncate">{threadRooms[key]}</span>
@@ -7056,21 +7346,24 @@ export default function App() {
                             </span>
                           )}
                         </button>
-                        <button
-                          onClick={() => {
-                            setRoom(key);
-                            setIsThreadRoomModalOpen(false);
-                            setRoomSearchQuery('');
-                            showToast(`「${threadRooms[key]}」に入室しました！`);
-                          }}
-                          className={`px-3 py-1 rounded-xl text-xs font-black transition border-0 cursor-pointer ${
-                            isCurrent
-                              ? 'bg-purple-600 text-white shadow-sm'
-                              : 'bg-slate-200 dark:bg-slate-800 hover:bg-purple-600 hover:text-white text-slate-700 dark:text-slate-300'
-                          }`}
-                        >
-                          {isCurrent ? '選択中' : '入室'}
-                        </button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {renderUnreadBadge(unread)}
+                          <button
+                            onClick={() => {
+                              setRoom(key);
+                              setIsThreadRoomModalOpen(false);
+                              setRoomSearchQuery('');
+                              showToast(`「${threadRooms[key]}」に入室しました！`);
+                            }}
+                            className={`px-3 py-1 rounded-xl text-xs font-black transition border-0 cursor-pointer ${
+                              isCurrent
+                                ? 'bg-purple-600 text-white shadow-sm'
+                                : 'bg-slate-200 dark:bg-slate-800 hover:bg-purple-600 hover:text-white text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {isCurrent ? '選択中' : '入室'}
+                          </button>
+                        </div>
                       </div>
                     );
                   })}
@@ -7155,13 +7448,17 @@ export default function App() {
                   {joinedPrivateRooms.map(roomId => {
                     const roomData = allRoomsList.find(r => r.id === roomId);
                     const rName = roomData?.name || roomId;
+                    const unread = getUnreadCount(roomId);
                     return (
                       <div key={roomId} className="flex justify-between items-center p-2.5 rounded-xl bg-purple-500/5 border border-purple-500/10 hover:border-purple-500/30 transition">
-                        <button onClick={() => { setRoom(roomId); setIsPrivateMode(false); showToast(`「${rName}」に入室しました`); }} className="font-bold text-xs truncate flex-1 text-left hover:text-purple-400 bg-transparent border-0 cursor-pointer flex items-center gap-2">
+                        <button onClick={() => { setRoom(roomId); setIsPrivateMode(false); showToast(`「${rName}」に入室しました`); }} className="font-bold text-xs truncate flex-1 text-left hover:text-purple-400 bg-transparent border-0 cursor-pointer flex items-center gap-2 mr-2">
                           <Icon name="Lock" size={14} className="shrink-0 text-purple-500" />
                           <span className="truncate">{rName}</span>
                         </button>
-                        <button onClick={() => handleLeavePrivateRoom(roomId)} className="text-slate-400 hover:text-rose-500 bg-transparent border-0 cursor-pointer p-1 transition" title="非表示・退出"><Icon name="LogOut" size={14} /></button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {renderUnreadBadge(unread)}
+                          <button onClick={() => handleLeavePrivateRoom(roomId)} className="text-slate-400 hover:text-rose-500 bg-transparent border-0 cursor-pointer p-1 transition" title="非表示・退出"><Icon name="LogOut" size={14} /></button>
+                        </div>
                       </div>
                     );
                   })}
@@ -7633,6 +7930,50 @@ export default function App() {
                     </button>
                   </div>
                 </div>
+
+                {/* パスキー（生体認証）設定カード */}
+                <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
+                  <span className="flex items-center gap-2 mb-2 text-indigo-500">
+                    <Icon name="Key" size={16} /> パスキー（Touch ID / Face ID / 生体認証）
+                  </span>
+                  <div className="text-xs text-slate-400 font-bold mb-3 leading-normal">
+                    この端末の生体認証（指紋・顔認証・画面ロック）を登録すると、パスワード不要で安全にワンタップログインできます。
+                  </div>
+
+                  {savedPasskeys.length > 0 && (
+                    <div className="mb-3 space-y-2">
+                      <span className="text-[10px] font-black text-slate-400 uppercase">登録済みのパスキー</span>
+                      {savedPasskeys.map(pk => (
+                        <div key={pk.id} className="flex items-center justify-between p-2.5 rounded-xl bg-purple-500/10 border border-purple-500/20 text-xs">
+                          <div className="flex items-center gap-2 truncate">
+                            <span className="p-1 bg-purple-600 text-white rounded-lg"><Icon name="Key" size={12} /></span>
+                            <div className="truncate">
+                              <div className="font-extrabold truncate">{pk.label || "端末パスキー"}</div>
+                              <div className="text-[9px] text-slate-400 font-mono">{new Date(pk.createdAt).toLocaleString('ja-JP')}</div>
+                            </div>
+                          </div>
+                          <button
+                            onClick={() => handleDeletePasskey(pk.id)}
+                            className="p-1 text-slate-400 hover:text-rose-500 bg-transparent border-0 cursor-pointer"
+                            title="削除"
+                          >
+                            <Icon name="Trash2" size={14} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <button 
+                    onClick={handleRegisterPasskey}
+                    disabled={isPending}
+                    className="w-full py-2.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white rounded-xl text-xs font-black shadow-md flex items-center justify-center gap-2 cursor-pointer transition border-0"
+                  >
+                    <Icon name="Key" size={14} />
+                    {isPending ? "端末を待機中..." : "この端末のパスキーを新しく登録する"}
+                  </button>
+                </div>
+
                 <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
                   <span className="flex items-center gap-2 mb-2 text-purple-500">
                     <Icon name="Palette" size={16} /> 着せ替え（所有済み）
