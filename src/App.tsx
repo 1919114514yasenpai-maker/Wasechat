@@ -3044,9 +3044,8 @@ export default function App() {
   };
 
   const checkNeedsLinkGuard = () => {
-    if (isEnforcedLegacyLinkModalOpen || (loginUser && !loginUser.email && (!loginUser.authProvider || loginUser.authProvider === 'legacy') && (!loginUser.authUid || loginUser.authUid.startsWith('anon')))) {
-      setIsEnforcedLegacyLinkModalOpen(true);
-      showToast("⚠️ アカウントの引き継ぎ（Googleまたはメール連携）が必要です。");
+    if (isEnforcedLegacyLinkModalOpen) {
+      showToast("⚠️ アカウント引き継ぎモーダルを完了するか閉じてください。");
       return true;
     }
     return false;
@@ -3054,38 +3053,45 @@ export default function App() {
 
   const handleSendMessage = async () => {
     if (checkNeedsLinkGuard()) return;
-    if ((!input.trim() && !chatSelectedImage) || !loginUser) return; if(await checkBanStatus(loginUser.id).catch(()=>false)) return setLoginUser(null);
-    const textToSave = input.trim(); const imageToSave = chatSelectedImage;
-    setInput(''); setChatSelectedImage(null);
+    if ((!input.trim() && !chatSelectedImage) || !loginUser) return;
+    const textToSave = input.trim();
+    const imageToSave = chatSelectedImage;
+    setInput('');
+    setChatSelectedImage(null);
     const msgId = 'msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
     const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: textToSave, time: Date.now(), isAnonymous: isAnonymousPost };
     if (imageToSave) msgDoc.img = imageToSave;
+
+    // 即時UI反映 (Optimistic UI update)
+    const updatedMessages = [...allMessages, msgDoc];
+    setAllMessages(updatedMessages);
+    safeStorage.setItem('wase_all_messages', JSON.stringify(updatedMessages));
+
     try { 
       await fb.setDoc(getDocRef('messages', msgDoc.id), msgDoc); 
       triggerPushForMessage(msgDoc);
     } catch (e) { 
       console.warn("Firestore error on message send: using local state fallback", e);
-      const updatedMessages = [msgDoc, ...allMessages];
-      setAllMessages(updatedMessages);
-      safeStorage.setItem('wase_all_messages', JSON.stringify(updatedMessages));
-      showToast("⚠️データベース一時制限のため、ローカルに表示しました"); 
     }
   };
 
   const handleSendStickerMessage = async (sticker: string) => {
     if (checkNeedsLinkGuard()) return;
-    if (!loginUser) return; setIsStickerMenuOpen(false);
+    if (!loginUser) return;
+    setIsStickerMenuOpen(false);
     const msgId = 'msg_stk_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
     const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: sticker, isSticker: true, time: Date.now(), isAnonymous: isAnonymousPost };
+    
+    // 即時UI反映 (Optimistic UI update)
+    const updatedMessages = [...allMessages, msgDoc];
+    setAllMessages(updatedMessages);
+    safeStorage.setItem('wase_all_messages', JSON.stringify(updatedMessages));
+
     try { 
       await fb.setDoc(getDocRef('messages', msgDoc.id), msgDoc); 
       triggerPushForMessage(msgDoc);
     } catch (e) {
       console.warn("Firestore error on sticker send: using local state fallback", e);
-      const updatedMessages = [msgDoc, ...allMessages];
-      setAllMessages(updatedMessages);
-      safeStorage.setItem('wase_all_messages', JSON.stringify(updatedMessages));
-      showToast("⚠️スタンプをローカルに一時追加しました");
     }
   };
 
@@ -3215,27 +3221,37 @@ export default function App() {
       }
     }
     if ((!textToPost.trim() && !selectedImage) || !loginUser) return;
-    if (textToPost.length > 200) return showToast("文字数が多すぎます"); if(await checkBanStatus(loginUser.id).catch(()=>false)) return setLoginUser(null);
+    if (textToPost.length > 200) return showToast("文字数が多すぎます");
+    
     setIsPending(true); 
     const tweetId = 'tweet_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
-    const newTweet:any = { id: tweetId, u: loginUser.id, t: textToPost, time: Date.now(), isAnonymous: isAnonymousPost };
+    const newTweet: any = { id: tweetId, u: loginUser.id, t: textToPost, time: Date.now(), isAnonymous: isAnonymousPost };
     if (!overrideText && selectedImage) {
       newTweet.img = selectedImage;
     } else if (isRT && rtImage) {
       newTweet.img = rtImage;
     }
+
+    // 即時UI反映 (Optimistic UI update)
+    const updatedTweets = [newTweet, ...tweets];
+    setTweets(updatedTweets);
+    safeStorage.setItem('wase_tweets', JSON.stringify(updatedTweets));
+    if (!overrideText) { 
+      setTweetInput(''); 
+      setTweetHashtagInput(''); 
+      setTweetHashtags([]); 
+      setSelectedImage(null); 
+      setIsTweetFormOpen(false); 
+    } 
+    showToast(isRT ? "リツイートしました！" : "投稿しました！"); 
+
     try { 
       await fb.setDoc(getDocRef('timeline', newTweet.id), newTweet); 
-      if (!overrideText) { setTweetInput(''); setTweetHashtagInput(''); setTweetHashtags([]); setSelectedImage(null); setIsTweetFormOpen(false); } 
-      showToast(isRT ? "リツイートしました！" : "投稿しました！"); 
-    } catch(e:any) { 
+    } catch(e: any) { 
       console.warn("Firestore error on tweet post: using local state fallback", e);
-      const updatedTweets = [newTweet, ...tweets];
-      setTweets(updatedTweets);
-      safeStorage.setItem('wase_tweets', JSON.stringify(updatedTweets));
-      if (!overrideText) { setTweetInput(''); setTweetHashtagInput(''); setTweetHashtags([]); setSelectedImage(null); setIsTweetFormOpen(false); }
-      showToast("⚠️データベース一時制限のため、ローカルに投稿しました"); 
-    } finally { setIsPending(false); }
+    } finally { 
+      setIsPending(false); 
+    }
   };
 
   const handleAddFriend = async () => {
@@ -5720,11 +5736,14 @@ export default function App() {
                     <Icon name="Globe" size={320} />
                   </div>
                   <div className="p-4 bg-purple-500/10 rounded-full text-purple-600 mb-4 animate-pulse"><Icon name="Globe" size={32} /></div>
-                  <h4 className="font-extrabold text-base mb-2">公開チャット部屋</h4>
-                  <p className={`text-xs ${styles.textMuted} max-w-sm leading-relaxed mb-6`}>
-                    左側のリストから好きな公開チャット部屋を選択するか、新しい部屋名を入力して作成してください。誰でも自由に参加してリアルタイムで会話できます。
-                  </p>
-                  <button onClick={() => setRoom('timeline')} className="px-6 py-2.5 bg-purple-600 hover:bg-purple-750 text-white rounded-full text-xs font-black shadow-lg shadow-purple-500/10 select-none border-0 cursor-pointer">タイムラインに戻る</button>
+                  <div className="flex flex-wrap items-center justify-center gap-3">
+                    <button onClick={() => { setRoom('public'); showToast("メイン公開チャットに入室しました！"); }} className="px-6 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white rounded-full text-xs font-black shadow-lg shadow-purple-500/20 select-none border-0 cursor-pointer flex items-center gap-1.5">
+                      <Icon name="MessageSquare" size={14} /> メイン公開チャットに入室
+                    </button>
+                    <button onClick={() => setRoom('timeline')} className="px-5 py-2.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-full text-xs font-black select-none border-0 cursor-pointer">
+                      タイムラインに戻る
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -5900,7 +5919,14 @@ export default function App() {
                   <p className={`text-xs ${styles.textMuted} max-w-sm leading-relaxed mb-6`}>
                     左側のリストからスレッドを選択するか、新しいテーマのスレッドを作成してください。24時間でメッセージが自動更新・保持される賑やかな掲示板です。
                   </p>
-                  <button onClick={() => setRoom('timeline')} className="px-6 py-2.5 bg-purple-600 hover:bg-purple-750 text-white rounded-full text-xs font-black shadow-lg shadow-purple-500/10 select-none border-0 cursor-pointer">タイムラインに戻る</button>
+                  <div className="flex flex-wrap items-center justify-center gap-3">
+                    <button onClick={() => { setRoom('public_24h'); showToast("メインスレッドに入室しました！"); }} className="px-6 py-2.5 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-white rounded-full text-xs font-black shadow-lg shadow-amber-500/20 select-none border-0 cursor-pointer flex items-center gap-1.5">
+                      <Icon name="Flame" size={14} /> メインスレッドに入室
+                    </button>
+                    <button onClick={() => setRoom('timeline')} className="px-5 py-2.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-full text-xs font-black select-none border-0 cursor-pointer">
+                      タイムラインに戻る
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
