@@ -44,7 +44,17 @@ const DEFAULT_TRUSTED_ORIGINS = [
 // Isolate-local fallback replay cache & rate limiter (complements PASSKEY_KV)
 const consumedNonces = new Map<string, number>();
 const ipRateLimits = new Map<string, { count: number; resetAt: number }>();
-const EPHEMERAL_FALLBACK_KEY = crypto.randomUUID() + '-' + crypto.randomUUID();
+let ephemeralFallbackKey: string | null = null;
+
+function getEffectiveSecret(env: Env): string {
+  if (env.PASSKEY_HMAC_SECRET && env.PASSKEY_HMAC_SECRET.length >= 16) {
+    return env.PASSKEY_HMAC_SECRET;
+  }
+  if (!ephemeralFallbackKey) {
+    ephemeralFallbackKey = randomBase64Url(32);
+  }
+  return ephemeralFallbackKey;
+}
 
 function pruneCaches(now: number) {
   if (consumedNonces.size > 2000) {
@@ -371,7 +381,7 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '');
     const secretConfigured = Boolean(env.PASSKEY_HMAC_SECRET && env.PASSKEY_HMAC_SECRET.length >= 16);
-    const secret = env.PASSKEY_HMAC_SECRET || EPHEMERAL_FALLBACK_KEY;
+    const secret = getEffectiveSecret(env);
 
     const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
     if (!checkRateLimit(clientIp)) {
