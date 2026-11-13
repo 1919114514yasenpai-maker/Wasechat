@@ -56,6 +56,17 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Wasechat" />
     <link rel="apple-touch-icon" href="/pwa_icon_512.jpg" />
+    <script>
+      (function() {
+        try {
+          var isStandalone = window.navigator.standalone === true ||
+            (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+          if (isStandalone) {
+            document.documentElement.classList.add('is-pwa-standalone');
+          }
+        } catch (e) {}
+      })();
+    </script>
     
     <title>Wasechat - 暗号化ペアチャット・タイムライン・スタンプSNS</title>
     
@@ -117,6 +128,21 @@
       /* Dark mode support */
       html.dark, html.dark body {
         background-color: #080c14 !important;
+      }
+      /* Fix iOS/iPadOS standalone PWA bottom safe-area white gap */
+      @media all and (display-mode: standalone) {
+        html, body, #root {
+          height: 100lvh;
+          height: max(100lvh, calc(100dvh + env(safe-area-inset-bottom, 0px)));
+          min-height: -webkit-fill-available;
+        }
+      }
+      html.is-pwa-standalone,
+      html.is-pwa-standalone body,
+      html.is-pwa-standalone #root {
+        height: 100lvh;
+        height: max(100lvh, calc(100dvh + env(safe-area-inset-bottom, 0px)));
+        min-height: -webkit-fill-available;
       }
     </style>
   </head>

@@ -390,6 +390,8 @@ export default function App() {
   const [theme, setTheme] = useState(() => safeStorage.getItem('wasechat_theme') || 'dark');
   const [activeCustomTheme, setActiveCustomTheme] = useState<any>(() => { try { const s = safeStorage.getItem('wasechat_custom_theme'); return s ? JSON.parse(s) : null; } catch(e) { return null; } });
   const [isDesktopSidebarCollapsed, setIsDesktopSidebarCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_sidebar_collapsed') === 'true');
+  const [isMenuSectionCollapsed, setIsMenuSectionCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_menu_section_collapsed') === 'true');
+  const [isPrivateSectionCollapsed, setIsPrivateSectionCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_private_section_collapsed') === 'true');
   const [isFriendListCollapsed, setIsFriendListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_friend_list_collapsed') === 'true');
   const [isPrivateListCollapsed, setIsPrivateListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_private_list_collapsed') === 'true');
   const [isPublicListCollapsed, setIsPublicListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_public_list_collapsed') === 'true');
@@ -938,9 +940,12 @@ export default function App() {
     }
   }, [dbUsers]);
 
+  const toastTimerRef = useRef<any>(null);
+  const newsBonusClaimedRef = useRef<string>('');
   const showToast = (msg: string) => { 
-    setCustomNotification(msg); 
-    setTimeout(() => {
+    setCustomNotification(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
       setCustomNotification(null);
     // @ts-ignore
     }, window._wase_toast_duration || 3000); 
@@ -1569,30 +1574,39 @@ export default function App() {
   }, [threadRooms]);
 
   useEffect(() => {
-    if (room === 'news' && loginUser) {
+    if (room === 'news' && loginUser?.id) {
       const today = new Date().toLocaleDateString('ja-JP');
-      if (loginUser.lastNewsBonusTime !== today) {
-        let failed = false;
-        fb.upd(getDocRef('users', loginUser.id), { coins: (loginUser.coins || 0) + 10, lastNewsBonusTime: today })
-        .catch((e) => { failed = true; });
-        
-        const next = { ...loginUser, coins: (loginUser.coins || 0) + 10, lastNewsBonusTime: today };
-        setLoginUser(next);
-        
+      const bonusKey = `${loginUser.id}_${today}`;
+      const localClaimedDate = safeStorage.getItem(`wase_news_bonus_date_${loginUser.id}`);
+      if (
+        newsBonusClaimedRef.current !== bonusKey &&
+        localClaimedDate !== today &&
+        loginUser.lastNewsBonusTime !== today
+      ) {
+        newsBonusClaimedRef.current = bonusKey;
+        safeStorage.setItem(`wase_news_bonus_date_${loginUser.id}`, today);
+
+        const nextCoins = (loginUser.coins || 0) + 10;
+        const nextUser = { ...loginUser, coins: nextCoins, lastNewsBonusTime: today };
+        setLoginUser(nextUser);
+
         try {
+          safeStorage.setItem('wase_login_user', JSON.stringify(nextUser));
           const s = safeStorage.getItem('wase_db_users');
           if (s) {
             const dict = JSON.parse(s);
-            dict[next.id] = next;
+            dict[nextUser.id] = nextUser;
             safeStorage.setItem('wase_db_users', JSON.stringify(dict));
           }
         } catch(e){}
-        
-        if (failed) showToast("⚠️ニュース閲覧ボーナス10コインを獲得！(ローカル)");
-        else showToast("ニュース閲覧ボーナス！ 🪙 10コインを獲得しました🎉");
+
+        fb.upd(getDocRef('users', loginUser.id), { coins: nextCoins })
+          .catch(() => {});
+
+        showToast("ニュース閲覧ボーナス！ 🪙 10コインを獲得しました🎉");
       }
     }
-  }, [room, loginUser]);
+  }, [room, loginUser?.id]);
 
   const styles = {
     bgMain: activeCustomTheme ? (theme === 'dark' ? `bg-[${activeCustomTheme.themeConfig.bgDark}] text-[${activeCustomTheme.themeConfig.textDark}]` : `bg-[${activeCustomTheme.themeConfig.bgLight}] text-[${activeCustomTheme.themeConfig.textLight}]`) : (theme === 'dark' ? 'bg-[#080c14] text-slate-100' : 'bg-[#f1f5f9] text-slate-800'),
@@ -4136,7 +4150,7 @@ export default function App() {
     );
   }
 
-  const RenderSideBar = () => {
+  const renderSideBar = () => {
     const isDark = theme === 'dark';
     const linkTextTheme = isDark ? 'text-white' : 'text-slate-700 bg-transparent';
     const textMutedTheme = isDark ? 'text-purple-400' : 'text-purple-600';
@@ -4206,7 +4220,7 @@ export default function App() {
             {isAdmin && <button onClick={() => { setRoom('admin_settings'); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${room === 'admin_settings' ? activeBg : linkTextTheme + ' ' + hoverBg}`} title="管理者設定"><Icon name="Shield" size={18} /></button>}
           </div>
 
-          <div className="pt-3 border-t border-slate-200 dark:border-white/10 mt-auto flex flex-col items-center gap-2.5 shrink-0 w-full">
+          <div className="pt-3 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] border-t border-slate-200 dark:border-white/10 mt-auto flex flex-col items-center gap-2.5 shrink-0 w-full">
             <button onClick={toggleTheme} className={`p-2.5 rounded-xl flex items-center justify-center border transition ${hoverBg} ${borderOutline} ${isDark ? 'text-white' : 'text-slate-800'}`} title={theme === 'dark' ? 'ライトへ' : 'ダークへ'}>
               <Icon name={theme === "dark" ? "Sun" : "Moon"} size={16} />
             </button>
@@ -4239,79 +4253,130 @@ export default function App() {
               <Icon name="PanelLeftClose" size={18} />
             </button>
           </div>
-          <div className={`${textMutedTheme} text-[10px] font-black px-2 uppercase mb-2`}>メニュー</div>
-          
-          {!(loginUser && dbUsers[loginUser.id]?.isOfficial) && (
-            <>
-              <button onClick={()=>{setRoom('public_rooms');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${room==='public_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}>
-                <span className="flex items-center gap-2.5 truncate"><Icon name="Globe" /> 公開チャットを探す</span>
-                {renderUnreadBadge(unreadPublic)}
-              </button>
-              <button onClick={()=>{setRoom('thread_rooms');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${room==='thread_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}>
-                <span className="flex items-center gap-2.5 truncate"><Icon name="Flame" /> 公開スレッドを探す</span>
-                {renderUnreadBadge(unreadThread)}
-              </button>
-            </>
-          )}
-
-          {[{i:'timeline',n:'Sparkles',l:'タイムライン'},{i:'reels',n:'Tv',l:'画像リール'},{i:'blog_view',n:'BookOpen',l:'ブログ'},{i:'news',n:'Megaphone',l:'公式ニュース'},{i:'shop',n:'Store',l:'着せ替え・スタンプ'},{i:'notification_test',n:'BellRing',l:'iPad通知テスト'}].map(m=><button key={m.i} onClick={()=>{setRoom(m.i);setIsMobileSidebarOpen(false);setSelectedBlog(null);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${room===m.i ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}><Icon name={m.n} /> {m.l}</button>)}
-          
-          {loginUser && dbUsers[loginUser.id]?.isOfficial && (
-            <button onClick={()=>{setIsBroadcastModalOpen(true);setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black text-white bg-blue-500 hover:bg-blue-600 shadow-sm mt-4`}><Icon name="Send" /> フォロワーに一斉DM</button>
-          )}
-
-          {!(loginUser && dbUsers[loginUser.id]?.isOfficial) && (
-            <>
-              <div className={`${textMutedTheme} text-[10px] font-black px-2 uppercase mb-2 pt-4`}>プライベート</div>
-              <button onClick={()=>{setRoom('private_rooms');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${room==='private_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}>
-                <span className="flex items-center gap-2.5 truncate"><Icon name="Lock" /> プライベートルーム</span>
-                {renderUnreadBadge(unreadPrivate)}
-              </button>
-              
-              {joinedPrivateRooms.length > 0 && (
-                <div className="pl-3 pr-1 py-1 space-y-1 mb-2 border-l-2 border-purple-500/20 max-h-32 overflow-y-auto no-scrollbar">
-                  {joinedPrivateRooms.map(priId => {
-                    const roomData = allRoomsList.find(r => r.id === priId);
-                    const name = roomData?.name || priId;
-                    const isCurrentActive = room === priId;
-                    const priUnread = getUnreadCount(priId);
-                    return (
-                      <div key={priId} className="group flex items-center justify-between w-full">
-                        <button 
-                          onClick={() => { setRoom(priId); setIsMobileSidebarOpen(false); }} 
-                          className={`flex-1 p-2 rounded-xl flex gap-2 transition text-left text-xs font-extrabold items-center truncate ${isCurrentActive ? activeBg : linkTextTheme + ' ' + hoverBg}`}
-                        >
-                          <Icon name="Lock" size={11} className={isCurrentActive ? "text-purple-500 shrink-0" : "text-slate-400 shrink-0"} />
-                          <span className="truncate flex-1">{name}</span>
-                          {renderUnreadBadge(priUnread)}
-                        </button>
-                        <button 
-                          onClick={() => handleLeavePrivateRoom(priId)} 
-                          className="opacity-0 group-hover:opacity-100 p-1 text-rose-500 hover:text-rose-700 transition"
-                          title="非表示"
-                        >
-                          <Icon name="X" size={11} />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </>
-          )}
-
-          <button onClick={()=>{setRoom('messages');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${room==='messages' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}>
-            <span className="flex items-center gap-2.5 truncate"><Icon name="MessageSquare" /> トーク・友達</span>
-            {renderUnreadBadge(unreadDMs)}
+          <button
+            type="button"
+            onClick={() => {
+              const next = !isMenuSectionCollapsed;
+              setIsMenuSectionCollapsed(next);
+              safeStorage.setItem('wase_menu_section_collapsed', String(next));
+            }}
+            aria-expanded={!isMenuSectionCollapsed}
+            className={`w-full flex items-center justify-between px-2 py-1.5 rounded-lg transition cursor-pointer bg-transparent border-0 mb-1 ${hoverBg}`}
+            title={isMenuSectionCollapsed ? "メニューを展開" : "メニューを畳む"}
+          >
+            <span className="flex items-center gap-2">
+              <span className={`${textMutedTheme} text-[11px] font-black uppercase tracking-wide`}>メニュー</span>
+              {isMenuSectionCollapsed && renderUnreadBadge(unreadPublic + unreadThread)}
+            </span>
+            <Icon
+              name="ChevronRight"
+              size={16}
+              className={`${textMutedTheme} transition-transform duration-200 shrink-0 ${!isMenuSectionCollapsed ? 'rotate-90' : ''}`}
+            />
           </button>
-          
-          <button onClick={()=>{setIsKeepModalOpen(true);setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${linkTextTheme} ${hoverBg}`}><Icon name="BookOpen" /> Keep (保存済み)</button>
 
-          <button onClick={()=>{setIsSettingsOpen(true);setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${linkTextTheme} ${hoverBg}`}><Icon name="Settings" /> 設定・シェア</button>
+          <div className={`grid transition-all duration-300 ease-in-out ${isMenuSectionCollapsed ? 'grid-rows-[0fr] opacity-0 pointer-events-none' : 'grid-rows-[1fr] opacity-100'}`}>
+            <div className="overflow-hidden min-h-0 space-y-1">
+              {!(loginUser && dbUsers[loginUser.id]?.isOfficial) && (
+                <>
+                  <button onClick={()=>{setRoom('public_rooms');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${room==='public_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}>
+                    <span className="flex items-center gap-2.5 truncate"><Icon name="Globe" /> 公開チャットを探す</span>
+                    {renderUnreadBadge(unreadPublic)}
+                  </button>
+                  <button onClick={()=>{setRoom('thread_rooms');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${room==='thread_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}>
+                    <span className="flex items-center gap-2.5 truncate"><Icon name="Flame" /> 公開スレッドを探す</span>
+                    {renderUnreadBadge(unreadThread)}
+                  </button>
+                </>
+              )}
 
-          {isAdmin && <button onClick={()=>{setRoom('admin_settings');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${room==='admin_settings' ? activeBg : linkTextTheme + ' ' + hoverBg}`}><Icon name="Shield" /> 管理者設定</button>}
+              {[{i:'timeline',n:'Sparkles',l:'タイムライン'},{i:'reels',n:'Tv',l:'画像リール'},{i:'blog_view',n:'BookOpen',l:'ブログ'},{i:'news',n:'Megaphone',l:'公式ニュース'},{i:'shop',n:'Store',l:'着せ替え・スタンプ'},{i:'notification_test',n:'BellRing',l:'iPad通知テスト'}].map(m=><button key={m.i} onClick={()=>{setRoom(m.i);setIsMobileSidebarOpen(false);setSelectedBlog(null);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${room===m.i ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}><Icon name={m.n} /> {m.l}</button>)}
+              
+              {loginUser && dbUsers[loginUser.id]?.isOfficial && (
+                <button onClick={()=>{setIsBroadcastModalOpen(true);setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black text-white bg-blue-500 hover:bg-blue-600 shadow-sm mt-2`}><Icon name="Send" /> フォロワーに一斉DM</button>
+              )}
+            </div>
+          </div>
+
+          <div className="pt-3">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !isPrivateSectionCollapsed;
+                setIsPrivateSectionCollapsed(next);
+                safeStorage.setItem('wase_private_section_collapsed', String(next));
+              }}
+              aria-expanded={!isPrivateSectionCollapsed}
+              className={`w-full flex items-center justify-between px-2 py-1.5 rounded-lg transition cursor-pointer bg-transparent border-0 mb-1 ${hoverBg}`}
+              title={isPrivateSectionCollapsed ? "プライベートを展開" : "プライベートを畳む"}
+            >
+              <span className="flex items-center gap-2">
+                <span className={`${textMutedTheme} text-[11px] font-black uppercase tracking-wide`}>プライベート</span>
+                {isPrivateSectionCollapsed && renderUnreadBadge(unreadPrivate + unreadDMs)}
+              </span>
+              <Icon
+                name="ChevronRight"
+                size={16}
+                className={`${textMutedTheme} transition-transform duration-200 shrink-0 ${!isPrivateSectionCollapsed ? 'rotate-90' : ''}`}
+              />
+            </button>
+
+            <div className={`grid transition-all duration-300 ease-in-out ${isPrivateSectionCollapsed ? 'grid-rows-[0fr] opacity-0 pointer-events-none' : 'grid-rows-[1fr] opacity-100'}`}>
+              <div className="overflow-hidden min-h-0 space-y-1">
+                {!(loginUser && dbUsers[loginUser.id]?.isOfficial) && (
+                  <>
+                    <button onClick={()=>{setRoom('private_rooms');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${room==='private_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}>
+                      <span className="flex items-center gap-2.5 truncate"><Icon name="Lock" /> プライベートルーム</span>
+                      {renderUnreadBadge(unreadPrivate)}
+                    </button>
+                    
+                    {joinedPrivateRooms.length > 0 && (
+                      <div className="pl-3 pr-1 py-1 space-y-1 mb-2 border-l-2 border-purple-500/20 max-h-32 overflow-y-auto no-scrollbar">
+                        {joinedPrivateRooms.map(priId => {
+                          const roomData = allRoomsList.find(r => r.id === priId);
+                          const name = roomData?.name || priId;
+                          const isCurrentActive = room === priId;
+                          const priUnread = getUnreadCount(priId);
+                          return (
+                            <div key={priId} className="group flex items-center justify-between w-full">
+                              <button 
+                                onClick={() => { setRoom(priId); setIsMobileSidebarOpen(false); }} 
+                                className={`flex-1 p-2 rounded-xl flex gap-2 transition text-left text-xs font-extrabold items-center truncate ${isCurrentActive ? activeBg : linkTextTheme + ' ' + hoverBg}`}
+                              >
+                                <Icon name="Lock" size={11} className={isCurrentActive ? "text-purple-500 shrink-0" : "text-slate-400 shrink-0"} />
+                                <span className="truncate flex-1">{name}</span>
+                                {renderUnreadBadge(priUnread)}
+                              </button>
+                              <button 
+                                onClick={() => handleLeavePrivateRoom(priId)} 
+                                className="opacity-0 group-hover:opacity-100 p-1 text-rose-500 hover:text-rose-700 transition"
+                                title="非表示"
+                              >
+                                <Icon name="X" size={11} />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                )}
+
+                <button onClick={()=>{setRoom('messages');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${room==='messages' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}>
+                  <span className="flex items-center gap-2.5 truncate"><Icon name="MessageSquare" /> トーク・友達</span>
+                  {renderUnreadBadge(unreadDMs)}
+                </button>
+                
+                <button onClick={()=>{setIsKeepModalOpen(true);setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${linkTextTheme} ${hoverBg}`}><Icon name="BookOpen" /> Keep (保存済み)</button>
+
+                <button onClick={()=>{setIsSettingsOpen(true);setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${linkTextTheme} ${hoverBg}`}><Icon name="Settings" /> 設定・シェア</button>
+
+                {isAdmin && <button onClick={()=>{setRoom('admin_settings');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${room==='admin_settings' ? activeBg : linkTextTheme + ' ' + hoverBg}`}><Icon name="Shield" /> 管理者設定</button>}
+              </div>
+            </div>
+          </div>
         </div>
-        <div className={`pt-4 border-t ${borderTheme} mt-auto space-y-2.5 shrink-0`}>
+        <div className={`pt-4 px-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] border-t ${borderTheme} mt-auto space-y-2.5 shrink-0`}>
           <button onClick={toggleTheme} className={`w-full p-2.5 rounded-xl flex justify-between text-xs font-black border transition ${hoverBg} ${borderOutline} ${isDark ? 'text-white' : 'text-slate-800'} shadow-sm`}><span className="flex gap-2"><Icon name={theme==="dark"?"Sun":"Moon"} size={14} />{theme==='dark'?'ライトへ':'ダークへ'}</span></button>
           {activeCustomTheme && <button onClick={()=>{setActiveCustomTheme(null); safeStorage.removeItem('wasechat_custom_theme');}} className="w-full p-2 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 rounded-xl text-[10px] font-black transition flex items-center justify-center gap-1 mb-1"><Icon name="Palette" size={12}/>着せ替え解除</button>}
           <button onClick={() => setIsCookieModalOpen(true)} className="w-full p-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded-xl text-[10px] font-black transition flex items-center justify-center gap-1.5 border border-amber-500/20 cursor-pointer mb-1"><span className="text-xs">🍪</span> Cookie設定・状態</button>
@@ -4332,9 +4397,9 @@ export default function App() {
     (room === 'public' || room === 'public_24h' || room.startsWith('room_') || (room.startsWith('pri_') && room !== 'private_rooms') || room.startsWith('dm_') || (!!publicRooms[room] && room !== 'public_rooms') || (!!threadRooms[room] && room !== 'thread_rooms'));
 
   return (
-    <div className={`fixed inset-0 flex overflow-hidden ${styles.bgMain} font-sans transition-colors duration-300`} style={getCustomInlineStyle('bg')}>
+    <div className={`fixed inset-0 pwa-app-shell flex overflow-hidden ${styles.bgMain} font-sans transition-colors duration-300`} style={getCustomInlineStyle('bg')}>
       
-      <div className={`hidden md:flex flex-col ${isDesktopSidebarCollapsed ? 'w-16' : 'w-64'} border-r ${styles.sidebarClass} shrink-0 h-full overflow-hidden transition-all duration-300`} style={getCustomInlineStyle('card')}><RenderSideBar /></div>
+      <div className={`hidden md:flex flex-col ${isDesktopSidebarCollapsed ? 'w-16' : 'w-64'} border-r ${styles.sidebarClass} shrink-0 h-full overflow-hidden transition-all duration-300`} style={getCustomInlineStyle('card')}>{renderSideBar()}</div>
 
       <div className="flex-1 flex flex-col h-full min-h-0 overflow-hidden relative">
         <div className={`border-b ${styles.headerClass} px-4 flex items-center justify-between shadow-sm shrink-0 z-30`} style={getCustomInlineStyle('card')}>
@@ -4769,7 +4834,7 @@ export default function App() {
                   );
                 })}
               </div>
-              <div className={`p-2.5 sm:p-4 border-t ${styles.bgCard} border-slate-200 dark:border-slate-800 z-30 shrink-0`} style={getCustomInlineStyle('card')}>
+              <div className={`p-2.5 sm:p-4 pb-[calc(0.625rem+env(safe-area-inset-bottom,0px))] sm:pb-[calc(1rem+env(safe-area-inset-bottom,0px))] border-t ${styles.bgCard} border-slate-200 dark:border-slate-800 z-30 shrink-0`} style={getCustomInlineStyle('card')}>
                 <div className="flex gap-2 items-center relative">
                   {isStickerMenuOpen && (
                     <div className={`absolute bottom-full mb-3 left-0 w-72 h-80 ${styles.bgCardInner} border ${styles.borderMain} rounded-2xl shadow-xl flex flex-col overflow-hidden z-50`}>
@@ -6908,7 +6973,7 @@ export default function App() {
         {/* Mobile Bottom Navigation Bar (Visible only on top-level tabs, hidden during active chat room) */}
         {!isChatRoom && (
           <nav 
-            className={`md:hidden fixed bottom-0 left-0 right-0 z-40 border-t ${styles.headerClass} shadow-2xl backdrop-blur-md `}
+            className={`md:hidden fixed bottom-0 left-0 right-0 z-40 border-t ${styles.headerClass} shadow-2xl backdrop-blur-md pb-[env(safe-area-inset-bottom,0px)]`}
             style={getCustomInlineStyle('card')}
           >
             <div className="h-14 grid grid-cols-5 items-center px-1">
@@ -6966,7 +7031,7 @@ export default function App() {
 
       {isMobileSidebarOpen && (
         <div className="md:hidden fixed inset-0 bg-black/80 z-[100] animate-fadeIn flex justify-start">
-          <div className={`w-72 h-full ${styles.sidebarClass} border-r p-4 flex flex-col overflow-hidden`} style={getCustomInlineStyle('card')}><RenderSideBar/></div>
+          <div className={`w-72 h-full ${styles.sidebarClass} border-r p-4 flex flex-col overflow-hidden`} style={getCustomInlineStyle('card')}>{renderSideBar()}</div>
           <div className="flex-1" onClick={()=>setIsMobileSidebarOpen(false)}></div>
         </div>
       )}
