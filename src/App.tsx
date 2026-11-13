@@ -2289,13 +2289,20 @@ export default function App() {
       try {
         const uRef = getDocRef('users', loginUser.id);
         await fb.upd(uRef, {
-          passkeys: fb.arrayUnion({ id: passkey.id, createdAt: passkey.createdAt, label: passkey.label })
+          passkeys: fb.arrayUnion({
+            id: passkey.id,
+            createdAt: passkey.createdAt,
+            label: passkey.label,
+            publicKey: passkey.publicKey || '',
+            algorithm: passkey.algorithm ?? -7,
+            issuer: passkey.issuer || 'Cloudflare WebAuthn'
+          })
         });
       } catch (e) {
         console.warn("Could not save passkey to firestore (local cache active)", e);
       }
       setSavedPasskeys(getLocalPasskeys());
-      showToast("パスキー（Touch ID / Face ID / 端末生体認証）を登録しました！次回からパスキーでログインできます 🎉");
+      showToast(`パスキーを発行・登録しました (${passkey.issuer || 'WebAuthn'}) 🎉`);
     } catch (err: any) {
       console.warn("Passkey registration error:", err);
       showToast("パスキー登録エラー: " + (err.message || String(err)));
@@ -2329,7 +2336,20 @@ export default function App() {
     try {
       const localKeys = getLocalPasskeys();
       const allowIds = localKeys.length > 0 ? localKeys.map(k => k.id) : undefined;
-      const res = await authenticatePasskey(allowIds);
+      const res = await authenticatePasskey(allowIds, (credentialId) => {
+        const allUsers = Object.values(dbUsers) as any[];
+        for (const u of allUsers) {
+          const found = u.passkeys?.find((p: any) => p.id === credentialId);
+          if (found) {
+            return {
+              userId: u.id,
+              publicKey: found.publicKey,
+              algorithm: found.algorithm
+            };
+          }
+        }
+        return undefined;
+      });
       
       let targetUserId = res.userId;
       if (!targetUserId) {
@@ -8035,10 +8055,10 @@ export default function App() {
                 {/* パスキー（生体認証）設定カード */}
                 <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
                   <span className="flex items-center gap-2 mb-2 text-indigo-500">
-                    <Icon name="Key" size={16} /> パスキー（Touch ID / Face ID / 生体認証）
+                    <Icon name="Key" size={16} /> パスキー（Cloudflare / FIDO2 生体認証）
                   </span>
                   <div className="text-xs text-slate-400 font-bold mb-3 leading-normal">
-                    この端末の生体認証（指紋・顔認証・画面ロック）を登録すると、パスワード不要で安全にワンタップログインできます。
+                    Cloudflare Workers / FIDO2の暗号化チャレンジで鍵を発行し、Touch ID・Face IDなどの生体認証でパスワード不要の安全ログインができます。
                   </div>
 
                   {savedPasskeys.length > 0 && (
@@ -8050,7 +8070,9 @@ export default function App() {
                             <span className="p-1 bg-purple-600 text-white rounded-lg"><Icon name="Key" size={12} /></span>
                             <div className="truncate">
                               <div className="font-extrabold truncate">{pk.label || "端末パスキー"}</div>
-                              <div className="text-[9px] text-slate-400 font-mono">{new Date(pk.createdAt).toLocaleString('ja-JP')}</div>
+                              <div className="text-[9px] text-slate-400 font-mono truncate">
+                                {new Date(pk.createdAt).toLocaleString('ja-JP')}{pk.issuer ? ` ・ ${pk.issuer}` : ''}
+                              </div>
                             </div>
                           </div>
                           <button

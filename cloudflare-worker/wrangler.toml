@@ -1,0 +1,12 @@
+name = "wasechat-passkey-worker"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+# 必要に応じて許可オリジンをカンマ区切りで指定（例: "https://wasechat-c6d1f.web.app"）
+ALLOWED_ORIGINS = "*"
+
+# オプション: 使い捨てチャレンジ厳格チェック＆公開鍵エッジ保存を有効にする場合は KV をバインドしてください
+# [[kv_namespaces]]
+# binding = "PASSKEY_KV"
+# id = "YOUR_CLOUDFLARE_KV_NAMESPACE_ID"
