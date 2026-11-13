@@ -1458,13 +1458,18 @@ export default function App() {
   };
 
   const handleDeleteBlog = async (blogId: string) => {
-    if (!confirm("本当にこのブログを削除しますか？")) return;
+    const targetBlog = blogs.find((b: any) => b.id === blogId) || selectedBlog;
+    if (!isAdmin && targetBlog?.u !== loginUser?.id) {
+      showToast("ブログの削除は投稿者本人または管理者のみ実行できます");
+      return;
+    }
+    if (!confirm("本当にこのブログをFirestoreから完全に削除しますか？")) return;
     try {
       await fb.del(getDocRef('blogs', blogId));
       setSelectedBlog(null);
-      showToast("ブログを削除しました");
-    } catch (e) {
-      showToast("削除に失敗しました");
+      showToast("ブログをFirestoreから完全に削除しました 🗑️");
+    } catch (e: any) {
+      showToast("削除に失敗しました: " + (e?.message || "権限エラー"));
     }
   };
 
@@ -1499,14 +1504,20 @@ export default function App() {
   };
 
   const handleDeleteBlogComment = async (blogId: string, currentComments: any[], commentId: string) => {
-    if (!confirm("コメントを削除しますか？")) return;
+    const targetBlog = blogs.find((b: any) => b.id === blogId) || selectedBlog;
+    const targetComment = (currentComments || []).find((c: any) => c.id === commentId);
+    if (!isAdmin && targetComment?.u !== loginUser?.id && targetBlog?.u !== loginUser?.id) {
+      showToast("コメントの削除は投稿者または管理者のみ実行できます");
+      return;
+    }
+    if (!confirm("コメントを完全に削除しますか？")) return;
     try {
       await fb.upd(getDocRef('blogs', blogId), {
         comments: (currentComments || []).filter((c: any) => c.id !== commentId)
       });
-      showToast("コメントを削除しました");
-    } catch (e) {
-      showToast("削除に失敗しました");
+      showToast("コメントを削除しました 🗑️");
+    } catch (e: any) {
+      showToast("削除に失敗しました: " + (e?.message || "権限エラー"));
     }
   };
 
@@ -3304,77 +3315,102 @@ export default function App() {
 
   const handleDeleteTweet = async (tweet: any) => {
     if (!tweet) return;
+    if (!isAdmin && tweet.u !== loginUser?.id) {
+      showToast("削除は投稿者本人または管理者のみ実行できます");
+      setConfirmTweetDeleteTarget(null);
+      return;
+    }
     setIsPending(true);
-    
-    // 即時ローカル削除（UIスタック防止）
-    markDocDeleted(tweet.id);
-    const updated = tweets.filter(t => t.id !== tweet.id);
-    setTweets(updated);
-    safeStorage.setItem('wase_tweets', JSON.stringify(updated));
-    showToast("投稿を削除しました 🗑️");
-    
-    setConfirmTweetDeleteTarget(null);
-    setIsPending(false);
-
-    // バックグラウンドでDB削除
-    fb.del(getDocRef('timeline', tweet.id)).catch(err => {
-      console.warn("Firestore error on tweet delete:", err);
-    });
+    try {
+      // Firestoreから完全に削除
+      await fb.del(getDocRef('timeline', tweet.id));
+      markDocDeleted(tweet.id);
+      const updated = tweets.filter(t => t.id !== tweet.id);
+      setTweets(updated);
+      safeStorage.setItem('wase_tweets', JSON.stringify(updated));
+      showToast("投稿をFirestoreから完全に削除しました 🗑️");
+    } catch (err: any) {
+      console.error("Firestore error on tweet delete:", err);
+      showToast("削除に失敗しました: " + (err?.message || "権限エラー"));
+    } finally {
+      setConfirmTweetDeleteTarget(null);
+      setIsPending(false);
+    }
   };
 
   const handleDeleteMessage = async (msg: any) => {
     if (!msg) return;
+    if (!isAdmin && msg.u !== loginUser?.id) {
+      showToast("削除は投稿者本人または管理者のみ実行できます");
+      setConfirmDeleteTarget(null);
+      return;
+    }
     setIsPending(true);
-
-    // 即時ローカル削除
-    markDocDeleted(msg.id);
-    const updated = allMessages.filter(m => m.id !== msg.id);
-    setAllMessages(updated);
-    safeStorage.setItem('wase_all_messages', JSON.stringify(updated));
-    showToast("メッセージを削除しました 🗑️");
-    
-    setConfirmDeleteTarget(null);
-    setIsPending(false);
-
-    fb.del(getDocRef('messages', msg.id)).catch(err => {
-      console.warn("Firestore error on message delete:", err);
-    });
+    try {
+      // Firestoreから完全に削除
+      await fb.del(getDocRef('messages', msg.id));
+      markDocDeleted(msg.id);
+      const updated = allMessages.filter(m => m.id !== msg.id);
+      setAllMessages(updated);
+      safeStorage.setItem('wase_all_messages', JSON.stringify(updated));
+      showToast("メッセージをFirestoreから完全に削除しました 🗑️");
+    } catch (err: any) {
+      console.error("Firestore error on message delete:", err);
+      showToast("削除に失敗しました: " + (err?.message || "権限エラー"));
+    } finally {
+      setConfirmDeleteTarget(null);
+      setIsPending(false);
+    }
   };
 
   const handleDeleteReply = async (reply: any) => {
     if (!reply) return;
+    if (!isAdmin && reply.u !== loginUser?.id) {
+      showToast("削除は投稿者本人または管理者のみ実行できます");
+      setConfirmReplyDeleteTarget(null);
+      return;
+    }
     setIsPending(true);
-
-    markDocDeleted(reply.id);
-    const updated = allReplies.filter(r => r.id !== reply.id);
-    setAllReplies(updated);
-    safeStorage.setItem('wase_all_replies', JSON.stringify(updated));
-    showToast("返信を削除しました 🗑️");
-    
-    setConfirmReplyDeleteTarget(null);
-    setIsPending(false);
-
-    fb.del(getDocRef('replies', reply.id)).catch(err => {
-      console.warn("Firestore error on reply delete:", err);
-    });
+    try {
+      // Firestoreから完全に削除
+      await fb.del(getDocRef('replies', reply.id));
+      markDocDeleted(reply.id);
+      const updated = allReplies.filter(r => r.id !== reply.id);
+      setAllReplies(updated);
+      safeStorage.setItem('wase_all_replies', JSON.stringify(updated));
+      showToast("返信をFirestoreから完全に削除しました 🗑️");
+    } catch (err: any) {
+      console.error("Firestore error on reply delete:", err);
+      showToast("削除に失敗しました: " + (err?.message || "権限エラー"));
+    } finally {
+      setConfirmReplyDeleteTarget(null);
+      setIsPending(false);
+    }
   };
 
   const handleDeleteNews = async (news: any) => {
     if (!news) return;
+    if (!isAdmin) {
+      showToast("削除は管理者のみ実行できます");
+      setConfirmNewsDeleteTarget(null);
+      return;
+    }
     setIsPending(true);
-
-    markDocDeleted(news.id);
-    const updated = newsList.filter(n => n.id !== news.id);
-    setNewsList(updated);
-    safeStorage.setItem('wase_news_list', JSON.stringify(updated));
-    showToast("ニュースを削除しました 🗑️");
-    
-    setConfirmNewsDeleteTarget(null);
-    setIsPending(false);
-
-    fb.del(getDocRef('news', news.id)).catch(err => {
-       console.warn("Firestore error on news delete:", err);
-    });
+    try {
+      // Firestoreから完全に削除
+      await fb.del(getDocRef('news', news.id));
+      markDocDeleted(news.id);
+      const updated = newsList.filter(n => n.id !== news.id);
+      setNewsList(updated);
+      safeStorage.setItem('wase_news_list', JSON.stringify(updated));
+      showToast("ニュースをFirestoreから完全に削除しました 🗑️");
+    } catch (err: any) {
+      console.error("Firestore error on news delete:", err);
+      showToast("削除に失敗しました: " + (err?.message || "権限エラー"));
+    } finally {
+      setConfirmNewsDeleteTarget(null);
+      setIsPending(false);
+    }
   };
 
    const handlePostTweet = async (overrideText: any = null, isRT = false, rtImage: string | null = null) => {
@@ -3748,7 +3784,7 @@ export default function App() {
                 setConfirmTweetDeleteTarget(t);
               }} 
               className={`${styles.textMuted} hover:text-red-500 bg-transparent border-0 cursor-pointer p-1.5`}
-              title="この投稿を削除"
+              title="この投稿をFirestoreから完全削除"
             >
               <Icon name="Trash2" size={14} />
             </button>
@@ -3827,7 +3863,7 @@ export default function App() {
                 </div>
                 <div className="flex gap-2">
                   {(reply.u === loginUser?.id || isAdmin) && (
-                    <button onClick={(e) => { e.stopPropagation(); setConfirmReplyDeleteTarget(reply); }} className="text-slate-400 hover:text-rose-500 bg-transparent border-0 cursor-pointer p-1 transition-transform hover:scale-110 shrink-0" title="この返信を削除">
+                    <button onClick={(e) => { e.stopPropagation(); setConfirmReplyDeleteTarget(reply); }} className="text-slate-400 hover:text-rose-500 bg-transparent border-0 cursor-pointer p-1 transition-transform hover:scale-110 shrink-0" title="この返信をFirestoreから完全削除">
                       <Icon name="Trash2" size={12}/>
                     </button>
                   )}
@@ -4839,8 +4875,8 @@ export default function App() {
                             <span>•</span>
                             <span>{new Date(selectedBlog.time).toLocaleString('ja-JP')}</span>
                           </div>
-                          {loginUser && loginUser.id === selectedBlog.u && (
-                            <button onClick={() => handleDeleteBlog(selectedBlog.id)} className="px-3 py-1.5 bg-rose-500/10 text-rose-500 hover:bg-rose-500 hover:text-white rounded-xl text-[10px] font-black transition">削除</button>
+                          {((loginUser && loginUser.id === selectedBlog.u) || isAdmin) && (
+                            <button onClick={() => handleDeleteBlog(selectedBlog.id)} className="px-3 py-1.5 bg-rose-500/10 text-rose-500 hover:bg-rose-500 hover:text-white rounded-xl text-[10px] font-black transition" title="ブログをFirestoreから完全削除">削除</button>
                           )}
                         </div>
                       </div>
@@ -4876,7 +4912,7 @@ export default function App() {
                                   <div className="font-medium whitespace-pre-wrap">{c.text}</div>
                                 </div>
                                 {(loginUser?.id === c.u || loginUser?.id === selectedBlog.u || isAdmin) && (
-                                  <button onClick={() => handleDeleteBlogComment(selectedBlog.id, selectedBlog.comments, c.id)} className="p-1.5 text-slate-400 hover:text-rose-500 opacity-0 group-hover/blogcomment:opacity-100 transition-opacity bg-transparent border-0 cursor-pointer">
+                                  <button onClick={() => handleDeleteBlogComment(selectedBlog.id, selectedBlog.comments, c.id)} className="p-1.5 text-slate-400 hover:text-rose-500 opacity-0 group-hover/blogcomment:opacity-100 transition-opacity bg-transparent border-0 cursor-pointer" title="コメントを完全削除">
                                     <Icon name="Trash2" size={14} />
                                   </button>
                                 )}
@@ -8044,13 +8080,13 @@ export default function App() {
       {confirmTweetDeleteTarget && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center z-[300] p-4 animate-fadeIn">
           <div className={`p-6 rounded-3xl w-full max-w-sm ${styles.bgCard} border ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
-            <h3 className="font-extrabold text-sm mb-3 text-rose-500 flex items-center gap-2 select-none"><Icon name="AlertTriangle" /> 投稿を削除しますか？</h3>
+            <h3 className="font-extrabold text-sm mb-3 text-rose-500 flex items-center gap-2 select-none"><Icon name="AlertTriangle" /> 投稿を完全削除しますか？</h3>
             <p className={`text-xs ${styles.textMuted} mb-5 leading-normal`}>
-              この投稿は完全に削除され、元に戻すことはできません。本当によろしいですか？
+              この投稿はFirestoreデータベースから完全に削除され、元に戻すことはできません。よろしいですか？
             </p>
             <div className="flex gap-3 justify-end select-none">
               <button onClick={() => setConfirmTweetDeleteTarget(null)} className="px-4 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 bg-transparent text-slate-500 cursor-pointer border-0">キャンセル</button>
-              <button onClick={() => handleDeleteTweet(confirmTweetDeleteTarget)} disabled={isPending} className="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-md cursor-pointer border-0">{isPending ? "削除中..." : "削除する"}</button>
+              <button onClick={() => handleDeleteTweet(confirmTweetDeleteTarget)} disabled={isPending} className="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-md cursor-pointer border-0">{isPending ? "完全削除中..." : "Firestoreから完全削除"}</button>
             </div>
           </div>
         </div>
@@ -8060,13 +8096,13 @@ export default function App() {
       {confirmDeleteTarget && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center z-[300] p-4 animate-fadeIn">
           <div className={`p-6 rounded-3xl w-full max-w-sm ${styles.bgCard} border ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
-            <h3 className="font-extrabold text-sm mb-3 text-rose-500 flex items-center gap-2 select-none"><Icon name="AlertTriangle" /> メッセージを削除しますか？</h3>
+            <h3 className="font-extrabold text-sm mb-3 text-rose-500 flex items-center gap-2 select-none"><Icon name="AlertTriangle" /> メッセージを完全削除しますか？</h3>
             <p className={`text-xs ${styles.textMuted} mb-5 leading-normal`}>
-              このチャットメッセージを削除します。よろしいですか？
+              このチャットメッセージはFirestoreデータベースから完全に削除され、元に戻すことはできません。よろしいですか？
             </p>
             <div className="flex gap-3 justify-end select-none">
               <button onClick={() => setConfirmDeleteTarget(null)} className="px-4 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 bg-transparent text-slate-500 cursor-pointer border-0">キャンセル</button>
-              <button onClick={() => handleDeleteMessage(confirmDeleteTarget)} disabled={isPending} className="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-md cursor-pointer border-0">{isPending ? "削除中..." : "削除する"}</button>
+              <button onClick={() => handleDeleteMessage(confirmDeleteTarget)} disabled={isPending} className="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-md cursor-pointer border-0">{isPending ? "完全削除中..." : "Firestoreから完全削除"}</button>
             </div>
           </div>
         </div>
@@ -8076,13 +8112,13 @@ export default function App() {
       {confirmReplyDeleteTarget && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center z-[300] p-4 animate-fadeIn">
           <div className={`p-6 rounded-3xl w-full max-w-sm ${styles.bgCard} border ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
-            <h3 className="font-extrabold text-sm mb-3 text-rose-500 flex items-center gap-2 select-none"><Icon name="AlertTriangle" /> 返信を削除しますか？</h3>
+            <h3 className="font-extrabold text-sm mb-3 text-rose-500 flex items-center gap-2 select-none"><Icon name="AlertTriangle" /> 返信を完全削除しますか？</h3>
             <p className={`text-xs ${styles.textMuted} mb-5 leading-normal`}>
-              この返信メッセージを完全に削除します。よろしいですか？
+              この返信はFirestoreデータベースから完全に削除され、元に戻すことはできません。よろしいですか？
             </p>
             <div className="flex gap-3 justify-end select-none">
               <button onClick={() => setConfirmReplyDeleteTarget(null)} className="px-4 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 bg-transparent text-slate-500 cursor-pointer border-0">キャンセル</button>
-              <button onClick={() => handleDeleteReply(confirmReplyDeleteTarget)} disabled={isPending} className="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-md cursor-pointer border-0">{isPending ? "削除中..." : "削除する"}</button>
+              <button onClick={() => handleDeleteReply(confirmReplyDeleteTarget)} disabled={isPending} className="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-md cursor-pointer border-0">{isPending ? "完全削除中..." : "Firestoreから完全削除"}</button>
             </div>
           </div>
         </div>
@@ -8092,13 +8128,13 @@ export default function App() {
       {confirmNewsDeleteTarget && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center z-[300] p-4 animate-fadeIn">
           <div className={`p-6 rounded-3xl w-full max-w-sm ${styles.bgCard} border ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
-            <h3 className="font-extrabold text-sm mb-3 text-rose-500 flex items-center gap-2 select-none"><Icon name="AlertTriangle" /> ニュースを削除しますか？</h3>
+            <h3 className="font-extrabold text-sm mb-3 text-rose-500 flex items-center gap-2 select-none"><Icon name="AlertTriangle" /> ニュースを完全削除しますか？</h3>
             <p className={`text-xs ${styles.textMuted} mb-5 leading-normal`}>
-              公式ニュースを削除します。よろしいですか？
+              この公式ニュースは管理者権限によりFirestoreデータベースから完全に削除されます。よろしいですか？
             </p>
             <div className="flex gap-3 justify-end select-none">
               <button onClick={() => setConfirmNewsDeleteTarget(null)} className="px-4 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 bg-transparent text-slate-500 cursor-pointer border-0">キャンセル</button>
-              <button onClick={() => handleDeleteNews(confirmNewsDeleteTarget)} disabled={isPending} className="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-md cursor-pointer border-0">{isPending ? "削除中..." : "削除する"}</button>
+              <button onClick={() => handleDeleteNews(confirmNewsDeleteTarget)} disabled={isPending} className="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-md cursor-pointer border-0">{isPending ? "完全削除中..." : "Firestoreから完全削除"}</button>
             </div>
           </div>
         </div>
@@ -8349,7 +8385,7 @@ export default function App() {
                     className="w-full py-3.5 px-4 text-left hover:bg-rose-900/20 text-rose-400 hover:text-rose-300 flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
                   >
                     <Icon name="Trash2" size={14} className="text-rose-400" />
-                    <span>メッセージを削除</span>
+                    <span>メッセージを完全削除</span>
                   </button>
                 )}
 
