@@ -1,5 +1,10 @@
 /// <reference types="vite/client" />
 import { safeStorage } from './storage';
+import {
+  generateAndStorePqPasskeyIdentity,
+  removePqPasskeyIdentity,
+  signWithPqPasskeyIdentity
+} from './quantumCrypto';
 
 export interface PasskeyInfo {
   id: string; // Base64URL encoded credential ID
@@ -7,6 +12,8 @@ export interface PasskeyInfo {
   userName?: string;
   publicKey?: string; // Base64URL encoded SPKI public key
   algorithm?: number; // COSE algorithm ID (-7 ES256, -257 RS256)
+  pqPublicKey?: string; // Base64URL encoded NIST FIPS 204 ML-DSA-65 public key
+  pqAlgorithm?: 'ML-DSA-65';
   issuer?: string;
   createdAt: number;
   label?: string;
@@ -18,8 +25,8 @@ const CLOUDFLARE_PASSKEY_BASE = (
 
 export function getPasskeyIssuerName(): string {
   return import.meta.env?.VITE_CLOUDFLARE_PASSKEY_URL
-    ? 'Cloudflare Workers (FIDO2)'
-    : 'Cloudflare/WebAuthn サーバー';
+    ? 'Cloudflare Workers (FIDO2 + ML-DSA-65 耐量子)'
+    : 'Cloudflare/WebAuthn + ML-DSA-65 耐量子';
 }
 
 // ArrayBuffer <-> Base64URL utilities
@@ -85,6 +92,7 @@ export function removeLocalPasskey(credentialId: string) {
   const current = getLocalPasskeys();
   const filtered = current.filter(p => p.id !== credentialId);
   safeStorage.setItem(LOCAL_PASSKEYS_KEY, JSON.stringify(filtered));
+  removePqPasskeyIdentity(credentialId);
 }
 
 async function postPasskeyApi<T = any>(path: string, body: Record<string, any>): Promise<T> {
@@ -100,7 +108,7 @@ async function postPasskeyApi<T = any>(path: string, body: Record<string, any>):
   return data as T;
 }
 
-// パスキー（Cloudflare / FIDO2 チャレンジ発行・検証付き）の登録
+// パスキー（Cloudflare FIDO2 + NIST FIPS 204 ML-DSA-65 ハイブリッド耐量子）の登録
 export async function registerPasskey(userId: string, userName?: string, label?: string): Promise<PasskeyInfo> {
   if (!window.PublicKeyCredential) {
     throw new Error('このブラウザまたは端末はパスキーに対応していません。');
@@ -126,8 +134,8 @@ export async function registerPasskey(userId: string, userName?: string, label?:
       displayName: optionsResp.user.displayName || userName || userId
     },
     pubKeyCredParams: optionsResp.pubKeyCredParams || [
-      { alg: -7, type: 'public-key' },   // ES256
-      { alg: -257, type: 'public-key' }  // RS256
+      { alg: -7, type: 'public-key' },
+      { alg: -257, type: 'public-key' }
     ],
     authenticatorSelection: optionsResp.authenticatorSelection || {
       authenticatorAttachment: 'platform',
@@ -154,13 +162,21 @@ export async function registerPasskey(userId: string, userName?: string, label?:
       ? attestationRes.getPublicKeyAlgorithm()
       : -7;
   const publicKeyB64 = spkiBuffer ? bufferToBase64Url(spkiBuffer) : '';
+  if (!publicKeyB64) {
+    throw new Error('このブラウザからは公開鍵(SPKI)を取得できないため、安全なパスキーを登録できません。最新の Safari / Chrome をお使いください。');
+  }
   const credentialId = bufferToBase64Url(credential.rawId);
 
-  // 3. Cloudflare / WebAuthn バックエンドでチャレンジと公開鍵を検証・発行確定
+  // 2.5 端末固有の NIST FIPS 204 ML-DSA-65 耐量子鍵ペアを生成し、AES-256-GCM で保護保存
+  const pqIdentity = await generateAndStorePqPasskeyIdentity(credentialId);
+
+  // 3. Cloudflare / WebAuthn バックエンドで古典FIDO2鍵 + 耐量子ML-DSA-65鍵を検証・発行確定
   const verifyResp = await postPasskeyApi<any>('/register/verify', {
     challengeToken: optionsResp.challengeToken,
     origin: window.location.origin,
-    label: label || 'Cloudflare FIDO2 パスキー',
+    label: label || 'Cloudflare 耐量子PQC パスキー',
+    pqPublicKey: pqIdentity.pqPublicKey,
+    pqAlgorithm: pqIdentity.pqAlgorithm,
     credential: {
       id: credentialId,
       rawId: credentialId,
@@ -174,28 +190,45 @@ export async function registerPasskey(userId: string, userName?: string, label?:
     }
   });
 
+  if (!verifyResp?.verified) {
+    throw new Error('パスキー発行サーバーでの登録検証に失敗しました。');
+  }
+
   const passkeyInfo: PasskeyInfo = {
     id: credentialId,
     userId,
     userName: userName || userId,
     publicKey: verifyResp?.passkey?.publicKey || publicKeyB64,
     algorithm: verifyResp?.passkey?.algorithm ?? publicKeyAlgorithm,
+    pqPublicKey: verifyResp?.passkey?.pqPublicKey || pqIdentity.pqPublicKey,
+    pqAlgorithm: pqIdentity.pqAlgorithm,
     issuer: verifyResp?.provider === 'cloudflare-workers'
-      ? `Cloudflare Workers (${verifyResp.edgeColo || 'EDGE'})`
-      : (verifyResp?.passkey?.issuer || 'Wasechat FIDO2 WebAuthn'),
+      ? `Cloudflare Workers (${verifyResp.edgeColo || 'EDGE'} / ML-DSA-65)`
+      : (verifyResp?.passkey?.issuer || 'Wasechat FIDO2 + ML-DSA-65'),
     createdAt: verifyResp?.passkey?.createdAt || Date.now(),
-    label: label || '生体認証 (Touch ID / Face ID / 端末)'
+    label: label || '生体認証 + 耐量子ML-DSA-65'
   };
 
   saveLocalPasskey(passkeyInfo);
   return passkeyInfo;
 }
 
-// パスキーによる認証・署名検証ログイン
+// パスキーによるハイブリッド認証（FIDO2 + ML-DSA-65 二重署名検証）
 export async function authenticatePasskey(
   allowIds?: string[],
-  lookupCredential?: (credentialId: string) => { userId?: string; publicKey?: string; algorithm?: number } | undefined
-): Promise<{ credentialId: string; userId?: string; signatureVerified?: boolean; provider?: string }> {
+  lookupCredential?: (credentialId: string) => {
+    userId?: string;
+    publicKey?: string;
+    algorithm?: number;
+    pqPublicKey?: string;
+  } | undefined
+): Promise<{
+  credentialId: string;
+  userId?: string;
+  signatureVerified: boolean;
+  pqVerified: boolean;
+  provider?: string;
+}> {
   if (!window.PublicKeyCredential) {
     throw new Error('このブラウザまたは端末はパスキーに対応していません。');
   }
@@ -239,13 +272,31 @@ export async function authenticatePasskey(
   const externalMatched = lookupCredential ? lookupCredential(credentialId) : undefined;
   const matchedPublicKey = externalMatched?.publicKey || localMatched?.publicKey;
   const matchedAlgorithm = externalMatched?.algorithm ?? localMatched?.algorithm ?? -7;
+  const matchedPqPublicKey = externalMatched?.pqPublicKey || localMatched?.pqPublicKey;
 
-  // 3. Cloudflare / WebAuthn バックエンドで署名・チャレンジを検証
+  if (!matchedPublicKey) {
+    throw new Error('このパスキーには公開鍵が保存されていません。セキュリティ強化のため、通常ログイン後に設定画面からパスキーを再登録してください。');
+  }
+
+  // 2.5 耐量子公開鍵が紐づいている場合は ML-DSA-65 署名も生成
+  let pqSignature: string | undefined;
+  if (matchedPqPublicKey) {
+    const pqMessage = `${optionsResp.challenge}:${window.location.origin}:${credentialId}`;
+    const sig = await signWithPqPasskeyIdentity(credentialId, pqMessage);
+    if (!sig) {
+      throw new Error('この端末の耐量子秘密鍵(ML-DSA-65)にアクセスできません。パスキーを登録した端末からログインするか、再登録してください。');
+    }
+    pqSignature = sig;
+  }
+
+  // 3. Cloudflare / WebAuthn バックエンドで古典FIDO2署名 + 耐量子ML-DSA-65署名を検証
   const verifyResp = await postPasskeyApi<any>('/login/verify', {
     challengeToken: optionsResp.challengeToken,
     origin: window.location.origin,
     publicKey: matchedPublicKey,
     algorithm: matchedAlgorithm,
+    pqPublicKey: matchedPqPublicKey,
+    pqSignature,
     credential: {
       id: credentialId,
       rawId: credentialId,
@@ -259,10 +310,15 @@ export async function authenticatePasskey(
     }
   });
 
+  if (!verifyResp?.verified || !verifyResp?.signatureVerified) {
+    throw new Error('パスキーの暗号署名検証に失敗しました。');
+  }
+
   return {
     credentialId,
     userId: externalMatched?.userId || localMatched?.userId,
-    signatureVerified: Boolean(verifyResp?.signatureVerified),
+    signatureVerified: true,
+    pqVerified: Boolean(verifyResp?.pqVerified),
     provider: verifyResp?.provider
   };
 }

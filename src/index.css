@@ -27,14 +27,37 @@
   }
 }
 
+:root {
+  --pwa-safe-top: env(safe-area-inset-top, 0px);
+}
+
 @media all and (display-mode: standalone) {
+  :root {
+    --pwa-safe-top: max(env(safe-area-inset-top, 0px), 32px);
+  }
   .pwa-app-shell {
     top: 0 !important;
     left: 0 !important;
     right: 0 !important;
     bottom: auto !important;
+    padding-top: var(--pwa-safe-top) !important;
     height: 100lvh !important;
     height: max(100lvh, calc(100dvh + env(safe-area-inset-bottom, 0px))) !important;
+  }
+}
+
+@media all and (display-mode: standalone) and (min-width: 768px) {
+  :root {
+    --pwa-safe-top: max(env(safe-area-inset-top, 0px), 44px);
+  }
+}
+
+html.is-pwa-standalone {
+  --pwa-safe-top: max(env(safe-area-inset-top, 0px), 32px);
+}
+@media (min-width: 768px) {
+  html.is-pwa-standalone {
+    --pwa-safe-top: max(env(safe-area-inset-top, 0px), 44px);
   }
 }
 
@@ -43,8 +66,17 @@ html.is-pwa-standalone .pwa-app-shell {
   left: 0 !important;
   right: 0 !important;
   bottom: auto !important;
+  padding-top: var(--pwa-safe-top) !important;
   height: 100lvh !important;
   height: max(100lvh, calc(100dvh + env(safe-area-inset-bottom, 0px))) !important;
+}
+
+.pwa-top-pad {
+  padding-top: calc(1rem + var(--pwa-safe-top, 0px));
+}
+
+.pwa-top-offset {
+  top: calc(0.75rem + var(--pwa-safe-top, 0px));
 }
 
 @layer utilities {

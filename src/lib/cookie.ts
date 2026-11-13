@@ -33,7 +33,9 @@ export const safeCookie = {
       // Encode values and set strict path + SameSite for security
       const encodedName = encodeURIComponent(name);
       const encodedValue = encodeURIComponent(value);
-      document.cookie = `${encodedName}=${encodedValue}${expires}; path=/; SameSite=Lax`;
+      const isHttps = typeof window !== 'undefined' && window.location?.protocol === 'https:';
+      const secureFlag = isHttps ? '; Secure' : '';
+      document.cookie = `${encodedName}=${encodedValue}${expires}; path=/; SameSite=Lax${secureFlag}`;
     } catch (e) {
       console.warn("Cookie set error:", e);
     }
@@ -42,7 +44,9 @@ export const safeCookie = {
   removeItem: (name: string): void => {
     if (typeof document === 'undefined') return;
     try {
-      document.cookie = `${encodeURIComponent(name)}=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/; SameSite=Lax`;
+      const isHttps = typeof window !== 'undefined' && window.location?.protocol === 'https:';
+      const secureFlag = isHttps ? '; Secure' : '';
+      document.cookie = `${encodeURIComponent(name)}=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/; SameSite=Lax${secureFlag}`;
     } catch (e) {
       console.warn("Cookie remove error:", e);
     }

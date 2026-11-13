@@ -1,5 +1,9 @@
-// Zero-dependency FIDO2 / WebAuthn server verification helper using Web Crypto API
+// Zero-dependency + Post-Quantum FIDO2 / WebAuthn server verification helper
 // Compatible with both Node 20+ (server.ts) and Cloudflare Workers.
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+
+const ML_DSA_65_PK_BYTES = 1952;
+const ML_DSA_65_SIG_BYTES = 3309;
 
 export interface ChallengePayload {
   challenge: string;
@@ -9,6 +13,27 @@ export interface ChallengePayload {
   type: 'register' | 'authenticate';
   exp: number;
   nonce: string;
+}
+
+export function isValidBase64Url(str: unknown, maxLen = 8192): str is string {
+  return typeof str === 'string' && str.length > 0 && str.length <= maxLen && /^[A-Za-z0-9\-_]+$/.test(str);
+}
+
+export function isAllowedWebAuthnOrigin(origin: string): boolean {
+  if (!origin) return false;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol === 'https:') {
+      return (
+        parsed.hostname === 'wasechat-c6d1f.web.app' ||
+        parsed.hostname === 'wasechat-c6d1f.firebaseapp.com' ||
+        parsed.hostname.endsWith('.run.app')
+      );
+    }
+    return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+  } catch {
+    return false;
+  }
 }
 
 export function bytesToBase64Url(bytes: Uint8Array): string {
@@ -43,10 +68,13 @@ export function randomBase64Url(byteLength = 32): string {
 
 async function getHmacKey(secret: string): Promise<CryptoKey> {
   const enc = new TextEncoder();
+  const material = new Uint8Array(
+    await crypto.subtle.digest('SHA-512', enc.encode(`wasechat-pqc-hmac512-v3:${secret}`) as BufferSource)
+  );
   return crypto.subtle.importKey(
     'raw',
-    enc.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
+    material as BufferSource,
+    { name: 'HMAC', hash: 'SHA-512' },
     false,
     ['sign', 'verify']
   );
@@ -56,15 +84,20 @@ export async function signChallengeToken(payload: ChallengePayload, secret: stri
   const enc = new TextEncoder();
   const body = bytesToBase64Url(enc.encode(JSON.stringify(payload)));
   const key = await getHmacKey(secret);
-  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(body)));
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(body) as BufferSource));
   return `${body}.${bytesToBase64Url(sig)}`;
 }
 
 export async function verifyChallengeToken(token: string, secret: string): Promise<ChallengePayload> {
-  if (!token || !token.includes('.')) {
+  if (!token || typeof token !== 'string' || !token.includes('.') || token.length > 2048) {
     throw new Error('無効なチャレンジトークンです');
   }
-  const [body, sigB64] = token.split('.');
+  const parts = token.split('.');
+  if (parts.length !== 2) throw new Error('チャレンジトークン形式が不正です');
+  const [body, sigB64] = parts;
+  if (!isValidBase64Url(body, 1536) || !isValidBase64Url(sigB64, 256)) {
+    throw new Error('チャレンジトークン文字種が不正です');
+  }
   const enc = new TextEncoder();
   const key = await getHmacKey(secret);
   const sigBytes = base64UrlToBytes(sigB64);
@@ -79,7 +112,10 @@ export async function verifyChallengeToken(token: string, secret: string): Promi
   }
   const payload = JSON.parse(new TextDecoder().decode(base64UrlToBytes(body))) as ChallengePayload;
   if (!payload.exp || Date.now() > payload.exp) {
-    throw new Error('パスキーの認証有効期限が切れました。もう一度お試しください');
+    throw new Error('パスキーの認証有効期限（2分）が切れました。もう一度お試しください');
+  }
+  if (!isValidBase64Url(payload.nonce, 64)) {
+    throw new Error('無効なチャレンジNonceです');
   }
   return payload;
 }
@@ -209,7 +245,38 @@ export async function verifyClientDataAndRp(
   if (expectedOrigin && clientData.origin !== expectedOrigin) {
     throw new Error(`オリジン不一致: ${clientData.origin}`);
   }
+  if (clientData.crossOrigin === true) {
+    throw new Error('クロスオリジン認証は禁止されています');
+  }
   return { clientData, clientDataRaw };
+}
+
+export async function validateSpkiPublicKey(publicKeySpkiB64: string, algorithm: number): Promise<void> {
+  if (!isValidBase64Url(publicKeySpkiB64, 2048)) {
+    throw new Error('公開鍵データ形式が不正です');
+  }
+  const spkiBytes = base64UrlToBytes(publicKeySpkiB64);
+  if (algorithm === -7) {
+    await crypto.subtle.importKey(
+      'spki',
+      spkiBytes as BufferSource,
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify']
+    );
+    return;
+  }
+  if (algorithm === -257) {
+    await crypto.subtle.importKey(
+      'spki',
+      spkiBytes as BufferSource,
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    return;
+  }
+  throw new Error(`未対応の公開鍵アルゴリズムです: ${algorithm}`);
 }
 
 export async function verifyWebAuthnAssertionSignature(params: {
@@ -276,3 +343,27 @@ export async function verifyWebAuthnAssertionSignature(params: {
 
   throw new Error(`未対応の公開鍵アルゴリズムです: ${algorithm}`);
 }
+
+export function validatePqPublicKey(pqPublicKeyB64: string): Uint8Array {
+  if (!isValidBase64Url(pqPublicKeyB64, 4096)) {
+    throw new Error('耐量子公開鍵(ML-DSA-65)形式が不正です');
+  }
+  const bytes = base64UrlToBytes(pqPublicKeyB64);
+  if (bytes.byteLength !== ML_DSA_65_PK_BYTES) {
+    throw new Error(`耐量子公開鍵長が不正です (${bytes.byteLength}B)`);
+  }
+  return bytes;
+}
+
+export function verifyPqSignature(pqPublicKeyB64: string, pqSignatureB64: string, message: string): boolean {
+  const pk = validatePqPublicKey(pqPublicKeyB64);
+  if (!isValidBase64Url(pqSignatureB64, 8192)) {
+    throw new Error('耐量子署名(ML-DSA-65)形式が不正です');
+  }
+  const sig = base64UrlToBytes(pqSignatureB64);
+  if (sig.byteLength !== ML_DSA_65_SIG_BYTES) {
+    throw new Error(`耐量子署名長が不正です (${sig.byteLength}B)`);
+  }
+  return ml_dsa65.verify(sig, new TextEncoder().encode(message), pk);
+}
+

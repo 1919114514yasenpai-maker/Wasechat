@@ -7,19 +7,35 @@ import {
   bytesToBase64Url,
   constantTimeEqual,
   extractAuthDataFromAttestation,
+  isAllowedWebAuthnOrigin,
+  isValidBase64Url,
   parseAuthData,
   randomBase64Url,
   sha256,
   signChallengeToken,
+  validatePqPublicKey,
+  validateSpkiPublicKey,
   verifyChallengeToken,
   verifyClientDataAndRp,
+  verifyPqSignature,
   verifyWebAuthnAssertionSignature
 } from "./src/lib/webauthnServer.ts";
 
 const app = express();
 const PORT = 3000;
 
-app.use(express.json());
+app.use(express.json({ limit: "256kb" }));
+
+// Security headers on API responses
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  if (req.path.startsWith("/api/passkey")) {
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  }
+  next();
+});
 
 // Enable CORS so static external deployments (like the user's manual Firebase Hosting) can call our APIs
 app.use((req, res, next) => {
@@ -111,16 +127,27 @@ app.post("/api/send-push", async (req: any, res: any) => {
   }
 });
 
-// Cloudflare Worker Proxy / Server-side FIDO2 WebAuthn Passkey Endpoints
+// Cloudflare Worker Proxy / Hardened Server-side FIDO2 WebAuthn Passkey Endpoints
 const PASSKEY_HMAC_SECRET = process.env.PASSKEY_HMAC_SECRET || "wasechat-local-dev-passkey-secret";
+const PASSKEY_CHALLENGE_TTL_MS = 2 * 60 * 1000;
 const issuedChallengeNonces = new Map<string, number>();
 
-async function proxyToCloudflarePasskey(endpointPath: string, method: string, body?: any) {
+function pruneIssuedNonces(now: number) {
+  if (issuedChallengeNonces.size > 2000) {
+    for (const [k, exp] of issuedChallengeNonces.entries()) {
+      if (now > exp) issuedChallengeNonces.delete(k);
+    }
+  }
+}
+
+async function proxyToCloudflarePasskey(endpointPath: string, method: string, body?: any, originHeader?: string) {
   const cfUrl = (process.env.CLOUDFLARE_PASSKEY_URL || "").trim().replace(/\/+$/, "");
   if (!cfUrl) return null;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (originHeader) headers["Origin"] = originHeader;
   const resp = await fetch(`${cfUrl}${endpointPath}`, {
     method,
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: body ? JSON.stringify(body) : undefined
   });
   const data = await resp.json().catch(() => ({}));
@@ -137,34 +164,46 @@ app.get("/api/passkey/health", async (_req, res) => {
   }
   return res.json({
     ok: true,
-    provider: "wasechat-server-webauthn",
-    cloudflareConfigured: Boolean(process.env.CLOUDFLARE_PASSKEY_URL)
+    provider: "wasechat-server-webauthn-hardened",
+    cloudflareConfigured: Boolean(process.env.CLOUDFLARE_PASSKEY_URL),
+    secretConfigured: Boolean(process.env.PASSKEY_HMAC_SECRET && process.env.PASSKEY_HMAC_SECRET.length >= 16),
+    strictSignatureVerification: true
   });
 });
 
 app.post("/api/passkey/register/options", async (req: any, res: any) => {
   res.set("Cache-Control", "no-store");
   try {
-    const proxied = await proxyToCloudflarePasskey("/register/options", "POST", req.body);
+    const reqOrigin = String(req.headers.origin || req.body?.origin || "").trim();
+    const proxied = await proxyToCloudflarePasskey("/register/options", "POST", req.body, reqOrigin);
     if (proxied) return res.status(proxied.status).json(proxied.data);
 
     const userId = String(req.body?.userId || "").trim();
-    const userName = String(req.body?.userName || userId).trim();
-    const origin = String(req.body?.origin || req.headers.origin || "");
-    const rpId = String(req.body?.rpId || (origin ? new URL(origin).hostname : req.hostname));
-    if (!userId) return res.status(400).json({ error: "userId is required" });
+    const userName = String(req.body?.userName || userId).trim().slice(0, 64);
+    if (!/^[a-zA-Z0-9_\-]{1,32}$/.test(userId)) {
+      return res.status(400).json({ error: "不正なユーザーID形式です" });
+    }
+    if (reqOrigin && !isAllowedWebAuthnOrigin(reqOrigin)) {
+      return res.status(403).json({ error: "許可されていないオリジンです" });
+    }
+    const rpId = reqOrigin ? new URL(reqOrigin).hostname : req.hostname;
+    if (req.body?.rpId && String(req.body.rpId) !== rpId) {
+      return res.status(400).json({ error: "RP ID がオリジンと一致しません" });
+    }
 
+    const now = Date.now();
+    pruneIssuedNonces(now);
     const challenge = randomBase64Url(32);
     const nonce = randomBase64Url(16);
-    const exp = Date.now() + 5 * 60 * 1000;
+    const exp = now + PASSKEY_CHALLENGE_TTL_MS;
     issuedChallengeNonces.set(nonce, exp);
     const challengeToken = await signChallengeToken(
-      { challenge, userId, rpId, origin, type: "register", exp, nonce },
+      { challenge, userId, rpId, origin: reqOrigin, type: "register", exp, nonce },
       PASSKEY_HMAC_SECRET
     );
 
     return res.json({
-      provider: "wasechat-server-webauthn",
+      provider: "wasechat-server-webauthn-hardened",
       challenge,
       challengeToken,
       rp: { name: "Wasechat", id: rpId },
@@ -193,52 +232,76 @@ app.post("/api/passkey/register/options", async (req: any, res: any) => {
 app.post("/api/passkey/register/verify", async (req: any, res: any) => {
   res.set("Cache-Control", "no-store");
   try {
-    const proxied = await proxyToCloudflarePasskey("/register/verify", "POST", req.body);
+    const reqOrigin = String(req.headers.origin || "").trim();
+    const proxied = await proxyToCloudflarePasskey("/register/verify", "POST", req.body, reqOrigin);
     if (proxied) return res.status(proxied.status).json(proxied.data);
 
-    const { challengeToken, credential, origin: bodyOrigin, label } = req.body || {};
+    const { challengeToken, credential, label, pqPublicKey, pqAlgorithm } = req.body || {};
     const payload = await verifyChallengeToken(challengeToken, PASSKEY_HMAC_SECRET);
     if (payload.type !== "register") {
       return res.status(400).json({ error: "Invalid challenge type" });
+    }
+    if (reqOrigin && payload.origin && reqOrigin !== payload.origin) {
+      return res.status(403).json({ error: "オリジン不一致のため拒否されました" });
     }
     if (!issuedChallengeNonces.has(payload.nonce)) {
       return res.status(400).json({ error: "Challenge already used or expired" });
     }
     issuedChallengeNonces.delete(payload.nonce);
 
-    const expectedOrigin = String(bodyOrigin || payload.origin || req.headers.origin || "");
+    if (!credential || !isValidBase64Url(credential.id, 512)) {
+      return res.status(400).json({ error: "クレデンシャルIDが不正です" });
+    }
+    if (credential.rawId && credential.rawId !== credential.id) {
+      return res.status(400).json({ error: "クレデンシャルIDの整合性チェックに失敗しました" });
+    }
+
     await verifyClientDataAndRp(
       credential?.response?.clientDataJSON,
       "webauthn.create",
       payload.challenge,
-      expectedOrigin
+      payload.origin
     );
 
     if (credential?.response?.attestationObject) {
       const authData = extractAuthDataFromAttestation(credential.response.attestationObject);
-      if (authData) {
-        const parsed = parseAuthData(authData);
-        const expectedRpHash = await sha256(new TextEncoder().encode(payload.rpId));
-        if (!constantTimeEqual(parsed.rpIdHash, expectedRpHash)) {
-          return res.status(400).json({ error: "RP ID hash mismatch" });
-        }
-        if (!parsed.userPresent) {
-          return res.status(400).json({ error: "User presence flag missing" });
-        }
+      if (!authData) {
+        return res.status(400).json({ error: "Attestationデータの検証に失敗しました" });
       }
+      const parsed = parseAuthData(authData);
+      const expectedRpHash = await sha256(new TextEncoder().encode(payload.rpId));
+      if (!constantTimeEqual(parsed.rpIdHash, expectedRpHash)) {
+        return res.status(400).json({ error: "RP ID hash mismatch" });
+      }
+      if (!parsed.userPresent) {
+        return res.status(400).json({ error: "User presence flag missing" });
+      }
+    }
+
+    const algorithm = Number(credential?.response?.publicKeyAlgorithm ?? -7);
+    const publicKey = String(credential?.response?.publicKey || "");
+    await validateSpkiPublicKey(publicKey, algorithm);
+
+    let validatedPqKey = "";
+    if (pqPublicKey) {
+      validatePqPublicKey(String(pqPublicKey));
+      validatedPqKey = String(pqPublicKey);
     }
 
     return res.json({
       verified: true,
+      pqProtected: Boolean(validatedPqKey),
       provider: "wasechat-server-webauthn",
       passkey: {
         id: credential.id,
         userId: payload.userId,
-        publicKey: credential?.response?.publicKey || "",
-        algorithm: Number(credential?.response?.publicKeyAlgorithm ?? -7),
+        publicKey,
+        algorithm,
+        pqPublicKey: validatedPqKey || undefined,
+        pqAlgorithm: validatedPqKey ? (pqAlgorithm || "ML-DSA-65") : undefined,
         createdAt: Date.now(),
-        label: label || "FIDO2 パスキー (Cloudflare/WebAuthn)",
-        issuer: "Wasechat FIDO2 WebAuthn"
+        label: String(label || (validatedPqKey ? "耐量子PQC + FIDO2 パスキー" : "FIDO2 パスキー")).slice(0, 64),
+        issuer: validatedPqKey ? "Wasechat (FIDO2 + ML-DSA-65)" : "Wasechat FIDO2 WebAuthn"
       }
     });
   } catch (err: any) {
@@ -249,24 +312,34 @@ app.post("/api/passkey/register/verify", async (req: any, res: any) => {
 app.post("/api/passkey/login/options", async (req: any, res: any) => {
   res.set("Cache-Control", "no-store");
   try {
-    const proxied = await proxyToCloudflarePasskey("/login/options", "POST", req.body);
+    const reqOrigin = String(req.headers.origin || req.body?.origin || "").trim();
+    const proxied = await proxyToCloudflarePasskey("/login/options", "POST", req.body, reqOrigin);
     if (proxied) return res.status(proxied.status).json(proxied.data);
 
-    const origin = String(req.body?.origin || req.headers.origin || "");
-    const rpId = String(req.body?.rpId || (origin ? new URL(origin).hostname : req.hostname));
-    const allowIds: string[] = Array.isArray(req.body?.allowIds) ? req.body.allowIds : [];
+    if (reqOrigin && !isAllowedWebAuthnOrigin(reqOrigin)) {
+      return res.status(403).json({ error: "許可されていないオリジンです" });
+    }
+    const rpId = reqOrigin ? new URL(reqOrigin).hostname : req.hostname;
+    if (req.body?.rpId && String(req.body.rpId) !== rpId) {
+      return res.status(400).json({ error: "RP ID がオリジンと一致しません" });
+    }
+    const allowIds: string[] = Array.isArray(req.body?.allowIds)
+      ? req.body.allowIds.filter((id: unknown) => isValidBase64Url(id, 512)).slice(0, 20)
+      : [];
 
+    const now = Date.now();
+    pruneIssuedNonces(now);
     const challenge = randomBase64Url(32);
     const nonce = randomBase64Url(16);
-    const exp = Date.now() + 5 * 60 * 1000;
+    const exp = now + PASSKEY_CHALLENGE_TTL_MS;
     issuedChallengeNonces.set(nonce, exp);
     const challengeToken = await signChallengeToken(
-      { challenge, rpId, origin, type: "authenticate", exp, nonce },
+      { challenge, rpId, origin: reqOrigin, type: "authenticate", exp, nonce },
       PASSKEY_HMAC_SECRET
     );
 
     return res.json({
-      provider: "wasechat-server-webauthn",
+      provider: "wasechat-server-webauthn-hardened",
       challenge,
       challengeToken,
       rpId,
@@ -282,45 +355,68 @@ app.post("/api/passkey/login/options", async (req: any, res: any) => {
 app.post("/api/passkey/login/verify", async (req: any, res: any) => {
   res.set("Cache-Control", "no-store");
   try {
-    const proxied = await proxyToCloudflarePasskey("/login/verify", "POST", req.body);
+    const reqOrigin = String(req.headers.origin || "").trim();
+    const proxied = await proxyToCloudflarePasskey("/login/verify", "POST", req.body, reqOrigin);
     if (proxied) return res.status(proxied.status).json(proxied.data);
 
-    const { challengeToken, credential, publicKey, algorithm, origin: bodyOrigin } = req.body || {};
+    const { challengeToken, credential, publicKey, algorithm, pqPublicKey, pqSignature } = req.body || {};
     const payload = await verifyChallengeToken(challengeToken, PASSKEY_HMAC_SECRET);
     if (payload.type !== "authenticate") {
       return res.status(400).json({ error: "Invalid challenge type" });
+    }
+    if (reqOrigin && payload.origin && reqOrigin !== payload.origin) {
+      return res.status(403).json({ error: "オリジン不一致のため拒否されました" });
     }
     if (!issuedChallengeNonces.has(payload.nonce)) {
       return res.status(400).json({ error: "Challenge already used or expired" });
     }
     issuedChallengeNonces.delete(payload.nonce);
 
-    const expectedOrigin = String(bodyOrigin || payload.origin || req.headers.origin || "");
+    if (!credential || !isValidBase64Url(credential.id, 512)) {
+      return res.status(400).json({ error: "クレデンシャルIDが不正です" });
+    }
+    if (credential.rawId && credential.rawId !== credential.id) {
+      return res.status(400).json({ error: "クレデンシャルIDの整合性チェックに失敗しました" });
+    }
+    if (!publicKey || typeof publicKey !== "string") {
+      return res.status(401).json({ error: "公開鍵が未登録のため署名検証できません。ログイン後パスキーを再登録してください。" });
+    }
+
     await verifyClientDataAndRp(
       credential?.response?.clientDataJSON,
       "webauthn.get",
       payload.challenge,
-      expectedOrigin
+      payload.origin
     );
 
-    let signatureVerified = false;
-    if (publicKey) {
-      signatureVerified = await verifyWebAuthnAssertionSignature({
-        publicKeySpkiB64: publicKey,
-        algorithm: Number(algorithm ?? -7),
-        authenticatorDataB64: credential?.response?.authenticatorData,
-        clientDataJSONB64: credential?.response?.clientDataJSON,
-        signatureB64: credential?.response?.signature,
-        rpId: payload.rpId
-      });
-      if (!signatureVerified) {
-        return res.status(401).json({ error: "パスキーの署名検証に失敗しました" });
+    const signatureVerified = await verifyWebAuthnAssertionSignature({
+      publicKeySpkiB64: publicKey,
+      algorithm: Number(algorithm ?? -7),
+      authenticatorDataB64: credential?.response?.authenticatorData,
+      clientDataJSONB64: credential?.response?.clientDataJSON,
+      signatureB64: credential?.response?.signature,
+      rpId: payload.rpId
+    });
+    if (!signatureVerified) {
+      return res.status(401).json({ error: "パスキーの署名検証に失敗しました" });
+    }
+
+    let pqVerified = false;
+    if (pqPublicKey && typeof pqPublicKey === "string") {
+      if (!pqSignature || typeof pqSignature !== "string") {
+        return res.status(401).json({ error: "耐量子署名(ML-DSA-65)が送信されていません。再登録したパスキーをご使用ください。" });
+      }
+      const pqMessage = `${payload.challenge}:${payload.origin}:${credential.id}`;
+      pqVerified = verifyPqSignature(pqPublicKey, pqSignature, pqMessage);
+      if (!pqVerified) {
+        return res.status(401).json({ error: "耐量子署名(ML-DSA-65)の検証に失敗しました" });
       }
     }
 
     return res.json({
       verified: true,
-      signatureVerified,
+      signatureVerified: true,
+      pqVerified,
       provider: "wasechat-server-webauthn",
       credentialId: credential.id
     });

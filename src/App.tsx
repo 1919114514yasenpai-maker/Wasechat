@@ -11,6 +11,20 @@ import {
   removeLocalPasskey, 
   type PasskeyInfo 
 } from './lib/passkey';
+import {
+  generateSecureId,
+  pqHashSecret,
+  isSecureHashFormat,
+  constantTimeStringEqual,
+  sealLocalJson,
+  unsealLocalJson,
+  sanitizeMessageText,
+  sanitizeSafeUrl,
+  sanitizeImageSrc,
+  getOrCreateHybridKemKeypair,
+  hasLocalPqPasskeyIdentity,
+  randomBytes
+} from './lib/quantumCrypto';
 
 const WaseStickerMaker = React.lazy(() => import('./components/WaseStickerMaker'));
 
@@ -172,41 +186,57 @@ function hashSHA256(ascii: string): string {
 }
 
 const isSHA256 = (str: string): boolean => {
-  return typeof str === 'string' && /^[0-9a-f]{64}$/i.test(str);
+  return isSecureHashFormat(str);
 };
 
 const hashNewInput = (str: string): string => {
   if (!str) return '';
-  return hashSHA256("wasechat_salt_v2_" + str.trim());
+  // Post-Quantum 512-bit SHA3 stretched hash (128 hex chars = 256-bit PQ resistance)
+  return pqHashSecret(str);
 };
 
 const checkPassword = (inputPass: string, storedPass: string): boolean => {
-  if (!storedPass) return false;
+  if (!storedPass || !inputPass) return false;
   const trimmed = inputPass.trim();
   const raw = inputPass;
+  const stored = String(storedPass);
+  const storedLower = stored.toLowerCase();
 
-  // 1. Salted SHA-256 (v2 salt)
-  if (storedPass === hashNewInput(trimmed) || storedPass === hashNewInput(raw)) return true;
-  // 2. Legacy salt v1
-  if (storedPass === hashSHA256("wasechat_salt_" + trimmed) || storedPass === hashSHA256("wasechat_salt_" + raw)) return true;
-  // 3. Plain SHA-256
-  if (storedPass === hashSHA256(trimmed) || storedPass === hashSHA256(raw)) return true;
-  // 4. Plaintext
-  if (String(storedPass) === trimmed || String(storedPass) === raw) return true;
-  // 5. Case-insensitive hash comparison
-  const storedLower = String(storedPass).toLowerCase();
-  if (storedLower === hashNewInput(trimmed).toLowerCase() || storedLower === hashNewInput(raw).toLowerCase()) return true;
-  if (storedLower === hashSHA256(trimmed).toLowerCase() || storedLower === hashSHA256(raw).toLowerCase()) return true;
+  // 1. Post-Quantum SHA3-512 stretched hash (v3) - Constant-time check
+  const pqcTrimmed = pqHashSecret(trimmed);
+  const pqcRaw = pqHashSecret(raw);
+  if (constantTimeStringEqual(storedLower, pqcTrimmed) || constantTimeStringEqual(storedLower, pqcRaw)) return true;
+
+  // 2. Legacy Salted SHA-256 (v2 salt)
+  const v2Trimmed = hashSHA256("wasechat_salt_v2_" + trimmed);
+  const v2Raw = hashSHA256("wasechat_salt_v2_" + raw);
+  if (constantTimeStringEqual(storedLower, v2Trimmed) || constantTimeStringEqual(storedLower, v2Raw)) return true;
+
+  // 3. Legacy salt v1
+  const v1Trimmed = hashSHA256("wasechat_salt_" + trimmed);
+  const v1Raw = hashSHA256("wasechat_salt_" + raw);
+  if (constantTimeStringEqual(storedLower, v1Trimmed) || constantTimeStringEqual(storedLower, v1Raw)) return true;
+
+  // 4. Plain SHA-256
+  const pTrimmed = hashSHA256(trimmed);
+  const pRaw = hashSHA256(raw);
+  if (constantTimeStringEqual(storedLower, pTrimmed) || constantTimeStringEqual(storedLower, pRaw)) return true;
+
+  // 5. Legacy plaintext fallback (auto-migrates on login)
+  if (constantTimeStringEqual(stored, trimmed) || constantTimeStringEqual(stored, raw)) return true;
 
   return false;
 };
 
 const checkAnswer = (inputAnswer: string, storedAnswer: string): boolean => {
-  if (!storedAnswer) return false;
+  if (!storedAnswer || !inputAnswer) return false;
   const trimmedInput = inputAnswer.trim();
-  if (String(storedAnswer) === trimmedInput) return true;
-  if (storedAnswer === hashNewInput(trimmedInput)) return true;
-  if (storedAnswer === hashSHA256(trimmedInput)) return true;
+  const stored = String(storedAnswer);
+  const storedLower = stored.toLowerCase();
+  if (constantTimeStringEqual(stored, trimmedInput)) return true;
+  if (constantTimeStringEqual(storedLower, pqHashSecret(trimmedInput))) return true;
+  if (constantTimeStringEqual(storedLower, hashSHA256("wasechat_salt_v2_" + trimmedInput))) return true;
+  if (constantTimeStringEqual(storedLower, hashSHA256(trimmedInput))) return true;
   return false;
 };
 
@@ -258,10 +288,11 @@ const UserLabel = ({ userId, textClassName = "font-bold text-sm" }: {userId:stri
 };
 
 const UserAvatarComponent = ({ userId, sizeClass = "w-11 h-11 text-sm font-extrabold", avatarUrl }: {userId:string, sizeClass?:string, avatarUrl?:string}) => {
-  if (avatarUrl) {
+  const safeAvatar = sanitizeImageSrc(avatarUrl);
+  if (safeAvatar) {
     return (
       <div className={`${sizeClass} rounded-full overflow-hidden flex items-center justify-center shrink-0 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800`}>
-        <img src={avatarUrl} alt={userId} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+        <img src={safeAvatar} alt={userId} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
       </div>
     );
   }
@@ -381,7 +412,13 @@ export default function App() {
   const [loginUser, setLoginUser] = useState<any>(() => {
     try {
       const s = safeStorage.getItem('wase_login_user');
-      return s ? JSON.parse(s) : null;
+      const res = unsealLocalJson(s);
+      if (res.tampered) {
+        console.warn('Tampered local session detected and cleared.');
+        safeStorage.removeItem('wase_login_user');
+        return null;
+      }
+      return res.valid ? res.data : null;
     } catch(e) {
       return null;
     }
@@ -407,15 +444,20 @@ export default function App() {
     }
   });
 
-  // パスキー (WebAuthn) 状態
+  // パスキー (WebAuthn + ML-DSA-65 ハイブリッド) & 耐量子KEM状態
   const [isPasskeyAvail, setIsPasskeyAvail] = useState(false);
   const [savedPasskeys, setSavedPasskeys] = useState<PasskeyInfo[]>(() => getLocalPasskeys());
+  const [hybridKemReady, setHybridKemReady] = useState(false);
+  const authFailureRef = useRef<{ count: number; lockedUntil: number }>({ count: 0, lockedUntil: 0 });
 
   useEffect(() => {
     isPasskeySupported().then(supported => setIsPasskeyAvail(supported));
+    getOrCreateHybridKemKeypair()
+      .then(() => setHybridKemReady(true))
+      .catch(() => setHybridKemReady(false));
   }, []);
 
-  // ログインユーザーセッションおよびテーマ設定のCookie/Storage自動同期
+  // ログインユーザーセッションおよびテーマ設定の耐量子改ざん検知シール付き同期
   useEffect(() => {
     if (loginUser) {
       try {
@@ -424,7 +466,7 @@ export default function App() {
         delete cleanToSave.secretQuestion;
         delete cleanToSave.secretAnswer;
         delete cleanToSave.masterKey;
-        safeStorage.setItem('wase_login_user', JSON.stringify(cleanToSave));
+        safeStorage.setItem('wase_login_user', sealLocalJson(cleanToSave));
       } catch(e) {}
     } else {
       safeStorage.removeItem('wase_login_user');
@@ -716,7 +758,7 @@ export default function App() {
     if (!loginUser) return;
     setIsTweetStickerMenuOpen(false);
     setIsPending(true);
-    const tweetId = 'tweet_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
+    const tweetId = generateSecureId('tweet');
     const newTweet:any = { id: tweetId, u: loginUser.id, t: sticker, isSticker: true, time: Date.now(), isAnonymous: isAnonymousPost };
     try { 
       await fb.setDoc(getDocRef('timeline', newTweet.id), newTweet);
@@ -932,7 +974,13 @@ export default function App() {
     }
   };
 
-  const isAdmin = loginUser && (ADMIN_USERS.includes(loginUser.id) || loginUser.role === 'admin' || !!loginUser.isAdmin || dbUsers?.[loginUser.id]?.isAdmin === true);
+  const authUserRecord = loginUser?.id ? dbUsers?.[loginUser.id] : null;
+  const isAdmin = Boolean(
+    loginUser && (
+      ADMIN_USERS.includes(loginUser.id) ||
+      (authUserRecord ? (authUserRecord.role === 'admin' || authUserRecord.isAdmin === true) : (loginUser.role === 'admin' || !!loginUser.isAdmin))
+    )
+  );
 
   useEffect(() => {
     if (typeof window !== 'undefined' && dbUsers) {
@@ -1233,7 +1281,15 @@ export default function App() {
       }
       safeStorage.setItem('wase_db_users', JSON.stringify(dict));
       setLoginUser((prev:any) => {
-        if(prev && dict[prev.id]) { const fresh = dict[prev.id]; setPinnedTweetId(fresh.pinnedTweet || null); return fresh; }
+        if(prev && dict[prev.id]) {
+          const fresh = { ...dict[prev.id] };
+          delete fresh.pass;
+          delete fresh.secretQuestion;
+          delete fresh.secretAnswer;
+          delete fresh.masterKey;
+          setPinnedTweetId(fresh.pinnedTweet || null);
+          return fresh;
+        }
         return prev;
       });
     });
@@ -1245,7 +1301,13 @@ export default function App() {
 
     // bans は管理者のみコレクション全件を監視。一般ユーザーは自身のIDのBANドキュメントのみを監視。
     let u7: () => void = () => {};
-    const isAdminUser = Boolean(loginUser && (ADMIN_USERS.includes(loginUser.id) || loginUser.role === 'admin' || loginUser.isAdmin));
+    const authUserRec = loginUser?.id ? dbUsers?.[loginUser.id] : null;
+    const isAdminUser = Boolean(
+      loginUser && (
+        ADMIN_USERS.includes(loginUser.id) ||
+        (authUserRec ? (authUserRec.role === 'admin' || authUserRec.isAdmin === true) : (loginUser.role === 'admin' || loginUser.isAdmin))
+      )
+    );
     if (isAdminUser) {
       u7 = oS('bans', (list, dict) => { 
         const bans:any[]=[]; 
@@ -1591,7 +1653,7 @@ export default function App() {
         setLoginUser(nextUser);
 
         try {
-          safeStorage.setItem('wase_login_user', JSON.stringify(nextUser));
+          safeStorage.setItem('wase_login_user', sealLocalJson(nextUser));
           const s = safeStorage.getItem('wase_db_users');
           if (s) {
             const dict = JSON.parse(s);
@@ -1969,10 +2031,16 @@ export default function App() {
   };
 
   const handleLoginRegister = async () => {
-    setUiError(''); if (!loginId.trim() || !loginPass.trim()) return setUiError("入力を完成させてください。");
+    setUiError('');
+    const now = Date.now();
+    if (authFailureRef.current.lockedUntil > now) {
+      const waitSec = Math.ceil((authFailureRef.current.lockedUntil - now) / 1000);
+      return setUiError(`ブルートフォース保護が作動しています。${waitSec}秒後に再試行してください。`);
+    }
+    if (!loginId.trim() || !loginPass.trim()) return setUiError("入力を完成させてください。");
     const id = loginId.trim();
-    if (!/^[a-zA-Z0-9_\-]+$/.test(id)) {
-      setUiError("IDは半角英数字、アンダースコア、ハイフンのみ使用可能です。");
+    if (!/^[a-zA-Z0-9_\-]+$/.test(id) || id.length > 48) {
+      setUiError("IDは1〜48文字の半角英数字、アンダースコア、ハイフンのみ使用可能です。");
       return;
     }
     setIsPending(true);
@@ -2099,6 +2167,7 @@ export default function App() {
             delete cleanUser.masterKey;
 
             setLoginUser(cleanUser); 
+            authFailureRef.current = { count: 0, lockedUntil: 0 };
             if (cleanUser.pinnedTweet) setPinnedTweetId(cleanUser.pinnedTweet); 
             
             // 旧IDログインの場合、全操作を制限して専用引き継ぎモーダルを強制表示
@@ -2107,11 +2176,19 @@ export default function App() {
               setIsEnforcedLegacyLinkModalOpen(true);
               showToast("Wasechat IDを確認しました。Googleまたはメール連携を完了してください。");
             } else {
-              showToast("ログイン成功！"); 
+              showToast("ログイン成功！（耐量子SHA3-512保護適用済み）"); 
             }
           } 
           else {
-            setUiError("パスワードが違います。大文字・小文字や全角・半角をご確認ください。");
+            const nextCount = authFailureRef.current.count + 1;
+            authFailureRef.current = {
+              count: nextCount,
+              lockedUntil: nextCount >= 5 ? Date.now() + 30000 : 0
+            };
+            setUiError(nextCount >= 5
+              ? "ログイン試行回数が上限に達しました。セキュリティ保護のため30秒間ロックされます。"
+              : "パスワードが違います。大文字・小文字や全角・半角をご確認ください。"
+            );
           }
         }
       }
@@ -2279,13 +2356,13 @@ export default function App() {
     );
   };
 
-  // パスキーの登録
+  // パスキーの登録 (WebAuthn FIDO2 + NIST FIPS 204 ML-DSA-65 ハイブリッド)
   const handleRegisterPasskey = async () => {
     if (!loginUser) return showToast("ログインしてください");
     setIsPending(true);
     setUiError('');
     try {
-      const passkey = await registerPasskey(loginUser.id, loginUser.name, `${loginUser.id}の端末生体認証`);
+      const passkey = await registerPasskey(loginUser.id, loginUser.name, `${loginUser.id}の耐量子生体認証`);
       try {
         const uRef = getDocRef('users', loginUser.id);
         await fb.upd(uRef, {
@@ -2295,14 +2372,16 @@ export default function App() {
             label: passkey.label,
             publicKey: passkey.publicKey || '',
             algorithm: passkey.algorithm ?? -7,
-            issuer: passkey.issuer || 'Cloudflare WebAuthn'
+            pqPublicKey: passkey.pqPublicKey || '',
+            pqAlgorithm: passkey.pqAlgorithm || 'ML-DSA-65',
+            issuer: passkey.issuer || 'Cloudflare WebAuthn + ML-DSA-65'
           })
         });
       } catch (e) {
         console.warn("Could not save passkey to firestore (local cache active)", e);
       }
       setSavedPasskeys(getLocalPasskeys());
-      showToast(`パスキーを発行・登録しました (${passkey.issuer || 'WebAuthn'}) 🎉`);
+      showToast(`耐量子パスキーを発行・登録しました (${passkey.issuer || 'FIDO2 + ML-DSA-65'}) 🎉`);
     } catch (err: any) {
       console.warn("Passkey registration error:", err);
       showToast("パスキー登録エラー: " + (err.message || String(err)));
@@ -2344,13 +2423,18 @@ export default function App() {
             return {
               userId: u.id,
               publicKey: found.publicKey,
-              algorithm: found.algorithm
+              algorithm: found.algorithm,
+              pqPublicKey: found.pqPublicKey
             };
           }
         }
         return undefined;
       });
-      
+
+      if (!res.signatureVerified) {
+        throw new Error("パスキーの署名検証が完了しませんでした。");
+      }
+
       let targetUserId = res.userId;
       if (!targetUserId) {
         try {
@@ -2360,12 +2444,18 @@ export default function App() {
         } catch (e) {}
       }
 
-      if (!targetUserId && localKeys.length > 0) {
-        targetUserId = localKeys[0].userId;
+      if (!targetUserId) {
+        const exactLocal = localKeys.find(k => k.id === res.credentialId);
+        if (exactLocal?.userId) targetUserId = exactLocal.userId;
       }
 
       if (!targetUserId) {
         throw new Error("パスキーに紐づくユーザーが見つかりませんでした。別の方法でログインしてください。");
+      }
+
+      const isBanned = ADMIN_USERS.includes(targetUserId) ? false : await checkBanStatus(targetUserId).catch(() => false);
+      if (isBanned) {
+        throw new Error("このアカウントは現在利用制限されています。");
       }
 
       let userDoc: any = null;
@@ -2379,14 +2469,7 @@ export default function App() {
       }
 
       if (!userDoc) {
-        userDoc = {
-          id: targetUserId,
-          name: targetUserId,
-          coins: 50,
-          unlockedThemes: {},
-          unlockedStickers: { 'basic_emoji': true },
-          time: Date.now()
-        };
+        throw new Error("アカウントデータを取得できませんでした。ネットワーク接続をご確認のうえ再試行してください。");
       }
 
       const clean = { ...userDoc };
@@ -2396,9 +2479,14 @@ export default function App() {
       delete clean.masterKey;
 
       setLoginUser(clean);
-      safeStorage.setItem('wase_login_user', JSON.stringify(clean));
-      safeCookie.setItem('wase_login_user', JSON.stringify(clean));
-      showToast(`パスキーでログインしました！ (@${clean.id}) ✨`);
+      const sealed = sealLocalJson(clean);
+      safeStorage.setItem('wase_login_user', sealed);
+      safeCookie.setItem('wase_login_user', sealed);
+      showToast(
+        res.pqVerified
+          ? `耐量子ハイブリッドパスキー(FIDO2 + ML-DSA-65)でログインしました！ (@${clean.id}) 🛡️`
+          : `パスキーでログインしました！ (@${clean.id}) ✨`
+      );
     } catch (err: any) {
       console.warn("Passkey login error:", err);
       const msg = err.message || String(err);
@@ -2605,7 +2693,7 @@ export default function App() {
 
       const updatedUser = { ...loginUser, ...upd };
       setLoginUser(updatedUser);
-      safeStorage.setItem('wase_login_user', JSON.stringify(updatedUser));
+      safeStorage.setItem('wase_login_user', sealLocalJson(updatedUser));
       safeStorage.setItem('wase_linked_account_' + user.uid, loginUser.id);
       setIsEnforcedLegacyLinkModalOpen(false);
       showToast("Googleアカウントと連携しました！次回からGoogleでログインできます。🎉");
@@ -2669,7 +2757,7 @@ export default function App() {
 
       const updatedUser = { ...loginUser, ...upd };
       setLoginUser(updatedUser);
-      safeStorage.setItem('wase_login_user', JSON.stringify(updatedUser));
+      safeStorage.setItem('wase_login_user', sealLocalJson(updatedUser));
       safeStorage.setItem('wase_linked_account_' + user.uid, loginUser.id);
       setIsEnforcedLegacyLinkModalOpen(false);
       showToast("メールアドレスと連携しました！次回からメールアドレスでログインできます。🎉");
@@ -2882,7 +2970,7 @@ export default function App() {
                     delete cleanToSave.secretQuestion;
                     delete cleanToSave.secretAnswer;
                     delete cleanToSave.masterKey;
-                    safeStorage.setItem('wase_login_user', JSON.stringify(cleanToSave));
+                    safeStorage.setItem('wase_login_user', sealLocalJson(cleanToSave));
                     safeStorage.setItem('wase_cookie_consent', 'accepted');
                     setIsCookieConsentAccepted(true);
                     showToast("現在のログインセッションをCookieに保存・同期しました 🍪");
@@ -3274,11 +3362,11 @@ export default function App() {
   const handleSendMessage = async () => {
     if (checkNeedsLinkGuard()) return;
     if ((!input.trim() && !chatSelectedImage) || !loginUser) return;
-    const textToSave = input.trim();
-    const imageToSave = chatSelectedImage;
+    const textToSave = sanitizeMessageText(input.trim());
+    const imageToSave = chatSelectedImage ? (sanitizeImageSrc(chatSelectedImage) || null) : null;
     setInput('');
     setChatSelectedImage(null);
-    const msgId = 'msg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
+    const msgId = generateSecureId('msg');
     const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: textToSave, time: Date.now(), isAnonymous: isAnonymousPost };
     if (imageToSave) msgDoc.img = imageToSave;
 
@@ -3299,7 +3387,7 @@ export default function App() {
     if (checkNeedsLinkGuard()) return;
     if (!loginUser) return;
     setIsStickerMenuOpen(false);
-    const msgId = 'msg_stk_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
+    const msgId = generateSecureId('msg_stk');
     const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: sticker, isSticker: true, time: Date.now(), isAnonymous: isAnonymousPost };
     
     // 即時UI反映 (Optimistic UI update)
@@ -3465,16 +3553,19 @@ export default function App() {
         textToPost += ` ${tags.map(t => `#${t}`).join(' ')}`;
       }
     }
+    textToPost = sanitizeMessageText(textToPost);
     if ((!textToPost.trim() && !selectedImage) || !loginUser) return;
     if (textToPost.length > 200) return showToast("文字数が多すぎます");
     
     setIsPending(true); 
-    const tweetId = 'tweet_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
+    const tweetId = generateSecureId('tweet');
     const newTweet: any = { id: tweetId, u: loginUser.id, t: textToPost, time: Date.now(), isAnonymous: isAnonymousPost };
     if (!overrideText && selectedImage) {
-      newTweet.img = selectedImage;
+      const safeImg = sanitizeImageSrc(selectedImage);
+      if (safeImg) newTweet.img = safeImg;
     } else if (isRT && rtImage) {
-      newTweet.img = rtImage;
+      const safeRtImg = sanitizeImageSrc(rtImage);
+      if (safeRtImg) newTweet.img = safeRtImg;
     }
 
     // 即時UI反映 (Optimistic UI update)
@@ -3753,16 +3844,21 @@ export default function App() {
 
   const renderTextWithLinksAndTags = (text: string) => {
     if (!text) return "";
+    const sanitizedText = sanitizeMessageText(text);
     
-    // Convert markdown [text](url) first
-    const parts = text.split(/(\[[^\]]+\]\(https?:\/\/[^\s]+\)|https?:\/\/[^\s]+|#[\w\u3040-\u309f\u30a0-\u30ff\uff00-\uff9f\u4e00-\u9faf]+)/g);
+    // Convert markdown [text](url) first, strictly validating http/https protocols
+    const parts = sanitizedText.split(/(\[[^\]]+\]\(https?:\/\/[^\s]+\)|https?:\/\/[^\s]+|#[\w\u3040-\u309f\u30a0-\u30ff\uff00-\uff9f\u4e00-\u9faf]+)/g);
     
     return parts.map((part, i) => {
       if (part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s]+)\)/)) {
         const match = part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s]+)\)/);
-        if(match) return <a key={i} href={match[2]} target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline break-all font-semibold" style={getCustomInlineStyle('primaryText')}>{match[1]}</a>;
+        const safeUrl = match ? sanitizeSafeUrl(match[2]) : null;
+        if(match && safeUrl) return <a key={i} href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline break-all font-semibold" style={getCustomInlineStyle('primaryText')}>{match[1]}</a>;
       }
-      if (part.match(/^https?:\/\/[^\s]+/)) return <a key={i} href={part} target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline break-all font-semibold" style={getCustomInlineStyle('primaryText')}>{part}</a>;
+      if (part.match(/^https?:\/\/[^\s]+/)) {
+        const safeUrl = sanitizeSafeUrl(part);
+        if (safeUrl) return <a key={i} href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline break-all font-semibold" style={getCustomInlineStyle('primaryText')}>{part}</a>;
+      }
       if (part.match(/^#/)) return <button key={i} onClick={(e)=>{e.stopPropagation(); setSelectedHashTag(part); showToast(`タグ「${part}」で絞り込みました`);}} className="hover:underline cursor-pointer bg-transparent border-0 p-0 inline-block text-cyan-600 font-bold" style={getCustomInlineStyle('primaryText')||{}}>{part}</button>;
       return <span key={i}>{part}</span>;
     });
@@ -3852,7 +3948,7 @@ export default function App() {
           {t.isSticker ? (
             <div className="mb-4 pl-1">
               {t.t.startsWith('data:') ? (
-                <img src={t.t} className="max-w-[120px] rounded-lg" referrerPolicy="no-referrer" />
+                sanitizeImageSrc(t.t) ? <img src={sanitizeImageSrc(t.t)!} className="max-w-[120px] rounded-lg" referrerPolicy="no-referrer" /> : null
               ) : (
                 <span className={`${isSingleEmoji(t.t) ? 'text-5xl' : 'text-sm font-black bg-purple-100/40 dark:bg-purple-950/20 text-purple-600 dark:text-purple-400 px-3 py-2 rounded-xl border border-purple-200/30 dark:border-purple-800/20'} select-none inline-block`}>
                   {t.t}
@@ -3862,12 +3958,12 @@ export default function App() {
           ) : (
             <p className={`text-[13px] md:text-sm whitespace-pre-wrap leading-relaxed break-all mb-4 tracking-wide pl-1 text-slate-800 dark:text-slate-200`}>{renderTextWithLinksAndTags(t.t)}</p>
           )}
-          {t.img && (
+          {sanitizeImageSrc(t.img) && (
             <div 
-              onClick={(e) => { e.stopPropagation(); setZoomedImage(t.img); }} 
+              onClick={(e) => { e.stopPropagation(); setZoomedImage(sanitizeImageSrc(t.img)); }} 
               className={`w-full overflow-hidden rounded-xl border ${styles.borderMain} bg-black/5 mb-4 max-h-[380px] flex items-center justify-center cursor-zoom-in group/zoom relative`}
             >
-              <img src={t.img} loading="lazy" decoding="async" className="w-full h-auto max-h-[380px] object-contain rounded-xl transition duration-300 group-hover/zoom:scale-[1.01]" />
+              <img src={sanitizeImageSrc(t.img)!} loading="lazy" decoding="async" className="w-full h-auto max-h-[380px] object-contain rounded-xl transition duration-300 group-hover/zoom:scale-[1.01]" referrerPolicy="no-referrer" />
               <div className="absolute top-3 right-3 bg-black/60 backdrop-blur-xs text-white p-2 rounded-full opacity-0 group-hover/zoom:opacity-100 transition duration-200 pointer-events-none shadow-md">
                 <Icon name="Maximize2" size={14} />
               </div>
@@ -3919,7 +4015,7 @@ export default function App() {
               </div>
             ))}
             <div className="flex gap-2">
-              <input className={`flex-1 ${styles.bgInput} rounded-xl p-2.5 text-xs outline-none border focus:border-purple-500`} value={replyInputs[t.id] || ''} onChange={e => setReplyInputs((p:any) => ({ ...p, [t.id]: e.target.value }))} onKeyDown={async e => { if(e.key==='Enter'){e.preventDefault(); const tr = replyInputs[t.id]?.trim(); if(tr){ const replyDoc = { id: 'reply_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7), tweetId:t.id, u:loginUser.id, t:tr, time:Date.now() }; try { await fb.setDoc(getDocRef('replies', replyDoc.id), replyDoc); } catch(err) { console.warn("Firestore error on reply send: using local state fallback", err); const updatedReplies = [replyDoc, ...allReplies]; setAllReplies(updatedReplies); safeStorage.setItem('wase_all_replies', JSON.stringify(updatedReplies)); } setReplyInputs((p:any)=>({...p,[t.id]:''})); } } }} placeholder="返信を入力..." />
+              <input className={`flex-1 ${styles.bgInput} rounded-xl p-2.5 text-xs outline-none border focus:border-purple-500`} value={replyInputs[t.id] || ''} onChange={e => setReplyInputs((p:any) => ({ ...p, [t.id]: e.target.value }))} onKeyDown={async e => { if(e.key==='Enter'){e.preventDefault(); const tr = sanitizeMessageText(replyInputs[t.id]?.trim() || ''); if(tr){ const replyDoc = { id: generateSecureId('reply'), tweetId:t.id, u:loginUser.id, t:tr, time:Date.now() }; try { await fb.setDoc(getDocRef('replies', replyDoc.id), replyDoc); } catch(err) { console.warn("Firestore error on reply send: using local state fallback", err); const updatedReplies = [replyDoc, ...allReplies]; setAllReplies(updatedReplies); safeStorage.setItem('wase_all_replies', JSON.stringify(updatedReplies)); } setReplyInputs((p:any)=>({...p,[t.id]:''})); } } }} placeholder="返信を入力..." />
             </div>
           </div>
         )}
@@ -3954,7 +4050,7 @@ export default function App() {
     return (
       <div className={`w-full h-full ${styles.bgMain} flex flex-col items-center justify-center p-3 overflow-y-auto animate-fadeIn relative`}>
         
-        <button onClick={toggleTheme} className={`absolute top-3 right-3 p-2 rounded-full border transition z-50 ${theme==='dark'?'bg-[#1e152f]/80 border-[#581c87]/40 text-amber-400':'bg-white border-slate-200 text-amber-500 shadow-md'}`}><Icon name={theme==="dark"?"Sun":"Moon"} size={16} /></button>
+        <button onClick={toggleTheme} className={`absolute pwa-top-offset right-3 p-2 rounded-full border transition z-50 ${theme==='dark'?'bg-[#1e152f]/80 border-[#581c87]/40 text-amber-400':'bg-white border-slate-200 text-amber-500 shadow-md'}`}><Icon name={theme==="dark"?"Sun":"Moon"} size={16} /></button>
         <div className={`w-full max-w-[420px] ${theme==='dark'?'bg-[#101622] text-white border-none':'bg-white border text-slate-800'} p-6 rounded-3xl shadow-2xl my-auto`}>
           <div className="flex items-center gap-2 mb-3">
             <span className="p-1.5 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-lg text-white shadow"><Icon name="Zap" size={16} /></span>
@@ -4070,18 +4166,26 @@ export default function App() {
                 </div>
                 <h3 className="font-extrabold text-sm mb-1">パスキーで安全にログイン</h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium leading-relaxed">
-                  Touch ID、Face ID、Windows Helloなどの生体認証・端末ロックでパスワード不要のログインが可能です。
+                  Touch ID、Face ID、Windows Helloなどの生体認証に加えて、NIST FIPS 204 <strong className="text-emerald-500">ML-DSA-65 耐量子二重署名</strong>で保護されています。
                 </p>
+                <div className="mt-2 flex items-center justify-center gap-1.5 flex-wrap text-[9px] font-mono font-bold">
+                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">ML-DSA-65 PQC</span>
+                  <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-400 border border-indigo-500/30">FIDO2 / WebAuthn</span>
+                  {hybridKemReady && <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-400 border border-purple-500/30">ML-KEM-768+X25519</span>}
+                </div>
               </div>
 
               {savedPasskeys.length > 0 && (
-                <div className="p-3 bg-purple-500/10 border border-purple-500/20 rounded-2xl text-[11px] space-y-1">
+                <div className="p-3 bg-purple-500/10 border border-purple-500/20 rounded-2xl text-[11px] space-y-1.5">
                   <span className="text-[10px] font-black text-purple-600 dark:text-purple-400 uppercase block">この端末に登録済みのパスキー</span>
                   {savedPasskeys.map(pk => (
-                    <div key={pk.id} className="flex items-center justify-between font-bold text-slate-700 dark:text-slate-200">
+                    <div key={pk.id} className="flex items-center justify-between font-bold text-slate-700 dark:text-slate-200 gap-2">
                       <span className="flex items-center gap-1.5 truncate">
                         <Icon name="CheckCircle2" size={13} className="text-emerald-500 shrink-0" />
-                        @{pk.userId} ({pk.label || "端末生体認証"})
+                        <span className="truncate">@{pk.userId} ({pk.label || "端末生体認証"})</span>
+                        {pk.pqPublicKey && hasLocalPqPasskeyIdentity(pk.id) && (
+                          <span className="text-[8px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-500 shrink-0">PQC</span>
+                        )}
                       </span>
                       <span className="text-[9px] opacity-60 shrink-0">{new Date(pk.createdAt).toLocaleDateString()}</span>
                     </div>
@@ -4095,11 +4199,11 @@ export default function App() {
                 className="w-full py-3 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-extrabold text-xs rounded-xl shadow-md flex items-center justify-center gap-2 cursor-pointer transition border-0"
               >
                 <Icon name="Key" size={16} />
-                {isPending ? "生体認証を待機中..." : "パスキーでログイン"}
+                {isPending ? "生体認証・耐量子署名を待機中..." : "耐量子パスキーでログイン"}
               </button>
 
               <div className="p-2.5 bg-slate-100 dark:bg-slate-800/60 rounded-xl text-[10.5px] text-slate-500 dark:text-slate-400 font-medium leading-relaxed text-center">
-                💡 初めての方はGoogleまたはメールでログイン後、アプリの「設定」からお使いの端末（Touch ID / Face ID）をパスキーとしてワンクリック登録できます。
+                💡 初めての方はGoogleまたはメールでログイン後、アプリの「設定」からお使いの端末（Touch ID / Face ID）を耐量子パスキーとしてワンクリック登録できます。
               </div>
             </div>
           )}
@@ -4422,8 +4526,8 @@ export default function App() {
       <div className={`hidden md:flex flex-col ${isDesktopSidebarCollapsed ? 'w-16' : 'w-64'} border-r ${styles.sidebarClass} shrink-0 h-full overflow-hidden transition-all duration-300`} style={getCustomInlineStyle('card')}>{renderSideBar()}</div>
 
       <div className="flex-1 flex flex-col h-full min-h-0 overflow-hidden relative">
-        <div className={`border-b ${styles.headerClass} px-4 flex items-center justify-between shadow-sm shrink-0 z-30`} style={getCustomInlineStyle('card')}>
-          <div className="h-12 flex items-center justify-between w-full">
+        <div className={`border-b ${styles.headerClass} px-4 py-1 flex items-center justify-between shadow-sm shrink-0 z-30`} style={getCustomInlineStyle('card')}>
+          <div className="min-h-[3.25rem] flex items-center justify-between w-full">
             <div className="flex items-center gap-2">
               <button 
                 onClick={() => { const next = !isDesktopSidebarCollapsed; setIsDesktopSidebarCollapsed(next); safeStorage.setItem('wase_sidebar_collapsed', String(next)); }} 
@@ -4629,7 +4733,7 @@ export default function App() {
                             onClick={() => setSelectedReelTweet(t)}
                             className="snap-item relative w-full h-[70dvh] max-h-[800px] min-h-[400px] max-w-lg mx-auto bg-black rounded-3xl overflow-hidden cursor-pointer shadow-lg group hover:ring-2 hover:ring-purple-500 transition-all flex flex-col justify-end"
                           >
-                            <img src={t.img} loading="lazy" decoding="async" className="absolute inset-0 w-full h-full object-contain md:object-cover group-hover:scale-[1.02] transition duration-500" referrerPolicy="no-referrer" />
+                            {sanitizeImageSrc(t.img) && <img src={sanitizeImageSrc(t.img)!} loading="lazy" decoding="async" className="absolute inset-0 w-full h-full object-contain md:object-cover group-hover:scale-[1.02] transition duration-500" referrerPolicy="no-referrer" />}
                             
                             {/* 常時表示のグラデーションオーバレイ */}
                             <div className="absolute inset-x-0 bottom-0 top-1/2 bg-gradient-to-t from-black/90 via-black/40 to-transparent pointer-events-none" />
@@ -4772,7 +4876,7 @@ export default function App() {
                             >
                               {m.isSticker ? (
                                 m.t.startsWith('data:') ? (
-                                  <img src={m.t} className="max-w-[120px] rounded-lg animate-fadeIn" referrerPolicy="no-referrer" />
+                                  sanitizeImageSrc(m.t) ? <img src={sanitizeImageSrc(m.t)!} className="max-w-[120px] rounded-lg animate-fadeIn" referrerPolicy="no-referrer" /> : null
                                 ) : (
                                   <span className={`${isSingleEmoji(m.t) ? 'sticker-text text-5xl' : 'text-sm font-black bg-purple-100/40 dark:bg-purple-950/20 text-purple-600 dark:text-purple-400 px-3 py-2 rounded-xl border border-purple-200/30 dark:border-purple-800/20'} select-none inline-block animate-fadeIn`}>
                                     {m.t}
@@ -4780,15 +4884,15 @@ export default function App() {
                                 )
                               ) : (
                                 <div className="space-y-1.5">
-                                  {m.img && (
+                                  {sanitizeImageSrc(m.img) && (
                                     <div 
                                       onClick={(e) => { 
                                         e.stopPropagation(); 
-                                        setZoomedImage(m.img); 
+                                        setZoomedImage(sanitizeImageSrc(m.img)); 
                                       }} 
                                       className="relative inline-block cursor-zoom-in overflow-hidden rounded-xl"
                                     >
-                                      <img src={m.img} loading="lazy" decoding="async" className="max-w-full max-h-48 object-contain select-none transition duration-200 hover:opacity-95" referrerPolicy="no-referrer" />
+                                      <img src={sanitizeImageSrc(m.img)!} loading="lazy" decoding="async" className="max-w-full max-h-48 object-contain select-none transition duration-200 hover:opacity-95" referrerPolicy="no-referrer" />
                                     </div>
                                   )}
                                   {m.t && (
@@ -6894,10 +6998,11 @@ export default function App() {
                                     )}
                                     <button 
                                       onClick={async () => {
-                                        const key = `MK-${Math.random().toString(36).substr(2, 6).toUpperCase()}`;
+                                        const bytes = randomBytes(12);
+                                        const key = `MK-${Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
                                         if (confirm(`@${u.id} のマスターキーを発行しますか？\nキー: ${key}\n\nこのキーをユーザーに伝えてください。`)) {
                                           try {
-                                            await fb.upd(getDocRef('users', u.id), { masterKey: key });
+                                            await fb.setDoc(getDocRef('users_secrets', u.id), { masterKey: key }, { merge: true });
                                             window.prompt("マスターキーをコピーしてください:", key);
                                             showToast('マスターキーを設定しました');
                                           } catch(e) { showToast('エラーが発生しました'); }
@@ -7051,7 +7156,7 @@ export default function App() {
 
       {isMobileSidebarOpen && (
         <div className="md:hidden fixed inset-0 bg-black/80 z-[100] animate-fadeIn flex justify-start">
-          <div className={`w-72 h-full ${styles.sidebarClass} border-r p-4 flex flex-col overflow-hidden`} style={getCustomInlineStyle('card')}>{renderSideBar()}</div>
+          <div className={`w-72 h-full ${styles.sidebarClass} border-r px-4 pb-4 pwa-top-pad flex flex-col overflow-hidden`} style={getCustomInlineStyle('card')}>{renderSideBar()}</div>
           <div className="flex-1" onClick={()=>setIsMobileSidebarOpen(false)}></div>
         </div>
       )}
@@ -7743,10 +7848,9 @@ export default function App() {
                          <button onClick={async () => {
                            setIsPending(true);
                            try {
-                             let updateData: any = { statusMsg: profileStatusMsgInput, avatarUrl: profileAvatarUrlInput };
-                             if (profilePasswordInput.trim()) {
-                               updateData.pass = profilePasswordInput.trim();
-                             }
+                             const safeStatus = sanitizeMessageText(profileStatusMsgInput);
+                             const safeAvatar = profileAvatarUrlInput ? (sanitizeImageSrc(profileAvatarUrlInput) || '') : '';
+                             let updateData: any = { statusMsg: safeStatus, avatarUrl: safeAvatar };
                              // Ensure 'pass' is completely cleared/removed from public 'users' collection
                              updateData.pass = fb.delField();
                              await fb.upd(getDocRef('users', pUser.id), updateData);
@@ -7839,7 +7943,7 @@ export default function App() {
 
       {selectedReelTweet && (
         <div className="fixed inset-0 bg-black/90 flex items-center justify-center z-[240] p-4 animate-fadeIn">
-          <button onClick={() => setSelectedReelTweet(null)} className="absolute top-4 right-4 text-slate-300 hover:text-white bg-black/40 hover:bg-black/60 p-2.5 rounded-full z-[250] transition border-0 cursor-pointer"><Icon name="X" size={20} /></button>
+          <button onClick={() => setSelectedReelTweet(null)} className="absolute pwa-top-offset right-4 text-slate-300 hover:text-white bg-black/40 hover:bg-black/60 p-2.5 rounded-full z-[250] transition border-0 cursor-pointer"><Icon name="X" size={20} /></button>
           <div className={`relative w-full max-w-4xl h-full md:h-[80dvh] ${styles.bgCard} border ${styles.borderMain} rounded-3xl shadow-2xl overflow-hidden flex flex-col md:flex-row`} style={getCustomInlineStyle('card')}>
             
             {/* 左側：大画面画像 */}
@@ -8052,13 +8156,18 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* パスキー（生体認証）設定カード */}
+                {/* パスキー（生体認証 + NIST FIPS 204 ML-DSA-65 耐量子）設定カード */}
                 <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
                   <span className="flex items-center gap-2 mb-2 text-indigo-500">
-                    <Icon name="Key" size={16} /> パスキー（Cloudflare / FIDO2 生体認証）
+                    <Icon name="Key" size={16} /> パスキー（Cloudflare FIDO2 + ML-DSA-65 耐量子）
                   </span>
-                  <div className="text-xs text-slate-400 font-bold mb-3 leading-normal">
-                    Cloudflare Workers / FIDO2の暗号化チャレンジで鍵を発行し、Touch ID・Face IDなどの生体認証でパスワード不要の安全ログインができます。
+                  <div className="text-xs text-slate-400 font-bold mb-2 leading-normal">
+                    Cloudflare Workers 上の FIDO2 署名検証に加え、端末内で AES-256-GCM 保護された NIST FIPS 204 <strong className="text-emerald-500">ML-DSA-65 耐量子鍵</strong>による二重署名を発行・検証します。
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 mb-3 text-[9px] font-mono">
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">ML-DSA-65</span>
+                    <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-400 border border-indigo-500/30">HMAC-SHA-512</span>
+                    <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-400 border border-purple-500/30">SHA3-512 Seal</span>
                   </div>
 
                   {savedPasskeys.length > 0 && (
@@ -8069,7 +8178,12 @@ export default function App() {
                           <div className="flex items-center gap-2 truncate">
                             <span className="p-1 bg-purple-600 text-white rounded-lg"><Icon name="Key" size={12} /></span>
                             <div className="truncate">
-                              <div className="font-extrabold truncate">{pk.label || "端末パスキー"}</div>
+                              <div className="font-extrabold truncate flex items-center gap-1.5">
+                                <span className="truncate">{pk.label || "端末パスキー"}</span>
+                                {pk.pqPublicKey && hasLocalPqPasskeyIdentity(pk.id) && (
+                                  <span className="text-[8px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-500 shrink-0">ML-DSA-65</span>
+                                )}
+                              </div>
                               <div className="text-[9px] text-slate-400 font-mono truncate">
                                 {new Date(pk.createdAt).toLocaleString('ja-JP')}{pk.issuer ? ` ・ ${pk.issuer}` : ''}
                               </div>
@@ -8093,7 +8207,7 @@ export default function App() {
                     className="w-full py-2.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white rounded-xl text-xs font-black shadow-md flex items-center justify-center gap-2 cursor-pointer transition border-0"
                   >
                     <Icon name="Key" size={14} />
-                    {isPending ? "端末を待機中..." : "この端末のパスキーを新しく登録する"}
+                    {isPending ? "端末を待機中..." : "この端末の耐量子パスキーを新しく登録する"}
                   </button>
                 </div>
 
@@ -8528,7 +8642,7 @@ export default function App() {
       })()}
 
       {/* 写真拡大モーダル */}
-      {zoomedImage && (
+      {sanitizeImageSrc(zoomedImage) && (
         <div 
           onClick={() => setZoomedImage(null)} 
           className="fixed inset-0 z-[99999] bg-black/90 backdrop-blur-md flex items-center justify-center p-4 cursor-zoom-out animate-fadeIn"
@@ -8536,12 +8650,12 @@ export default function App() {
           <button 
             type="button" 
             onClick={() => setZoomedImage(null)} 
-            className="absolute top-6 right-6 text-white/80 hover:text-white bg-white/10 hover:bg-white/20 p-3 rounded-full transition border-0 cursor-pointer z-[100000]"
+            className="absolute pwa-top-offset right-6 text-white/80 hover:text-white bg-white/10 hover:bg-white/20 p-3 rounded-full transition border-0 cursor-pointer z-[100000]"
           >
             <Icon name="X" size={24} />
           </button>
           <img 
-            src={zoomedImage} 
+            src={sanitizeImageSrc(zoomedImage)!} 
             onClick={(e) => { e.stopPropagation(); setZoomedImage(null); }} 
             className="max-w-full max-h-[90dvh] object-contain rounded-2xl shadow-2xl select-none" 
             referrerPolicy="no-referrer" 

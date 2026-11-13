@@ -6,6 +6,9 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy"
   },
+  "dependencies": {
+    "@noble/post-quantum": "^0.7.1"
+  },
   "devDependencies": {
     "wrangler": "^3.114.0"
   }

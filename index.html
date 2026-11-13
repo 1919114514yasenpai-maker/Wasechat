@@ -48,6 +48,8 @@
       })();
     </script>
     <meta charset="UTF-8" />
+    <meta http-equiv="X-Content-Type-Options" content="nosniff" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     
     <!-- PWA & iOS/iPadOS Web Push Support -->
@@ -60,7 +62,10 @@
       (function() {
         try {
           var isStandalone = window.navigator.standalone === true ||
-            (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+            (window.matchMedia && (
+              window.matchMedia('(display-mode: standalone)').matches ||
+              window.matchMedia('(display-mode: fullscreen)').matches
+            ));
           if (isStandalone) {
             document.documentElement.classList.add('is-pwa-standalone');
           }

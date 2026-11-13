@@ -36,7 +36,8 @@ service cloud.firestore {
 
     // Helper to verify that the user owns the custom ID 'u'
     function ownsCustomId(appId, customId) {
-      return isSignedIn() && 
+      return isSignedIn() &&
+             isValidId(customId) &&
              exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)) &&
              (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)).data.authUid == request.auth.uid ||
               ('authUids' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)).data &&
@@ -49,18 +50,32 @@ service cloud.firestore {
 
     function isValidUser(data) {
       return data.keys().hasAll(['id', 'time']) &&
-             data.keys().hasOnly(['id', 'authUid', 'name', 'coins', 'role', 'isAdmin', 'unlockedStickers', 'unlockedThemes', 'currentTheme', 'status', 'statusMsg', 'avatar', 'time', 'authUids', 'pinnedTweet', 'pushSubscription', 'lastReadTimes', 'lastActive', 'lastNewsBonusTime', 'passkeys', 'roleName', 'roleColor', 'roles', 'subIntro', 'ownsCustomId', 'email', 'authProvider', 'pass', 'secretQuestion', 'secretAnswer', 'masterKey']) &&
+             data.keys().hasOnly([
+               'id', 'authUid', 'name', 'coins', 'role', 'isAdmin',
+               'unlockedStickers', 'unlockedThemes', 'currentTheme',
+               'status', 'statusMsg', 'avatar', 'time', 'authUids',
+               'pinnedTweet', 'pushSubscription', 'lastReadTimes',
+               'lastActive', 'lastNewsBonusTime', 'passkeys',
+               'roleName', 'roleColor', 'roles', 'subIntro', 'ownsCustomId',
+               'email', 'authProvider', 'isMigrated', 'disabledLegacyLogin',
+               'pass', 'secretQuestion', 'secretAnswer', 'masterKey'
+             ]) &&
              data.id is string && data.id.size() <= 32 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
              (!('authUid' in data) || (data.authUid is string && data.authUid.size() <= 128)) &&
              data.time is number &&
              (!('name' in data) || (data.name is string && data.name.size() <= 64)) &&
+             (!('coins' in data) || (data.coins is number && data.coins >= 0 && data.coins <= 100000000)) &&
+             (!('isAdmin' in data) || data.isAdmin is bool) &&
+             (!('role' in data) || (data.role is string && data.role.size() <= 32)) &&
              (!('status' in data) || (data.status is string && data.status.size() <= 140)) &&
              (!('statusMsg' in data) || (data.statusMsg is string && data.statusMsg.size() <= 140)) &&
              (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 64)) &&
              (!('lastNewsBonusTime' in data) || (data.lastNewsBonusTime is string && data.lastNewsBonusTime.size() <= 32)) &&
-             (!('passkeys' in data) || (data.passkeys is list && data.passkeys.size() <= 10)) &&
+             (!('passkeys' in data) || (data.passkeys is list && data.passkeys.size() <= 10 && (data.passkeys.size() == 0 || (data.passkeys[0] is map && 'id' in data.passkeys[0] && data.passkeys[0].id is string && data.passkeys[0].id.size() <= 512)))) &&
              (!('email' in data) || (data.email is string && data.email.size() <= 128)) &&
              (!('authProvider' in data) || (data.authProvider in ['google', 'password', 'anonymous'])) &&
+             (!('isMigrated' in data) || data.isMigrated is bool) &&
+             (!('disabledLegacyLogin' in data) || data.disabledLegacyLogin is bool) &&
              (!('authUids' in data) || (data.authUids is list && data.authUids.size() <= 10));
     }
 
@@ -76,7 +91,7 @@ service cloud.firestore {
     function isValidMessage(data) {
       return data.keys().hasAll(['id', 'u', 't', 'time', 'roomId']) &&
              data.keys().hasOnly(['id', 'u', 't', 'time', 'roomId', 'img', 'isSticker', 'isAnonymous', 'reactions']) &&
-             data.id is string && data.id.matches('^msg_[a-zA-Z0-9_\\-]+$') &&
+             data.id is string && data.id.size() <= 128 && data.id.matches('^msg_[a-zA-Z0-9_\\-]+$') &&
              data.u is string && data.u.size() <= 32 &&
              data.t is string && data.t.size() <= 1000 &&
              data.roomId is string && data.roomId.size() <= 128 &&
@@ -86,7 +101,7 @@ service cloud.firestore {
     function isValidTweet(data) {
       return data.keys().hasAll(['id', 'u', 't', 'time']) &&
              data.keys().hasOnly(['id', 'u', 't', 'time', 'img', 'isSticker', 'isAnonymous', 'likes']) &&
-             data.id is string && data.id.matches('^tweet_[a-zA-Z0-9_\\-]+$') &&
+             data.id is string && data.id.size() <= 128 && data.id.matches('^tweet_[a-zA-Z0-9_\\-]+$') &&
              data.u is string && data.u.size() <= 32 &&
              data.t is string && data.t.size() <= 200 &&
              (!('img' in data) || (data.img is string && data.img.size() <= 100000));
@@ -99,121 +114,143 @@ service cloud.firestore {
 
       // -- USERS --
       match /users/{userId} {
-        allow get: if isSignedIn();
+        allow get: if isSignedIn() && isValidId(userId);
         allow list: if isSignedIn();
-        allow create: if isSignedIn() && isValidUser(incoming()) && userId == incoming().id && incoming().authUid == request.auth.uid;
-        allow update: if isSignedIn() && incoming().id == existing().id && (
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidUser(incoming()) &&
+                         userId == incoming().id &&
+                         incoming().authUid == request.auth.uid &&
+                         !('isAdmin' in incoming()) &&
+                         (!('role' in incoming()) || incoming().role == 'user') &&
+                         (!('coins' in incoming()) || (incoming().coins is number && incoming().coins >= 0 && incoming().coins <= 100));
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidUser(incoming()) &&
+                         incoming().id == existing().id && (
           // Admin override
           isAdmin(appId) ||
-          // User self-update: standard profile fields
-          ((existing().authUid == request.auth.uid || ('authUids' in existing() && request.auth.uid in existing().authUids)) && 
+          // User self-update: strictly requires existing authUid/authUids ownership
+          ((existing().authUid == request.auth.uid || ('authUids' in existing() && request.auth.uid in existing().authUids)) &&
            incoming().diff(existing()).affectedKeys().hasOnly([
-             'name', 'status', 'statusMsg', 'avatar', 'currentTheme', 'pinnedTweet', 
-             'pushSubscription', 'lastReadTimes', 'lastActive', 'lastNewsBonusTime', 'passkeys', 'roleName', 
-             'roleColor', 'roles', 'subIntro', 'authUids', 'email', 'authProvider',
-             'coins', 'unlockedStickers', 'unlockedThemes'
+             'name', 'status', 'statusMsg', 'avatar', 'currentTheme', 'pinnedTweet',
+             'pushSubscription', 'lastReadTimes', 'lastActive', 'lastNewsBonusTime', 'passkeys', 'roleName',
+             'roleColor', 'roles', 'subIntro', 'authUid', 'authUids', 'email', 'authProvider',
+             'isMigrated', 'disabledLegacyLogin', 'coins', 'unlockedStickers', 'unlockedThemes'
            ])) ||
-          // Account migration / linking: allowing authenticated user to attach their uid to their account
-          (incoming().authUid == request.auth.uid &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'authUids', 'email', 'authProvider']))
+          // Legacy account migration ONLY: blocks hijacking already-migrated or anonymous-only linking
+          (request.auth.token.firebase.sign_in_provider != 'anonymous' &&
+           !('isMigrated' in existing() && existing().isMigrated == true) &&
+           !('disabledLegacyLogin' in existing() && existing().disabledLegacyLogin == true) &&
+           !('authProvider' in existing() && existing().authProvider in ['google', 'password']) &&
+           incoming().authUid == request.auth.uid &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'authUids', 'email', 'authProvider', 'isMigrated', 'disabledLegacyLogin']))
         );
-        allow delete: if isAdmin(appId);
+        allow delete: if isAdmin(appId) && isValidId(userId);
       }
 
       // -- USER SECRETS --
       match /users_secrets/{userId} {
-        // パスワード認証および引き継ぎ照合のため、認証セッションからの単一getを許可（ハッシュ化済みデータのみ保持）
-        allow get: if isSignedIn();
-        allow create: if isSignedIn() && isValidUserSecret(incoming());
-        allow update: if isSignedIn() && isValidUserSecret(incoming());
+        allow get: if isSignedIn() && isValidId(userId);
+        allow create: if isSignedIn() && isValidId(userId) && isValidUserSecret(incoming()) && ownsCustomId(appId, userId);
+        allow update: if isSignedIn() && isValidId(userId) && isValidUserSecret(incoming()) && (
+          ownsCustomId(appId, userId) ||
+          isAdmin(appId) ||
+          // Unmigrated legacy recovery only: cannot tamper with secretQuestion/secretAnswer or migrated accounts
+          (incoming().diff(existing()).affectedKeys().hasOnly(['pass', 'masterKey']) &&
+           !('isMigrated' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data &&
+             get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.isMigrated == true))
+        );
         allow list, delete: if false;
       }
 
       // -- MESSAGES --
       match /messages/{msgId} {
-        allow get: if isSignedIn();
+        allow get: if isSignedIn() && isValidId(msgId);
         allow list: if isSignedIn();
-        allow create: if isSignedIn() && isValidMessage(incoming()) && ownsCustomId(appId, incoming().u);
-        allow update: if isAdmin(appId); // Messages are immutable for users
-        allow delete: if isSignedIn() && (ownsCustomId(appId, existing().u) || isAdmin(appId));
+        allow create: if isSignedIn() && isValidId(msgId) && isValidMessage(incoming()) && ownsCustomId(appId, incoming().u);
+        allow update: if isAdmin(appId) && isValidId(msgId);
+        allow delete: if isSignedIn() && isValidId(msgId) && (ownsCustomId(appId, existing().u) || isAdmin(appId));
       }
 
       // -- TIMELINE --
       match /timeline/{tweetId} {
-        allow get: if isSignedIn();
-        allow list: if isSignedIn(); // Public timeline
-        allow create: if isSignedIn() && isValidTweet(incoming()) && ownsCustomId(appId, incoming().u);
-        allow update: if isSignedIn() && (
-          // Like action: only 'likes' field
-          (incoming().diff(existing()).affectedKeys().hasOnly(['likes']) && isValidTweet(incoming())) ||
-          // Edit action: only 't' and 'img' by owner
-          (ownsCustomId(appId, existing().u) && incoming().diff(existing()).affectedKeys().hasOnly(['t', 'img']) && isValidTweet(incoming()) &&
+        allow get: if isSignedIn() && isValidId(tweetId);
+        allow list: if isSignedIn();
+        allow create: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && ownsCustomId(appId, incoming().u);
+        allow update: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && (
+          (incoming().diff(existing()).affectedKeys().hasOnly(['likes'])) ||
+          (ownsCustomId(appId, existing().u) && incoming().diff(existing()).affectedKeys().hasOnly(['t', 'img']) &&
            incoming().u == existing().u && incoming().id == existing().id) ||
           isAdmin(appId)
         );
-        allow delete: if isSignedIn() && (ownsCustomId(appId, existing().u) || isAdmin(appId));
+        allow delete: if isSignedIn() && isValidId(tweetId) && (ownsCustomId(appId, existing().u) || isAdmin(appId));
       }
 
       // -- REPLIES --
       match /replies/{replyId} {
-        allow read: if isSignedIn();
-        allow create: if isSignedIn() && ownsCustomId(appId, incoming().u);
-        allow delete: if isSignedIn() && (ownsCustomId(appId, existing().u) || isAdmin(appId));
+        allow get: if isSignedIn() && isValidId(replyId);
+        allow list: if isSignedIn();
+        allow create: if isSignedIn() && isValidId(replyId) && ownsCustomId(appId, incoming().u);
+        allow delete: if isSignedIn() && isValidId(replyId) && (ownsCustomId(appId, existing().u) || isAdmin(appId));
       }
 
       // -- ROOMS --
       match /rooms/{roomId} {
-        allow read: if isSignedIn();
-        allow create: if isSignedIn() && ownsCustomId(appId, incoming().creator);
-        allow update: if isSignedIn() && (
+        allow get: if isSignedIn() && isValidId(roomId);
+        allow list: if isSignedIn();
+        allow create: if isSignedIn() && isValidId(roomId) && ownsCustomId(appId, incoming().creator);
+        allow update: if isSignedIn() && isValidId(roomId) && (
           (ownsCustomId(appId, existing().creator) && incoming().id == existing().id) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['members', 'memberUids']) && incoming().id == existing().id) ||
           isAdmin(appId)
         );
-        allow delete: if isAdmin(appId);
+        allow delete: if isAdmin(appId) && isValidId(roomId);
       }
 
       // -- FRIENDS --
       match /friends/{docId} {
-        allow read: if isSignedIn() && (ownsCustomId(appId, existing().user) || ownsCustomId(appId, existing().friend) || isAdmin(appId));
+        allow get: if isSignedIn() && isValidId(docId) && (ownsCustomId(appId, existing().user) || ownsCustomId(appId, existing().friend) || isAdmin(appId));
         allow list: if isSignedIn() && (ownsCustomId(appId, resource.data.user) || ownsCustomId(appId, resource.data.friend) || isAdmin(appId));
-        allow create: if isSignedIn() && ownsCustomId(appId, incoming().user);
-        allow delete: if isSignedIn() && (ownsCustomId(appId, existing().user) || ownsCustomId(appId, existing().friend) || isAdmin(appId));
+        allow create: if isSignedIn() && isValidId(docId) && ownsCustomId(appId, incoming().user);
+        allow delete: if isSignedIn() && isValidId(docId) && (ownsCustomId(appId, existing().user) || ownsCustomId(appId, existing().friend) || isAdmin(appId));
       }
 
       // -- ADMIN & SYSTEM COLLECTIONS --
-      match /news/{docId} { allow read: if isSignedIn(); allow write: if isAdmin(appId); }
-      match /bans/{targetId} { allow read: if isSignedIn(); allow write: if isAdmin(appId); }
-      match /policy/{policyId} { allow read: if isSignedIn(); allow write: if isAdmin(appId); }
+      match /news/{docId} { allow read: if isSignedIn(); allow write: if isAdmin(appId) && isValidId(docId); }
+      match /bans/{targetId} { allow read: if isSignedIn(); allow write: if isAdmin(appId) && isValidId(targetId); }
+      match /policy/{policyId} { allow read: if isSignedIn(); allow write: if isAdmin(appId) && isValidId(policyId); }
       match /admins/{uid} { allow read: if isSignedIn(); allow write: if false; }
 
       // -- USER CONTENT --
       match /stories/{storyId} {
-        allow read: if isSignedIn();
-        allow create: if isSignedIn() && ownsCustomId(appId, incoming().u);
-        allow delete: if isSignedIn() && (ownsCustomId(appId, existing().u) || isAdmin(appId));
+        allow get: if isSignedIn() && isValidId(storyId);
+        allow list: if isSignedIn();
+        allow create: if isSignedIn() && isValidId(storyId) && ownsCustomId(appId, incoming().u);
+        allow delete: if isSignedIn() && isValidId(storyId) && (ownsCustomId(appId, existing().u) || isAdmin(appId));
       }
       match /blogs/{blogId} {
-        allow read: if isSignedIn();
-        allow create: if isSignedIn() && ownsCustomId(appId, incoming().u);
-        allow update: if isSignedIn() && (
+        allow get: if isSignedIn() && isValidId(blogId);
+        allow list: if isSignedIn();
+        allow create: if isSignedIn() && isValidId(blogId) && ownsCustomId(appId, incoming().u);
+        allow update: if isSignedIn() && isValidId(blogId) && (
           ownsCustomId(appId, existing().u) ||
           isAdmin(appId) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['likes', 'comments']) && incoming().u == existing().u)
         );
-        allow delete: if isSignedIn() && (ownsCustomId(appId, existing().u) || isAdmin(appId));
+        allow delete: if isSignedIn() && isValidId(blogId) && (ownsCustomId(appId, existing().u) || isAdmin(appId));
       }
 
       // -- FEEDBACK & SHOP --
-      match /reports/{reportId} { allow create: if isSignedIn() && ownsCustomId(appId, incoming().reporter); allow read, write: if isAdmin(appId); }
-      match /bugs/{bugId} { allow create: if isSignedIn(); allow read, write: if isAdmin(appId); }
-      match /stamp_applications/{id} { allow read: if isSignedIn() && (ownsCustomId(appId, existing().u) || isAdmin(appId)); allow create: if isSignedIn() && ownsCustomId(appId, incoming().u); allow write: if isAdmin(appId); }
-      match /shop_themes/{themeId} { allow read: if isSignedIn(); allow write: if isAdmin(appId); }
-      match /shop_stickers/{stickerId} { allow read: if isSignedIn(); allow write: if isAdmin(appId); }
+      match /reports/{reportId} { allow create: if isSignedIn() && isValidId(reportId) && ownsCustomId(appId, incoming().reporter); allow read, write: if isAdmin(appId); }
+      match /bugs/{bugId} { allow create: if isSignedIn() && isValidId(bugId); allow read, write: if isAdmin(appId); }
+      match /stamp_applications/{id} { allow get: if isSignedIn() && isValidId(id) && (ownsCustomId(appId, existing().u) || isAdmin(appId)); allow list: if isSignedIn() && (ownsCustomId(appId, resource.data.u) || isAdmin(appId)); allow create: if isSignedIn() && isValidId(id) && ownsCustomId(appId, incoming().u); allow write: if isAdmin(appId); }
+      match /shop_themes/{themeId} { allow read: if isSignedIn(); allow write: if isAdmin(appId) && isValidId(themeId); }
+      match /shop_stickers/{stickerId} { allow read: if isSignedIn(); allow write: if isAdmin(appId) && isValidId(stickerId); }
 
       // -- DYNAMIC COLLECTIONS --
       match /{collectionName}/{docId} {
-        allow read, write: if isSignedIn() && collectionName.matches('^my_stickers_' + request.auth.uid + '$');
+        allow read, write: if isSignedIn() && isValidId(docId) && collectionName.matches('^my_stickers_' + request.auth.uid + '$');
       }
     }
   }
