@@ -1,13 +1,8 @@
 name: Deploy Passkey Worker to Cloudflare
 
+# Cloudflare ダッシュボードの Git 連携（Workers Builds）で自動デプロイするため、
+# push 時の自動実行はオフにしています（手動実行したい場合のみ workflow_dispatch を使用）。
 on:
-  push:
-    branches:
-      - main
-      - master
-    paths:
-      - 'cloudflare-worker/**'
-      - '.github/workflows/deploy-cloudflare-passkey.yml'
   workflow_dispatch:
 
 jobs:
