@@ -739,6 +739,10 @@ export default function App() {
   const [legacyLinkTab, setLegacyLinkTab] = useState<'google' | 'email'>('google');
   const [legacyEmailInput, setLegacyEmailInput] = useState('');
   const [legacyEmailPassInput, setLegacyEmailPassInput] = useState('');
+  const [settingsEmailInput, setSettingsEmailInput] = useState('');
+  const [settingsEmailPassInput, setSettingsEmailPassInput] = useState('');
+  const [settingsLinkError, setSettingsLinkError] = useState('');
+  const [settingsLinkSuccess, setSettingsLinkSuccess] = useState('');
   
   // Cookie 機能 & 同意用 State
   const [isCookieConsentAccepted, setIsCookieConsentAccepted] = useState<boolean>(() => safeStorage.getItem('wase_cookie_consent') === 'accepted');
@@ -1202,6 +1206,16 @@ export default function App() {
       document.removeEventListener('contextmenu', handleContextMenu);
     };
   }, []);
+
+  useEffect(() => {
+    if (isSettingsOpen) {
+      setSettingsLinkError('');
+      setSettingsLinkSuccess('');
+      if (!settingsEmailInput && (loginUser?.email || currentUser?.email)) {
+        setSettingsEmailInput(loginUser?.email || currentUser?.email || '');
+      }
+    }
+  }, [isSettingsOpen]);
 
   useEffect(() => {
     if (!isDbReady || !currentUser) return;
@@ -2226,12 +2240,24 @@ export default function App() {
       const user = cred.user;
       setCurrentUser(user);
 
-      // Firestoreから authUid が一致する既存ユーザーを検索
-      const userQuery = fb.query(getColRef('users'), fb.where('authUid', '==', user.uid));
-      const querySnap = await fb.getDocs(userQuery);
+      // Firestoreから authUid / authUids が一致する既存ユーザーを検索
+      let querySnap = await fb.getDocs(fb.query(getColRef('users'), fb.where('authUid', '==', user.uid)));
+      if (!querySnap || querySnap.empty) {
+        try {
+          querySnap = await fb.getDocs(fb.query(getColRef('users'), fb.where('authUids', 'array-contains', user.uid)));
+        } catch(e) {}
+      }
+      let matchedDoc: any = querySnap && !querySnap.empty ? querySnap.docs[0] : null;
+      if (!matchedDoc) {
+        const localId = safeStorage.getItem('wase_linked_account_' + user.uid);
+        if (localId) {
+          const d = await fb.getDoc(getDocRef('users', localId)).catch(() => null);
+          if (d && d.exists()) matchedDoc = d;
+        }
+      }
 
-      if (querySnap && !querySnap.empty) {
-        const foundUser: any = { id: querySnap.docs[0].id, ...querySnap.docs[0].data() };
+      if (matchedDoc) {
+        const foundUser: any = { id: matchedDoc.id, ...matchedDoc.data() };
         delete foundUser.pass;
         delete foundUser.secretQuestion;
         delete foundUser.secretAnswer;
@@ -2284,18 +2310,33 @@ export default function App() {
           return;
         }
         cred = await fb.signUpEmail(emailInput.trim(), emailPassInput.trim());
+        if (cred?.user && !cred.user.emailVerified) {
+          fb.sendVerifyEmail(cred.user).catch(() => {});
+        }
       } else {
         cred = await fb.signInEmail(emailInput.trim(), emailPassInput.trim());
       }
       const user = cred.user;
       setCurrentUser(user);
 
-      // Firestoreから authUid が一致するユーザーを検索
-      const userQuery = fb.query(getColRef('users'), fb.where('authUid', '==', user.uid));
-      const querySnap = await fb.getDocs(userQuery);
+      // Firestoreから authUid / authUids が一致するユーザーを検索
+      let querySnap = await fb.getDocs(fb.query(getColRef('users'), fb.where('authUid', '==', user.uid)));
+      if (!querySnap || querySnap.empty) {
+        try {
+          querySnap = await fb.getDocs(fb.query(getColRef('users'), fb.where('authUids', 'array-contains', user.uid)));
+        } catch(e) {}
+      }
+      let matchedDoc: any = querySnap && !querySnap.empty ? querySnap.docs[0] : null;
+      if (!matchedDoc) {
+        const localId = safeStorage.getItem('wase_linked_account_' + user.uid);
+        if (localId) {
+          const d = await fb.getDoc(getDocRef('users', localId)).catch(() => null);
+          if (d && d.exists()) matchedDoc = d;
+        }
+      }
 
-      if (querySnap && !querySnap.empty) {
-        const foundUser: any = { id: querySnap.docs[0].id, ...querySnap.docs[0].data() };
+      if (matchedDoc) {
+        const foundUser: any = { id: matchedDoc.id, ...matchedDoc.data() };
         delete foundUser.pass;
         delete foundUser.secretQuestion;
         delete foundUser.secretAnswer;
@@ -2474,15 +2515,26 @@ export default function App() {
       delete clean.secretAnswer;
       delete clean.masterKey;
 
+      const currentFbUid = fb.auth.currentUser?.uid || '';
+      const knownUids = Array.from(new Set([
+        ...(clean.authUid ? [clean.authUid] : []),
+        ...(Array.isArray(clean.authUids) ? clean.authUids : [])
+      ].filter(Boolean)));
+      const hasMatchingFirebaseUid = Boolean(currentFbUid && knownUids.includes(currentFbUid));
+
       setLoginUser(clean);
       const sealed = sealLocalJson(clean);
       safeStorage.setItem('wase_login_user', sealed);
       safeCookie.setItem('wase_login_user', sealed);
-      showToast(
-        res.pqVerified
-          ? `耐量子ハイブリッドパスキー(FIDO2 + ML-DSA-65)でログインしました！ (@${clean.id}) 🛡️`
-          : `パスキーでログインしました！ (@${clean.id}) ✨`
-      );
+      if (!hasMatchingFirebaseUid && fb.auth.currentUser?.isAnonymous) {
+        showToast(`パスキーでログインしました (@${clean.id})。着せ替え申請や投稿を行う場合は「設定」からメール/Googleで一度認証連携してください。`);
+      } else {
+        showToast(
+          res.pqVerified
+            ? `耐量子ハイブリッドパスキー(FIDO2 + ML-DSA-65)でログインしました！ (@${clean.id}) 🛡️`
+            : `パスキーでログインしました！ (@${clean.id}) ✨`
+        );
+      }
     } catch (err: any) {
       console.warn("Passkey login error:", err);
       const msg = err.message || String(err);
@@ -2629,23 +2681,30 @@ export default function App() {
     }
   };
 
-  // ログイン中の旧アカウントからGoogleアカウントを連携する
+  // ログイン中のアカウントからGoogleアカウントを連携・再認証する
   const handleLinkCurrentAccountWithGoogle = async () => {
     if (!loginUser) return;
     setUiError('');
+    setSettingsLinkError('');
+    setSettingsLinkSuccess('');
     setIsPending(true);
     try {
       let user: any;
       const currentAuthUser = fb.auth.currentUser;
+      const hasGoogleProvider = Boolean(currentAuthUser?.providerData?.some((p: any) => p.providerId === 'google.com'));
 
-      // 1. 現在のセッションが匿名の場合、まずは linkGoogle を試みる（現在のUIDが維持される）
-      if (currentAuthUser && currentAuthUser.isAnonymous) {
+      // 1. 匿名または未Google連携セッションの場合、linkGoogleで現在のUIDにGoogleを紐付ける
+      if (currentAuthUser && !hasGoogleProvider) {
         try {
           const linkCred = await fb.linkGoogle(currentAuthUser);
           user = linkCred.user;
         } catch (linkErr: any) {
-          // すでにGoogleアカウントが存在する場合は通常の signInGoogle に切り替える
-          if (linkErr.code === 'auth/credential-already-in-use' || linkErr.message?.includes('already-in-use')) {
+          if (
+            linkErr.code === 'auth/credential-already-in-use' ||
+            linkErr.code === 'auth/email-already-in-use' ||
+            linkErr.code === 'auth/requires-recent-login' ||
+            linkErr.message?.includes('already-in-use')
+          ) {
             const cred = await fb.signInGoogle();
             user = cred.user;
           } else {
@@ -2659,12 +2718,17 @@ export default function App() {
 
       setCurrentUser(user);
 
-      // 既に他のIDで使われていないかチェック
+      // 既に他のWasechat IDで使われていないかチェック
       try {
-        const userQuery = fb.query(getColRef('users'), fb.where('authUid', '==', user.uid));
-        const querySnap = await fb.getDocs(userQuery);
+        let querySnap = await fb.getDocs(fb.query(getColRef('users'), fb.where('authUid', '==', user.uid)));
+        if (!querySnap || querySnap.empty) {
+          querySnap = await fb.getDocs(fb.query(getColRef('users'), fb.where('authUids', 'array-contains', user.uid)));
+        }
         if (querySnap && !querySnap.empty && querySnap.docs[0].id !== loginUser.id) {
-          showToast("このGoogleアカウントは既に別のアカウント (@" + querySnap.docs[0].id + ") に連携されています。");
+          const conflictMsg = "このGoogleアカウントは既に別のアカウント (@" + querySnap.docs[0].id + ") に連携されています。";
+          setSettingsLinkError(conflictMsg);
+          setUiError(conflictMsg);
+          showToast(conflictMsg);
           setIsPending(false);
           return;
         }
@@ -2672,13 +2736,16 @@ export default function App() {
         console.warn("User query check warning:", checkErr);
       }
 
-      const currentUids = loginUser.authUids || (loginUser.authUid ? [loginUser.authUid] : []);
-      const newUids = currentUids.includes(user.uid) ? currentUids : [...currentUids, user.uid];
+      const newUids = Array.from(new Set([
+        ...(Array.isArray(loginUser.authUids) ? loginUser.authUids : []),
+        ...(loginUser.authUid ? [loginUser.authUid] : []),
+        user.uid
+      ].filter(Boolean)));
 
       const upd: any = {
         authUid: user.uid,
         authUids: newUids,
-        email: user.email || '',
+        email: user.email || loginUser.email || '',
         authProvider: 'google',
         isMigrated: true,
         disabledLegacyLogin: true
@@ -2689,62 +2756,142 @@ export default function App() {
 
       const updatedUser = { ...loginUser, ...upd };
       setLoginUser(updatedUser);
-      safeStorage.setItem('wase_login_user', sealLocalJson(updatedUser));
+      const sealed = sealLocalJson(updatedUser);
+      safeStorage.setItem('wase_login_user', sealed);
+      safeCookie.setItem('wase_login_user', sealed);
       safeStorage.setItem('wase_linked_account_' + user.uid, loginUser.id);
+      if (!settingsEmailInput && updatedUser.email) setSettingsEmailInput(updatedUser.email);
       setIsEnforcedLegacyLinkModalOpen(false);
-      showToast("Googleアカウントと連携しました！次回からGoogleでログインできます。🎉");
+      setSettingsLinkSuccess(`Googleアカウント (${updatedUser.email || '認証済み'}) と連携しました！`);
+      showToast("Googleアカウントと連携しました！着せ替え・スタンプ申請や投稿が有効です。🎉");
     } catch (err: any) {
       console.warn("Link Google error:", err);
       const msg = err.message || String(err);
+      let friendly = "連携エラー: " + msg;
       if (err.code === 'auth/popup-blocked' || msg.includes('popup') || msg.includes('ブロック') || msg.includes('_open') || msg.includes('_assert')) {
-        showToast("⚠️ ポップアップがブロックされました。ブラウザの設定でポップアップを許可してください。");
+        friendly = "⚠️ ポップアップがブロックされました。ブラウザの設定でポップアップを許可してください。";
       } else if (err.code === 'auth/popup-closed-by-user' || msg.includes('closed-by-user')) {
-        showToast("Google連携がキャンセルされました。");
+        friendly = "Google連携がキャンセルされました。";
       } else if (msg.includes('Missing or insufficient permissions') || msg.includes('permission')) {
-        showToast("⚠️ Firestoreセキュリティルールの反映が必要です。Firebaseコンソールでルールを最新化してください。");
-      } else {
-        showToast("連携エラー: " + msg);
+        friendly = "⚠️ Firestoreセキュリティルールの反映が必要です。元の連携済みアカウントで再ログインするか、ルールをデプロイしてください。";
       }
+      setSettingsLinkError(friendly);
+      setUiError(friendly);
+      showToast(friendly);
     } finally {
       setIsPending(false);
     }
   };
 
-  // ログイン中の旧アカウントからメールアドレスを連携する
+  // ログイン中のアカウントにメールアドレスを追加・連携する
   const handleLinkCurrentAccountWithEmail = async (email: string, pass: string) => {
     if (!loginUser) return;
     setUiError('');
-    if (!email.trim() || !pass.trim()) {
-      setUiError("メールアドレスとパスワードを入力してください。");
+    setSettingsLinkError('');
+    setSettingsLinkSuccess('');
+    const trimmedEmail = email.trim();
+    const trimmedPass = pass.trim();
+    if (!trimmedEmail || !trimmedPass) {
+      const msg = "メールアドレスとパスワードを入力してください。";
+      setUiError(msg);
+      setSettingsLinkError(msg);
       return;
     }
-    if (pass.length < 6) {
-      setUiError("パスワードは6文字以上で設定してください。");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      const msg = "メールアドレスの形式が正しくありません。";
+      setUiError(msg);
+      setSettingsLinkError(msg);
+      return;
+    }
+    if (trimmedPass.length < 6) {
+      const msg = "パスワードは6文字以上で設定してください。";
+      setUiError(msg);
+      setSettingsLinkError(msg);
       return;
     }
     setIsPending(true);
     try {
-      let cred;
-      try {
-        cred = await fb.signUpEmail(email.trim(), pass.trim());
-      } catch (signUpErr: any) {
-        if (signUpErr.code === 'auth/email-already-in-use') {
-          cred = await fb.signInEmail(email.trim(), pass.trim());
-        } else {
-          throw signUpErr;
+      let cred: any;
+      const currentAuthUser = fb.auth.currentUser;
+      const hasPasswordProvider = Boolean(currentAuthUser?.providerData?.some((p: any) => p.providerId === 'password'));
+
+      if (currentAuthUser && !hasPasswordProvider) {
+        try {
+          cred = await fb.linkEmail(currentAuthUser, trimmedEmail, trimmedPass);
+        } catch (linkErr: any) {
+          if (
+            linkErr.code === 'auth/email-already-in-use' ||
+            linkErr.code === 'auth/credential-already-in-use' ||
+            linkErr.code === 'auth/provider-already-linked'
+          ) {
+            cred = await fb.signInEmail(trimmedEmail, trimmedPass);
+          } else if (linkErr.code === 'auth/requires-recent-login') {
+            try {
+              cred = await fb.signUpEmail(trimmedEmail, trimmedPass);
+            } catch (signUpErr: any) {
+              if (signUpErr.code === 'auth/email-already-in-use') {
+                cred = await fb.signInEmail(trimmedEmail, trimmedPass);
+              } else {
+                throw signUpErr;
+              }
+            }
+          } else {
+            throw linkErr;
+          }
+        }
+      } else {
+        try {
+          cred = await fb.signUpEmail(trimmedEmail, trimmedPass);
+        } catch (signUpErr: any) {
+          if (signUpErr.code === 'auth/email-already-in-use') {
+            cred = await fb.signInEmail(trimmedEmail, trimmedPass);
+          } else {
+            throw signUpErr;
+          }
         }
       }
+
       const user = cred.user;
       setCurrentUser(user);
 
-      const currentUids = loginUser.authUids || (loginUser.authUid ? [loginUser.authUid] : []);
-      const newUids = currentUids.includes(user.uid) ? currentUids : [...currentUids, user.uid];
+      let verifyMailSent = false;
+      if (user && !user.emailVerified) {
+        try {
+          await fb.sendVerifyEmail(user);
+          verifyMailSent = true;
+        } catch {}
+      }
 
+      // 既に他のWasechat IDで使われていないかチェック
+      try {
+        let querySnap = await fb.getDocs(fb.query(getColRef('users'), fb.where('authUid', '==', user.uid)));
+        if (!querySnap || querySnap.empty) {
+          querySnap = await fb.getDocs(fb.query(getColRef('users'), fb.where('authUids', 'array-contains', user.uid)));
+        }
+        if (querySnap && !querySnap.empty && querySnap.docs[0].id !== loginUser.id) {
+          const conflictMsg = "このメールアドレスは既に別のアカウント (@" + querySnap.docs[0].id + ") に連携されています。";
+          setUiError(conflictMsg);
+          setSettingsLinkError(conflictMsg);
+          showToast(conflictMsg);
+          setIsPending(false);
+          return;
+        }
+      } catch (checkErr) {
+        console.warn("User query check warning:", checkErr);
+      }
+
+      const newUids = Array.from(new Set([
+        ...(Array.isArray(loginUser.authUids) ? loginUser.authUids : []),
+        ...(loginUser.authUid ? [loginUser.authUid] : []),
+        user.uid
+      ].filter(Boolean)));
+
+      const hasGoogleOnUid = Boolean(user?.providerData?.some((p: any) => p.providerId === 'google.com'));
       const upd: any = {
         authUid: user.uid,
         authUids: newUids,
-        email: user.email || email.trim(),
-        authProvider: 'password',
+        email: user.email || trimmedEmail,
+        authProvider: hasGoogleOnUid ? 'google' : 'password',
         isMigrated: true,
         disabledLegacyLogin: true
       };
@@ -2753,14 +2900,33 @@ export default function App() {
 
       const updatedUser = { ...loginUser, ...upd };
       setLoginUser(updatedUser);
-      safeStorage.setItem('wase_login_user', sealLocalJson(updatedUser));
+      const sealed = sealLocalJson(updatedUser);
+      safeStorage.setItem('wase_login_user', sealed);
+      safeCookie.setItem('wase_login_user', sealed);
       safeStorage.setItem('wase_linked_account_' + user.uid, loginUser.id);
+      setSettingsEmailInput(updatedUser.email);
+      setSettingsEmailPassInput('');
       setIsEnforcedLegacyLinkModalOpen(false);
-      showToast("メールアドレスと連携しました！次回からメールアドレスでログインできます。🎉");
+      const successMsg = verifyMailSent
+        ? `メールアドレス (${updatedUser.email}) を追加・連携しました！確認メールも送信しました。`
+        : `メールアドレス (${updatedUser.email}) を追加・連携しました！`;
+      setSettingsLinkSuccess(successMsg);
+      showToast("メールアドレスと連携しました！着せ替え・スタンプ申請や投稿が有効です。🎉");
     } catch (err: any) {
       console.warn("Link Email error:", err);
-      const msg = err.message || String(err);
-      setUiError("連携エラー: " + msg);
+      const raw = err?.message || String(err || '');
+      let msg = "連携エラー: " + raw;
+      if (err.code === 'auth/invalid-email') msg = "メールアドレスの形式が正しくありません。";
+      else if (err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') msg = "既存のメールアドレスのパスワードが一致しません。正しいパスワードを入力するかパスワード再設定をご利用ください。";
+      else if (err.code === 'auth/weak-password') msg = "パスワードが短すぎます。6文字以上の強力なパスワードを入力してください。";
+      else if (err.code === 'auth/too-many-requests') msg = "試行回数が多すぎます。しばらく待ってから再度お試しください。";
+      else if (err.code === 'auth/operation-not-allowed') msg = "Firebaseコンソールでメール/パスワード認証が有効化されていません。";
+      else if (raw.includes('Missing or insufficient permissions') || raw.includes('permission')) {
+        msg = "⚠️ 権限エラー: 別端末で既に別のGoogle/メールアカウントと連携済みの可能性があります。登録済みのGoogleまたはメールで認証するか、確認メール内のリンクで認証後に再試行してください。";
+      }
+      setUiError(msg);
+      setSettingsLinkError(msg);
+      showToast(msg);
     } finally {
       setIsPending(false);
     }
@@ -5470,6 +5636,7 @@ export default function App() {
                 setTheme={setTheme}
                 showToast={showToast}
                 onBackToHome={() => setRoom('timeline')}
+                onOpenSettings={() => setIsSettingsOpen(true)}
                 shopStickerPacks={shopStickerPacks}
                 shopThemes={shopThemes}
               />
@@ -8116,6 +8283,122 @@ export default function App() {
                     <option value={10000}>10秒 (とても長い)</option>
                   </select>
                 </div>
+
+                {/* メールアドレス追加・アカウント認証連携カード */}
+                {(() => {
+                  const knownUids = Array.from(new Set([
+                    ...(loginUser?.authUid ? [loginUser.authUid] : []),
+                    ...(Array.isArray(loginUser?.authUids) ? loginUser.authUids : [])
+                  ].filter(Boolean)));
+                  const fbUid = currentUser?.uid || '';
+                  const isUidLinked = Boolean(fbUid && knownUids.includes(fbUid));
+                  const isAnon = Boolean(!currentUser || currentUser.isAnonymous);
+                  const registeredEmail = loginUser?.email || currentUser?.email || '';
+                  const needsSessionSync = Boolean(!isUidLinked || (isAnon && knownUids.length > 0 && !knownUids.includes(fbUid)));
+                  const hasEmailProvider = Boolean(currentUser?.providerData?.some((p: any) => p.providerId === 'password'));
+
+                  return (
+                    <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <span className="flex items-center gap-2 text-emerald-500">
+                          <Icon name="Mail" size={16} /> メールアドレス・アカウント連携
+                        </span>
+                        <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${needsSessionSync ? 'bg-amber-500/20 text-amber-500' : 'bg-emerald-500/20 text-emerald-500'}`}>
+                          {needsSessionSync ? '⚠️ 端末未連携' : '✅ 権限有効'}
+                        </span>
+                      </div>
+
+                      <div className="text-[11px] font-bold space-y-1.5 mb-3 text-slate-500 dark:text-slate-300">
+                        <div className="flex items-center justify-between gap-2">
+                          <span>登録メール:</span>
+                          <span className="font-mono text-slate-700 dark:text-slate-100 truncate max-w-[200px]">
+                            {registeredEmail || '未登録'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span>現在の認証状態:</span>
+                          <span className="text-[10px] font-mono">
+                            {currentUser?.providerData?.some((p: any) => p.providerId === 'google.com')
+                              ? 'Google連携中'
+                              : hasEmailProvider
+                                ? (currentUser?.emailVerified ? 'メール認証済み' : 'メール連携中（未確認）')
+                                : 'パスキー / 匿名セッション'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {needsSessionSync && (
+                        <div className="p-2.5 mb-3 rounded-xl bg-amber-500/15 border border-amber-500/30 text-[11px] font-bold text-amber-700 dark:text-amber-300 leading-relaxed">
+                          ⚠️ この端末はパスキー等の簡易セッションでログイン中のため、着せ替え・スタンプ申請や書き込みが権限エラーになることがあります。下からメールアドレスを追加（またはGoogleで再認証）して連携してください。
+                        </div>
+                      )}
+
+                      {settingsLinkError && (
+                        <div className="p-2.5 mb-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-[11px] font-bold text-rose-600 dark:text-rose-300 leading-relaxed">
+                          {settingsLinkError}
+                        </div>
+                      )}
+
+                      {settingsLinkSuccess && (
+                        <div className="p-2.5 mb-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-bold text-emerald-600 dark:text-emerald-300 leading-relaxed">
+                          {settingsLinkSuccess}
+                        </div>
+                      )}
+
+                      <div className="space-y-2">
+                        <input
+                          type="email"
+                          value={settingsEmailInput}
+                          onChange={e => setSettingsEmailInput(e.target.value)}
+                          placeholder="追加・連携するメールアドレス (name@example.com)"
+                          className={`w-full p-2.5 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-emerald-500`}
+                        />
+                        <input
+                          type="password"
+                          value={settingsEmailPassInput}
+                          onChange={e => setSettingsEmailPassInput(e.target.value)}
+                          placeholder="パスワード（新規設定または既存の6文字以上）"
+                          className={`w-full p-2.5 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-emerald-500`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleLinkCurrentAccountWithEmail(settingsEmailInput, settingsEmailPassInput)}
+                          disabled={isPending || !settingsEmailInput.trim() || settingsEmailPassInput.length < 6}
+                          className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white rounded-xl text-xs font-black cursor-pointer border-0 transition"
+                        >
+                          {isPending ? "連携処理中..." : (hasEmailProvider ? "メールアドレスを再連携・更新する" : "メールアドレスを追加・連携する")}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={handleLinkCurrentAccountWithGoogle}
+                          disabled={isPending}
+                          className="w-full py-2.5 bg-white hover:bg-slate-50 text-slate-800 dark:bg-slate-900 dark:hover:bg-slate-700 dark:text-white rounded-xl text-xs font-black border border-slate-200 dark:border-slate-700 flex items-center justify-center gap-2 cursor-pointer transition"
+                        >
+                          <GoogleIcon size={15} />
+                          {isPending ? "連携処理中..." : "Googleアカウントと連携 / 再認証する"}
+                        </button>
+
+                        {currentUser && currentUser.email && !currentUser.emailVerified && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await fb.sendVerifyEmail(currentUser);
+                                showToast(`確認メールを ${currentUser.email} に送信しました 📧`);
+                              } catch (err: any) {
+                                showToast("確認メール送信エラー: " + (err.message || String(err)));
+                              }
+                            }}
+                            className="w-full py-1.5 text-[11px] font-bold text-indigo-500 hover:underline bg-transparent border-0 cursor-pointer"
+                          >
+                            確認メールを再送する ({currentUser.email})
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
                   <span className="flex items-center gap-2 mb-2 text-rose-500">

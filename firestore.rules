@@ -219,7 +219,19 @@ service cloud.firestore {
            !('disabledLegacyLogin' in existing() && existing().disabledLegacyLogin == true) &&
            !('authProvider' in existing() && existing().authProvider in ['google', 'password']) &&
            incoming().authUid == request.auth.uid &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'authUids', 'email', 'authProvider', 'isMigrated', 'disabledLegacyLogin']))
+           incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'authUids', 'email', 'authProvider', 'isMigrated', 'disabledLegacyLogin'])) ||
+          // Verified-email cross-device ownership sync: preserves existing authUids and requires Firebase-verified matching email
+          (request.auth.token.firebase.sign_in_provider != 'anonymous' &&
+           'email' in request.auth.token &&
+           'email_verified' in request.auth.token &&
+           request.auth.token.email_verified == true &&
+           'email' in existing() &&
+           existing().email is string &&
+           existing().email.size() > 0 &&
+           request.auth.token.email == existing().email &&
+           incoming().authUid == request.auth.uid &&
+           (!('authUids' in existing()) || incoming().authUids.hasAll(existing().authUids)) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'authUids', 'authProvider', 'isMigrated', 'disabledLegacyLogin']))
         );
         allow delete: if isAdmin(appId) && isValidId(userId);
       }

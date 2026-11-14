@@ -194,5 +194,42 @@ describe('Wasechat Security Fortress Rules', () => {
 
     await assertFails(db.doc(`${rootPath}/shop_themes/theme_1`).update({ price: 0 }));
   });
+
+  // [13] Verified-Email Cross-Device Sync & Unverified Spoofing Denial
+  it('Payload [13] - Should allow verified matching email to sync authUid without dropping authUids and deny unverified email', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await ctx.firestore().doc(`${rootPath}/users/user_multi`).set({
+        id: 'user_multi',
+        authUid: 'pc_uid',
+        authUids: ['pc_uid'],
+        email: 'member@example.com',
+        authProvider: 'google',
+        isMigrated: true,
+        disabledLegacyLogin: true,
+        time: 1700000000000
+      });
+    });
+
+    const unverifiedCtx = testEnv.authenticatedContext('attacker_uid', {
+      email: 'member@example.com',
+      email_verified: false,
+      firebase: { sign_in_provider: 'password' }
+    });
+    await assertFails(unverifiedCtx.firestore().doc(`${rootPath}/users/user_multi`).update({
+      authUid: 'attacker_uid',
+      authUids: ['pc_uid', 'attacker_uid']
+    }));
+
+    const verifiedCtx = testEnv.authenticatedContext('ipad_uid', {
+      email: 'member@example.com',
+      email_verified: true,
+      firebase: { sign_in_provider: 'password' }
+    });
+    await assertSucceeds(verifiedCtx.firestore().doc(`${rootPath}/users/user_multi`).update({
+      authUid: 'ipad_uid',
+      authUids: ['pc_uid', 'ipad_uid'],
+      authProvider: 'password'
+    }));
+  });
 });
 

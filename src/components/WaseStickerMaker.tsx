@@ -84,14 +84,16 @@ interface WaseStickerMakerProps {
   setTheme: (t: string) => void;
   showToast: (msg: string) => void;
   onBackToHome: () => void;
+  onOpenSettings?: () => void;
   shopStickerPacks?: any[];
   shopThemes?: any[];
 }
 
-export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTheme, showToast, onBackToHome, shopStickerPacks = [], shopThemes = [] }: WaseStickerMakerProps) {
+export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTheme, showToast, onBackToHome, onOpenSettings, shopStickerPacks = [], shopThemes = [] }: WaseStickerMakerProps) {
   // 状態定義
   const [view, setView] = useState<"home" | "studio" | "pack-creator" | "theme-creator" | "admin">("home");
   const [isPending, setIsPending] = useState(false);
+  const [submitError, setSubmitError] = useState("");
   const [myStickers, setMyStickers] = useState<any[]>(() => {
     try {
       const saved = safeStorage.getItem(STORAGE_KEY);
@@ -164,6 +166,13 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
   const getMyStickersColRef = (uid: string) => fb.col(fb.db, 'artifacts', appId, 'public', 'data', `my_stickers_${uid}`);
 
   const isAdmin = Boolean(loginUser && (ADMIN_USERS.includes(loginUser.id) || loginUser.role === 'admin' || !!loginUser.isAdmin));
+  const currentFbUser = fb.auth.currentUser;
+  const knownUids = Array.from(new Set([
+    ...(loginUser?.authUid ? [loginUser.authUid] : []),
+    ...(Array.isArray(loginUser?.authUids) ? loginUser.authUids : [])
+  ].filter(Boolean)));
+  const isSessionUidLinked = Boolean(currentFbUser?.uid && knownUids.includes(currentFbUser.uid));
+  const needsAccountSync = Boolean(loginUser && (!currentFbUser?.uid || !isSessionUidLinked || (currentFbUser.isAnonymous && knownUids.length > 0 && !knownUids.includes(currentFbUser.uid))));
 
   // 1. マイスタンプ同期処理 (firestore.rules の my_stickers_${request.auth.uid} に準拠)
   useEffect(() => {
@@ -772,6 +781,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
   };
 
   const startPackCreation = () => {
+    setSubmitError("");
     setSelectedStickers([]);
     setPackTitle("");
     setPackPrice(0);
@@ -780,6 +790,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
   };
 
   const startThemeCreation = () => {
+    setSubmitError("");
     setThemeTitle("");
     setThemePrice(0);
     setThemeConfig({
@@ -827,6 +838,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
     if (!cleanTitle) return showToast("着せ替えの名前を入力してください。");
     if (!loginUser?.id) return showToast("ログインが必要です。");
 
+    setSubmitError("");
     setIsPending(true);
     try {
       let authUid = fb.auth.currentUser?.uid;
@@ -868,7 +880,9 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
       setView("home");
     } catch (e: any) {
       console.error("Theme application error:", e);
-      showToast("申請エラー: " + formatFirestoreErr(e));
+      const formatted = formatFirestoreErr(e);
+      setSubmitError(formatted);
+      showToast("申請エラー: " + formatted);
     } finally {
       setIsPending(false);
     }
@@ -880,6 +894,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
     if (selectedStickerIds.length === 0) return showToast("スタンプを1つ以上選択してください。");
     if (!loginUser?.id) return showToast("ログインが必要です。");
 
+    setSubmitError("");
     setIsPending(true);
     try {
       let authUid = fb.auth.currentUser?.uid;
@@ -946,7 +961,9 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
       setView("home");
     } catch (e: any) {
       console.error("Pack application error:", e);
-      showToast("申請エラー: " + formatFirestoreErr(e));
+      const formatted = formatFirestoreErr(e);
+      setSubmitError(formatted);
+      showToast("申請エラー: " + formatted);
     } finally {
       setIsPending(false);
     }
@@ -1559,6 +1576,23 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
                   )}
                 </div>
 
+                {(needsAccountSync || submitError) && (
+                  <div className={`p-3 rounded-xl border text-[11px] font-bold space-y-2 ${submitError ? 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-300' : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'}`}>
+                    <p className="leading-relaxed">
+                      {submitError || '⚠️ この端末ではパスキー等の簡易セッションでログイン中のため、申請前にメールまたはGoogleアカウントでの再連携が必要です。'}
+                    </p>
+                    {onOpenSettings && (
+                      <button
+                        type="button"
+                        onClick={onOpenSettings}
+                        className="w-full py-2 bg-amber-500 hover:bg-amber-600 text-white font-black rounded-lg text-[11px] transition flex items-center justify-center gap-1.5"
+                      >
+                        <Icon name="Settings" size={13} /> 設定を開いてメール/Google連携を行う
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 <button 
                   onClick={handleSubmitPackApplication}
                   disabled={isPending || !packTitle.trim() || selectedStickerIds.length === 0}
@@ -1734,6 +1768,23 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
                       />
                     </div>
                   </div>
+
+                  {(needsAccountSync || submitError) && (
+                    <div className={`p-3 rounded-xl border text-[11px] font-bold space-y-2 ${submitError ? 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-300' : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'}`}>
+                      <p className="leading-relaxed">
+                        {submitError || '⚠️ この端末ではパスキー等の簡易セッションでログイン中のため、申請前にメールまたはGoogleアカウントでの再連携が必要です。'}
+                      </p>
+                      {onOpenSettings && (
+                        <button
+                          type="button"
+                          onClick={onOpenSettings}
+                          className="w-full py-2 bg-amber-500 hover:bg-amber-600 text-white font-black rounded-lg text-[11px] transition flex items-center justify-center gap-1.5"
+                        >
+                          <Icon name="Settings" size={13} /> 設定を開いてメール/Google連携を行う
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   <button 
                     onClick={handleSubmitThemeApplication}

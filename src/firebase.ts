@@ -4,12 +4,15 @@ import {
   signInAnonymously, 
   onAuthStateChanged, 
   GoogleAuthProvider, 
+  EmailAuthProvider,
   signInWithPopup, 
   signInWithEmailAndPassword, 
   createUserWithEmailAndPassword, 
   signOut, 
   sendPasswordResetEmail,
-  linkWithPopup
+  sendEmailVerification,
+  linkWithPopup,
+  linkWithCredential
 } from "firebase/auth";
 import { initializeFirestore, collection, doc, setDoc, addDoc, getDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, limit, getDocFromServer, increment, where, getDocs, deleteField, arrayUnion } from "firebase/firestore";
 
@@ -196,6 +199,8 @@ export const fb = {
   },
   signInEmail: (email: string, pass: string) => signInWithEmailAndPassword(auth, email, pass),
   signUpEmail: (email: string, pass: string) => createUserWithEmailAndPassword(auth, email, pass),
+  linkEmail: (user: any, email: string, pass: string) => linkWithCredential(user, EmailAuthProvider.credential(email, pass)),
+  sendVerifyEmail: (user: any) => sendEmailVerification(user),
   signOutUser: () => signOut(auth),
   resetEmailPass: (email: string) => sendPasswordResetEmail(auth, email),
   query,
