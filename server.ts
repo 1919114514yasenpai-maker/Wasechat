@@ -27,67 +27,153 @@ import {
 const app = express();
 const PORT = 3000;
 
+app.disable("x-powered-by");
 app.use(express.json({ limit: "256kb" }));
 
-// Security headers on API responses
+function isTrustedServerOrigin(origin: string): boolean {
+  if (!origin) return false;
+  if (isAllowedWebAuthnOrigin(origin)) return true;
+  const appUrl = (process.env.APP_URL || "").trim();
+  if (appUrl) {
+    try {
+      if (new URL(appUrl).origin === origin) return true;
+    } catch {}
+  }
+  return false;
+}
+
+// Security headers on API responses (keep HTML routes iframe-compatible for AI Studio preview)
 app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Referrer-Policy", "no-referrer");
-  if (req.path.startsWith("/api/passkey")) {
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  if (req.path.startsWith("/api/")) {
     res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   }
   next();
 });
 
-// Enable CORS so static external deployments (like the user's manual Firebase Hosting) can call our APIs
+// Strict Origin Allowlist CORS (no wildcard '*')
 app.use((req, res, next) => {
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  const origin = String(req.headers.origin || "").trim();
+  if (origin) {
+    res.setHeader("Vary", "Origin");
+    if (isTrustedServerOrigin(origin)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      res.setHeader("Access-Control-Max-Age", "600");
+    } else if (req.path.startsWith("/api/")) {
+      return res.status(403).json({ error: "許可されていないオリジンからのAPIアクセスです" });
+    }
+  }
   if (req.method === "OPTIONS") {
-    return res.sendStatus(200);
+    return res.sendStatus(204);
   }
   next();
 });
 
-// Set up VAPID details for Web Push protocol
-const vapidPublicKey = "BOi7de_aQMsZZHYMcE3igrejg7T7xovJsaTb7W22KbaqNxp8gpGkni5EeVVHRfAwCdoeAHGSux8wXjmydAkOo6k";
-const vapidPrivateKey = "jFlrUA1mIoWTmCslWkQSEMiPj_Ry_zc-dqY6DHeRHrI";
+// Per-IP in-memory rate limiting for API abuse prevention
+const apiRateLimits = new Map<string, { count: number; resetAt: number }>();
+function checkApiRateLimit(req: any, bucket: string, maxReq: number, windowMs = 60_000): boolean {
+  const now = Date.now();
+  if (apiRateLimits.size > 4000) {
+    for (const [k, v] of apiRateLimits.entries()) {
+      if (now > v.resetAt) apiRateLimits.delete(k);
+    }
+  }
+  const ip = String(req.headers["x-forwarded-for"] || req.ip || "unknown").split(",")[0].trim();
+  const key = `${bucket}:${ip}`;
+  const cur = apiRateLimits.get(key);
+  if (!cur || now > cur.resetAt) {
+    apiRateLimits.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (cur.count >= maxReq) return false;
+  cur.count += 1;
+  return true;
+}
 
-webpush.setVapidDetails(
-  "mailto:aimutsu0120@gmail.com",
-  vapidPublicKey,
-  vapidPrivateKey
-);
+// Strict SSRF validation for Web Push endpoints (blocks internal metadata IPs, loopback, private LANs, and non-HTTPS URLs)
+function isSafePushEndpoint(endpoint: unknown): endpoint is string {
+  if (typeof endpoint !== "string" || endpoint.length < 12 || endpoint.length > 2048) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(endpoint);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === "localhost" ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host === "metadata.google.internal" ||
+    /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ||
+    host.includes(":")
+  ) {
+    return false;
+  }
+  return (
+    host === "fcm.googleapis.com" ||
+    host === "updates.push.services.mozilla.com" ||
+    host === "push.api.opera.com" ||
+    host.endsWith(".push.apple.com") ||
+    host.endsWith(".notify.windows.com") ||
+    host.endsWith(".push.samsungosp.com")
+  );
+}
+
+// Set up VAPID details for Web Push protocol (prefer env secrets)
+const vapidPublicKey = (process.env.VAPID_PUBLIC_KEY || "BOi7de_aQMsZZHYMcE3igrejg7T7xovJsaTb7W22KbaqNxp8gpGkni5EeVVHRfAwCdoeAHGSux8wXjmydAkOo6k").trim();
+const vapidPrivateKey = (process.env.VAPID_PRIVATE_KEY || "").trim();
+let webPushConfigured = false;
+if (vapidPublicKey && vapidPrivateKey) {
+  try {
+    webpush.setVapidDetails(
+      "mailto:aimutsu0120@gmail.com",
+      vapidPublicKey,
+      vapidPrivateKey
+    );
+    webPushConfigured = true;
+  } catch (e) {
+    console.warn("[PUSH GATEWAY] Invalid VAPID config:", (e as Error).message);
+  }
+}
 
 // Explicitly serve sw.js with non-cacheable headers to avoid any browser or CDN caching
-app.get("/sw.js", (req, res) => {
+app.get("/sw.js", (_req, res) => {
   res.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0");
   const swPath = path.join(process.cwd(), process.env.NODE_ENV !== "production" ? "public/sw.js" : "dist/sw.js");
   res.sendFile(swPath);
 });
 
-// Stateless Web Push gateway
+// Stateless Web Push gateway (SSRF-protected & rate-limited)
 app.post("/api/send-push", async (req: any, res: any) => {
-  res.set('Cache-Control', 'private, max-age=0, s-maxage=0, no-cache, no-store');
-  const { subscription, title, body, delay } = req.body;
-
-  console.log(`[PUSH GATEWAY] Received request. Delay: ${delay || 0}ms, Title: "${title}", Body: "${body}"`);
-  console.log(`[PUSH GATEWAY] Subscription Endpoint:`, subscription?.endpoint);
-
-  if (!subscription) {
-    console.error("[PUSH GATEWAY] Error: Subscription payload is missing.");
-    return res.status(400).json({ error: "Subscription payload is required" });
+  res.set("Cache-Control", "private, max-age=0, s-maxage=0, no-cache, no-store");
+  if (!checkApiRateLimit(req, "push", 20)) {
+    return res.status(429).json({ error: "リクエスト回数が上限に達しました。しばらく待ってから再試行してください。" });
+  }
+  if (!webPushConfigured) {
+    return res.status(503).json({ error: "Web Pushサーバーキー(VAPID_PRIVATE_KEY)が未設定です" });
   }
 
+  const { subscription, title, body, delay } = req.body || {};
+  if (!subscription || typeof subscription !== "object" || !isSafePushEndpoint(subscription.endpoint)) {
+    return res.status(400).json({ error: "許可されていない、または不正なPushサブスクリプションエンドポイントです" });
+  }
+
+  const safeTitle = String(title || "Wasechat").slice(0, 100);
+  const safeBody = String(body || "新着メッセージがあります").slice(0, 500);
+  const boundedDelay = typeof delay === "number" && Number.isFinite(delay) && delay > 0 ? Math.min(delay, 15000) : 0;
+
   const payload = JSON.stringify({
-    title: title || "Wasechat",
-    body: body || "新着メッセージがあります"
+    title: safeTitle,
+    body: safeBody
   });
 
   // Configure explicit APNs headers for immediate high-priority delivery on iOS/iPadOS PWA Web Push.
-  // Without these headers, Apple push servers may drop or heavily delay notifications when the device is locked or asleep.
   const pushOptions = {
     headers: {
       "apns-push-type": "alert",
@@ -96,44 +182,44 @@ app.post("/api/send-push", async (req: any, res: any) => {
     }
   };
 
-  // If a delay is requested (e.g. for testing background notifications), handle it asynchronously.
-  // Note: In Cloud Functions, we MUST keep the request open to keep the execution environment alive.
-  if (delay && typeof delay === 'number' && delay > 0) {
-    console.log(`[PUSH GATEWAY] Waiting for delay of ${delay}ms before sending...`);
-    await new Promise(resolve => setTimeout(resolve, delay));
+  if (boundedDelay > 0) {
+    await new Promise(resolve => setTimeout(resolve, boundedDelay));
     try {
-      console.log("[PUSH GATEWAY] Sending delayed Web Push notification...");
       await webpush.sendNotification(subscription, payload, pushOptions);
-      console.log("[PUSH GATEWAY] Delayed Web Push sent successfully!");
       return res.json({ success: true, status: "scheduled" });
     } catch (error: any) {
-      console.error("[PUSH GATEWAY] Delayed Web Push sending error:", error);
       if (error.statusCode === 410 || error.statusCode === 404) {
         return res.status(410).json({ error: "Subscription has expired or is invalid", gone: true });
       }
-      return res.status(500).json({ error: error.message });
+      return res.status(500).json({ error: "Push notification failed" });
     }
   }
 
   try {
-    console.log("[PUSH GATEWAY] Sending immediate Web Push notification...");
     await webpush.sendNotification(subscription, payload, pushOptions);
-    console.log("[PUSH GATEWAY] Immediate Web Push sent successfully!");
     return res.json({ success: true });
   } catch (error: any) {
-    console.error("[PUSH GATEWAY] Web Push sending error:", error);
-    // If subscription is expired or inactive (e.g. user uninstalled PWA), return specific status so client can clean up
     if (error.statusCode === 410 || error.statusCode === 404) {
       return res.status(410).json({ error: "Subscription has expired or is invalid", gone: true });
     }
-    return res.status(500).json({ error: error.message });
+    return res.status(500).json({ error: "Push notification failed" });
   }
 });
 
 // Cloudflare Worker Proxy / Hardened Server-side FIDO2 WebAuthn Passkey Endpoints
-const PASSKEY_HMAC_SECRET = process.env.PASSKEY_HMAC_SECRET || "wasechat-local-dev-passkey-secret";
+const PASSKEY_HMAC_SECRET =
+  process.env.PASSKEY_HMAC_SECRET && process.env.PASSKEY_HMAC_SECRET.length >= 16
+    ? process.env.PASSKEY_HMAC_SECRET
+    : randomBase64Url(32);
 const PASSKEY_CHALLENGE_TTL_MS = 2 * 60 * 1000;
 const issuedChallengeNonces = new Map<string, number>();
+
+app.use("/api/passkey", (req: any, res: any, next: any) => {
+  if (!checkApiRateLimit(req, "passkey", 30)) {
+    return res.status(429).json({ error: "パスキーAPIのレート制限に達しました。1分後に再試行してください。" });
+  }
+  next();
+});
 
 function pruneIssuedNonces(now: number) {
   if (issuedChallengeNonces.size > 2000) {
@@ -491,5 +577,5 @@ if (!isFirebaseFunction) {
 }
 
 // Export the Express app as a Cloud Function
-export const api = onRequest({ cors: true }, app);
+export const api = onRequest({ cors: false }, app);
 

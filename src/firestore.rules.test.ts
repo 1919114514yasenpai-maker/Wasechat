@@ -231,5 +231,100 @@ describe('Wasechat Security Fortress Rules', () => {
       authProvider: 'password'
     }));
   });
+
+  // [14] Self-Coin Inflation Blocking
+  it('Payload [14] - Should deny self-minting huge coins while allowing normal purchases and small bonuses', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await ctx.firestore().doc(`${rootPath}/users/coin_user`).set({
+        id: 'coin_user',
+        authUid: 'coin_uid',
+        coins: 50,
+        time: 1700000000000
+      });
+    });
+
+    const userCtx = testEnv.authenticatedContext('coin_uid');
+    // Attacker tries to inflate coins to 99999
+    await assertFails(userCtx.firestore().doc(`${rootPath}/users/coin_user`).update({ coins: 99999 }));
+    // Normal share bonus (+100) is allowed
+    await assertSucceeds(userCtx.firestore().doc(`${rootPath}/users/coin_user`).update({ coins: 150 }));
+  });
+
+  // [15] users_secrets Confidentiality & Overwrite Blocking
+  it('Payload [15] - Should deny non-owners from reading migrated user secrets or overwriting any user secrets', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/migrated_u`).set({
+        id: 'migrated_u',
+        authUid: 'migrated_uid',
+        isMigrated: true,
+        disabledLegacyLogin: true,
+        time: 1700000000000
+      });
+      await db.doc(`${rootPath}/users_secrets/migrated_u`).set({
+        pass: 'a'.repeat(128),
+        secretQuestion: 'q',
+        secretAnswer: 'b'.repeat(128),
+        masterKey: 'c'.repeat(128)
+      });
+      await db.doc(`${rootPath}/users/legacy_u`).set({
+        id: 'legacy_u',
+        authUid: 'legacy_uid',
+        time: 1700000000000
+      });
+      await db.doc(`${rootPath}/users_secrets/legacy_u`).set({
+        pass: 'd'.repeat(128),
+        masterKey: ''
+      });
+    });
+
+    const attackerCtx = testEnv.authenticatedContext('attacker_uid');
+    // Non-owner cannot read migrated user's secrets
+    await assertFails(attackerCtx.firestore().doc(`${rootPath}/users_secrets/migrated_u`).get());
+    // Non-owner cannot overwrite even unmigrated user's password
+    await assertFails(attackerCtx.firestore().doc(`${rootPath}/users_secrets/legacy_u`).update({
+      pass: 'e'.repeat(128),
+      masterKey: 'hacked'
+    }));
+  });
+
+  // [16] Room Membership Protection & Reply Schema Validation
+  it('Payload [16] - Should deny kicking room members and enforce reply schema', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/creator_u`).set({ id: 'creator_u', authUid: 'creator_uid', time: 0 });
+      await db.doc(`${rootPath}/users/joiner_u`).set({ id: 'joiner_u', authUid: 'joiner_uid', time: 0 });
+      await db.doc(`${rootPath}/rooms/pri_1`).set({
+        id: 'pri_1',
+        name: 'Secret Room',
+        isPrivate: true,
+        creator: 'creator_u',
+        members: ['creator_u'],
+        memberUids: ['creator_uid'],
+        time: 0
+      });
+    });
+
+    const joinerCtx = testEnv.authenticatedContext('joiner_uid');
+    // Cannot drop existing creator from members
+    await assertFails(joinerCtx.firestore().doc(`${rootPath}/rooms/pri_1`).update({
+      members: ['joiner_u'],
+      memberUids: ['joiner_uid']
+    }));
+    // Valid join appending self is allowed
+    await assertSucceeds(joinerCtx.firestore().doc(`${rootPath}/rooms/pri_1`).update({
+      members: ['creator_u', 'joiner_u'],
+      memberUids: ['creator_uid', 'joiner_uid']
+    }));
+    // Oversized or malformed reply is denied
+    await assertFails(joinerCtx.firestore().doc(`${rootPath}/replies/r1`).set({
+      id: 'r1',
+      tweetId: 't1',
+      u: 'joiner_u',
+      t: '',
+      time: Date.now()
+    }));
+  });
 });
+
 

@@ -21,12 +21,14 @@ import {
   sanitizeMessageText,
   sanitizeSafeUrl,
   sanitizeImageSrc,
+  sanitizeCssColor,
   getOrCreateHybridKemKeypair,
   hasLocalPqPasskeyIdentity,
   randomBytes
 } from './lib/quantumCrypto';
 
 const WaseStickerMaker = React.lazy(() => import('./components/WaseStickerMaker'));
+const FriendQrModal = React.lazy(() => import('./components/FriendQrModal'));
 
 const ADMIN_USERS = ["Mutsu_0120", "Mutsu_0120sub", "wasechat_develop", "everychat"];
 const appId = 'c_68da442d1d346823_migration_html-842';
@@ -275,7 +277,7 @@ const UserLabel = ({ userId, textClassName = "font-bold text-sm" }: {userId:stri
         <span 
           key={idx}
           className="inline-flex items-center justify-center rounded px-1.5 py-0.5 ml-0.5 select-none shrink-0 font-extrabold text-white" 
-          style={{ fontSize: '9px', backgroundColor: r.color || '#7c3aed', transform: 'scale(0.95)' }}
+          style={{ fontSize: '9px', backgroundColor: sanitizeCssColor(r.color, '#7c3aed'), transform: 'scale(0.95)' }}
         >
           {r.name}
         </span>
@@ -793,6 +795,22 @@ export default function App() {
   const [roomSearchQuery, setRoomSearchQuery] = useState('');
   
   const [friendIdInput, setFriendIdInput] = useState('');
+  const [isFriendQrModalOpen, setIsFriendQrModalOpen] = useState(false);
+  const [friendQrTab, setFriendQrTab] = useState<'my_qr' | 'scan'>('my_qr');
+  const [friendQrTargetId, setFriendQrTargetId] = useState<string>('');
+  const [pendingQrFriendId, setPendingQrFriendId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const raw = (params.get('addFriend') || '').trim();
+      if (raw && /^[a-zA-Z0-9_\-]{1,48}$/.test(raw)) {
+        const cleanUrl = window.location.pathname + window.location.hash;
+        window.history.replaceState({}, '', cleanUrl || '/');
+        return raw;
+      }
+    } catch {}
+    return null;
+  });
   const [newRoomNameInput, setNewRoomNameInput] = useState('');
   const [newsTitleInput, setNewsTitleInput] = useState('');
   const [newsContentInput, setNewsContentInput] = useState('');
@@ -991,6 +1009,20 @@ export default function App() {
       (window as any).wase_db_users = dbUsers;
     }
   }, [dbUsers]);
+
+  // Open Friend QR confirmation automatically when opened via ?addFriend=<userId> QR link
+  useEffect(() => {
+    if (pendingQrFriendId && loginUser?.id && isDbReady && !isEnforcedLegacyLinkModalOpen) {
+      if (pendingQrFriendId === loginUser.id) {
+        showToast('自分のQRコードリンクです');
+        setPendingQrFriendId(null);
+        return;
+      }
+      setFriendQrTargetId(loginUser.id);
+      setFriendQrTab('scan');
+      setIsFriendQrModalOpen(true);
+    }
+  }, [pendingQrFriendId, loginUser?.id, isDbReady, isEnforcedLegacyLinkModalOpen]);
 
   const toastTimerRef = useRef<any>(null);
   const newsBonusClaimedRef = useRef<string>('');
@@ -1786,6 +1818,11 @@ export default function App() {
               </div>
               <button 
                 onClick={async () => {
+                  const now = Date.now();
+                  if (authFailureRef.current.lockedUntil > now) {
+                    const waitSec = Math.ceil((authFailureRef.current.lockedUntil - now) / 1000);
+                    return setUiError(`ブルートフォース保護が作動しています。${waitSec}秒後に再試行してください。`);
+                  }
                   if (!resetPassId.trim() || !resetMasterKey.trim() || !resetPassNewPass.trim()) return setUiError('全ての項目を入力してください');
                   setUiError(''); setIsPending(true);
                   try {
@@ -1799,19 +1836,31 @@ export default function App() {
                         masterKey = secretSnap.data().masterKey;
                         hasSecrets = true;
                       }
-                      if (!masterKey || masterKey !== resetMasterKey.trim()) {
-                        setUiError('マスターキーが無効です');
+                      if (!masterKey || !checkAnswer(resetMasterKey, masterKey)) {
+                        const nextCount = authFailureRef.current.count + 1;
+                        authFailureRef.current = {
+                          count: nextCount,
+                          lockedUntil: nextCount >= 5 ? Date.now() + 30000 : 0
+                        };
+                        setUiError(nextCount >= 5
+                          ? '試行回数が上限に達しました。30秒後に再試行してください。'
+                          : 'マスターキーが無効です');
                       } else {
-                        if (hasSecrets) {
-                          await fb.upd(getDocRef('users_secrets', resetPassId.trim()), { pass: hashNewInput(resetPassNewPass), masterKey: fb.delField() });
-                        } else {
-                          const legacyAns = uData.secretAnswer || '';
-                          const hashedAns = (legacyAns && !isSHA256(legacyAns)) ? hashNewInput(legacyAns) : legacyAns;
-                          await fb.setDoc(getDocRef('users_secrets', resetPassId.trim()), { pass: hashNewInput(resetPassNewPass), masterKey: '', secretQuestion: uData.secretQuestion || '', secretAnswer: hashedAns }, { merge: true });
-                          await fb.upd(getDocRef('users', resetPassId.trim()), { pass: fb.delField(), masterKey: fb.delField(), secretQuestion: fb.delField(), secretAnswer: fb.delField() }).catch(()=>{});
+                        authFailureRef.current = { count: 0, lockedUntil: 0 };
+                        try {
+                          if (hasSecrets) {
+                            await fb.upd(getDocRef('users_secrets', resetPassId.trim()), { pass: hashNewInput(resetPassNewPass), masterKey: fb.delField() });
+                          } else {
+                            const legacyAns = uData.secretAnswer || '';
+                            const hashedAns = (legacyAns && !isSHA256(legacyAns)) ? hashNewInput(legacyAns) : legacyAns;
+                            await fb.setDoc(getDocRef('users_secrets', resetPassId.trim()), { pass: hashNewInput(resetPassNewPass), masterKey: '', secretQuestion: uData.secretQuestion || '', secretAnswer: hashedAns }, { merge: true });
+                            await fb.upd(getDocRef('users', resetPassId.trim()), { pass: fb.delField(), masterKey: fb.delField(), secretQuestion: fb.delField(), secretAnswer: fb.delField() }).catch(()=>{});
+                          }
+                          showToast('パスワードを再設定しました');
+                          setIsResetPassModalOpen(false); setResetPassId(''); setResetMasterKey(''); setResetPassNewPass(''); setUiError(''); setIsMasterKeyMode(false);
+                        } catch (writeErr: any) {
+                          setUiError('セキュリティ強化により他端末からのパスワード直接上書きが制限されています。連携済みメール/Googleでログインするか、管理者へ再設定をご依頼ください。');
                         }
-                        showToast('パスワードを再設定しました');
-                        setIsResetPassModalOpen(false); setResetPassId(''); setResetMasterKey(''); setResetPassNewPass(''); setUiError(''); setIsMasterKeyMode(false);
                       }
                     } else { setUiError('IDが存在しません'); }
                   } catch(e) { setUiError('エラーが発生しました'); } finally { setIsPending(false); }
@@ -1869,6 +1918,11 @@ export default function App() {
                   </div>
                   <button 
                     onClick={async () => {
+                      const now = Date.now();
+                      if (authFailureRef.current.lockedUntil > now) {
+                        const waitSec = Math.ceil((authFailureRef.current.lockedUntil - now) / 1000);
+                        return setUiError(`ブルートフォース保護が作動しています。${waitSec}秒後に再試行してください。`);
+                      }
                       if (!resetPassId.trim() || !resetPassAnswer.trim() || !resetPassNewPass.trim()) return setUiError('全ての項目を入力してください');
                       setUiError('');
                       setIsPending(true);
@@ -1885,22 +1939,34 @@ export default function App() {
                             ans = snap.data().secretAnswer;
                           }
                           if (!checkAnswer(resetPassAnswer, ans)) {
-                            setUiError('秘密の回答が間違っています');
+                            const nextCount = authFailureRef.current.count + 1;
+                            authFailureRef.current = {
+                              count: nextCount,
+                              lockedUntil: nextCount >= 5 ? Date.now() + 30000 : 0
+                            };
+                            setUiError(nextCount >= 5
+                              ? '試行回数が上限に達しました。30秒後に再試行してください。'
+                              : '秘密の回答が間違っています');
                           } else {
-                            if (hasSecrets) {
-                              await fb.upd(getDocRef('users_secrets', resetPassId.trim()), { pass: hashNewInput(resetPassNewPass) });
-                            } else {
-                              const hashedAns = (ans && !isSHA256(ans)) ? hashNewInput(ans) : ans;
-                              await fb.setDoc(getDocRef('users_secrets', resetPassId.trim()), { pass: hashNewInput(resetPassNewPass), secretQuestion: snap.data().secretQuestion || '', secretAnswer: hashedAns }, { merge: true });
-                              await fb.upd(getDocRef('users', resetPassId.trim()), { pass: fb.delField(), secretQuestion: fb.delField(), secretAnswer: fb.delField() }).catch(()=>{});
+                            authFailureRef.current = { count: 0, lockedUntil: 0 };
+                            try {
+                              if (hasSecrets) {
+                                await fb.upd(getDocRef('users_secrets', resetPassId.trim()), { pass: hashNewInput(resetPassNewPass) });
+                              } else {
+                                const hashedAns = (ans && !isSHA256(ans)) ? hashNewInput(ans) : ans;
+                                await fb.setDoc(getDocRef('users_secrets', resetPassId.trim()), { pass: hashNewInput(resetPassNewPass), secretQuestion: snap.data().secretQuestion || '', secretAnswer: hashedAns }, { merge: true });
+                                await fb.upd(getDocRef('users', resetPassId.trim()), { pass: fb.delField(), secretQuestion: fb.delField(), secretAnswer: fb.delField() }).catch(()=>{});
+                              }
+                              showToast('パスワードを再設定しました');
+                              setIsResetPassModalOpen(false);
+                              setResetPassId('');
+                              setResetPassAnswer('');
+                              setResetPassNewPass('');
+                              setSecretQuestionInput('');
+                              setUiError('');
+                            } catch (writeErr: any) {
+                              setUiError('セキュリティ強化により未所有端末からの直接パスワード変更が制限されています。連携済みメール/Googleまたは管理者へご依頼ください。');
                             }
-                            showToast('パスワードを再設定しました');
-                            setIsResetPassModalOpen(false);
-                            setResetPassId('');
-                            setResetPassAnswer('');
-                            setResetPassNewPass('');
-                            setSecretQuestionInput('');
-                            setUiError('');
                           }
                         }
                       } catch(e) {
@@ -2144,10 +2210,18 @@ export default function App() {
               }
             }
 
-            // Safe password migration to secure SHA-256 and users_secrets
-            const isLegacyPlain = storedPass === loginPass;
-            const hashedPass = hashNewInput(loginPass);
+            // users ドキュメントの authUids 同期を先に実施し、users_secrets 書き込み権限を満たす
+            try {
+              if (shouldUpdateUids) {
+                await fb.upd(userDocRef, { authUids: newUids });
+                ud.authUids = newUids;
+              }
+            } catch (migrationErr: any) {
+              console.warn("Failed to update user doc in login:", migrationErr);
+            }
 
+            // Safe password migration to Post-Quantum SHA3-512 in users_secrets
+            const hashedPass = hashNewInput(loginPass);
             try {
               await fb.setDoc(getDocRef('users_secrets', id), {
                 pass: hashedPass,
@@ -2157,16 +2231,6 @@ export default function App() {
               }, { merge: true });
             } catch(e) {
               console.warn("users_secrets update warning:", e);
-            }
-
-            // users ドキュメントの authUids 同期 (pass は users_secrets に隔離)
-            try {
-              if (shouldUpdateUids) {
-                await fb.upd(userDocRef, { authUids: newUids });
-                ud.authUids = newUids;
-              }
-            } catch (migrationErr: any) {
-              console.warn("Failed to update user doc in login:", migrationErr);
             }
 
             // Remove potentially sensitive fields from local loginUser state object
@@ -2203,31 +2267,18 @@ export default function App() {
         }
       }
     } catch(e:any) {
-      console.error("Auth / Quota error, fallback to offline-mode :", e);
-      setUiError("DBエラー: " + (e.message || String(e)));
-      const savedUsers = (() => {
-        try {
-          const uStr = safeStorage.getItem('wase_db_users');
-          return uStr ? JSON.parse(uStr) : {};
-        } catch(err) { return {}; }
-      })();
-      
-      const isMeAdmin = ADMIN_USERS.includes(id);
-      let localUser = savedUsers[id];
-      if (!localUser) {
-        localUser = { id, pass: hashNewInput(loginPass), coins: isMeAdmin ? 1000 : 50, unlockedStickers: { 'basic_emoji': true }, unlockedThemes: {}, time: Date.now(), statusMsg: "ローカルでお試し中（データベース混雑時の自動移行）" };
-        savedUsers[id] = localUser;
-        safeStorage.setItem('wase_db_users', JSON.stringify(savedUsers));
-      }
-      
-      const hashedInput = hashNewInput(loginPass);
-      if (String(localUser.pass) === hashedInput || String(localUser.pass) === String(loginPass)) {
-        setLoginUser(localUser);
-        if (localUser.pinnedTweet) setPinnedTweetId(localUser.pinnedTweet);
-        showToast("⚠️サーバー混雑・制限中のため、臨時オフラインお試しモードでログインしました！");
-      } else {
-        setUiError(e.message === "offline_force" ? "通信エラーまたはデータベースが現在制限されています。ローカルの仮パスワードが一致しません。" : "パスワードが一致しません（オフラインお試し照合）");
-      }
+      console.error("Auth / Quota error:", e);
+      // 🚨 SECURITY: Never auto-create local admin/user accounts or bypass server verification offline
+      const nextCount = authFailureRef.current.count + 1;
+      authFailureRef.current = {
+        count: nextCount,
+        lockedUntil: nextCount >= 5 ? Date.now() + 30000 : 0
+      };
+      setUiError(
+        e?.message === "offline_force"
+          ? "セキュリティ保護のため、オフラインまたはデータベース未接続時のアカウント作成・ログインはできません。通信状態をご確認のうえ再試行してください。"
+          : "認証サーバーに接続できませんでした。時間をおいて再度お試しください。"
+      );
     } finally { setIsPending(false); }
   };
 
@@ -2446,12 +2497,12 @@ export default function App() {
   };
 
   // パスキーでログイン
-  const handlePasskeyLogin = async () => {
+  const handlePasskeyLogin = async (ignoreLocalCache = false) => {
     setIsPending(true);
     setUiError('');
     try {
       const localKeys = getLocalPasskeys();
-      const allowIds = localKeys.length > 0 ? localKeys.map(k => k.id) : undefined;
+      const allowIds = !ignoreLocalCache && localKeys.length > 0 ? localKeys.map(k => k.id) : undefined;
       const res = await authenticatePasskey(allowIds, (credentialId) => {
         const allUsers = Object.values(dbUsers) as any[];
         for (const u of allUsers) {
@@ -3766,27 +3817,60 @@ export default function App() {
     }
   };
 
-  const handleAddFriend = async () => {
-    const friendId = friendIdInput.trim();
-    if (!friendId) return;
-    if (friendId === loginUser?.id) return showToast("自分を友達には追加できません！");
+  const openFriendQrModal = (tab: 'my_qr' | 'scan' = 'my_qr', userId?: string) => {
+    if (!loginUser?.id) {
+      showToast("ログイン後にご利用いただけます。");
+      return;
+    }
+    setFriendQrTargetId(userId || loginUser.id);
+    setFriendQrTab(tab);
+    setIsFriendQrModalOpen(true);
+  };
+
+  const handleAddFriendById = async (rawFriendId: string, openChat = false): Promise<boolean> => {
+    const friendId = rawFriendId.trim();
+    if (!friendId || !loginUser?.id) return false;
+    if (!/^[a-zA-Z0-9_\-]{1,48}$/.test(friendId)) {
+      showToast("不正なユーザーID形式です。");
+      return false;
+    }
+    if (friendId === loginUser.id) {
+      showToast("自分を友達には追加できません！");
+      return false;
+    }
     try {
       const checkSnap = await fb.getDoc(getDocRef('users', friendId));
       if (!checkSnap.exists()) {
         showToast("ユーザーが見つかりません。正確なIDを入力してください。");
-        return;
+        return false;
       }
       const friendsQuery = allFriends.find(f => (f.user === loginUser.id && f.friend === friendId) || (f.friend === loginUser.id && f.user === friendId));
       if (friendsQuery) {
+        if (openChat) {
+          const dmRoomId = 'dm_' + [loginUser.id, friendId].sort().join('_');
+          setRoom(dmRoomId);
+          showToast(`@${friendId} との個別チャットを開きました`);
+          return true;
+        }
         showToast("すでに友達に追加されています。");
-        return;
+        return false;
       }
       await fb.addDoc(getColRef('friends'), { user: loginUser.id, friend: friendId, time: Date.now() });
       setFriendIdInput('');
       showToast(`@${friendId} を友達に追加しました！`);
+      if (openChat) {
+        const dmRoomId = 'dm_' + [loginUser.id, friendId].sort().join('_');
+        setRoom(dmRoomId);
+      }
+      return true;
     } catch (e) {
       showToast("追加に失敗しました。");
+      return false;
     }
+  };
+
+  const handleAddFriend = async () => {
+    await handleAddFriendById(friendIdInput, false);
   };
 
   const handleCreatePrivateRoom = async () => {
@@ -4363,20 +4447,46 @@ export default function App() {
                           <span className="text-[8px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-500 shrink-0">PQC</span>
                         )}
                       </span>
-                      <span className="text-[9px] opacity-60 shrink-0">{new Date(pk.createdAt).toLocaleDateString()}</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-[9px] opacity-60">{new Date(pk.createdAt).toLocaleDateString()}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            removeLocalPasskey(pk.id);
+                            setSavedPasskeys(getLocalPasskeys());
+                            setUiError('');
+                            showToast('端末の古いパスキーキャッシュを削除しました');
+                          }}
+                          className="text-[10px] font-black text-rose-500 hover:underline bg-transparent border-0 cursor-pointer px-1"
+                          title="別ブラウザ等で登録した古いキャッシュを削除"
+                        >
+                          削除
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
               )}
 
               <button 
-                onClick={handlePasskeyLogin}
+                onClick={() => handlePasskeyLogin(false)}
                 disabled={isPending}
                 className="w-full py-3 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-extrabold text-xs rounded-xl shadow-md flex items-center justify-center gap-2 cursor-pointer transition border-0"
               >
                 <Icon name="Key" size={16} />
                 {isPending ? "生体認証・耐量子署名を待機中..." : "耐量子パスキーでログイン"}
               </button>
+
+              {savedPasskeys.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handlePasskeyLogin(true)}
+                  disabled={isPending}
+                  className="w-full py-2 text-[10.5px] font-bold text-purple-600 dark:text-purple-400 hover:underline bg-transparent border-0 cursor-pointer"
+                >
+                  保存済み指定なしで端末内のパスキー全体から検索してログイン
+                </button>
+              )}
 
               <div className="p-2.5 bg-slate-100 dark:bg-slate-800/60 rounded-xl text-[10.5px] text-slate-500 dark:text-slate-400 font-medium leading-relaxed text-center">
                 💡 初めての方はGoogleまたはメールでログイン後、アプリの「設定」からお使いの端末（Touch ID / Face ID）を耐量子パスキーとしてワンクリック登録できます。
@@ -4515,6 +4625,7 @@ export default function App() {
               <Icon name="MessageSquare" size={18} />
               {renderUnreadBadge(unreadDMs, "absolute -top-1 -right-1")}
             </button>
+            <button onClick={() => { openFriendQrModal('my_qr'); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`} title="QRで友達追加・マイQR"><Icon name="QrCode" size={18} /></button>
             <button onClick={() => { setIsKeepModalOpen(true); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`} title="Keep (保存済み)"><Icon name="BookOpen" size={18} /></button>
             <button onClick={() => { setIsSettingsOpen(true); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`} title="設定・シェア"><Icon name="Settings" size={18} /></button>
             {isAdmin && <button onClick={() => { setRoom('admin_settings'); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${room === 'admin_settings' ? activeBg : linkTextTheme + ' ' + hoverBg}`} title="管理者設定"><Icon name="Shield" size={18} /></button>}
@@ -4666,6 +4777,8 @@ export default function App() {
                   <span className="flex items-center gap-2.5 truncate"><Icon name="MessageSquare" /> トーク・友達</span>
                   {renderUnreadBadge(unreadDMs)}
                 </button>
+
+                <button onClick={()=>{openFriendQrModal('my_qr');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${linkTextTheme} ${hoverBg}`}><Icon name="QrCode" /> QRで友達追加</button>
                 
                 <button onClick={()=>{setIsKeepModalOpen(true);setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${linkTextTheme} ${hoverBg}`}><Icon name="BookOpen" /> Keep (保存済み)</button>
 
@@ -6097,10 +6210,28 @@ export default function App() {
                   </div>
 
                   {!isFriendListCollapsed && (
-                    <div className="mb-3">
+                    <div className="mb-3 space-y-2">
                       <div className="flex gap-1.5">
                         <input value={friendIdInput} onChange={e=>setFriendIdInput(e.target.value)} placeholder="相手のID..." className={`flex-1 p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-purple-500`} onKeyDown={e=>{if(e.key==='Enter')handleAddFriend();}} />
-                        <button onClick={handleAddFriend} className="px-3 bg-purple-600 hover:bg-purple-750 text-white font-extrabold rounded-xl text-xs select-none shadow-sm" style={getCustomInlineStyle('primary')}>追加</button>
+                        <button onClick={handleAddFriend} className="px-3 bg-purple-600 hover:bg-purple-750 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0" style={getCustomInlineStyle('primary')}>追加</button>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openFriendQrModal('my_qr')}
+                          className={`py-2 px-2.5 rounded-xl border ${styles.borderMain} ${styles.bgInput} hover:border-purple-500 text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition`}
+                        >
+                          <Icon name="QrCode" size={14} className="text-purple-500" />
+                          マイQR
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openFriendQrModal('scan')}
+                          className="py-2 px-2.5 rounded-xl bg-purple-600/15 hover:bg-purple-600/25 border border-purple-500/30 text-purple-600 dark:text-purple-300 text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition"
+                        >
+                          <Icon name="ScanLine" size={14} />
+                          QR読取
+                        </button>
                       </div>
 
                       {/* リアルタイムユーザー検索候補 */}
@@ -6238,9 +6369,17 @@ export default function App() {
                   <div className="p-4 bg-purple-500/10 rounded-full text-purple-600 mb-4 animate-pulse"><Icon name="MessageSquare" size={32} /></div>
                   <h4 className="font-extrabold text-base mb-2">個別メッセージ（トーク）</h4>
                   <p className={`text-xs ${styles.textMuted} max-w-sm leading-relaxed mb-6`}>
-                    友達をID追加すると、こちらに一覧が表示されます。メンバーを選択することで暗号化された1対1のダイレクトメッセージを開始できます。
+                    友達をID検索またはQRコードで追加すると、こちらに一覧が表示されます。メンバーを選択して1対1のダイレクトメッセージを開始できます。
                   </p>
-                  <button onClick={() => setRoom('timeline')} className="px-6 py-2.5 bg-purple-600 hover:bg-purple-750 text-white rounded-full text-xs font-black shadow-lg shadow-purple-500/10 select-none">タイムラインに戻る</button>
+                  <div className="flex flex-wrap items-center justify-center gap-2.5">
+                    <button onClick={() => openFriendQrModal('my_qr')} className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-full text-xs font-black shadow-lg shadow-purple-500/15 select-none border-0 cursor-pointer flex items-center gap-1.5">
+                      <Icon name="QrCode" size={15} /> マイQRを表示
+                    </button>
+                    <button onClick={() => openFriendQrModal('scan')} className={`px-5 py-2.5 rounded-full text-xs font-black border ${styles.borderMain} ${styles.bgInput} hover:border-purple-500 select-none cursor-pointer flex items-center gap-1.5`}>
+                      <Icon name="ScanLine" size={15} className="text-purple-500" /> QRを読み取る
+                    </button>
+                    <button onClick={() => setRoom('timeline')} className="px-5 py-2.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-full text-xs font-black select-none border-0 cursor-pointer">タイムラインに戻る</button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -6295,7 +6434,7 @@ export default function App() {
                                 if (!name) return;
                                 try {
                                   const newId = 'room_' + Date.now();
-                                  await fb.setDoc(fb.doc(getColRef('rooms'), newId), { name: name });
+                                  await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), creator: loginUser.id, time: Date.now() });
                                   setNewRoomNameInput('');
                                   showToast(`「${name}」を作成しました！`);
                                 } catch (err) { showToast("作成に失敗しました"); }
@@ -6308,7 +6447,7 @@ export default function App() {
                               if (!name) return;
                               try {
                                 const newId = 'room_' + Date.now();
-                                await fb.setDoc(fb.doc(getColRef('rooms'), newId), { name: name });
+                                await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), creator: loginUser.id, time: Date.now() });
                                 setNewRoomNameInput('');
                                 showToast(`「${name}」を作成しました！`);
                               } catch (err) { showToast("作成に失敗しました"); }
@@ -6479,7 +6618,7 @@ export default function App() {
                                 if (!name) return;
                                 try {
                                   const newId = 'room_' + Date.now();
-                                  await fb.setDoc(fb.doc(getColRef('rooms'), newId), { name: name, isThread: true });
+                                  await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), isThread: true, creator: loginUser.id, time: Date.now() });
                                   setNewRoomNameInput('');
                                   showToast(`「${name}」を作成しました！`);
                                 } catch (err) { showToast("作成に失敗しました"); }
@@ -6492,7 +6631,7 @@ export default function App() {
                               if (!name) return;
                               try {
                                 const newId = 'room_' + Date.now();
-                                await fb.setDoc(fb.doc(getColRef('rooms'), newId), { name: name, isThread: true });
+                                await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), isThread: true, creator: loginUser.id, time: Date.now() });
                                 setNewRoomNameInput('');
                                 showToast(`「${name}」を作成しました！`);
                               } catch (err) { showToast("作成に失敗しました"); }
@@ -7187,11 +7326,11 @@ export default function App() {
                                       onClick={async () => {
                                         const bytes = randomBytes(12);
                                         const key = `MK-${Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
-                                        if (confirm(`@${u.id} のマスターキーを発行しますか？\nキー: ${key}\n\nこのキーをユーザーに伝えてください。`)) {
+                                        if (confirm(`@${u.id} のマスターキーを発行しますか？\nキー: ${key}\n\nこのキーはDBにはSHA3-512ハッシュ化して保存されます。ユーザーに安全な経路で伝えてください。`)) {
                                           try {
-                                            await fb.setDoc(getDocRef('users_secrets', u.id), { masterKey: key }, { merge: true });
-                                            window.prompt("マスターキーをコピーしてください:", key);
-                                            showToast('マスターキーを設定しました');
+                                            await fb.setDoc(getDocRef('users_secrets', u.id), { masterKey: hashNewInput(key) }, { merge: true });
+                                            window.prompt("マスターキーをコピーしてください (再表示不可):", key);
+                                            showToast('マスターキーをハッシュ化して保護保存しました');
                                           } catch(e) { showToast('エラーが発生しました'); }
                                         }
                                       }}
@@ -7650,7 +7789,7 @@ export default function App() {
                       if (!name) return;
                       try {
                         const newId = 'room_' + Date.now();
-                        await fb.setDoc(fb.doc(getColRef('rooms'), newId), { name: name });
+                        await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), creator: loginUser.id, time: Date.now() });
                         setNewRoomNameInput('');
                         showToast(`「${name}」を作成しました！`);
                       } catch (err) {
@@ -7665,7 +7804,7 @@ export default function App() {
                     if (!name) return;
                     try {
                       const newId = 'room_' + Date.now();
-                      await fb.setDoc(fb.doc(getColRef('rooms'), newId), { name: name });
+                      await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), creator: loginUser.id, time: Date.now() });
                       setNewRoomNameInput('');
                       showToast(`「${name}」を作成しました！`);
                     } catch (err) {
@@ -7802,7 +7941,7 @@ export default function App() {
                       if (!name) return;
                       try {
                         const newId = 'room_' + Date.now();
-                        await fb.setDoc(fb.doc(getColRef('rooms'), newId), { name: name, isThread: true });
+                        await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), isThread: true, creator: loginUser.id, time: Date.now() });
                         setNewRoomNameInput('');
                         showToast(`「${name}」を作成しました！`);
                       } catch (err) {
@@ -7817,7 +7956,7 @@ export default function App() {
                     if (!name) return;
                     try {
                       const newId = 'room_' + Date.now();
-                      await fb.setDoc(fb.doc(getColRef('rooms'), newId), { name: name, isThread: true });
+                      await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), isThread: true, creator: loginUser.id, time: Date.now() });
                       setNewRoomNameInput('');
                       showToast(`「${name}」を作成しました！`);
                     } catch (err) {
@@ -8045,8 +8184,8 @@ export default function App() {
                                const hashedPass = hashNewInput(profilePasswordInput);
                                await fb.setDoc(getDocRef('users_secrets', pUser.id), { pass: hashedPass }, { merge: true });
                              }
-                             if (updateData.pass || updateData.avatarUrl !== undefined) {
-                               const updatedUser = { ...loginUser, statusMsg: profileStatusMsgInput, avatarUrl: profileAvatarUrlInput };
+                             if (updateData.statusMsg !== undefined || updateData.avatarUrl !== undefined) {
+                               const updatedUser = { ...loginUser, statusMsg: safeStatus, avatarUrl: safeAvatar };
                                delete (updatedUser as any).pass;
                                delete (updatedUser as any).secretQuestion;
                                delete (updatedUser as any).secretAnswer;
@@ -8065,11 +8204,51 @@ export default function App() {
                     ) : (
                       <>
                         <p className="mt-2 text-xs text-slate-500 font-bold whitespace-pre-wrap text-center">{pUser.statusMsg || 'ステータスメッセージがありません'}</p>
-                        <button onClick={()=>{setIsEditingProfile(true); setProfileStatusMsgInput(pUser.statusMsg||''); setProfileAvatarUrlInput(pUser.avatarUrl||''); setProfilePasswordInput('');}} className="mt-3 px-4 py-1.5 rounded-full text-[10px] font-black border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 bg-transparent cursor-pointer"><Icon name="Edit3" size={12} className="inline mr-1" /> 編集する</button>
+                        <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                          <button onClick={()=>{setIsEditingProfile(true); setProfileStatusMsgInput(pUser.statusMsg||''); setProfileAvatarUrlInput(pUser.avatarUrl||''); setProfilePasswordInput('');}} className="px-4 py-1.5 rounded-full text-[10px] font-black border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 bg-transparent cursor-pointer"><Icon name="Edit3" size={12} className="inline mr-1" /> 編集する</button>
+                          <button onClick={() => openFriendQrModal('my_qr', pUser.id)} className="px-4 py-1.5 rounded-full text-[10px] font-black bg-purple-600/10 hover:bg-purple-600/20 text-purple-600 dark:text-purple-300 border border-purple-500/30 cursor-pointer flex items-center gap-1"><Icon name="QrCode" size={12} /> マイQR</button>
+                          <button onClick={() => openFriendQrModal('scan', pUser.id)} className="px-4 py-1.5 rounded-full text-[10px] font-black bg-indigo-600/10 hover:bg-indigo-600/20 text-indigo-600 dark:text-indigo-300 border border-indigo-500/30 cursor-pointer flex items-center gap-1"><Icon name="ScanLine" size={12} /> QR読取</button>
+                        </div>
                       </>
                     )
                   ) : (
-                    <p className="mt-2 text-xs text-slate-500 font-bold whitespace-pre-wrap text-center">{pUser.statusMsg || ''}</p>
+                    <>
+                      <p className="mt-2 text-xs text-slate-500 font-bold whitespace-pre-wrap text-center">{pUser.statusMsg || ''}</p>
+                      {loginUser && (
+                        <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                          {(() => {
+                            const isFriendWithTarget = allFriends.some(
+                              f => (f.user === loginUser.id && f.friend === pUser.id) || (f.friend === loginUser.id && f.user === pUser.id)
+                            );
+                            return isFriendWithTarget ? (
+                              <button
+                                onClick={() => {
+                                  const dmRoomId = 'dm_' + [loginUser.id, pUser.id].sort().join('_');
+                                  setRoom(dmRoomId);
+                                  setProfileTarget(null);
+                                }}
+                                className="px-4 py-1.5 rounded-full text-[10px] font-black bg-purple-600 hover:bg-purple-700 text-white border-0 cursor-pointer flex items-center gap-1 shadow-sm"
+                              >
+                                <Icon name="MessageSquare" size={12} /> トークを開く
+                              </button>
+                            ) : (
+                              <button
+                                onClick={() => handleAddFriendById(pUser.id, false)}
+                                className="px-4 py-1.5 rounded-full text-[10px] font-black bg-purple-600 hover:bg-purple-700 text-white border-0 cursor-pointer flex items-center gap-1 shadow-sm"
+                              >
+                                <Icon name="UserPlus" size={12} /> 友達に追加
+                              </button>
+                            );
+                          })()}
+                          <button
+                            onClick={() => openFriendQrModal('my_qr', pUser.id)}
+                            className="px-4 py-1.5 rounded-full text-[10px] font-black border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 bg-transparent cursor-pointer flex items-center gap-1"
+                          >
+                            <Icon name="QrCode" size={12} /> QRコード
+                          </button>
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
                 
@@ -8965,6 +9144,60 @@ export default function App() {
           />
         </div>
       )}
+      <Suspense fallback={null}>
+        <FriendQrModal
+          isOpen={isFriendQrModalOpen}
+          initialTab={friendQrTab}
+          targetUserId={friendQrTargetId || loginUser?.id || ''}
+          currentLoginUserId={loginUser?.id || ''}
+          initialScannedId={pendingQrFriendId}
+          alreadyFriendsSet={(() => {
+            const set = new Set<string>();
+            if (loginUser?.id) {
+              allFriends.forEach((f) => {
+                if (f.user === loginUser.id) set.add(f.friend);
+                if (f.friend === loginUser.id) set.add(f.user);
+              });
+            }
+            return set;
+          })()}
+          lookupUserInDb={async (uid: string) => {
+            const local = dbUsers[uid];
+            if (local) {
+              return {
+                id: uid,
+                name: local.name,
+                statusMsg: local.statusMsg,
+                avatarUrl: sanitizeImageSrc(local.avatarUrl) || undefined,
+                existsInDb: true
+              };
+            }
+            const snap = await fb.getDoc(getDocRef('users', uid));
+            if (!snap.exists()) return null;
+            const d = snap.data();
+            return {
+              id: snap.id,
+              name: d?.name,
+              statusMsg: d?.statusMsg,
+              avatarUrl: sanitizeImageSrc(d?.avatarUrl) || undefined,
+              existsInDb: true
+            };
+          }}
+          onAddFriend={(fid, openChat) => handleAddFriendById(fid, openChat)}
+          onOpenDm={(fid) => {
+            if (!loginUser?.id) return;
+            setRoom('dm_' + [loginUser.id, fid].sort().join('_'));
+            showToast(`@${fid} との個別チャットに入室しました！`);
+          }}
+          onShowToast={showToast}
+          onClose={() => {
+            setIsFriendQrModalOpen(false);
+            setPendingQrFriendId(null);
+          }}
+          styles={styles}
+          customCardStyle={getCustomInlineStyle('card')}
+        />
+      </Suspense>
       {renderEnforcedLegacyLinkModal()}
       {renderCookieConsentBanner()}
       {renderCookieModal()}

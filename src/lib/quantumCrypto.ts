@@ -127,11 +127,8 @@ export function unsealLocalJson<T = any>(raw: string | null): { valid: boolean; 
       }
       return { valid: true, data: parsed.d as T, tampered: false };
     }
-    // Legacy unsealed session: migrate cleanly if valid object with id
-    if (parsed && typeof parsed === 'object' && typeof parsed.id === 'string') {
-      return { valid: true, data: parsed as T, tampered: false };
-    }
-    return { valid: false, data: null, tampered: false };
+    // Reject unsealed or unsigned JSON to prevent DevTools privilege/identity forgery
+    return { valid: false, data: null, tampered: true };
   } catch {
     return { valid: false, data: null, tampered: true };
   }
@@ -340,4 +337,16 @@ export function sanitizeImageSrc(src: unknown): string | null {
   } catch {
     return null;
   }
+}
+
+export function sanitizeCssColor(color: unknown, fallback = '#7c3aed'): string {
+  if (typeof color !== 'string') return fallback;
+  const trimmed = color.trim();
+  if (/^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return fallback;
 }

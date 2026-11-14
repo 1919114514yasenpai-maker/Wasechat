@@ -257,9 +257,21 @@ export async function authenticatePasskey(
   };
 
   // 2. 端末の生体認証でチャレンジに署名
-  const assertion = await navigator.credentials.get({
-    publicKey: requestOptions
-  }) as PublicKeyCredential;
+  let assertion: PublicKeyCredential | null = null;
+  try {
+    assertion = await navigator.credentials.get({
+      publicKey: requestOptions
+    }) as PublicKeyCredential | null;
+  } catch (webauthnErr: any) {
+    const name = String(webauthnErr?.name || '');
+    const msg = String(webauthnErr?.message || '');
+    if (name === 'NotAllowedError' || msg.includes('not allowed')) {
+      throw new Error(
+        'この端末・ブラウザ（iCloudキーチェーン等）に一致するパスキーが見つからないか、生体認証が拒否されました。別のブラウザで登録した場合は現在のブラウザで再登録するか、キャッシュされたパスキーを削除してお試しください。'
+      );
+    }
+    throw webauthnErr;
+  }
 
   if (!assertion) {
     throw new Error('パスキー認証がキャンセルされました。');
