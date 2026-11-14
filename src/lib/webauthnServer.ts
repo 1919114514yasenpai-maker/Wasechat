@@ -367,3 +367,217 @@ export function verifyPqSignature(pqPublicKeyB64: string, pqSignatureB64: string
   return ml_dsa65.verify(sig, new TextEncoder().encode(message), pk);
 }
 
+export interface FirebaseServiceAccount {
+  projectId: string;
+  clientEmail: string;
+  privateKeyPem: string;
+}
+
+const FIREBASE_APP_ID = 'c_68da442d1d346823_migration_html-842';
+let cachedGoogleToken: { token: string; expMs: number; clientEmail: string } | null = null;
+
+export function parseFirebaseServiceAccount(env: {
+  FIREBASE_SERVICE_ACCOUNT_JSON?: string;
+  FIREBASE_PROJECT_ID?: string;
+  FIREBASE_CLIENT_EMAIL?: string;
+  FIREBASE_PRIVATE_KEY?: string;
+}): FirebaseServiceAccount | null {
+  try {
+    if (env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+      const parsed = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT_JSON);
+      if (parsed?.project_id && parsed?.client_email && parsed?.private_key) {
+        return {
+          projectId: String(parsed.project_id),
+          clientEmail: String(parsed.client_email),
+          privateKeyPem: String(parsed.private_key).replace(/\\n/g, '\n')
+        };
+      }
+    }
+    if (env.FIREBASE_PROJECT_ID && env.FIREBASE_CLIENT_EMAIL && env.FIREBASE_PRIVATE_KEY) {
+      return {
+        projectId: String(env.FIREBASE_PROJECT_ID),
+        clientEmail: String(env.FIREBASE_CLIENT_EMAIL),
+        privateKeyPem: String(env.FIREBASE_PRIVATE_KEY).replace(/\\n/g, '\n')
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function pemToPkcs8Bytes(pem: string): Uint8Array {
+  const b64 = pem
+    .replace(/-----BEGIN PRIVATE KEY-----/g, '')
+    .replace(/-----END PRIVATE KEY-----/g, '')
+    .replace(/\s+/g, '');
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function signRs256Jwt(
+  payload: Record<string, unknown>,
+  privateKeyPem: string
+): Promise<string> {
+  const enc = new TextEncoder();
+  const headerB64 = bytesToBase64Url(enc.encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
+  const payloadB64 = bytesToBase64Url(enc.encode(JSON.stringify(payload)));
+  const unsigned = `${headerB64}.${payloadB64}`;
+  const pkcs8 = pemToPkcs8Bytes(privateKeyPem);
+  const key = await crypto.subtle.importKey(
+    'pkcs8',
+    pkcs8 as BufferSource,
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = new Uint8Array(
+    await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, enc.encode(unsigned) as BufferSource)
+  );
+  return `${unsigned}.${bytesToBase64Url(sig)}`;
+}
+
+async function getGoogleDatastoreAccessToken(sa: FirebaseServiceAccount): Promise<string> {
+  const nowMs = Date.now();
+  if (
+    cachedGoogleToken &&
+    cachedGoogleToken.clientEmail === sa.clientEmail &&
+    cachedGoogleToken.expMs - 60000 > nowMs
+  ) {
+    return cachedGoogleToken.token;
+  }
+  const iat = Math.floor(nowMs / 1000);
+  const jwt = await signRs256Jwt(
+    {
+      iss: sa.clientEmail,
+      scope: 'https://www.googleapis.com/auth/datastore',
+      aud: 'https://oauth2.googleapis.com/token',
+      iat,
+      exp: iat + 3600
+    },
+    sa.privateKeyPem
+  );
+  const resp = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${encodeURIComponent(jwt)}`
+  });
+  const data = (await resp.json()) as any;
+  if (!resp.ok || !data?.access_token) {
+    throw new Error('Firebase Service Account トークン取得に失敗しました');
+  }
+  cachedGoogleToken = {
+    token: data.access_token,
+    expMs: nowMs + Number(data.expires_in || 3600) * 1000,
+    clientEmail: sa.clientEmail
+  };
+  return data.access_token;
+}
+
+function decodeFirestoreValue(val: any): any {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('stringValue' in val) return val.stringValue;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('nullValue' in val) return null;
+  if ('arrayValue' in val) {
+    return Array.isArray(val.arrayValue?.values)
+      ? val.arrayValue.values.map(decodeFirestoreValue)
+      : [];
+  }
+  if ('mapValue' in val) {
+    const out: Record<string, any> = {};
+    const fields = val.mapValue?.fields || {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeFirestoreValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+async function fetchFirestorePublicDoc(
+  sa: FirebaseServiceAccount,
+  collectionName: string,
+  docId: string
+): Promise<Record<string, any> | null> {
+  const token = await getGoogleDatastoreAccessToken(sa);
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(sa.projectId)}/databases/(default)/documents/artifacts/${FIREBASE_APP_ID}/public/data/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
+  const resp = await fetch(url, {
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  if (resp.status === 404) return null;
+  if (!resp.ok) {
+    throw new Error(`Firestore検証読み取りエラー (${resp.status})`);
+  }
+  const docJson = (await resp.json()) as any;
+  const out: Record<string, any> = {};
+  const fields = docJson?.fields || {};
+  for (const [k, v] of Object.entries(fields)) {
+    out[k] = decodeFirestoreValue(v);
+  }
+  return out;
+}
+
+export async function verifyPasskeyAgainstFirestoreAndMintToken(params: {
+  sa: FirebaseServiceAccount;
+  userId: string;
+  credentialId: string;
+  pqVerified: boolean;
+}): Promise<{
+  authoritativePasskey: any;
+  targetUid: string;
+}> {
+  const { sa, userId, credentialId } = params;
+  if (!/^[a-zA-Z0-9_\-]{1,48}$/.test(userId)) {
+    throw new Error('不正なWasechat IDです');
+  }
+  const banDoc = await fetchFirestorePublicDoc(sa, 'bans', userId).catch(() => null);
+  if (banDoc?.banned === true) {
+    throw new Error('このアカウントは現在利用制限されています');
+  }
+  const userDoc = await fetchFirestorePublicDoc(sa, 'users', userId);
+  if (!userDoc) {
+    throw new Error('対象ユーザーがFirestoreに見つかりません');
+  }
+  const passkeys = Array.isArray(userDoc.passkeys) ? userDoc.passkeys : [];
+  const authoritativePasskey = passkeys.find((p: any) => p && p.id === credentialId);
+  if (!authoritativePasskey || !authoritativePasskey.publicKey) {
+    throw new Error('Firestore上の登録済みパスキーが見つかりません');
+  }
+  const targetUid =
+    typeof userDoc.authUid === 'string' && userDoc.authUid
+      ? userDoc.authUid
+      : Array.isArray(userDoc.authUids) && typeof userDoc.authUids[0] === 'string'
+        ? userDoc.authUids[0]
+        : '';
+  if (!targetUid) {
+    throw new Error('ユーザーにFirebase UIDが未割り当てです');
+  }
+  return { authoritativePasskey, targetUid };
+}
+
+export async function createFirebaseCustomToken(params: {
+  sa: FirebaseServiceAccount;
+  uid: string;
+  claims?: Record<string, unknown>;
+}): Promise<string> {
+  const { sa, uid, claims } = params;
+  const iat = Math.floor(Date.now() / 1000);
+  return signRs256Jwt(
+    {
+      iss: sa.clientEmail,
+      sub: sa.clientEmail,
+      aud: 'https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit',
+      iat,
+      exp: iat + 300, // 5-minute short-lived Custom Token
+      uid,
+      ...(claims ? { claims } : {})
+    },
+    sa.privateKeyPem
+  );
+}
+

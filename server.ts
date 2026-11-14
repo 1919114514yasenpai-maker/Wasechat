@@ -6,10 +6,12 @@ import webpush from "web-push";
 import {
   bytesToBase64Url,
   constantTimeEqual,
+  createFirebaseCustomToken,
   extractAuthDataFromAttestation,
   isAllowedWebAuthnOrigin,
   isValidBase64Url,
   parseAuthData,
+  parseFirebaseServiceAccount,
   randomBase64Url,
   sha256,
   signChallengeToken,
@@ -17,6 +19,7 @@ import {
   validateSpkiPublicKey,
   verifyChallengeToken,
   verifyClientDataAndRp,
+  verifyPasskeyAgainstFirestoreAndMintToken,
   verifyPqSignature,
   verifyWebAuthnAssertionSignature
 } from "./src/lib/webauthnServer.ts";
@@ -167,6 +170,7 @@ app.get("/api/passkey/health", async (_req, res) => {
     provider: "wasechat-server-webauthn-hardened",
     cloudflareConfigured: Boolean(process.env.CLOUDFLARE_PASSKEY_URL),
     secretConfigured: Boolean(process.env.PASSKEY_HMAC_SECRET && process.env.PASSKEY_HMAC_SECRET.length >= 16),
+    customTokenEnabled: Boolean(parseFirebaseServiceAccount(process.env as any)),
     strictSignatureVerification: true
   });
 });
@@ -359,7 +363,8 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
     const proxied = await proxyToCloudflarePasskey("/login/verify", "POST", req.body, reqOrigin);
     if (proxied) return res.status(proxied.status).json(proxied.data);
 
-    const { challengeToken, credential, publicKey, algorithm, pqPublicKey, pqSignature } = req.body || {};
+    const { challengeToken, credential, userId, pqSignature } = req.body || {};
+    let { publicKey, algorithm, pqPublicKey } = req.body || {};
     const payload = await verifyChallengeToken(challengeToken, PASSKEY_HMAC_SECRET);
     if (payload.type !== "authenticate") {
       return res.status(400).json({ error: "Invalid challenge type" });
@@ -378,6 +383,22 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
     if (credential.rawId && credential.rawId !== credential.id) {
       return res.status(400).json({ error: "クレデンシャルIDの整合性チェックに失敗しました" });
     }
+
+    const sa = parseFirebaseServiceAccount(process.env as any);
+    let customTokenTargetUid = "";
+    if (sa && typeof userId === "string" && userId.trim()) {
+      const authz = await verifyPasskeyAgainstFirestoreAndMintToken({
+        sa,
+        userId: userId.trim(),
+        credentialId: credential.id,
+        pqVerified: false
+      });
+      publicKey = authz.authoritativePasskey.publicKey;
+      algorithm = authz.authoritativePasskey.algorithm ?? algorithm;
+      pqPublicKey = authz.authoritativePasskey.pqPublicKey || undefined;
+      customTokenTargetUid = authz.targetUid;
+    }
+
     if (!publicKey || typeof publicKey !== "string") {
       return res.status(401).json({ error: "公開鍵が未登録のため署名検証できません。ログイン後パスキーを再登録してください。" });
     }
@@ -413,10 +434,20 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
       }
     }
 
+    let firebaseCustomToken: string | undefined;
+    if (sa && customTokenTargetUid) {
+      firebaseCustomToken = await createFirebaseCustomToken({
+        sa,
+        uid: customTokenTargetUid,
+        claims: { passkeyAuth: true, waseId: String(userId).trim(), pqVerified }
+      });
+    }
+
     return res.json({
       verified: true,
       signatureVerified: true,
       pqVerified,
+      ...(firebaseCustomToken ? { firebaseCustomToken } : {}),
       provider: "wasechat-server-webauthn",
       credentialId: credential.id
     });

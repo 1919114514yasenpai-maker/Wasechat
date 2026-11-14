@@ -227,6 +227,7 @@ export async function authenticatePasskey(
   userId?: string;
   signatureVerified: boolean;
   pqVerified: boolean;
+  firebaseCustomToken?: string;
   provider?: string;
 }> {
   if (!window.PublicKeyCredential) {
@@ -267,9 +268,20 @@ export async function authenticatePasskey(
   const assertionRes = assertion.response as AuthenticatorAssertionResponse;
   const credentialId = bufferToBase64Url(assertion.rawId);
 
+  let decodedUserHandle = '';
+  if (assertionRes.userHandle) {
+    try {
+      const candidate = new TextDecoder().decode(new Uint8Array(assertionRes.userHandle)).trim();
+      if (/^[a-zA-Z0-9_\-]{1,48}$/.test(candidate)) {
+        decodedUserHandle = candidate;
+      }
+    } catch {}
+  }
+
   const localList = getLocalPasskeys();
   const localMatched = localList.find(p => p.id === credentialId);
   const externalMatched = lookupCredential ? lookupCredential(credentialId) : undefined;
+  const matchedUserId = externalMatched?.userId || localMatched?.userId || decodedUserHandle || undefined;
   const matchedPublicKey = externalMatched?.publicKey || localMatched?.publicKey;
   const matchedAlgorithm = externalMatched?.algorithm ?? localMatched?.algorithm ?? -7;
   const matchedPqPublicKey = externalMatched?.pqPublicKey || localMatched?.pqPublicKey;
@@ -293,6 +305,7 @@ export async function authenticatePasskey(
   const verifyResp = await postPasskeyApi<any>('/login/verify', {
     challengeToken: optionsResp.challengeToken,
     origin: window.location.origin,
+    userId: matchedUserId,
     publicKey: matchedPublicKey,
     algorithm: matchedAlgorithm,
     pqPublicKey: matchedPqPublicKey,
@@ -316,9 +329,10 @@ export async function authenticatePasskey(
 
   return {
     credentialId,
-    userId: externalMatched?.userId || localMatched?.userId,
+    userId: matchedUserId,
     signatureVerified: true,
     pqVerified: Boolean(verifyResp?.pqVerified),
+    firebaseCustomToken: typeof verifyResp?.firebaseCustomToken === 'string' ? verifyResp.firebaseCustomToken : undefined,
     provider: verifyResp?.provider
   };
 }

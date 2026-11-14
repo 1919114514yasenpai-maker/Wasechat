@@ -2515,7 +2515,21 @@ export default function App() {
       delete clean.secretAnswer;
       delete clean.masterKey;
 
-      const currentFbUid = fb.auth.currentUser?.uid || '';
+      let currentFbUid = fb.auth.currentUser?.uid || '';
+      let customTokenSignedIn = false;
+      if (res.firebaseCustomToken) {
+        try {
+          const customCred = await fb.signInCustomToken(res.firebaseCustomToken);
+          if (customCred?.user) {
+            setCurrentUser(customCred.user);
+            currentFbUid = customCred.user.uid;
+            customTokenSignedIn = true;
+          }
+        } catch (ctErr) {
+          console.warn("Firebase Custom Token sign-in warning:", ctErr);
+        }
+      }
+
       const knownUids = Array.from(new Set([
         ...(clean.authUid ? [clean.authUid] : []),
         ...(Array.isArray(clean.authUids) ? clean.authUids : [])
@@ -2531,7 +2545,7 @@ export default function App() {
       } else {
         showToast(
           res.pqVerified
-            ? `耐量子ハイブリッドパスキー(FIDO2 + ML-DSA-65)でログインしました！ (@${clean.id}) 🛡️`
+            ? `耐量子ハイブリッドパスキー(FIDO2 + ML-DSA-65${customTokenSignedIn ? ' + Firebase認証' : ''})でログインしました！ (@${clean.id}) 🛡️`
             : `パスキーでログインしました！ (@${clean.id}) ✨`
         );
       }
