@@ -126,4 +126,73 @@ describe('Wasechat Security Fortress Rules', () => {
       likes: { 'visitor_uid': true } 
     }));
   });
+
+  // [12] Shop & Stamp Application Integrity
+  it('Payload [12a] - Should allow owner to submit valid theme application and deny self-approval', async () => {
+    const context = testEnv.authenticatedContext('creator_uid');
+    const db = context.firestore();
+
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await ctx.firestore().doc(`${rootPath}/users/creator_1`).set({
+        id: 'creator_1',
+        authUid: 'creator_uid',
+        time: 1700000000000
+      });
+    });
+
+    const appIdDoc = 'app_theme_12345';
+    await assertSucceeds(db.doc(`${rootPath}/stamp_applications/${appIdDoc}`).set({
+      id: appIdDoc,
+      u: 'creator_1',
+      applicantId: 'creator_1',
+      authUid: 'creator_uid',
+      title: 'テストテーマ',
+      price: 50,
+      imageUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      themeConfig: {
+        primary: '#8b5cf6',
+        bgLight: '#f8fafc',
+        textLight: '#1e293b',
+        headerLight: '#ffffff',
+        bgDark: '#0f172a',
+        textDark: '#f8fafc',
+        headerDark: '#1e293b'
+      },
+      status: 'pending',
+      isTheme: true,
+      time: Date.now()
+    }));
+
+    // Applicant cannot self-approve
+    await assertFails(db.doc(`${rootPath}/stamp_applications/${appIdDoc}`).update({ status: 'approved' }));
+    // Applicant can cancel their own pending application
+    await assertSucceeds(db.doc(`${rootPath}/stamp_applications/${appIdDoc}`).update({ status: 'cancelled' }));
+  });
+
+  it('Payload [12b] - Should deny non-admins from manipulating shop_themes price', async () => {
+    const context = testEnv.authenticatedContext('attacker_uid');
+    const db = context.firestore();
+
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await ctx.firestore().doc(`${rootPath}/shop_themes/theme_1`).set({
+        id: 'theme_1',
+        name: 'Paid Theme',
+        price: 100,
+        creator: 'creator_1',
+        themeConfig: {
+          primary: '#8b5cf6',
+          bgLight: '#f8fafc',
+          textLight: '#1e293b',
+          headerLight: '#ffffff',
+          bgDark: '#0f172a',
+          textDark: '#f8fafc',
+          headerDark: '#1e293b'
+        },
+        time: 1700000000000
+      });
+    });
+
+    await assertFails(db.doc(`${rootPath}/shop_themes/theme_1`).update({ price: 0 }));
+  });
 });
+

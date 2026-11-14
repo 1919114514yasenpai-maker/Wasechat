@@ -2,10 +2,68 @@ import React, { useState, useEffect, useRef } from 'react';
 import { fb } from '../firebase';
 import Icon from './Icon';
 import { safeStorage } from '../lib/storage';
+import { sanitizeImageSrc, sanitizeMessageText } from '../lib/quantumCrypto';
 
 const ADMIN_USERS = ["Mutsu_0120", "Mutsu_0120sub", "wasechat_develop", "everychat"];
 const appId = 'c_68da442d1d346823_migration_html-842';
 const STORAGE_KEY = "wase_sticker_maker_my_stickers";
+
+const formatFirestoreErr = (err: any): string => {
+  const raw = err?.message || String(err || '不明なエラー');
+  let msg = raw;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.error === 'string') {
+      msg = parsed.error;
+    }
+  } catch {}
+  if (msg.includes('Missing or insufficient permissions') || msg.includes('permission-denied')) {
+    return '権限エラー: アカウントのGoogle/メール連携状態またはFirestoreルールをご確認ください。未連携の場合は設定からアカウント連携を行ってください。';
+  }
+  if (msg.includes('exceeds the maximum allowed size')) {
+    return '画像サイズが大きすぎます。枚数を減らすかシンプルな画像でお試しください。';
+  }
+  return msg;
+};
+
+const compressStickerImage = (dataUrl: string, maxDim = 300, maxBytes = 60000): Promise<string> => {
+  return new Promise((resolve) => {
+    if (!dataUrl || typeof dataUrl !== 'string') return resolve('');
+    if (!dataUrl.startsWith('data:image/')) return resolve(dataUrl);
+    if (dataUrl.length <= maxBytes && maxDim >= 512) return resolve(dataUrl);
+
+    const img = new Image();
+    img.onload = () => {
+      const dims = [maxDim, Math.min(maxDim, 240), 192, 160];
+      let best = '';
+      for (const dim of dims) {
+        const canvas = document.createElement('canvas');
+        canvas.width = dim;
+        canvas.height = dim;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) continue;
+        ctx.clearRect(0, 0, dim, dim);
+        ctx.drawImage(img, 0, 0, dim, dim);
+
+        // Try WebP with alpha transparency first (compact + lossless-like edges)
+        for (const q of [0.85, 0.72, 0.58]) {
+          const webp = canvas.toDataURL('image/webp', q);
+          if (webp.startsWith('data:image/webp')) {
+            if (!best || webp.length < best.length) best = webp;
+            if (webp.length <= maxBytes) return resolve(webp);
+          }
+        }
+        // Fallback to PNG
+        const png = canvas.toDataURL('image/png');
+        if (!best || png.length < best.length) best = png;
+        if (png.length <= maxBytes) return resolve(png);
+      }
+      resolve(best || dataUrl);
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+};
 
 const STICKER_PRESETS = [
   { category: "装飾", items: ["💖", "⭐", "🎉", "🔥", "✨", "🎀", "👑", "🍀", "🌸", "🍔", "🍺", "🐱", "🐶", "🐼", "🚀", "💡"] },
@@ -102,22 +160,34 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
   // Firestoreコレクション取得ヘルパー
   const getColRef = (colName: string) => fb.col(fb.db, 'artifacts', appId, 'public', 'data', colName);
   const getDocRef = (colName: string, docId: string) => fb.doc(fb.db, 'artifacts', appId, 'public', 'data', colName, docId);
-  const getUserColRef = (userId: string, colName: string) => fb.col(fb.db, 'artifacts', appId, 'public', 'data', `${colName}_${userId}`);
+  const getAuthUid = () => fb.auth.currentUser?.uid || loginUser?.authUid || '';
+  const getMyStickersColRef = (uid: string) => fb.col(fb.db, 'artifacts', appId, 'public', 'data', `my_stickers_${uid}`);
 
-  // 1. 同期処理
+  const isAdmin = Boolean(loginUser && (ADMIN_USERS.includes(loginUser.id) || loginUser.role === 'admin' || !!loginUser.isAdmin));
+
+  // 1. マイスタンプ同期処理 (firestore.rules の my_stickers_${request.auth.uid} に準拠)
   useEffect(() => {
     if (!loginUser) return;
+    const uid = fb.auth.currentUser?.uid;
+    if (!uid) return;
     try {
       const unsub = fb.onSnap(
-        getUserColRef(loginUser.id, 'my_stickers'),
+        getMyStickersColRef(uid),
         (snap) => {
-          const list: any[] = [];
+          const remoteList: any[] = [];
           snap.forEach(doc => {
-            list.push({ id: doc.id, ...doc.data() });
+            remoteList.push({ id: doc.id, ...doc.data() });
           });
-          const sortedList = list.sort((a, b) => b.time - a.time);
-          setMyStickers(sortedList);
-          safeStorage.setItem(STORAGE_KEY, JSON.stringify(sortedList));
+          setMyStickers(prev => {
+            const mergedMap = new Map<string, any>();
+            prev.forEach(s => { if (s && s.id) mergedMap.set(s.id, s); });
+            remoteList.forEach(s => { if (s && s.id) mergedMap.set(s.id, s); });
+            const sortedList = Array.from(mergedMap.values()).sort((a, b) => (b.time || 0) - (a.time || 0));
+            try {
+              safeStorage.setItem(STORAGE_KEY, JSON.stringify(sortedList));
+            } catch {}
+            return sortedList;
+          });
         },
         (err) => {
           console.warn("My Stickers snapshot load warning:", err.message);
@@ -127,27 +197,56 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
     } catch (e) {
       console.error("Subscription to my_stickers failed:", e);
     }
-  }, [loginUser?.id]);
+  }, [loginUser?.id, fb.auth.currentUser?.uid]);
 
-  const isAdmin = loginUser && (ADMIN_USERS.includes(loginUser.id) || loginUser.role === 'admin' || !!loginUser.isAdmin);
-
-  // 申請の監視 (全ユーザー可能、権限は自分のものを画面側でフィルタして表示)
+  // 申請の監視 (管理者は全件、一般ユーザーは自身のauthUidでクエリ。権限エラー時は自動フォールバック)
   useEffect(() => {
-    try {
-      const unsub = fb.onSnap(getColRef('stamp_applications'), (snap) => {
-        const list: any[] = [];
-        snap.forEach(doc => {
-          list.push({ id: doc.id, ...doc.data() });
-        });
-        setActiveApplications(list.sort((a, b) => b.time - a.time));
-      }, (err) => {
-        console.warn("Stamp applications snapshot load warning:", err.message);
+    if (!loginUser) return;
+    const uid = fb.auth.currentUser?.uid;
+    if (!uid) return;
+
+    let unsubFallback: (() => void) | null = null;
+    let active = true;
+
+    const handleSnap = (snap: any) => {
+      if (!active) return;
+      const list: any[] = [];
+      snap.forEach((doc: any) => {
+        list.push({ id: doc.id, ...doc.data() });
       });
-      return () => unsub();
+      setActiveApplications(list.sort((a, b) => (b.time || 0) - (a.time || 0)));
+    };
+
+    const subscribeUserOwn = () => {
+      if (!active) return;
+      const q = fb.query(getColRef('stamp_applications'), fb.where('authUid', '==', uid));
+      unsubFallback = fb.onSnap(q, handleSnap, (err: any) => {
+        console.warn("Own stamp_applications snapshot warning:", err?.message);
+      });
+    };
+
+    try {
+      if (isAdmin) {
+        const unsubAdmin = fb.onSnap(getColRef('stamp_applications'), handleSnap, (err: any) => {
+          console.warn("Admin stamp_applications snapshot fallback to own:", err?.message);
+          subscribeUserOwn();
+        });
+        return () => {
+          active = false;
+          unsubAdmin();
+          if (unsubFallback) unsubFallback();
+        };
+      } else {
+        subscribeUserOwn();
+        return () => {
+          active = false;
+          if (unsubFallback) unsubFallback();
+        };
+      }
     } catch (e) {
       console.error("Subscription to stamp_applications failed:", e);
     }
-  }, [loginUser?.id]);
+  }, [loginUser?.id, isAdmin, fb.auth.currentUser?.uid]);
 
   // 2. ドラッグ＆ドロップ (PointerEvents)
   const handlePointerDownItem = (id: string, e: React.PointerEvent<HTMLDivElement>) => {
@@ -579,36 +678,48 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
       return;
     }
     setIsPending(true);
-    const dataUrl = await generateFinalStickerImage();
-
-    const stickerId = 'sticker_' + Date.now();
-    const newSticker = {
-      id: stickerId,
-      imageUrl: dataUrl,
-      createdAt: new Date().toLocaleDateString('ja-JP'),
-      time: Date.now(),
-      bg: canvasBg,
-      items: canvasItems
-    };
-
     try {
-      await fb.setDoc(
-        fb.doc(fb.db, 'artifacts', appId, 'public', 'data', `my_stickers_${loginUser.id}`, stickerId),
-        newSticker
-      );
+      const rawDataUrl = await generateFinalStickerImage();
+      const compactDataUrl = await compressStickerImage(rawDataUrl, 400, 180000);
+
+      let uid = fb.auth.currentUser?.uid;
+      if (!uid) {
+        try {
+          const cred = await fb.signAnon(fb.auth);
+          uid = cred.user?.uid;
+        } catch {}
+      }
+
+      const stickerId = 'sticker_' + Date.now();
+      const newSticker = {
+        id: stickerId,
+        imageUrl: compactDataUrl,
+        createdAt: new Date().toLocaleDateString('ja-JP'),
+        time: Date.now(),
+        bg: canvasBg,
+        itemsCount: canvasItems.length
+      };
 
       const updated = [newSticker, ...myStickers];
       setMyStickers(updated);
-      safeStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+      try {
+        safeStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+      } catch {}
 
-      showToast("クラウドマイスタンプに保存しました！ 🎉");
-      setView("home");
-    } catch (e) {
-      console.error(e);
-      showToast("ローカル保存のみ完了しました");
-      const updated = [newSticker, ...myStickers];
-      setMyStickers(updated);
-      safeStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+      if (uid) {
+        try {
+          await fb.setDoc(
+            fb.doc(fb.db, 'artifacts', appId, 'public', 'data', `my_stickers_${uid}`, stickerId),
+            newSticker
+          );
+          showToast("クラウドマイスタンプに保存しました！ 🎉");
+          setView("home");
+          return;
+        } catch (e) {
+          console.warn("Cloud sticker save fallback to local:", e);
+        }
+      }
+      showToast("マイスタンプを保存しました！");
       setView("home");
     } finally {
       setIsPending(false);
@@ -628,16 +739,20 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
   const handleDeleteStickerFromGallery = async (id: string) => {
     const filtered = myStickers.filter(s => s.id !== id);
     setMyStickers(filtered);
-    safeStorage.setItem(STORAGE_KEY, JSON.stringify(filtered));
+    try {
+      safeStorage.setItem(STORAGE_KEY, JSON.stringify(filtered));
+    } catch {}
 
-    if (loginUser) {
+    const uid = getAuthUid();
+    if (loginUser && uid) {
       try {
         await fb.del(
-          fb.doc(fb.db, 'artifacts', appId, 'public', 'data', `my_stickers_${loginUser.id}`, id)
+          fb.doc(fb.db, 'artifacts', appId, 'public', 'data', `my_stickers_${uid}`, id)
         );
-        showToast("クラウドからスタンプを削除しました");
+        showToast("スタンプを削除しました");
       } catch (e) {
-        console.error(e);
+        console.warn("Remote delete warning:", e);
+        showToast("スタンプを削除しました");
       }
     } else {
       showToast("スタンプを削除しました");
@@ -708,65 +823,130 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
   };
 
   const handleSubmitThemeApplication = async () => {
-    if (!themeTitle.trim()) return showToast("着せ替えの名前を入力してください。");
-    if (!loginUser) return;
+    const cleanTitle = sanitizeMessageText(themeTitle).trim().slice(0, 64);
+    if (!cleanTitle) return showToast("着せ替えの名前を入力してください。");
+    if (!loginUser?.id) return showToast("ログインが必要です。");
 
     setIsPending(true);
     try {
-      const coverImg = generateThemeCover();
+      let authUid = fb.auth.currentUser?.uid;
+      if (!authUid) {
+        const cred = await fb.signAnon(fb.auth);
+        authUid = cred.user?.uid;
+      }
+      if (!authUid) throw new Error("認証セッションを取得できませんでした。再ログインしてください。");
+
+      const rawCover = generateThemeCover();
+      const coverImg = sanitizeImageSrc(await compressStickerImage(rawCover, 320, 80000)) || rawCover;
+      const safePrice = Math.max(0, Math.min(100000, parseInt(String(themePrice), 10) || 0));
 
       const applicationData = {
-        id: 'app_theme_' + Date.now(),
-        title: themeTitle.trim(),
-        price: parseInt(themePrice as string) || 0,
-        imageUrl: coverImg,
-        themeConfig: themeConfig,
+        id: 'app_theme_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        u: loginUser.id,
         applicantId: loginUser.id,
+        authUid,
+        title: cleanTitle,
+        price: safePrice,
+        imageUrl: coverImg,
+        themeConfig: {
+          primary: String(themeConfig.primary || '#8b5cf6').slice(0, 32),
+          bgLight: String(themeConfig.bgLight || '#f8fafc').slice(0, 32),
+          textLight: String(themeConfig.textLight || '#1e293b').slice(0, 32),
+          headerLight: String(themeConfig.headerLight || '#ffffff').slice(0, 32),
+          bgDark: String(themeConfig.bgDark || '#0f172a').slice(0, 32),
+          textDark: String(themeConfig.textDark || '#f8fafc').slice(0, 32),
+          headerDark: String(themeConfig.headerDark || '#1e293b').slice(0, 32),
+        },
         status: "pending",
         isTheme: true,
         time: Date.now()
       };
 
       await fb.setDoc(getDocRef('stamp_applications', applicationData.id), applicationData);
+      setActiveApplications(prev => [applicationData, ...prev.filter(a => a.id !== applicationData.id)]);
       showToast("Wasechat管理者に着せ替え申請を送信しました！審査後にショップに登録されます。");
       setView("home");
     } catch (e: any) {
-      showToast("申請エラー: " + e.message);
+      console.error("Theme application error:", e);
+      showToast("申請エラー: " + formatFirestoreErr(e));
     } finally {
       setIsPending(false);
     }
   };
 
   const handleSubmitPackApplication = async () => {
-    if (!packTitle.trim()) return showToast("パックの名前を入力してください。");
+    const cleanTitle = sanitizeMessageText(packTitle).trim().slice(0, 64);
+    if (!cleanTitle) return showToast("パックの名前を入力してください。");
     if (selectedStickerIds.length === 0) return showToast("スタンプを1つ以上選択してください。");
-    if (!loginUser) return;
+    if (!loginUser?.id) return showToast("ログインが必要です。");
 
     setIsPending(true);
     try {
-      const selectedStickerUrls = myStickers
-        .filter(s => selectedStickerIds.includes(s.id))
-        .map(s => s.imageUrl);
+      let authUid = fb.auth.currentUser?.uid;
+      if (!authUid) {
+        const cred = await fb.signAnon(fb.auth);
+        authUid = cred.user?.uid;
+      }
+      if (!authUid) throw new Error("認証セッションを取得できませんでした。再ログインしてください。");
 
-      const coverImg = selectedStickerUrls[packCoverIndex] || selectedStickerUrls[0];
+      const selectedStickers = myStickers.filter(s => selectedStickerIds.includes(s.id)).slice(0, 12);
+      if (selectedStickers.length === 0) {
+        showToast("選択されたスタンプが見つかりませんでした。");
+        setIsPending(false);
+        return;
+      }
+
+      // Compress each sticker to guarantee the entire Firestore document fits comfortably under 1MB
+      const perStickerBudget = Math.max(25000, Math.floor(650000 / selectedStickers.length));
+      const compressedUrls: string[] = [];
+      for (const s of selectedStickers) {
+        const compressed = await compressStickerImage(s.imageUrl, 280, perStickerBudget);
+        const safeUrl = sanitizeImageSrc(compressed);
+        if (safeUrl) compressedUrls.push(safeUrl);
+      }
+
+      if (compressedUrls.length === 0) {
+        showToast("有効なスタンプ画像がありません。");
+        setIsPending(false);
+        return;
+      }
+
+      const safeCoverIdx = packCoverIndex >= 0 && packCoverIndex < compressedUrls.length ? packCoverIndex : 0;
+      const coverImg = compressedUrls[safeCoverIdx] || compressedUrls[0];
+      const safePrice = Math.max(0, Math.min(100000, parseInt(String(packPrice), 10) || 0));
 
       const applicationData = {
-        id: 'app_pack_' + Date.now(),
-        title: packTitle.trim(),
-        price: parseInt(packPrice as string) || 0,
-        imageUrl: coverImg,
-        items: selectedStickerUrls,
+        id: 'app_pack_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        u: loginUser.id,
         applicantId: loginUser.id,
+        authUid,
+        title: cleanTitle,
+        price: safePrice,
+        imageUrl: coverImg,
+        items: compressedUrls,
         status: "pending",
         isPack: true,
         time: Date.now()
       };
 
+      const byteSize = new TextEncoder().encode(JSON.stringify(applicationData)).length;
+      if (byteSize > 950000) {
+        // Extra compact pass if images were extremely detailed
+        const tighterBudget = Math.floor(600000 / compressedUrls.length);
+        const tighterUrls = await Promise.all(
+          compressedUrls.map(u => compressStickerImage(u, 200, tighterBudget))
+        );
+        applicationData.items = tighterUrls;
+        applicationData.imageUrl = tighterUrls[safeCoverIdx] || tighterUrls[0];
+      }
+
       await fb.setDoc(getDocRef('stamp_applications', applicationData.id), applicationData);
+      setActiveApplications(prev => [applicationData, ...prev.filter(a => a.id !== applicationData.id)]);
       showToast("Wasechat管理者にスタンプパック申請を送信しました！審査後にWasechatショップに一括登録されます。");
       setView("home");
     } catch (e: any) {
-      showToast("申請エラー: " + e.message);
+      console.error("Pack application error:", e);
+      showToast("申請エラー: " + formatFirestoreErr(e));
     } finally {
       setIsPending(false);
     }
@@ -777,36 +957,41 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
     if (!isAdmin) return;
     setIsPending(true);
     try {
-      await fb.upd(getDocRef('stamp_applications', app.id), { status: "approved" });
+      const creatorId = app.applicantId || app.u;
+      const safePrice = Math.max(0, Math.min(100000, Number(app.price) || 0));
+      const cleanName = sanitizeMessageText(app.title || '無題').trim().slice(0, 64) || '無題';
 
       if (app.isTheme) {
         const shopThemeId = 'theme_' + app.id;
         await fb.setDoc(getDocRef('shop_themes', shopThemeId), {
           id: shopThemeId,
-          name: app.title,
-          price: app.price,
-          creator: app.applicantId,
+          name: cleanName,
+          price: safePrice,
+          creator: creatorId,
           themeConfig: app.themeConfig,
-          imageUrl: app.imageUrl,
+          imageUrl: app.imageUrl || '',
           time: Date.now()
         });
+        await fb.upd(getDocRef('stamp_applications', app.id), { status: "approved" });
         showToast("着せ替えを承認し、Wasechatショップに配信しました！ 🎨");
       } else {
         const shopStickerPackId = 'pack_' + app.id;
         await fb.setDoc(getDocRef('shop_stickers', shopStickerPackId), {
           id: shopStickerPackId,
-          name: app.title,
-          price: app.price,
+          name: cleanName,
+          price: safePrice,
           icon: "🎨",
-          creator: app.applicantId,
-          items: app.isPack && app.items ? app.items : [app.imageUrl],
+          imageUrl: app.imageUrl || '',
+          creator: creatorId,
+          items: app.isPack && Array.isArray(app.items) && app.items.length > 0 ? app.items : [app.imageUrl],
           time: Date.now()
         });
+        await fb.upd(getDocRef('stamp_applications', app.id), { status: "approved" });
         showToast("スタンプパックを承認し、Wasechatスタンプショップに配信しました！ 🎉");
       }
     } catch (e: any) {
       console.error("Shop registration failed:", e);
-      showToast("配信エラー: " + e.message);
+      showToast("配信エラー: " + formatFirestoreErr(e));
     } finally {
       setIsPending(false);
     }
@@ -819,7 +1004,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
       await fb.upd(getDocRef('stamp_applications', app.id), { status: "rejected" });
       showToast("申請を却下しました");
     } catch (e: any) {
-      showToast("却下エラー: " + e.message);
+      showToast("却下エラー: " + formatFirestoreErr(e));
     } finally {
       setIsPending(false);
     }
@@ -857,7 +1042,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
         </div>
 
         <div className="flex items-center gap-2">
-          {loginUser && ADMIN_USERS.includes(loginUser.id) && (
+          {isAdmin && (
             <button 
               onClick={() => setView(view === "admin" ? "home" : "admin")} 
               className={`px-3 py-1 rounded-lg text-[10px] font-bold transition flex items-center gap-1 ${
@@ -914,15 +1099,15 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
             <div className="space-y-6">
               <div>
                 <div className="flex justify-between items-center border-b border-slate-205 dark:border-slate-800 pb-2 mb-4">
-                  <h3 className="text-xs font-black flex items-center gap-1.5"><Icon name="Store" className="text-purple-500" /> マイ着せ替え・パック申請台帳 ({activeApplications.filter(a => a.applicantId === loginUser?.id).length}件)</h3>
+                  <h3 className="text-xs font-black flex items-center gap-1.5"><Icon name="Store" className="text-purple-500" /> マイ着せ替え・パック申請台帳 ({activeApplications.filter(a => a.applicantId === loginUser?.id || a.u === loginUser?.id).length}件)</h3>
                 </div>
-                {activeApplications.filter(a => a.applicantId === loginUser?.id).length === 0 ? (
+                {activeApplications.filter(a => a.applicantId === loginUser?.id || a.u === loginUser?.id).length === 0 ? (
                   <div className="text-center py-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 text-slate-400 text-xs shadow-sm">
                     申請中のテーマやスタンプパックはありません。
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {activeApplications.filter(a => a.applicantId === loginUser?.id).map(app => (
+                    {activeApplications.filter(a => a.applicantId === loginUser?.id || a.u === loginUser?.id).map(app => (
                       <div key={app.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 rounded-2xl shadow-sm flex items-center gap-3">
                         <div className="w-12 h-12 shrink-0 checkerboard-bg rounded-lg border flex items-center justify-center p-1">
                           <img src={app.imageUrl} className="max-w-full max-h-full object-contain" />
@@ -950,14 +1135,14 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
                                     await fb.upd(fb.doc(fb.db, 'artifacts', appId, 'public', 'data', 'stamp_applications', app.id), { status: 'cancelled' });
                                     if (app.status === 'approved') {
                                       if (app.isTheme) {
-                                        await fb.del(fb.doc(fb.db, 'artifacts', appId, 'public', 'data', 'shop_themes', `theme_${app.id}`));
+                                        await fb.del(fb.doc(fb.db, 'artifacts', appId, 'public', 'data', 'shop_themes', `theme_${app.id}`)).catch(() => {});
                                       } else {
-                                        await fb.del(fb.doc(fb.db, 'artifacts', appId, 'public', 'data', 'shop_stickers', `pack_${app.id}`));
+                                        await fb.del(fb.doc(fb.db, 'artifacts', appId, 'public', 'data', 'shop_stickers', `pack_${app.id}`)).catch(() => {});
                                       }
                                     }
                                     showToast('公開を停止・キャンセルしました');
                                   } catch (e: any) {
-                                    showToast('エラーが発生しました: ' + e.message);
+                                    showToast('エラーが発生しました: ' + formatFirestoreErr(e));
                                   }
                                 }
                               }}
@@ -974,7 +1159,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
                                     await fb.upd(fb.doc(fb.db, 'artifacts', appId, 'public', 'data', 'stamp_applications', app.id), { status: 'pending', time: Date.now() });
                                     showToast('再申請しました');
                                   } catch (e: any) {
-                                    showToast('エラーが発生しました: ' + e.message);
+                                    showToast('エラーが発生しました: ' + formatFirestoreErr(e));
                                   }
                                 }
                               }}

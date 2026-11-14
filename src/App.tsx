@@ -2145,16 +2145,12 @@ export default function App() {
               console.warn("users_secrets update warning:", e);
             }
 
-            // users ドキュメントにもソルト付きハッシュと authUids を安全に保持
+            // users ドキュメントの authUids 同期 (pass は users_secrets に隔離)
             try {
-              const updatePayload: any = {
-                pass: hashedPass
-              };
               if (shouldUpdateUids) {
-                updatePayload.authUids = newUids;
+                await fb.upd(userDocRef, { authUids: newUids });
                 ud.authUids = newUids;
               }
-              await fb.upd(userDocRef, updatePayload);
             } catch (migrationErr: any) {
               console.warn("Failed to update user doc in login:", migrationErr);
             }
@@ -5344,7 +5340,9 @@ export default function App() {
                                         
                                         showToast("公開を停止しました");
                                       } catch(e: any){
-                                        showToast("公開停止エラー: " + e.message);
+                                        let msg = e?.message || String(e);
+                                        try { const p = JSON.parse(msg); if (p?.error) msg = p.error; } catch {}
+                                        showToast("公開停止エラー: " + msg);
                                       } finally {
                                         setIsPending(false);
                                       }
@@ -5417,7 +5415,9 @@ export default function App() {
                                         
                                         showToast("公開を停止しました");
                                       } catch(e: any){
-                                        showToast("公開停止エラー: " + e.message);
+                                        let msg = e?.message || String(e);
+                                        try { const p = JSON.parse(msg); if (p?.error) msg = p.error; } catch {}
+                                        showToast("公開停止エラー: " + msg);
                                       } finally {
                                         setIsPending(false);
                                       }
@@ -6926,6 +6926,9 @@ export default function App() {
                                             if (confirm(`@${u.id} の管理者権限を解除しますか？`)) {
                                               try {
                                                 await fb.upd(getDocRef('users', u.id), { role: 'user', isAdmin: false });
+                                                if (u.authUid) {
+                                                  await fb.del(getDocRef('admins', u.authUid)).catch(() => {});
+                                                }
                                                 showToast(`@${u.id} の管理者権限を解除しました！`);
                                               } catch (err: any) {
                                                 try {
@@ -6949,6 +6952,9 @@ export default function App() {
                                             if (confirm(`@${u.id} を管理者（Admin）に指名しますか？`)) {
                                               try {
                                                 await fb.upd(getDocRef('users', u.id), { role: 'admin', isAdmin: true });
+                                                if (u.authUid) {
+                                                  await fb.setDoc(getDocRef('admins', u.authUid), { role: 'admin', userId: u.id, time: Date.now() }).catch(() => {});
+                                                }
                                                 showToast(`@${u.id} に管理者権限を付与しました！`);
                                               } catch (err: any) {
                                                 try {
