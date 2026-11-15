@@ -63,7 +63,7 @@ service cloud.firestore {
                'pinnedTweet', 'pushSubscription', 'lastReadTimes',
                'lastActive', 'lastNewsBonusTime', 'passkeys',
                'roleName', 'roleColor', 'roles', 'subIntro', 'ownsCustomId',
-               'email', 'authProvider', 'isMigrated', 'disabledLegacyLogin',
+               'email', 'authProvider', 'isMigrated', 'disabledLegacyLogin', 'lastGiftTxId',
                'pass', 'secretQuestion', 'secretAnswer', 'masterKey'
              ]) &&
              data.id is string && data.id.size() <= 48 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
@@ -78,6 +78,7 @@ service cloud.firestore {
              (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 64)) &&
              (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 300000)) &&
              (!('lastNewsBonusTime' in data) || (data.lastNewsBonusTime is string && data.lastNewsBonusTime.size() <= 32)) &&
+             (!('lastGiftTxId' in data) || (data.lastGiftTxId is string && data.lastGiftTxId.size() <= 128)) &&
              (!('unlockedStickers' in data) || (data.unlockedStickers is map && data.unlockedStickers.size() <= 200)) &&
              (!('unlockedThemes' in data) || (data.unlockedThemes is map && data.unlockedThemes.size() <= 200)) &&
              (!('unlockedTemplates' in data) || (data.unlockedTemplates is map && data.unlockedTemplates.size() <= 50)) &&
@@ -100,7 +101,7 @@ service cloud.firestore {
 
     function isValidMessage(data) {
       return data.keys().hasAll(['id', 'u', 't', 'time', 'roomId']) &&
-             data.keys().hasOnly(['id', 'u', 't', 'time', 'roomId', 'img', 'isSticker', 'isAnonymous', 'reactions', 'participants', 'participantUids']) &&
+             data.keys().hasOnly(['id', 'u', 't', 'time', 'roomId', 'img', 'isSticker', 'isAnonymous', 'reactions', 'participants', 'participantUids', 'pollId', 'giftId']) &&
              data.id is string && data.id.size() <= 128 && data.id.matches('^msg_[a-zA-Z0-9_\\-]+$') &&
              data.u is string && data.u.size() >= 1 && data.u.size() <= 48 && data.u.matches('^[a-zA-Z0-9_\\-]+$') &&
              data.t is string && data.t.size() <= 1000 &&
@@ -111,7 +112,9 @@ service cloud.firestore {
              (!('isAnonymous' in data) || data.isAnonymous is bool) &&
              (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 30)) &&
              (!('participants' in data) || (data.participants is list && data.participants.size() >= 1 && data.participants.size() <= 20 && data.participants[0] is string)) &&
-             (!('participantUids' in data) || (data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 20 && data.participantUids[0] is string));
+             (!('participantUids' in data) || (data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 20 && data.participantUids[0] is string)) &&
+             (!('pollId' in data) || (data.pollId is string && data.pollId.size() <= 128 && data.pollId.matches('^poll_[a-zA-Z0-9_\\-]+$'))) &&
+             (!('giftId' in data) || (data.giftId is string && data.giftId.size() <= 128 && data.giftId.matches('^gift_[a-zA-Z0-9_\\-]+$')));
     }
 
     function isValidTweet(data) {
@@ -197,6 +200,44 @@ service cloud.firestore {
              (!('usedBy' in data) || (data.usedBy is string && data.usedBy.size() >= 1 && data.usedBy.size() <= 48 && data.usedBy.matches('^[a-zA-Z0-9_\\-]+$'))) &&
              (!('usedByUid' in data) || (data.usedByUid is string && data.usedByUid.size() >= 1 && data.usedByUid.size() <= 128)) &&
              (!('usedAt' in data) || data.usedAt is number);
+    }
+
+    function isValidPoll(data) {
+      return data.keys().hasAll(['id', 'question', 'options', 'votes', 'creator', 'creatorUid', 'isAnonymous', 'isClosed', 'isRestricted', 'roomId', 'participantUids', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'question', 'options', 'votes', 'creator', 'creatorUid', 'isAnonymous', 'isClosed', 'isRestricted', 'roomId', 'participantUids', 'createdAt', 'endsAt']) &&
+             data.id is string && data.id.size() >= 8 && data.id.size() <= 128 && data.id.matches('^poll_[a-zA-Z0-9_\\-]+$') &&
+             data.question is string && data.question.size() >= 1 && data.question.size() <= 120 &&
+             data.options is list && data.options.size() >= 2 && data.options.size() <= 6 &&
+             data.options[0] is string && data.options[0].size() >= 1 && data.options[0].size() <= 60 &&
+             data.options[1] is string && data.options[1].size() >= 1 && data.options[1].size() <= 60 &&
+             data.votes is map && data.votes.size() <= 500 &&
+             data.creator is string && data.creator.size() >= 1 && data.creator.size() <= 48 && data.creator.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.creatorUid is string && data.creatorUid.size() >= 1 && data.creatorUid.size() <= 128 &&
+             data.isAnonymous is bool &&
+             data.isClosed is bool &&
+             data.isRestricted == true &&
+             data.roomId is string && data.roomId.size() >= 4 && data.roomId.size() <= 128 && data.roomId.matches('^(dm|pri)_[a-zA-Z0-9_\\-]+$') &&
+             data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 200 && data.participantUids[0] is string &&
+             data.createdAt is number && data.createdAt > 0 &&
+             (!('endsAt' in data) || (data.endsAt is number && (data.endsAt == 0 || data.endsAt > data.createdAt)));
+    }
+
+    function isValidCoinGift(data) {
+      return data.keys().hasAll(['id', 'fromUser', 'fromUid', 'toUser', 'amount', 'message', 'roomId', 'status', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'fromUser', 'fromUid', 'toUser', 'recipientUids', 'amount', 'message', 'roomId', 'status', 'createdAt', 'claimedAt', 'claimedByUid']) &&
+             data.id is string && data.id.size() >= 8 && data.id.size() <= 128 && data.id.matches('^gift_[a-zA-Z0-9_\\-]+$') &&
+             data.fromUser is string && data.fromUser.size() >= 1 && data.fromUser.size() <= 48 && data.fromUser.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.fromUid is string && data.fromUid.size() >= 1 && data.fromUid.size() <= 128 &&
+             data.toUser is string && data.toUser.size() >= 1 && data.toUser.size() <= 48 && data.toUser.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.toUser != data.fromUser &&
+             (!('recipientUids' in data) || (data.recipientUids is list && data.recipientUids.size() <= 20 && (data.recipientUids.size() == 0 || data.recipientUids[0] is string))) &&
+             data.amount is int && data.amount >= 1 && data.amount <= 5000 &&
+             data.message is string && data.message.size() <= 200 &&
+             data.roomId is string && data.roomId.size() >= 4 && data.roomId.size() <= 128 && data.roomId.matches('^(dm|pri)_[a-zA-Z0-9_\\-]+$') &&
+             data.status in ['pending', 'claimed', 'cancelled'] &&
+             data.createdAt is number && data.createdAt > 0 &&
+             (!('claimedAt' in data) || data.claimedAt is number) &&
+             (!('claimedByUid' in data) || (data.claimedByUid is string && data.claimedByUid.size() >= 1 && data.claimedByUid.size() <= 128));
     }
 
     function isValidReport(data) {
@@ -313,10 +354,23 @@ service cloud.firestore {
           ((existing().authUid == request.auth.uid || ('authUids' in existing() && request.auth.uid in existing().authUids)) &&
            (!incoming().diff(existing()).affectedKeys().hasAny(['authUid']) || incoming().authUid == request.auth.uid) &&
            (!incoming().diff(existing()).affectedKeys().hasAny(['authUids']) || (incoming().authUids is list && (!('authUids' in existing()) || incoming().authUids.hasAll(existing().authUids)))) &&
-           (!incoming().diff(existing()).affectedKeys().hasAny(['coins']) || (incoming().coins is number && incoming().coins >= 0 && (!('coins' in existing()) ? incoming().coins <= 100 : incoming().coins <= existing().coins + 100))) &&
+           (!incoming().diff(existing()).affectedKeys().hasAny(['coins']) || (
+              incoming().coins is number && incoming().coins >= 0 && (
+                (!('coins' in existing()) ? incoming().coins <= 100 : incoming().coins <= existing().coins + 100) ||
+                ('lastGiftTxId' in incoming() &&
+                 isValidId(incoming().lastGiftTxId) &&
+                 exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)) &&
+                 get(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.status == 'pending' &&
+                 incoming().coins == (!('coins' in existing()) ? 0 : existing().coins) + get(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.amount &&
+                 ((get(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.toUser == userId &&
+                   getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.status == 'claimed') ||
+                  (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.fromUser == userId &&
+                   getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.status == 'cancelled')))
+              )
+            )) &&
            incoming().diff(existing()).affectedKeys().hasOnly([
              'name', 'status', 'statusMsg', 'avatar', 'avatarUrl', 'currentTheme', 'pinnedTweet',
-             'pushSubscription', 'lastReadTimes', 'lastActive', 'lastNewsBonusTime', 'passkeys', 'roleName',
+             'pushSubscription', 'lastReadTimes', 'lastActive', 'lastNewsBonusTime', 'lastGiftTxId', 'passkeys', 'roleName',
              'roleColor', 'roles', 'subIntro', 'authUid', 'authUids', 'email', 'authProvider',
              'isMigrated', 'disabledLegacyLogin', 'coins', 'unlockedStickers', 'unlockedThemes', 'unlockedTemplates'
            ])) ||
@@ -392,7 +446,9 @@ service cloud.firestore {
                            exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(incoming().roomId)) &&
                            (!('memberUids' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(incoming().roomId)).data) ||
                             request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(incoming().roomId)).data.memberUids)
-                         ));
+                         )) &&
+                         (!('pollId' in incoming()) || incoming().roomId.matches('^(dm|pri)_.*')) &&
+                         (!('giftId' in incoming()) || incoming().roomId.matches('^(dm|pri)_.*'));
         allow update: if isSignedIn() && isValidId(msgId) && isValidMessage(incoming()) && (
           isAdmin(appId) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['reactions']) &&
@@ -495,6 +551,146 @@ service cloud.firestore {
            ownsCustomId(appId, incoming().usedBy))
         );
         allow delete: if isSignedIn() && isValidId(tokenId) && (existing().ownerUid == request.auth.uid || ownsCustomId(appId, existing().ownerId) || isAdmin(appId));
+      }
+
+      // -- REAL-TIME POLLS (DM & PRIVATE CHAT ONLY) --
+      match /polls/{pollId} {
+        allow get: if isSignedIn() && isValidId(pollId) && (
+          ('participantUids' in existing() && request.auth.uid in existing().participantUids) ||
+          (existing().roomId.matches('^pri_.*') &&
+           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)) &&
+           (!('memberUids' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data) ||
+            request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data.memberUids)) ||
+          existing().creatorUid == request.auth.uid ||
+          isAdmin(appId)
+        );
+        allow list: if isSignedIn() && (
+          ('participantUids' in resource.data && request.auth.uid in resource.data.participantUids) ||
+          resource.data.creatorUid == request.auth.uid ||
+          isAdmin(appId)
+        );
+        allow create: if isSignedIn() &&
+                         isValidId(pollId) &&
+                         isValidPoll(incoming()) &&
+                         incoming().id == pollId &&
+                         incoming().creatorUid == request.auth.uid &&
+                         request.auth.uid in incoming().participantUids &&
+                         incoming().votes.size() == 0 &&
+                         incoming().isClosed == false &&
+                         incoming().isRestricted == true &&
+                         incoming().roomId.matches('^(dm|pri)_.*') &&
+                         (!incoming().roomId.matches('^pri_.*') || (
+                           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(incoming().roomId)) &&
+                           (!('memberUids' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(incoming().roomId)).data) ||
+                            request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(incoming().roomId)).data.memberUids)
+                         )) &&
+                         ownsCustomId(appId, incoming().creator);
+        allow update: if isSignedIn() &&
+                         isValidId(pollId) &&
+                         isValidPoll(incoming()) &&
+                         incoming().id == existing().id &&
+                         incoming().question == existing().question &&
+                         incoming().options == existing().options &&
+                         incoming().creator == existing().creator &&
+                         incoming().creatorUid == existing().creatorUid &&
+                         incoming().isAnonymous == existing().isAnonymous &&
+                         incoming().isRestricted == existing().isRestricted &&
+                         incoming().roomId == existing().roomId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (!('endsAt' in existing()) || incoming().endsAt == existing().endsAt) &&
+                         incoming().participantUids == existing().participantUids && (
+          isAdmin(appId) ||
+          // Creator closing poll early
+          (existing().creatorUid == request.auth.uid &&
+           existing().isClosed == false &&
+           incoming().isClosed == true &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['isClosed'])) ||
+          // Single-user atomic vote/re-vote scoped strictly to request.auth.uid key by DM/Private room member
+          (existing().isClosed == false &&
+           (!('endsAt' in existing()) || existing().endsAt == 0 || request.time.toMillis() <= existing().endsAt) &&
+           (request.auth.uid in existing().participantUids ||
+            (existing().roomId.matches('^pri_.*') &&
+             exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)) &&
+             (!('memberUids' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data) ||
+              request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data.memberUids))) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['votes']) &&
+           incoming().votes.diff(existing().votes).affectedKeys().hasOnly([request.auth.uid]) &&
+           (!(request.auth.uid in incoming().votes) ||
+            (incoming().votes[request.auth.uid] is int &&
+             incoming().votes[request.auth.uid] >= 0 &&
+             incoming().votes[request.auth.uid] < existing().options.size())))
+        );
+        allow delete: if isSignedIn() && isValidId(pollId) && (existing().creatorUid == request.auth.uid || ownsCustomId(appId, existing().creator) || isAdmin(appId));
+      }
+
+      // -- ESCROWED COIN GIFTS (DM & PRIVATE CHAT ONLY) --
+      match /coin_gifts/{giftId} {
+        allow get: if isSignedIn() && isValidId(giftId) && (
+          existing().fromUid == request.auth.uid ||
+          ('recipientUids' in existing() && request.auth.uid in existing().recipientUids) ||
+          ownsCustomId(appId, existing().toUser) ||
+          ownsCustomId(appId, existing().fromUser) ||
+          isAdmin(appId)
+        );
+        allow list: if isSignedIn() && (
+          resource.data.fromUid == request.auth.uid ||
+          ('recipientUids' in resource.data && request.auth.uid in resource.data.recipientUids) ||
+          isAdmin(appId)
+        );
+        allow create: if isSignedIn() &&
+                         isValidId(giftId) &&
+                         isValidCoinGift(incoming()) &&
+                         incoming().id == giftId &&
+                         incoming().fromUid == request.auth.uid &&
+                         incoming().status == 'pending' &&
+                         incoming().roomId.matches('^(dm|pri)_.*') &&
+                         !('claimedAt' in incoming()) &&
+                         !('claimedByUid' in incoming()) &&
+                         ownsCustomId(appId, incoming().fromUser) &&
+                         (!incoming().roomId.matches('^pri_.*') || (
+                           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(incoming().roomId)) &&
+                           (!('memberUids' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(incoming().roomId)).data) ||
+                            request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(incoming().roomId)).data.memberUids)
+                         )) &&
+                         exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().toUser)) &&
+                         'coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().fromUser)).data &&
+                         get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().fromUser)).data.coins >= incoming().amount &&
+                         getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().fromUser)).data.coins == get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().fromUser)).data.coins - incoming().amount;
+        allow update: if isSignedIn() &&
+                         isValidId(giftId) &&
+                         isValidCoinGift(incoming()) &&
+                         incoming().id == existing().id &&
+                         incoming().fromUser == existing().fromUser &&
+                         incoming().fromUid == existing().fromUid &&
+                         incoming().toUser == existing().toUser &&
+                         incoming().amount == existing().amount &&
+                         incoming().message == existing().message &&
+                         incoming().createdAt == existing().createdAt &&
+                         (!('roomId' in existing()) || incoming().roomId == existing().roomId) &&
+                         (!('recipientUids' in existing()) || incoming().recipientUids == existing().recipientUids) && (
+          isAdmin(appId) ||
+          // Recipient claims pending gift atomically with coin balance increment
+          (existing().status == 'pending' &&
+           incoming().status == 'claimed' &&
+           ownsCustomId(appId, existing().toUser) &&
+           'claimedAt' in incoming() &&
+           'claimedByUid' in incoming() &&
+           incoming().claimedByUid == request.auth.uid &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedAt', 'claimedByUid']) &&
+           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().toUser)).data.lastGiftTxId == giftId &&
+           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().toUser)).data.coins == (!('coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().toUser)).data) ? 0 : get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().toUser)).data.coins) + existing().amount) ||
+          // Sender cancels unclaimed pending gift atomically with coin balance refund
+          (existing().status == 'pending' &&
+           incoming().status == 'cancelled' &&
+           (existing().fromUid == request.auth.uid || ownsCustomId(appId, existing().fromUser)) &&
+           'claimedAt' in incoming() &&
+           'claimedByUid' in incoming() &&
+           incoming().claimedByUid == request.auth.uid &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedAt', 'claimedByUid']) &&
+           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().fromUser)).data.lastGiftTxId == giftId &&
+           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().fromUser)).data.coins == (!('coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().fromUser)).data) ? 0 : get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().fromUser)).data.coins) + existing().amount)
+        );
+        allow delete: if isAdmin(appId) && isValidId(giftId);
       }
 
       // -- ADMIN & SYSTEM COLLECTIONS --

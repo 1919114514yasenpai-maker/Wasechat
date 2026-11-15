@@ -29,8 +29,18 @@ import {
 
 const WaseStickerMaker = React.lazy(() => import('./components/WaseStickerMaker'));
 const FriendQrModal = React.lazy(() => import('./components/FriendQrModal'));
+import {
+  PollEmbedCard,
+  GiftEmbedCard,
+  PollComposerModal,
+  CoinGiftModal,
+  type PollItem,
+  type CoinGiftItem,
+  type CreatePollInput,
+  type SendGiftInput,
+} from './components/PollsGiftsModals';
 
-const ADMIN_USERS = ["Mutsu_0120", "Mutsu_0120sub", "wasechat_develop", "everychat"];
+const ADMIN_USERS = ["Mutsu_0120", "Mutsu_0120sub", "wasechat_develop",];
 const appId = 'c_68da442d1d346823_migration_html-842';
 
 const getColRef = (colName: string) => fb.col(fb.db, 'artifacts', appId, 'public', 'data', colName);
@@ -657,6 +667,13 @@ export default function App() {
   const [shopThemes, setShopThemes] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_shop_themes'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr : DEFAULT_THEMES; } catch(e) { return DEFAULT_THEMES; } });
   const [shopTab, setShopTab] = useState('stickers');
 
+  const [polls, setPolls] = useState<PollItem[]>([]);
+  const [coinGifts, setCoinGifts] = useState<CoinGiftItem[]>([]);
+  const [isQuickPollModalOpen, setIsQuickPollModalOpen] = useState(false);
+  const [isQuickGiftModalOpen, setIsQuickGiftModalOpen] = useState(false);
+  const [isPollGiftBusy, setIsPollGiftBusy] = useState(false);
+  const fetchedEmbedIdsRef = useRef<Set<string>>(new Set());
+
   const [speedMbps, setSpeedMbps] = useState<any>(null);
   const [pingMs, setPingMs] = useState<any>(null);
   const [speedStatus, setSpeedStatus] = useState('untested');
@@ -1006,6 +1023,26 @@ export default function App() {
     )
   );
 
+  const currentFbUid = fb.auth.currentUser?.uid || currentUser?.uid || '';
+  const activeUserAuthRecord = loginUser?.id ? (dbUsers?.[loginUser.id] || loginUser) : null;
+  const activeKnownUids = activeUserAuthRecord
+    ? Array.from(
+        new Set([
+          ...(activeUserAuthRecord.authUid ? [activeUserAuthRecord.authUid] : []),
+          ...(Array.isArray(activeUserAuthRecord.authUids) ? activeUserAuthRecord.authUids : []),
+        ].filter(Boolean))
+      )
+    : [];
+  const isCurrentFbAnon = Boolean(
+    currentUser ? currentUser.isAnonymous : fb.auth.currentUser?.isAnonymous
+  );
+  const hasActiveFirebaseOwnership = Boolean(
+    isDbReady &&
+      loginUser?.id &&
+      currentFbUid &&
+      (activeKnownUids.length > 0 ? activeKnownUids.includes(currentFbUid) : !isCurrentFbAnon)
+  );
+
   const sanitizePublicUserRecord = (u: any) => {
     if (!u || typeof u !== 'object') return u;
     const copy = { ...u };
@@ -1054,16 +1091,16 @@ export default function App() {
   }, [notificationDuration]);
 
   useEffect(() => {
-    if (loginUser) {
+    if (loginUser && hasActiveFirebaseOwnership) {
       const updatePresence = () => fb.upd(getDocRef('users', loginUser.id), { lastActive: Date.now() }).catch(()=>{});
       updatePresence();
       const interval = setInterval(updatePresence, 3 * 60 * 1000); // 3 minutes
       return () => clearInterval(interval);
     }
-  }, [loginUser?.id]);
+  }, [loginUser?.id, hasActiveFirebaseOwnership]);
 
   useEffect(() => {
-    if (!loginUser || !room || ['timeline', 'reels', 'news', 'shop', 'admin_settings'].includes(room)) return;
+    if (!loginUser || !hasActiveFirebaseOwnership || !room || ['timeline', 'reels', 'news', 'shop', 'admin_settings'].includes(room)) return;
     const updateLastRead = async () => {
       const currentLast = loginUser.lastReadTimes?.[room] || 0;
       if (Date.now() - currentLast > 15 * 1000) { // 最低15秒は間隔をあける
@@ -1074,7 +1111,7 @@ export default function App() {
     updateLastRead();
     const interval = setInterval(updateLastRead, 15 * 1000);
     return () => clearInterval(interval);
-  }, [room, loginUser?.id]);
+  }, [room, loginUser?.id, hasActiveFirebaseOwnership]);
 
   useEffect(() => {
     if (!loginUser) return;
@@ -1470,6 +1507,149 @@ export default function App() {
     };
   }, [isDbReady, currentUser, loginUser?.id]);
 
+  // Dynamic subscriptions for Real-Time Polls & Escrowed Coin Gifts (no composite indexes required)
+  useEffect(() => {
+    const uid = fb.auth.currentUser?.uid || currentUser?.uid;
+    if (!isDbReady || !currentUser || !loginUser?.id || !uid) {
+      setPolls([]);
+      setCoinGifts([]);
+      return;
+    }
+
+    let myPolls: PollItem[] = [];
+    let participantPolls: PollItem[] = [];
+
+    const mergePolls = () => {
+      const map = new Map<string, PollItem>();
+      [...myPolls, ...participantPolls].forEach((p) => {
+        if (p && p.id) map.set(p.id, p);
+      });
+      const merged = Array.from(map.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      setPolls((prev) => {
+        // Keep any individually fetched restricted polls that aren't in query results yet
+        const mergedMap = new Map(merged.map((p) => [p.id, p]));
+        prev.forEach((oldP) => {
+          if (oldP.id && !mergedMap.has(oldP.id) && fetchedEmbedIdsRef.current.has(oldP.id)) {
+            mergedMap.set(oldP.id, oldP);
+          }
+        });
+        return Array.from(mergedMap.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      });
+    };
+
+    const unsubMyPolls = fb.onSnap(
+      fb.query(getColRef('polls'), fb.where('creatorUid', '==', uid), fb.limit(40)),
+      (snap: any) => {
+        const list: PollItem[] = [];
+        snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() } as PollItem));
+        myPolls = list;
+        mergePolls();
+      },
+      (err: any) => console.warn('Polls creator sub warning:', err)
+    );
+
+    const unsubParticipantPolls = fb.onSnap(
+      fb.query(getColRef('polls'), fb.where('participantUids', 'array-contains', uid), fb.limit(40)),
+      (snap: any) => {
+        const list: PollItem[] = [];
+        snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() } as PollItem));
+        participantPolls = list;
+        mergePolls();
+      },
+      (err: any) => console.warn('Polls participant sub warning:', err)
+    );
+
+    let sentGifts: CoinGiftItem[] = [];
+    let receivedGifts: CoinGiftItem[] = [];
+
+    const mergeGifts = () => {
+      const map = new Map<string, CoinGiftItem>();
+      [...sentGifts, ...receivedGifts].forEach((g) => {
+        if (g && g.id) map.set(g.id, g);
+      });
+      setCoinGifts((prev) => {
+        const mergedMap = new Map(map);
+        prev.forEach((oldG) => {
+          if (oldG.id && !mergedMap.has(oldG.id) && fetchedEmbedIdsRef.current.has(oldG.id)) {
+            mergedMap.set(oldG.id, oldG);
+          }
+        });
+        return Array.from(mergedMap.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      });
+    };
+
+    const unsubSentGifts = fb.onSnap(
+      fb.query(getColRef('coin_gifts'), fb.where('fromUid', '==', uid), fb.limit(50)),
+      (snap: any) => {
+        const list: CoinGiftItem[] = [];
+        snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() } as CoinGiftItem));
+        sentGifts = list;
+        mergeGifts();
+      },
+      (err: any) => console.warn('Sent coin gifts sub warning:', err)
+    );
+
+    const unsubRecvGifts = fb.onSnap(
+      fb.query(getColRef('coin_gifts'), fb.where('recipientUids', 'array-contains', uid), fb.limit(50)),
+      (snap: any) => {
+        const list: CoinGiftItem[] = [];
+        snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() } as CoinGiftItem));
+        receivedGifts = list;
+        mergeGifts();
+      },
+      (err: any) => console.warn('Received coin gifts sub warning:', err)
+    );
+
+    return () => {
+      unsubMyPolls();
+      unsubParticipantPolls();
+      unsubSentGifts();
+      unsubRecvGifts();
+    };
+  }, [isDbReady, currentUser?.uid, loginUser?.id]);
+
+  // On-demand fetch for embedded pollId / giftId referenced in loaded DM/Private chat messages
+  useEffect(() => {
+    if (!isDbReady || !currentUser || !loginUser?.id) return;
+    const missingPollIds = new Set<string>();
+    const missingGiftIds = new Set<string>();
+    const knownPollIds = new Set(polls.map((p) => p.id));
+    const knownGiftIds = new Set(coinGifts.map((g) => g.id));
+
+    allMessages.forEach((m: any) => {
+      if (m?.pollId && !knownPollIds.has(m.pollId) && !fetchedEmbedIdsRef.current.has(m.pollId)) {
+        missingPollIds.add(m.pollId);
+      }
+      if (m?.giftId && !knownGiftIds.has(m.giftId) && !fetchedEmbedIdsRef.current.has(m.giftId)) {
+        missingGiftIds.add(m.giftId);
+      }
+    });
+
+    if (missingPollIds.size === 0 && missingGiftIds.size === 0) return;
+
+    missingPollIds.forEach(async (pId) => {
+      fetchedEmbedIdsRef.current.add(pId);
+      try {
+        const snap = await fb.getDoc(getDocRef('polls', pId));
+        if (snap.exists()) {
+          const item = { id: snap.id, ...snap.data() } as PollItem;
+          setPolls((prev) => (prev.some((x) => x.id === item.id) ? prev : [item, ...prev]));
+        }
+      } catch {}
+    });
+
+    missingGiftIds.forEach(async (gId) => {
+      fetchedEmbedIdsRef.current.add(gId);
+      try {
+        const snap = await fb.getDoc(getDocRef('coin_gifts', gId));
+        if (snap.exists()) {
+          const item = { id: snap.id, ...snap.data() } as CoinGiftItem;
+          setCoinGifts((prev) => (prev.some((x) => x.id === item.id) ? prev : [item, ...prev]));
+        }
+      } catch {}
+    });
+  }, [isDbReady, currentUser?.uid, loginUser?.id, allMessages, polls.length, coinGifts.length]);
+
   // Dynamic subscription for active room messages
   useEffect(() => {
     if (!isDbReady || !currentUser || !loginUser) return;
@@ -1725,13 +1905,15 @@ export default function App() {
           }
         } catch(e){}
 
-        fb.upd(getDocRef('users', loginUser.id), { coins: nextCoins })
-          .catch(() => {});
+        if (hasActiveFirebaseOwnership) {
+          fb.upd(getDocRef('users', loginUser.id), { coins: nextCoins })
+            .catch(() => {});
+        }
 
         showToast("ニュース閲覧ボーナス！ 🪙 10コインを獲得しました🎉");
       }
     }
-  }, [room, loginUser?.id]);
+  }, [room, loginUser?.id, hasActiveFirebaseOwnership]);
 
   const styles = {
     bgMain: activeCustomTheme ? (theme === 'dark' ? `bg-[${activeCustomTheme.themeConfig.bgDark}] text-[${activeCustomTheme.themeConfig.textDark}]` : `bg-[${activeCustomTheme.themeConfig.bgLight}] text-[${activeCustomTheme.themeConfig.textLight}]`) : (theme === 'dark' ? 'bg-[#080c14] text-slate-100' : 'bg-[#f1f5f9] text-slate-800'),
@@ -2340,6 +2522,8 @@ export default function App() {
       const msg = err.message || String(err);
       if (err.code === 'auth/popup-blocked' || msg.includes('popup') || msg.includes('ブロック') || msg.includes('_open') || msg.includes('_assert')) {
         setUiError("ブラウザのポップアップがブロックされました。ポップアップを許可するか、隣の「メールアドレス認証」タブをご利用ください。");
+      } else if (err.code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+        setUiError("このURLドメインではGoogleポップアップ認証が許可されていません。Firebase Consoleの「Authentication > 設定 > 承認済みドメイン」に追加するか、メールアドレスでログインしてください。");
       } else if (err.code === 'auth/popup-closed-by-user' || msg.includes('closed-by-user')) {
         setUiError("ログインがキャンセルされました。");
       } else {
@@ -2796,16 +2980,49 @@ export default function App() {
         console.warn("User query check warning:", checkErr);
       }
 
-      const newUids = Array.from(new Set([
-        ...(Array.isArray(loginUser.authUids) ? loginUser.authUids : []),
+      // 既に現在のGoogle UIDが対象アカウントの所有者として登録済みなら不要な書き込みを避けて即時同期
+      let freshUserDoc: any = null;
+      try {
+        const currentUserSnap = await fb.getDoc(getDocRef('users', loginUser.id));
+        if (currentUserSnap.exists()) {
+          freshUserDoc = { id: currentUserSnap.id, ...currentUserSnap.data() };
+        }
+      } catch {}
+
+      const existingKnownUids = Array.from(new Set([
+        ...(freshUserDoc?.authUid ? [freshUserDoc.authUid] : []),
+        ...(Array.isArray(freshUserDoc?.authUids) ? freshUserDoc.authUids : []),
         ...(loginUser.authUid ? [loginUser.authUid] : []),
+        ...(Array.isArray(loginUser.authUids) ? loginUser.authUids : []),
+      ].filter(Boolean)));
+
+      if (freshUserDoc && existingKnownUids.includes(user.uid)) {
+        const syncedUser = { ...freshUserDoc };
+        delete syncedUser.pass;
+        delete syncedUser.secretQuestion;
+        delete syncedUser.secretAnswer;
+        delete syncedUser.masterKey;
+        setLoginUser(syncedUser);
+        const sealed = sealLocalJson(syncedUser);
+        safeStorage.setItem('wase_login_user', sealed);
+        safeCookie.setItem('wase_login_user', sealed);
+        safeStorage.setItem('wase_linked_account_' + user.uid, loginUser.id);
+        if (!settingsEmailInput && syncedUser.email) setSettingsEmailInput(syncedUser.email);
+        setIsEnforcedLegacyLinkModalOpen(false);
+        setSettingsLinkSuccess(`Googleアカウント (${user.email || syncedUser.email || '認証済み'}) で再認証しました！`);
+        showToast(`Googleアカウントで再認証しました！ (@${loginUser.id}) 🎉`);
+        return;
+      }
+
+      const newUids = Array.from(new Set([
+        ...existingKnownUids,
         user.uid
       ].filter(Boolean)));
 
       const upd: any = {
         authUid: user.uid,
         authUids: newUids,
-        email: user.email || loginUser.email || '',
+        email: user.email || freshUserDoc?.email || loginUser.email || '',
         authProvider: 'google',
         isMigrated: true,
         disabledLegacyLogin: true
@@ -2814,7 +3031,11 @@ export default function App() {
       // Firestore のユーザープロファイルを更新
       await fb.upd(getDocRef('users', loginUser.id), upd);
 
-      const updatedUser = { ...loginUser, ...upd };
+      const updatedUser = { ...(freshUserDoc || loginUser), ...upd };
+      delete updatedUser.pass;
+      delete updatedUser.secretQuestion;
+      delete updatedUser.secretAnswer;
+      delete updatedUser.masterKey;
       setLoginUser(updatedUser);
       const sealed = sealLocalJson(updatedUser);
       safeStorage.setItem('wase_login_user', sealed);
@@ -2823,17 +3044,19 @@ export default function App() {
       if (!settingsEmailInput && updatedUser.email) setSettingsEmailInput(updatedUser.email);
       setIsEnforcedLegacyLinkModalOpen(false);
       setSettingsLinkSuccess(`Googleアカウント (${updatedUser.email || '認証済み'}) と連携しました！`);
-      showToast("Googleアカウントと連携しました！着せ替え・スタンプ申請や投稿が有効です。🎉");
+      showToast("Googleアカウントと連携しました！友達追加・チャットや着せ替えが有効です。🎉");
     } catch (err: any) {
       console.warn("Link Google error:", err);
       const msg = err.message || String(err);
       let friendly = "連携エラー: " + msg;
       if (err.code === 'auth/popup-blocked' || msg.includes('popup') || msg.includes('ブロック') || msg.includes('_open') || msg.includes('_assert')) {
-        friendly = "⚠️ ポップアップがブロックされました。ブラウザの設定でポップアップを許可してください。";
+        friendly = "⚠️ ポップアップがブロックされました。ブラウザの設定でポップアップを許可するか、メールアドレス認証をご利用ください。";
+      } else if (err.code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+        friendly = "⚠️ このURLドメインではGoogleポップアップ認証が許可されていません。Firebase Consoleで承認済みドメインに追加するか、「設定」からメール認証または本番URLをご利用ください。";
       } else if (err.code === 'auth/popup-closed-by-user' || msg.includes('closed-by-user')) {
         friendly = "Google連携がキャンセルされました。";
       } else if (msg.includes('Missing or insufficient permissions') || msg.includes('permission')) {
-        friendly = "⚠️ Firestoreセキュリティルールの反映が必要です。元の連携済みアカウントで再ログインするか、ルールをデプロイしてください。";
+        friendly = "⚠️ Firestoreセキュリティルールの反映、または元の連携済みGoogle/メールアカウントでの再ログインが必要です。";
       }
       setSettingsLinkError(friendly);
       setUiError(friendly);
@@ -3856,17 +4079,12 @@ export default function App() {
   const QR_TOKEN_TTL_MS = 15 * 60 * 1000;
 
   const issueOneTimeQrToken = async () => {
-    const uid = fb.auth.currentUser?.uid;
+    const uid = fb.auth.currentUser?.uid || currentUser?.uid;
     if (!loginUser?.id || !uid) {
       throw new Error("ログイン状態を確認してください。");
     }
-    const targetUser = dbUsers?.[loginUser.id] || loginUser;
-    const knownUids = Array.from(new Set([
-      ...(targetUser?.authUid ? [targetUser.authUid] : []),
-      ...(Array.isArray(targetUser?.authUids) ? targetUser.authUids : [])
-    ].filter(Boolean)));
-    if (fb.auth.currentUser?.isAnonymous && knownUids.length > 0 && !knownUids.includes(uid)) {
-      throw new Error(`このブラウザは現在ゲスト（匿名）状態のため、@${loginUser.id} のQRコードを発行できません。右上の「設定」からGoogleまたはメールアドレスでログイン・連携してからお試しください。`);
+    if (!hasActiveFirebaseOwnership) {
+      throw new Error(`このブラウザは現在ゲスト（匿名）状態のため、@${loginUser.id} のQRコードを発行できません。画面上部の「Googleで再認証」または「再ログイン画面へ」からログインし直してからお試しください。`);
     }
     const token = generateSecureId('fqr');
     const createdAt = Date.now();
@@ -3955,10 +4173,372 @@ export default function App() {
     };
   };
 
-  const redeemOneTimeQrToken = async (token: string, openChat = false): Promise<{ ok: boolean; ownerId?: string }> => {
+  // --- Polls & Escrowed Coin Gifts (Zero-Trust) ---
+  const ensureUidOwnershipForWrite = (featureLabel: string): string | null => {
+    if (checkNeedsLinkGuard()) return null;
     const uid = fb.auth.currentUser?.uid || currentUser?.uid;
     if (!loginUser?.id || !uid) {
-      showToast("ログイン状態を確認してください。");
+      showToast('ログイン状態を確認してください。');
+      return null;
+    }
+    if (!hasActiveFirebaseOwnership) {
+      showToast(
+        `現在この端末はゲスト認証状態のため、@${loginUser.id} で${featureLabel}を実行できません。画面上部の「Googleで再認証」または「ログアウトして再ログイン」をお試しください。`
+      );
+      return null;
+    }
+    return uid;
+  };
+
+  const formatFirestoreWriteError = (err: any, fallback: string) => {
+    const msg = String(err?.message || '');
+    if (msg.includes('Missing or insufficient permissions') || msg.includes('permission-denied')) {
+      return 'Firestoreの権限エラーが発生しました。最新のルール（firestore.rules）の反映、またはGoogle/メールでの再認証をご確認ください。';
+    }
+    return msg || fallback;
+  };
+
+  const resolveUserUids = (userId: string): string[] => {
+    const u = dbUsers?.[userId];
+    return Array.from(
+      new Set([
+        ...(u?.authUid ? [u.authUid] : []),
+        ...(Array.isArray(u?.authUids) ? u.authUids : []),
+      ].filter(Boolean))
+    ).slice(0, 20);
+  };
+
+  const handleCreatePoll = async (input: CreatePollInput): Promise<boolean> => {
+    const uid = ensureUidOwnershipForWrite('投票の作成');
+    if (!uid || !loginUser?.id) return false;
+    const targetRoomId = input.targetRoomId || '';
+    const isAllowedRoom =
+      targetRoomId.startsWith('dm_') ||
+      (targetRoomId.startsWith('pri_') && targetRoomId !== 'private_rooms');
+    if (!isAllowedRoom) {
+      showToast('投票はDMまたはプライベートルーム内でのみ作成できます。');
+      return false;
+    }
+
+    setIsPollGiftBusy(true);
+    try {
+      const pollId = generateSecureId('poll');
+      const now = Date.now();
+      let participantUids: string[] = [uid];
+
+      if (targetRoomId.startsWith('dm_')) {
+        const dmMeta = resolveDmParticipants(targetRoomId) as any;
+        participantUids = Array.from(
+          new Set([uid, ...(Array.isArray(dmMeta?.participantUids) ? dmMeta.participantUids : [])].filter(Boolean))
+        ).slice(0, 200);
+      } else if (targetRoomId.startsWith('pri_')) {
+        const priRoom = allRoomsList.find((r: any) => r.id === targetRoomId);
+        const memberResolvedUids = Array.isArray(priRoom?.members)
+          ? priRoom.members.flatMap((mId: string) => resolveUserUids(mId))
+          : [];
+        participantUids = Array.from(
+          new Set([
+            uid,
+            ...(Array.isArray(priRoom?.memberUids) ? priRoom.memberUids : []),
+            ...memberResolvedUids,
+          ].filter(Boolean))
+        ).slice(0, 200);
+      }
+
+      const pollDoc: PollItem = {
+        id: pollId,
+        question: sanitizeMessageText(input.question).slice(0, 120),
+        options: input.options.map((o) => sanitizeMessageText(o).slice(0, 60)).slice(0, 6),
+        votes: {},
+        creator: loginUser.id,
+        creatorUid: uid,
+        isAnonymous: Boolean(input.isAnonymous),
+        isClosed: false,
+        isRestricted: true,
+        roomId: targetRoomId,
+        participantUids,
+        createdAt: now,
+        endsAt: input.durationMs > 0 ? now + input.durationMs : 0,
+      };
+
+      await fb.setDoc(getDocRef('polls', pollId), pollDoc);
+      setPolls((prev) => [pollDoc, ...prev.filter((p) => p.id !== pollId)]);
+
+      const msgId = generateSecureId('msg');
+      const dmMeta = resolveDmParticipants(targetRoomId);
+      const msgDoc: any = {
+        id: msgId,
+        roomId: targetRoomId,
+        u: loginUser.id,
+        t: sanitizeMessageText(`📊 投票: ${pollDoc.question}`).slice(0, 1000),
+        time: now,
+        isAnonymous: pollDoc.isAnonymous,
+        pollId,
+        ...dmMeta,
+      };
+      await fb.setDoc(getDocRef('messages', msgId), msgDoc);
+      setAllMessages((prev) => [...prev, msgDoc]);
+      triggerPushForMessage(msgDoc);
+
+      showToast('投票をトークに送信しました！');
+      return true;
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, '投票の作成に失敗しました。'));
+      return false;
+    } finally {
+      setIsPollGiftBusy(false);
+    }
+  };
+
+  const handleVotePoll = async (poll: PollItem, optionIndex: number) => {
+    const uid = ensureUidOwnershipForWrite('投票');
+    if (!uid) return;
+    if (poll.isClosed || (poll.endsAt && poll.endsAt > 0 && Date.now() > poll.endsAt)) {
+      showToast('この投票はすでに終了しています。');
+      return;
+    }
+    setIsPollGiftBusy(true);
+    try {
+      const pRef = getDocRef('polls', poll.id);
+      const nextVotes = await fb.runTransaction(async (tx: any) => {
+        const snap = await tx.get(pRef);
+        if (!snap.exists()) throw new Error('投票が見つかりませんでした。');
+        const d: any = snap.data();
+        if (d.isClosed || (d.endsAt && d.endsAt > 0 && Date.now() > d.endsAt)) {
+          throw new Error('この投票はすでに締切済みです。');
+        }
+        const updatedVotes = { ...(d.votes || {}), [uid]: optionIndex };
+        tx.update(pRef, { votes: updatedVotes });
+        return updatedVotes;
+      });
+      setPolls((prev) => prev.map((p) => (p.id === poll.id ? { ...p, votes: nextVotes } : p)));
+      showToast('投票を反映しました！');
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, '投票の送信に失敗しました。'));
+    } finally {
+      setIsPollGiftBusy(false);
+    }
+  };
+
+  const handleClosePoll = async (poll: PollItem) => {
+    const uid = ensureUidOwnershipForWrite('投票の締切');
+    if (!uid) return;
+    setIsPollGiftBusy(true);
+    try {
+      await fb.upd(getDocRef('polls', poll.id), { isClosed: true });
+      setPolls((prev) => prev.map((p) => (p.id === poll.id ? { ...p, isClosed: true } : p)));
+      showToast('投票を締め切りました。');
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, '投票の締切に失敗しました。'));
+    } finally {
+      setIsPollGiftBusy(false);
+    }
+  };
+
+  const handleSendCoinGift = async (input: SendGiftInput): Promise<boolean> => {
+    const uid = ensureUidOwnershipForWrite('コインギフト送信');
+    if (!uid || !loginUser?.id) return false;
+    const toUser = input.toUser.trim();
+    const amount = Math.floor(Number(input.amount));
+    const targetRoomId = input.targetRoomId || '';
+    const isAllowedRoom =
+      targetRoomId.startsWith('dm_') ||
+      (targetRoomId.startsWith('pri_') && targetRoomId !== 'private_rooms');
+    if (!isAllowedRoom) {
+      showToast('コインギフトはDMまたはプライベートルーム内でのみ送信できます。');
+      return false;
+    }
+    if (!toUser || toUser === loginUser.id) {
+      showToast('有効な送り先を指定してください。');
+      return false;
+    }
+    if (!Number.isInteger(amount) || amount < 1 || amount > 5000) {
+      showToast('送金額は1〜5,000コインで指定してください。');
+      return false;
+    }
+
+    setIsPollGiftBusy(true);
+    try {
+      const giftId = generateSecureId('gift');
+      const now = Date.now();
+
+      const senderRef = getDocRef('users', loginUser.id);
+      const recipientRef = getDocRef('users', toUser);
+      const giftRef = getDocRef('coin_gifts', giftId);
+
+      const { createdGift, nextSenderCoins } = await fb.runTransaction(async (tx: any) => {
+        const senderSnap = await tx.get(senderRef);
+        const recipientSnap = await tx.get(recipientRef);
+        if (!senderSnap.exists()) throw new Error('送信元のユーザー情報が見つかりません。');
+        if (!recipientSnap.exists()) throw new Error(`ユーザー @${toUser} が見つかりません。`);
+
+        const sData: any = senderSnap.data() || {};
+        const rData: any = recipientSnap.data() || {};
+        const currentSenderCoins = Number(sData.coins ?? 0);
+        if (typeof sData.coins !== 'number' || currentSenderCoins < amount) {
+          throw new Error(`所持コイン（${currentSenderCoins.toLocaleString()}枚）が不足しています。`);
+        }
+
+        const recipientUids = Array.from(
+          new Set([
+            ...(rData.authUid ? [rData.authUid] : []),
+            ...(Array.isArray(rData.authUids) ? rData.authUids : []),
+            ...resolveUserUids(toUser),
+          ].filter(Boolean))
+        ).slice(0, 20);
+
+        const giftDoc: CoinGiftItem = {
+          id: giftId,
+          fromUser: loginUser.id,
+          fromUid: uid,
+          toUser,
+          ...(recipientUids.length > 0 ? { recipientUids } : {}),
+          amount,
+          message: sanitizeMessageText(input.message || '').slice(0, 200),
+          roomId: targetRoomId,
+          status: 'pending',
+          createdAt: now,
+        };
+
+        const updatedCoins = currentSenderCoins - amount;
+        tx.update(senderRef, { coins: updatedCoins });
+        tx.set(giftRef, giftDoc);
+        return { createdGift: giftDoc, nextSenderCoins: updatedCoins };
+      });
+
+      setCoinGifts((prev) => [createdGift, ...prev.filter((g) => g.id !== giftId)]);
+      setLoginUser((prev: any) => (prev ? { ...prev, coins: nextSenderCoins } : prev));
+      setDbUsers((prev: any) =>
+        prev?.[loginUser.id]
+          ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], coins: nextSenderCoins } }
+          : prev
+      );
+
+      const msgId = generateSecureId('msg');
+      const dmMeta = targetRoomId.startsWith('dm_')
+        ? (() => {
+            const uidSet = new Set<string>([
+              uid,
+              ...resolveUserUids(loginUser.id),
+              ...resolveUserUids(toUser),
+            ].filter(Boolean));
+            return {
+              participants: [loginUser.id, toUser],
+              ...(uidSet.size > 0 ? { participantUids: Array.from(uidSet).slice(0, 20) } : {}),
+            };
+          })()
+        : {};
+      const msgDoc: any = {
+        id: msgId,
+        roomId: targetRoomId,
+        u: loginUser.id,
+        t: sanitizeMessageText(`🎁 @${toUser} へ ${amount.toLocaleString()}コインのギフトを送りました！`),
+        time: now,
+        isAnonymous: false,
+        giftId,
+        ...dmMeta,
+      };
+      await fb.setDoc(getDocRef('messages', msgId), msgDoc);
+      setAllMessages((prev) => [...prev, msgDoc]);
+      triggerPushForMessage(msgDoc);
+
+      showToast(`🪙 @${toUser} に ${amount.toLocaleString()} コインギフトを送りました！`);
+      return true;
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, 'コインギフトの送信に失敗しました。'));
+      return false;
+    } finally {
+      setIsPollGiftBusy(false);
+    }
+  };
+
+  const handleClaimCoinGift = async (gift: CoinGiftItem) => {
+    const uid = ensureUidOwnershipForWrite('コインギフトの受取');
+    if (!uid || !loginUser?.id) return;
+    if (gift.toUser !== loginUser.id) {
+      showToast('このギフトの受取人ではありません。');
+      return;
+    }
+    setIsPollGiftBusy(true);
+    try {
+      const giftRef = getDocRef('coin_gifts', gift.id);
+      const userRef = getDocRef('users', loginUser.id);
+      const now = Date.now();
+      const { nextCoins, claimedAt } = await fb.runTransaction(async (tx: any) => {
+        const gSnap = await tx.get(giftRef);
+        const uSnap = await tx.get(userRef);
+        if (!gSnap.exists()) throw new Error('ギフトが見つかりません。');
+        const gd: any = gSnap.data();
+        if (gd.status !== 'pending') throw new Error('このギフトはすでに処理済みです。');
+        const currentCoins = Number(uSnap.exists() ? (uSnap.data()?.coins ?? 0) : 0);
+        const updatedCoins = currentCoins + Number(gd.amount || 0);
+        tx.update(giftRef, { status: 'claimed', claimedAt: now, claimedByUid: uid });
+        tx.update(userRef, { coins: updatedCoins, lastGiftTxId: gift.id });
+        return { nextCoins: updatedCoins, claimedAt: now };
+      });
+
+      setCoinGifts((prev) =>
+        prev.map((g) => (g.id === gift.id ? { ...g, status: 'claimed', claimedAt, claimedByUid: uid } : g))
+      );
+      setLoginUser((prev: any) => (prev ? { ...prev, coins: nextCoins } : prev));
+      setDbUsers((prev: any) =>
+        prev?.[loginUser.id]
+          ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], coins: nextCoins } }
+          : prev
+      );
+      showToast(`🎉 ${gift.amount.toLocaleString()} コインを受け取りました！`);
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, 'ギフトの受取に失敗しました。'));
+    } finally {
+      setIsPollGiftBusy(false);
+    }
+  };
+
+  const handleCancelCoinGift = async (gift: CoinGiftItem) => {
+    const uid = ensureUidOwnershipForWrite('コインギフトの返金');
+    if (!uid || !loginUser?.id) return;
+    if (gift.fromUser !== loginUser.id) {
+      showToast('送信者本人のみ取り消しできます。');
+      return;
+    }
+    setIsPollGiftBusy(true);
+    try {
+      const giftRef = getDocRef('coin_gifts', gift.id);
+      const userRef = getDocRef('users', loginUser.id);
+      const now = Date.now();
+      const { nextCoins, claimedAt } = await fb.runTransaction(async (tx: any) => {
+        const gSnap = await tx.get(giftRef);
+        const uSnap = await tx.get(userRef);
+        if (!gSnap.exists()) throw new Error('ギフトが見つかりません。');
+        const gd: any = gSnap.data();
+        if (gd.status !== 'pending') throw new Error('受取待ちのギフトのみ取り消しできます。');
+        const currentCoins = Number(uSnap.exists() ? (uSnap.data()?.coins ?? 0) : 0);
+        const updatedCoins = currentCoins + Number(gd.amount || 0);
+        tx.update(giftRef, { status: 'cancelled', claimedAt: now, claimedByUid: uid });
+        tx.update(userRef, { coins: updatedCoins, lastGiftTxId: gift.id });
+        return { nextCoins: updatedCoins, claimedAt: now };
+      });
+
+      setCoinGifts((prev) =>
+        prev.map((g) => (g.id === gift.id ? { ...g, status: 'cancelled', claimedAt, claimedByUid: uid } : g))
+      );
+      setLoginUser((prev: any) => (prev ? { ...prev, coins: nextCoins } : prev));
+      setDbUsers((prev: any) =>
+        prev?.[loginUser.id]
+          ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], coins: nextCoins } }
+          : prev
+      );
+      showToast(`ギフトを取り消し、🪙 ${gift.amount.toLocaleString()} コインを返金しました。`);
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, '返金処理に失敗しました。'));
+    } finally {
+      setIsPollGiftBusy(false);
+    }
+  };
+
+  const redeemOneTimeQrToken = async (token: string, openChat = false): Promise<{ ok: boolean; ownerId?: string }> => {
+    const uid = ensureUidOwnershipForWrite('QRで友達追加');
+    if (!loginUser?.id || !uid) {
       return { ok: false };
     }
     try {
@@ -4016,7 +4596,7 @@ export default function App() {
     } catch (err: any) {
       const rawMsg = String(err?.message || '');
       if (rawMsg.includes('Missing or insufficient permissions') || rawMsg.includes('permission-denied')) {
-        showToast("権限エラーによりQR追加を実行できませんでした。最新ルールのデプロイまたは再ログインをご確認ください。");
+        showToast("権限エラーによりQR追加を実行できませんでした。Google/メールでの再認証または最新ルールの反映をご確認ください。");
       } else {
         showToast(rawMsg || "QRコードの検証・友達追加に失敗しました。");
       }
@@ -4025,8 +4605,10 @@ export default function App() {
   };
 
   const handleAddFriendById = async (rawFriendId: string, openChat = false): Promise<boolean> => {
+    const uid = ensureUidOwnershipForWrite('友達追加');
+    if (!uid || !loginUser?.id) return false;
     const friendId = rawFriendId.trim();
-    if (!friendId || !loginUser?.id) return false;
+    if (!friendId) return false;
     if (!/^[a-zA-Z0-9_\-]{1,48}$/.test(friendId)) {
       showToast("不正なユーザーID形式です。");
       return false;
@@ -4060,8 +4642,8 @@ export default function App() {
         setRoom(dmRoomId);
       }
       return true;
-    } catch (e) {
-      showToast("追加に失敗しました。");
+    } catch (e: any) {
+      showToast(formatFirestoreWriteError(e, "友達追加に失敗しました。"));
       return false;
     }
   };
@@ -4813,7 +5395,7 @@ export default function App() {
                 <button
                   key={m.i}
                   onClick={() => { setRoom(m.i); setIsMobileSidebarOpen(false); setSelectedBlog(null); }}
-                  className={`p-2.5 rounded-xl flex items-center justify-center transition ${room === m.i ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}
+                  className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${room === m.i ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}
                   title={m.l}
                 >
                   <Icon name={m.n} size={18} />
@@ -5016,6 +5598,8 @@ export default function App() {
     room !== 'private_rooms' &&
     (room === 'public' || room === 'public_24h' || room.startsWith('room_') || (room.startsWith('pri_') && room !== 'private_rooms') || room.startsWith('dm_') || (!!publicRooms[room] && room !== 'public_rooms') || (!!threadRooms[room] && room !== 'thread_rooms'));
 
+  const isPollGiftRoom = room.startsWith('dm_') || (room.startsWith('pri_') && room !== 'private_rooms');
+
   return (
     <div className={`fixed inset-0 pwa-app-shell flex overflow-hidden ${styles.bgMain} font-sans transition-colors duration-300`} style={getCustomInlineStyle('bg')}>
       
@@ -5069,6 +5653,33 @@ export default function App() {
         </div>
 
         {selectedHashTag && <div className="bg-cyan-500/10 border-b border-cyan-500/20 px-4 py-2 flex items-center justify-between text-xs font-bold text-cyan-600 dark:text-cyan-400 shrink-0"><span className="flex items-center gap-1.5"><Icon name="Hash" size={14}/>タグ「{selectedHashTag}」で絞り込み中</span><button onClick={()=>setSelectedHashTag('')} className="px-2 py-1 bg-cyan-600 text-white rounded-md text-[10px]">解除</button></div>}
+
+        {/* Firebase Auth UID未一致 / ゲスト状態での再認証バナー */}
+        {loginUser && isDbReady && !hasActiveFirebaseOwnership && (loginUser.authProvider === 'google' || loginUser.authProvider === 'password' || activeKnownUids.length > 0) && (
+          <div className="bg-gradient-to-r from-rose-900/95 via-amber-900/90 to-rose-950/95 text-white px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 shadow border-b border-rose-500/40 shrink-0 z-40 animate-fadeIn">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="p-1 bg-amber-400 text-slate-900 rounded-lg font-black text-[10px] shrink-0"><Icon name="Shield" size={13} /></span>
+              <span className="leading-snug">
+                <strong>再認証が必要です:</strong> 現在この端末はゲスト状態のため、<strong>@{loginUser.id}</strong> の友達追加・送信操作が制限されています。
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={handleLinkCurrentAccountWithGoogle}
+                disabled={isPending}
+                className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-800 rounded-lg font-black text-[11px] flex items-center gap-1.5 shadow cursor-pointer transition border-0"
+              >
+                <GoogleIcon size={13} /> {isPending ? "処理中..." : "Googleで再認証"}
+              </button>
+              <button
+                onClick={handleLogout}
+                className="px-2.5 py-1.5 bg-black/35 hover:bg-black/50 text-white rounded-lg font-bold text-[11px] cursor-pointer transition border border-white/20"
+              >
+                再ログイン画面へ
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* 未連携アカウントに対する引き継ぎ・保護バナー */}
         {loginUser && (!loginUser.authProvider || loginUser.authProvider === 'anonymous') && !isLinkPromptDismissed && (
@@ -5358,45 +5969,95 @@ export default function App() {
                           {/* Message Bubble + Status Container */}
                           <div className={`flex items-end gap-2 ${isMe ? 'flex-row-reverse' : ''}`}>
                             
-                            {/* Message Bubble container with LINE-style styling */}
-                            <div 
-                              onClick={() => setLineContextMenuMsg(m)}
-                              className={`relative group/bubble cursor-pointer transition-transform duration-150 active:scale-[0.98] ${
-                                m.isSticker 
-                                  ? 'bg-transparent shadow-none p-1.5' 
-                                  : (isMe 
-                                      ? 'bg-purple-600 text-white rounded-[18px] rounded-tr-[4px] px-3.5 py-2.5 shadow-sm border border-purple-550/10' 
-                                      : `${styles.bgCard} border ${styles.borderMain} text-slate-800 dark:text-slate-200 rounded-[18px] rounded-tl-[4px] px-3.5 py-2.5 shadow-sm`)
-                              } text-sm max-w-sm break-all`}
-                              style={!m.isSticker && isMe ? getCustomInlineStyle('primary') : (!m.isSticker ? getCustomInlineStyle('card') : {})}
-                            >
-                              {m.isSticker ? (
-                                m.t.startsWith('data:') ? (
-                                  sanitizeImageSrc(m.t) ? <img src={sanitizeImageSrc(m.t)!} className="max-w-[120px] rounded-lg animate-fadeIn" referrerPolicy="no-referrer" /> : null
+                            {/* Message Bubble or Interactive Embed Card (DM / Private Rooms Only) */}
+                            {isPollGiftRoom && (m.pollId || m.giftId) ? (
+                              <div className="w-[290px] sm:w-[340px] max-w-full space-y-1.5">
+                                {m.pollId && (() => {
+                                  const linkedPoll = polls.find((p) => p.id === m.pollId);
+                                  if (!linkedPoll) {
+                                    return (
+                                      <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-3 text-xs font-semibold ${styles.textMuted}`}>
+                                        {m.t || '投票データを読み込み中...'}
+                                      </div>
+                                    );
+                                  }
+                                  return (
+                                    <PollEmbedCard
+                                      poll={linkedPoll}
+                                      currentUid={fb.auth.currentUser?.uid || currentUser?.uid}
+                                      currentUserId={loginUser?.id}
+                                      isAdmin={isAdmin}
+                                      onVote={handleVotePoll}
+                                      onClosePoll={handleClosePoll}
+                                      onOpenUserProfile={(uidTarget) => setProfileTarget(uidTarget)}
+                                      isBusy={isPollGiftBusy}
+                                      styles={styles}
+                                      primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+                                    />
+                                  );
+                                })()}
+                                {m.giftId && (() => {
+                                  const linkedGift = coinGifts.find((g) => g.id === m.giftId);
+                                  if (!linkedGift) {
+                                    return (
+                                      <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-3 text-xs font-semibold ${styles.textMuted}`}>
+                                        {m.t || 'ギフトデータを読み込み中...'}
+                                      </div>
+                                    );
+                                  }
+                                  return (
+                                    <GiftEmbedCard
+                                      gift={linkedGift}
+                                      currentUserId={loginUser?.id}
+                                      onClaim={handleClaimCoinGift}
+                                      onCancel={handleCancelCoinGift}
+                                      onOpenUserProfile={(uidTarget) => setProfileTarget(uidTarget)}
+                                      isBusy={isPollGiftBusy}
+                                      styles={styles}
+                                    />
+                                  );
+                                })()}
+                              </div>
+                            ) : (
+                              <div 
+                                onClick={() => setLineContextMenuMsg(m)}
+                                className={`relative group/bubble cursor-pointer transition-transform duration-150 active:scale-[0.98] ${
+                                  m.isSticker 
+                                    ? 'bg-transparent shadow-none p-1.5' 
+                                    : (isMe 
+                                        ? 'bg-purple-600 text-white rounded-[18px] rounded-tr-[4px] px-3.5 py-2.5 shadow-sm border border-purple-550/10' 
+                                        : `${styles.bgCard} border ${styles.borderMain} text-slate-800 dark:text-slate-200 rounded-[18px] rounded-tl-[4px] px-3.5 py-2.5 shadow-sm`)
+                                } text-sm max-w-sm break-all`}
+                                style={!m.isSticker && isMe ? getCustomInlineStyle('primary') : (!m.isSticker ? getCustomInlineStyle('card') : {})}
+                              >
+                                {m.isSticker ? (
+                                  m.t.startsWith('data:') ? (
+                                    sanitizeImageSrc(m.t) ? <img src={sanitizeImageSrc(m.t)!} className="max-w-[120px] rounded-lg animate-fadeIn" referrerPolicy="no-referrer" /> : null
+                                  ) : (
+                                    <span className={`${isSingleEmoji(m.t) ? 'sticker-text text-5xl' : 'text-sm font-black bg-purple-100/40 dark:bg-purple-950/20 text-purple-600 dark:text-purple-400 px-3 py-2 rounded-xl border border-purple-200/30 dark:border-purple-800/20'} select-none inline-block animate-fadeIn`}>
+                                      {m.t}
+                                    </span>
+                                  )
                                 ) : (
-                                  <span className={`${isSingleEmoji(m.t) ? 'sticker-text text-5xl' : 'text-sm font-black bg-purple-100/40 dark:bg-purple-950/20 text-purple-600 dark:text-purple-400 px-3 py-2 rounded-xl border border-purple-200/30 dark:border-purple-800/20'} select-none inline-block animate-fadeIn`}>
-                                    {m.t}
-                                  </span>
-                                )
-                              ) : (
-                                <div className="space-y-1.5">
-                                  {sanitizeImageSrc(m.img) && (
-                                    <div 
-                                      onClick={(e) => { 
-                                        e.stopPropagation(); 
-                                        setZoomedImage(sanitizeImageSrc(m.img)); 
-                                      }} 
-                                      className="relative inline-block cursor-zoom-in overflow-hidden rounded-xl"
-                                    >
-                                      <img src={sanitizeImageSrc(m.img)!} loading="lazy" decoding="async" className="max-w-full max-h-48 object-contain select-none transition duration-200 hover:opacity-95" referrerPolicy="no-referrer" />
-                                    </div>
-                                  )}
-                                  {m.t && (
-                                    <p className="whitespace-pre-wrap leading-relaxed">{renderTextWithLinksAndTags(m.t)}</p>
-                                  )}
-                                </div>
-                              )}
-                            </div>
+                                  <div className="space-y-1.5">
+                                    {sanitizeImageSrc(m.img) && (
+                                      <div 
+                                        onClick={(e) => { 
+                                          e.stopPropagation(); 
+                                          setZoomedImage(sanitizeImageSrc(m.img)); 
+                                        }} 
+                                        className="relative inline-block cursor-zoom-in overflow-hidden rounded-xl"
+                                      >
+                                        <img src={sanitizeImageSrc(m.img)!} loading="lazy" decoding="async" className="max-w-full max-h-48 object-contain select-none transition duration-200 hover:opacity-95" referrerPolicy="no-referrer" />
+                                      </div>
+                                    )}
+                                    {m.t && (
+                                      <p className="whitespace-pre-wrap leading-relaxed">{renderTextWithLinksAndTags(m.t)}</p>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
 
                             {/* Status & Timestamp */}
                             <div className={`flex flex-col text-[10px] text-slate-400 dark:text-slate-500 shrink-0 font-medium leading-none mb-1 select-none ${isMe ? 'items-end' : 'items-start'}`}>
@@ -5492,6 +6153,41 @@ export default function App() {
                       }
                     }}/>
                   </button>
+
+                  {isPollGiftRoom && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setIsQuickPollModalOpen(true)}
+                        className="p-2 sm:p-2.5 text-slate-500 hover:text-purple-500 bg-transparent border-0 cursor-pointer shrink-0"
+                        title="投票を作成"
+                        aria-label="投票を作成"
+                      >
+                        <Icon name="BarChart3" size={18} />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setIsQuickGiftModalOpen(true)}
+                        className="relative p-2 sm:p-2.5 text-slate-500 hover:text-amber-500 bg-transparent border-0 cursor-pointer shrink-0"
+                        title="コインギフト"
+                        aria-label="コインギフト"
+                      >
+                        <Icon name="Gift" size={18} />
+                        {(() => {
+                          const pendingInRoom = coinGifts.filter(
+                            (g) => g.roomId === room && g.toUser === loginUser.id && g.status === 'pending'
+                          ).length;
+                          if (pendingInRoom === 0) return null;
+                          return (
+                            <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-black flex items-center justify-center tabular-nums">
+                              {pendingInRoom}
+                            </span>
+                          );
+                        })()}
+                      </button>
+                    </>
+                  )}
 
                   <input className={`flex-1 p-2.5 sm:p-3 ${styles.bgInput} rounded-2xl text-[16px] sm:text-xs outline-none border focus:ring-1 focus:ring-purple-500 min-w-0`} placeholder="メッセージを入力..." value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleSendMessage();}} />
                   <button onClick={()=>setIsAnonymousPost(!isAnonymousPost)} className={`p-2 sm:p-2.5 rounded-xl transition ${isAnonymousPost?'bg-purple-600 text-white shadow-sm':'text-slate-400 bg-black/5 dark:bg-white/5'} border-0 cursor-pointer shrink-0`} title="匿名切替"><Icon name="EyeOff" size={16}/></button>
@@ -6475,13 +7171,7 @@ export default function App() {
                                     <button
                                       onClick={async (e) => {
                                         e.stopPropagation();
-                                        try {
-                                          await fb.addDoc(getColRef('friends'), { user: loginUser.id, friend: u.id, time: Date.now() });
-                                          showToast(`@${u.id} を友達に追加しました！`);
-                                          setFriendIdInput('');
-                                        } catch(err) {
-                                          showToast("追加に失敗しました。");
-                                        }
+                                        await handleAddFriendById(u.id, false);
                                       }}
                                       className="px-2 py-1 bg-purple-600 text-white font-extrabold rounded-lg text-[9px] border-0 cursor-pointer shrink-0"
                                     >
@@ -7770,15 +8460,80 @@ export default function App() {
                   </div>
                 </div>
               )}
-              <div className="flex items-center gap-3 pl-1">
+              <div className="flex items-center gap-2 sm:gap-3 pl-1 flex-wrap">
                 <button onClick={()=>setIsTweetStickerMenuOpen(!isTweetStickerMenuOpen)} className={`p-2.5 ${theme==='dark'?'text-slate-300 hover:bg-white/5':'text-slate-605 hover:bg-slate-100'} rounded-xl text-amber-500`}><Icon name="Smile" size={18}/></button>
                 <button onClick={()=>fileInputRef.current?.click()} className={`p-2.5 ${theme==='dark'?'text-slate-300 hover:bg-white/5':'text-slate-605 hover:bg-slate-100'} rounded-xl`}><Icon name="Image" size={18}/><input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={(e:any)=>{ const file = e.target.files[0]; if(file) { const reader = new FileReader(); reader.onload=async (ev:any)=>{ const comp = await compressImage(ev.target.result); setSelectedImage(comp); }; reader.readAsDataURL(file); } }}/></button>
-                <button onClick={()=>setIsAnonymousPost(!isAnonymousPost)} className={`flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-bold ${isAnonymousPost?'bg-purple-600 text-white shadow-sm':(theme==='dark'?'bg-[#1a2333] text-slate-400 hover:bg-[#232f44]':'bg-slate-100 text-slate-600 hover:bg-slate-200')}`} style={isAnonymousPost?getCustomInlineStyle('primary'):{}}><Icon name="EyeOff" size={13}/> 匿名にする</button>
+                <button onClick={()=>setIsAnonymousPost(!isAnonymousPost)} className={`flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-bold whitespace-nowrap ${isAnonymousPost?'bg-purple-600 text-white shadow-sm':(theme==='dark'?'bg-[#1a2333] text-slate-400 hover:bg-[#232f44]':'bg-slate-100 text-slate-600 hover:bg-slate-200')}`} style={isAnonymousPost?getCustomInlineStyle('primary'):{}}><Icon name="EyeOff" size={13}/> 匿名にする</button>
               </div>
-              <button onClick={()=>handlePostTweet()} disabled={isPending || (!tweetInput.trim() && !selectedImage)} className="px-6 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-full text-xs font-black shadow-lg" style={getCustomInlineStyle('primary')}>{isPending?"投稿中...":"つぶやく"}</button>
+              <button onClick={()=>handlePostTweet()} disabled={isPending || (!tweetInput.trim() && !selectedImage)} className="px-6 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-full text-xs font-black shadow-lg whitespace-nowrap" style={getCustomInlineStyle('primary')}>{isPending?"投稿中...":"つぶやく"}</button>
             </div>
           </div>
         </div>
+      )}
+
+      {/* DM & Private Room Only: Poll Composer Modal */}
+      {isQuickPollModalOpen && loginUser && isPollGiftRoom && (
+        <PollComposerModal
+          isOpen={true}
+          roomId={room}
+          roomLabel={
+            room.startsWith('dm_')
+              ? `DM (@${(resolveDmParticipants(room) as any)?.participants?.find((p: string) => p !== loginUser.id) || room})`
+              : `プライベート: ${allRoomsList.find((r: any) => r.id === room)?.name || room}`
+          }
+          onClose={() => setIsQuickPollModalOpen(false)}
+          onSubmit={handleCreatePoll}
+          isBusy={isPollGiftBusy}
+          styles={styles}
+          primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+        />
+      )}
+
+      {/* DM & Private Room Only: Coin Gift Send & History Modal */}
+      {isQuickGiftModalOpen && loginUser && isPollGiftRoom && (
+        <CoinGiftModal
+          isOpen={true}
+          roomId={room}
+          roomLabel={
+            room.startsWith('dm_')
+              ? `DM (@${(resolveDmParticipants(room) as any)?.participants?.find((p: string) => p !== loginUser.id) || room})`
+              : `プライベート: ${allRoomsList.find((r: any) => r.id === room)?.name || room}`
+          }
+          currentUserId={loginUser.id}
+          currentCoins={Number(loginUser.coins || 0)}
+          defaultRecipientId={
+            room.startsWith('dm_')
+              ? ((resolveDmParticipants(room) as any)?.participants?.find((p: string) => p !== loginUser.id) || '')
+              : ''
+          }
+          roomMemberIds={
+            room.startsWith('pri_')
+              ? ((allRoomsList.find((r: any) => r.id === room)?.members as string[]) || [])
+              : []
+          }
+          friendIds={Array.from(
+            new Set([
+              ...((dbUsers?.[loginUser.id]?.friends as string[]) || []),
+              ...allFriends
+                .map((f: any) => (f.user === loginUser.id ? f.friend : f.user))
+                .filter(Boolean),
+            ])
+          ).filter((id) => id && id !== loginUser.id)}
+          allUsersDict={dbUsers}
+          roomGifts={coinGifts
+            .filter((g) => g.roomId === room)
+            .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))}
+          onClose={() => setIsQuickGiftModalOpen(false)}
+          onSendGift={handleSendCoinGift}
+          onClaimGift={handleClaimCoinGift}
+          onCancelGift={handleCancelCoinGift}
+          onOpenUserProfile={(uidTarget) => {
+            setIsQuickGiftModalOpen(false);
+            setProfileTarget(uidTarget);
+          }}
+          isBusy={isPollGiftBusy}
+          styles={styles}
+        />
       )}
 
       {/* Broadcast DM Modal */}

@@ -405,6 +405,121 @@ describe('Wasechat Security Fortress Rules', () => {
     // Eve cannot read alice & bob's DM
     await assertFails(eveCtx.firestore().doc(`${rootPath}/messages/msg_secret_1`).get());
   });
+
+  // [19] Real-Time Poll Voter Integrity (DM & Private Chat Only)
+  it('Payload [19] - Should deny public polls, allow DM poll voting only for own authUid, and deny outsider votes or forged keys', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', time: 0 });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', time: 0 });
+      await db.doc(`${rootPath}/users/eve`).set({ id: 'eve', authUid: 'eve_uid', time: 0 });
+    });
+
+    const aliceCtx = testEnv.authenticatedContext('alice_uid');
+    const bobCtx = testEnv.authenticatedContext('bob_uid');
+    const eveCtx = testEnv.authenticatedContext('eve_uid');
+    const pollId = 'poll_1700000000000_AbCd1234';
+
+    // Public poll creation must be denied
+    await assertFails(aliceCtx.firestore().doc(`${rootPath}/polls/poll_public_1`).set({
+      id: 'poll_public_1',
+      question: '公開投票',
+      options: ['A', 'B'],
+      votes: {},
+      creator: 'alice',
+      creatorUid: 'alice_uid',
+      isAnonymous: false,
+      isClosed: false,
+      isRestricted: false,
+      roomId: 'public',
+      participantUids: ['alice_uid'],
+      createdAt: Date.now(),
+      endsAt: 0
+    }));
+
+    // Valid DM poll creation succeeds
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/polls/${pollId}`).set({
+      id: pollId,
+      question: '今日のランチは？',
+      options: ['ラーメン', 'カレー'],
+      votes: {},
+      creator: 'alice',
+      creatorUid: 'alice_uid',
+      isAnonymous: false,
+      isClosed: false,
+      isRestricted: true,
+      roomId: 'dm_alice_bob',
+      participantUids: ['alice_uid', 'bob_uid'],
+      createdAt: Date.now(),
+      endsAt: 0
+    }));
+
+    // Bob (DM participant) votes validly under his own UID
+    await assertSucceeds(bobCtx.firestore().doc(`${rootPath}/polls/${pollId}`).update({
+      votes: { bob_uid: 1 }
+    }));
+
+    // Outsider Eve cannot read or vote in alice & bob's DM poll
+    await assertFails(eveCtx.firestore().doc(`${rootPath}/polls/${pollId}`).get());
+    await assertFails(eveCtx.firestore().doc(`${rootPath}/polls/${pollId}`).update({
+      votes: { bob_uid: 1, eve_uid: 0 }
+    }));
+
+    // Bob cannot overwrite Alice's vote or use out-of-range option index
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/polls/${pollId}`).update({
+      votes: { bob_uid: 1, alice_uid: 0 }
+    }));
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/polls/${pollId}`).update({
+      votes: { bob_uid: 5 }
+    }));
+  });
+
+  // [20] Escrow Coin Gift Atomicity (DM & Private Chat Only)
+  it('Payload [20] - Should deny public room gifts, unbacked gifts, or inflating balance without valid gift tx', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', coins: 300, time: 0 });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', coins: 50, time: 0 });
+    });
+
+    const aliceCtx = testEnv.authenticatedContext('alice_uid');
+    const bobCtx = testEnv.authenticatedContext('bob_uid');
+    const giftId = 'gift_1700000000000_XyZ9876';
+
+    // Alice cannot mint a gift without deducting her coins atomically
+    await assertFails(aliceCtx.firestore().doc(`${rootPath}/coin_gifts/${giftId}`).set({
+      id: giftId,
+      fromUser: 'alice',
+      fromUid: 'alice_uid',
+      toUser: 'bob',
+      recipientUids: ['bob_uid'],
+      amount: 200,
+      message: 'ありがとう！',
+      roomId: 'dm_alice_bob',
+      status: 'pending',
+      createdAt: Date.now()
+    }));
+
+    // Alice cannot create a gift targeting public room
+    await assertFails(aliceCtx.firestore().doc(`${rootPath}/coin_gifts/gift_public_1`).set({
+      id: 'gift_public_1',
+      fromUser: 'alice',
+      fromUid: 'alice_uid',
+      toUser: 'bob',
+      recipientUids: ['bob_uid'],
+      amount: 50,
+      message: '公開部屋NG',
+      roomId: 'public',
+      status: 'pending',
+      createdAt: Date.now()
+    }));
+
+    // Bob cannot inflate coins via a fake lastGiftTxId
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/users/bob`).update({
+      coins: 5000,
+      lastGiftTxId: 'gift_fake_999'
+    }));
+  });
 });
 
 

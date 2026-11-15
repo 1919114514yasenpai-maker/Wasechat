@@ -27,7 +27,8 @@
         "lastNewsBonusTime": { "type": "string", "maxLength": 32 },
         "passkeys": { "type": "array", "maxItems": 10 },
         "isMigrated": { "type": "boolean" },
-        "disabledLegacyLogin": { "type": "boolean" }
+        "disabledLegacyLogin": { "type": "boolean" },
+        "lastGiftTxId": { "type": "string", "maxLength": 128 }
       },
       "required": ["id", "authUid", "time"]
     },
@@ -58,7 +59,9 @@
         "isAnonymous": { "type": "boolean" },
         "reactions": { "type": "object", "maxLength": 30 },
         "participants": { "type": "array", "maxLength": 20 },
-        "participantUids": { "type": "array", "maxLength": 20 }
+        "participantUids": { "type": "array", "maxLength": 20 },
+        "pollId": { "type": "string", "maxLength": 128 },
+        "giftId": { "type": "string", "maxLength": 128 }
       },
       "required": ["id", "u", "t", "time", "roomId"]
     },
@@ -136,6 +139,47 @@
         "usedAt": { "type": "number" }
       },
       "required": ["token", "ownerId", "ownerUid", "status", "createdAt", "expiresAt"]
+    },
+    "Poll": {
+      "title": "Poll",
+      "description": "Real-time interactive polls restricted strictly to DM and Private Chat rooms.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^poll_[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "question": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "options": { "type": "array", "maxLength": 6 },
+        "votes": { "type": "object", "maxLength": 500 },
+        "creator": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 48 },
+        "creatorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "isAnonymous": { "type": "boolean" },
+        "isClosed": { "type": "boolean" },
+        "isRestricted": { "type": "boolean" },
+        "roomId": { "type": "string", "pattern": "^(dm|pri)_[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "participantUids": { "type": "array", "maxLength": 200 },
+        "createdAt": { "type": "number" },
+        "endsAt": { "type": "number" }
+      },
+      "required": ["id", "question", "options", "votes", "creator", "creatorUid", "isAnonymous", "isClosed", "isRestricted", "roomId", "participantUids", "createdAt"]
+    },
+    "CoinGift": {
+      "title": "CoinGift",
+      "description": "Escrowed peer-to-peer Wasechat coin gifts restricted to DM and Private Chat rooms.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^gift_[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "fromUser": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 48 },
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toUser": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 48 },
+        "recipientUids": { "type": "array", "maxLength": 20 },
+        "amount": { "type": "integer" },
+        "message": { "type": "string", "maxLength": 200 },
+        "roomId": { "type": "string", "pattern": "^(dm|pri)_[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "claimed", "cancelled"] },
+        "createdAt": { "type": "number" },
+        "claimedAt": { "type": "number" },
+        "claimedByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "fromUser", "fromUid", "toUser", "amount", "message", "roomId", "status", "createdAt"]
     },
     "News": {
       "title": "News",
@@ -314,6 +358,14 @@
     "/artifacts/{appId}/public/data/friend_qr_tokens/{tokenId}": {
       "schema": "FriendQrToken",
       "description": "Single-use rotating QR code tokens for secure friend additions."
+    },
+    "/artifacts/{appId}/public/data/polls/{pollId}": {
+      "schema": "Poll",
+      "description": "Real-time polls shared across the hub, chats, and timeline."
+    },
+    "/artifacts/{appId}/public/data/coin_gifts/{giftId}": {
+      "schema": "CoinGift",
+      "description": "Escrowed coin gift transfers between users."
     },
     "/artifacts/{appId}/public/data/news/{docId}": {
       "schema": "News",
