@@ -18,7 +18,7 @@ const formatFirestoreErr = (err: any): string => {
     }
   } catch {}
   if (msg.includes('Missing or insufficient permissions') || msg.includes('permission-denied')) {
-    return '権限エラー: アカウントのGoogle/メール連携状態またはFirestoreルールをご確認ください。未連携の場合は設定からアカウント連携を行ってください。';
+    return '権限エラー: Google/メールでの再認証、またはFirebase側への最新firestore.rulesの反映をご確認ください。';
   }
   if (msg.includes('exceeds the maximum allowed size')) {
     return '画像サイズが大きすぎます。枚数を減らすかシンプルな画像でお試しください。';
@@ -94,6 +94,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
   const [view, setView] = useState<"home" | "studio" | "pack-creator" | "theme-creator" | "admin">("home");
   const [isPending, setIsPending] = useState(false);
   const [submitError, setSubmitError] = useState("");
+  const [adminError, setAdminError] = useState("");
   const [myStickers, setMyStickers] = useState<any[]>(() => {
     try {
       const saved = safeStorage.getItem(STORAGE_KEY);
@@ -972,43 +973,96 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
   // 管理者承認／却下
   const handleApproveSticker = async (app: any) => {
     if (!isAdmin) return;
+    setAdminError("");
     setIsPending(true);
     try {
-      const creatorId = app.applicantId || app.u;
-      const safePrice = Math.max(0, Math.min(100000, Number(app.price) || 0));
+      const rawCreator = String(app.applicantId || app.u || '').trim();
+      const validCreator = /^[a-zA-Z0-9_\-]{1,48}$/.test(rawCreator) ? rawCreator : undefined;
+      const safePrice = Math.max(0, Math.min(100000, Math.floor(Number(app.price) || 0)));
       const cleanName = sanitizeMessageText(app.title || '無題').trim().slice(0, 64) || '無題';
+      const safeAppIdSuffix = String(app.id || Date.now()).replace(/[^a-zA-Z0-9_\-]/g, '_');
 
       if (app.isTheme) {
-        const shopThemeId = 'theme_' + app.id;
-        await fb.setDoc(getDocRef('shop_themes', shopThemeId), {
+        const shopThemeId = ('theme_' + safeAppIdSuffix).slice(0, 128);
+        const tc = app.themeConfig && typeof app.themeConfig === 'object' ? app.themeConfig : {};
+        const normalizedThemeConfig: Record<string, string> = {
+          primary: String(tc.primary || '#8b5cf6').slice(0, 32),
+          bgLight: String(tc.bgLight || '#f8fafc').slice(0, 32),
+          textLight: String(tc.textLight || '#1e293b').slice(0, 32),
+          headerLight: String(tc.headerLight || '#ffffff').slice(0, 32),
+          bgDark: String(tc.bgDark || '#0f172a').slice(0, 32),
+          textDark: String(tc.textDark || '#f8fafc').slice(0, 32),
+          headerDark: String(tc.headerDark || '#1e293b').slice(0, 32),
+        };
+        if (typeof tc.primaryHover === 'string' && tc.primaryHover) {
+          normalizedThemeConfig.primaryHover = tc.primaryHover.slice(0, 32);
+        }
+
+        let safeImageUrl = typeof app.imageUrl === 'string' ? (sanitizeImageSrc(app.imageUrl) || app.imageUrl) : '';
+        if (safeImageUrl.length > 500000) {
+          safeImageUrl = await compressStickerImage(safeImageUrl, 280, 200000);
+        }
+
+        const themeDoc: Record<string, any> = {
           id: shopThemeId,
           name: cleanName,
           price: safePrice,
-          creator: creatorId,
-          themeConfig: app.themeConfig,
-          imageUrl: app.imageUrl || '',
+          themeConfig: normalizedThemeConfig,
+          imageUrl: safeImageUrl || '',
           time: Date.now()
-        });
+        };
+        if (validCreator) themeDoc.creator = validCreator;
+
+        await fb.setDoc(getDocRef('shop_themes', shopThemeId), themeDoc);
         await fb.upd(getDocRef('stamp_applications', app.id), { status: "approved" });
+        setActiveApplications(prev => prev.map(a => a.id === app.id ? { ...a, status: "approved" } : a));
         showToast("着せ替えを承認し、Wasechatショップに配信しました！ 🎨");
       } else {
-        const shopStickerPackId = 'pack_' + app.id;
-        await fb.setDoc(getDocRef('shop_stickers', shopStickerPackId), {
+        const shopStickerPackId = ('pack_' + safeAppIdSuffix).slice(0, 128);
+        const rawItemsSource = app.isPack && Array.isArray(app.items) && app.items.length > 0
+          ? app.items
+          : (app.imageUrl ? [app.imageUrl] : []);
+        const cleanedItems: string[] = [];
+        const perItemBudget = Math.max(25000, Math.floor(550000 / Math.max(1, Math.min(20, rawItemsSource.length))));
+        for (const item of rawItemsSource.slice(0, 20)) {
+          if (typeof item !== 'string' || !item.trim()) continue;
+          const sanitized = sanitizeImageSrc(item) || item;
+          if (sanitized.length > 300000) {
+            cleanedItems.push(await compressStickerImage(sanitized, 240, perItemBudget));
+          } else {
+            cleanedItems.push(sanitized);
+          }
+        }
+        if (cleanedItems.length === 0) {
+          cleanedItems.push("🎨");
+        }
+
+        let safeCoverUrl = typeof app.imageUrl === 'string' ? (sanitizeImageSrc(app.imageUrl) || app.imageUrl) : cleanedItems[0];
+        if (safeCoverUrl.length > 500000) {
+          safeCoverUrl = await compressStickerImage(safeCoverUrl, 240, 200000);
+        }
+
+        const stickerDoc: Record<string, any> = {
           id: shopStickerPackId,
           name: cleanName,
           price: safePrice,
           icon: "🎨",
-          imageUrl: app.imageUrl || '',
-          creator: creatorId,
-          items: app.isPack && Array.isArray(app.items) && app.items.length > 0 ? app.items : [app.imageUrl],
+          imageUrl: safeCoverUrl || '',
+          items: cleanedItems,
           time: Date.now()
-        });
+        };
+        if (validCreator) stickerDoc.creator = validCreator;
+
+        await fb.setDoc(getDocRef('shop_stickers', shopStickerPackId), stickerDoc);
         await fb.upd(getDocRef('stamp_applications', app.id), { status: "approved" });
+        setActiveApplications(prev => prev.map(a => a.id === app.id ? { ...a, status: "approved" } : a));
         showToast("スタンプパックを承認し、Wasechatスタンプショップに配信しました！ 🎉");
       }
     } catch (e: any) {
       console.error("Shop registration failed:", e);
-      showToast("配信エラー: " + formatFirestoreErr(e));
+      const formatted = formatFirestoreErr(e);
+      setAdminError(formatted);
+      showToast("配信エラー: " + formatted);
     } finally {
       setIsPending(false);
     }
@@ -1016,12 +1070,17 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
 
   const handleRejectSticker = async (app: any) => {
     if (!isAdmin) return;
+    setAdminError("");
     setIsPending(true);
     try {
       await fb.upd(getDocRef('stamp_applications', app.id), { status: "rejected" });
+      setActiveApplications(prev => prev.map(a => a.id === app.id ? { ...a, status: "rejected" } : a));
       showToast("申請を却下しました");
     } catch (e: any) {
-      showToast("却下エラー: " + formatFirestoreErr(e));
+      console.error("Reject failed:", e);
+      const formatted = formatFirestoreErr(e);
+      setAdminError(formatted);
+      showToast("却下エラー: " + formatted);
     } finally {
       setIsPending(false);
     }
@@ -1807,6 +1866,23 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
               <p className="text-[10px] text-slate-400 mt-1">一般の皆様から送信された自作スタンプパックやテーマの審査を行います。承認されると即座にショップへ追加・配信されます。</p>
             </div>
 
+            {(needsAccountSync || adminError) && (
+              <div className={`p-3 rounded-xl border text-[11px] font-bold space-y-2 ${adminError ? 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-300' : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'}`}>
+                <p className="leading-relaxed">
+                  {adminError || '⚠️ この端末では簡易・ゲスト認証で接続されているため、承認・却下を行う前にメールまたはGoogleアカウントでの再認証が必要です。'}
+                </p>
+                {onOpenSettings && needsAccountSync && (
+                  <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    className="w-full py-2 bg-amber-500 hover:bg-amber-600 text-white font-black rounded-lg text-[11px] transition flex items-center justify-center gap-1.5"
+                  >
+                    <Icon name="Settings" size={13} /> 設定を開いてメール/Google連携を行う
+                  </button>
+                )}
+              </div>
+            )}
+
             {activeApplications.filter(a => a.status === "pending").length === 0 ? (
               <div className="text-center py-12 bg-white dark:bg-slate-900 border border-slate-202 dark:border-slate-800 rounded-2xl text-slate-450 italic font-bold">
                 現在、未審査の保留中の申請アイテムはありません。
@@ -1825,8 +1901,8 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
                           {app.isTheme ? "🎨 テーマ" : (app.isPack ? "📦 パック" : "🧩 シングルスタンプ")}
                         </span>
                         <h4 className="font-bold text-sm truncate">{app.title}</h4>
-                        <span className="text-[10px] text-slate-400 block">作成申請者: @{app.applicantId}</span>
-                        <span className="text-[10px] text-amber-500 font-extrabold block">想定価格: {app.price === 0 ? "無料" : `🪙 ${app.price} コイン`}</span>
+                        <span className="text-[10px] text-slate-400 block">作成申請者: @{app.applicantId || app.u || 'unknown'}</span>
+                        <span className="text-[10px] text-amber-500 font-extrabold block">想定価格: {(Number(app.price) || 0) === 0 ? "無料" : `🪙 ${app.price} コイン`}</span>
 
                         {app.isPack && !app.isTheme && app.items && (
                           <div className="space-y-1 pt-1">
@@ -1844,8 +1920,8 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
                     </div>
 
                     <div className="flex flex-row md:flex-col gap-1.5 justify-end w-full md:w-32 shrink-0">
-                      <button onClick={() => handleRejectSticker(app)} disabled={isPending} className="flex-1 py-1.5 bg-red-100 dark:bg-red-500/10 text-red-500 rounded-lg font-bold border border-transparent hover:border-red-500/10">却下</button>
-                      <button onClick={() => handleApproveSticker(app)} disabled={isPending} className="flex-1 py-1.5 bg-green-500 hover:bg-green-600 text-white rounded-lg font-bold shadow-sm">承認、ショップ追加</button>
+                      <button type="button" onClick={() => handleRejectSticker(app)} disabled={isPending} className="flex-1 py-1.5 bg-red-100 dark:bg-red-500/10 text-red-500 rounded-lg font-bold border border-transparent hover:border-red-500/10 cursor-pointer">却下</button>
+                      <button type="button" onClick={() => handleApproveSticker(app)} disabled={isPending} className="flex-1 py-1.5 bg-green-500 hover:bg-green-600 text-white rounded-lg font-bold shadow-sm cursor-pointer">承認、ショップ追加</button>
                     </div>
                   </div>
                 ))}

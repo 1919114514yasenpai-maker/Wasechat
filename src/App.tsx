@@ -4587,10 +4587,15 @@ export default function App() {
     }
   };
 
-  const redeemOneTimeQrToken = async (token: string, openChat = false): Promise<{ ok: boolean; ownerId?: string }> => {
+  const redeemOneTimeQrToken = async (token: string, openChat = false): Promise<{ ok: boolean; ownerId?: string; error?: string }> => {
     const uid = ensureUidOwnershipForWrite('QRで友達追加');
     if (!loginUser?.id || !uid) {
-      return { ok: false };
+      return {
+        ok: false,
+        error: !hasActiveFirebaseOwnership && loginUser?.id
+          ? `このブラウザはゲスト（匿名）状態のため、@${loginUser.id} でQR追加を実行できません。設定または画面上部からGoogle/メールで再認証してください。`
+          : 'ログイン状態をご確認ください。'
+      };
     }
     try {
       const tokenRef = getDocRef('friend_qr_tokens', token);
@@ -4646,12 +4651,11 @@ export default function App() {
       return { ok: true, ownerId: redeemedOwnerId };
     } catch (err: any) {
       const rawMsg = String(err?.message || '');
-      if (rawMsg.includes('Missing or insufficient permissions') || rawMsg.includes('permission-denied')) {
-        showToast("権限エラーによりQR追加を実行できませんでした。Google/メールでの再認証または最新ルールの反映をご確認ください。");
-      } else {
-        showToast(rawMsg || "QRコードの検証・友達追加に失敗しました。");
-      }
-      return { ok: false };
+      const formatted = (rawMsg.includes('Missing or insufficient permissions') || rawMsg.includes('permission-denied'))
+        ? "権限エラーによりQR追加を実行できませんでした。Google/メールでの再認証または最新ルールの反映をご確認ください。"
+        : (rawMsg || "QRコードの検証・友達追加に失敗しました。");
+      showToast(formatted);
+      return { ok: false, error: formatted };
     }
   };
 
@@ -8394,24 +8398,22 @@ export default function App() {
                                       onClick={async () => {
                                         if (!ensureUidOwnershipForWrite('公式アカウント設定')) return;
                                         const newStatus = !isOfficial;
-                                        if (confirm(`@${u.id} の公式アカウント設定を${newStatus ? '有効' : '無効'}にしますか？`)) {
-                                          setIsPending(true);
-                                          try {
-                                            await fb.upd(getDocRef('users', u.id), { isOfficial: newStatus });
-                                            setDbUsers((prev: any) => {
-                                              const next = { ...prev, [u.id]: { ...(prev[u.id] || u), isOfficial: newStatus } };
-                                              safeStorage.setItem('wase_db_users', JSON.stringify(next));
-                                              return next;
-                                            });
-                                            if (loginUser?.id === u.id) {
-                                              setLoginUser((prev: any) => (prev ? { ...prev, isOfficial: newStatus } : prev));
-                                            }
-                                            showToast(`@${u.id} を公式アカウントに${newStatus ? '設定しました' : '解除しました'}！`);
-                                          } catch (err: any) {
-                                            showToast(formatFirestoreWriteError(err, '公式アカウント設定の更新に失敗しました。'));
-                                          } finally {
-                                            setIsPending(false);
+                                        setIsPending(true);
+                                        try {
+                                          await fb.upd(getDocRef('users', u.id), { isOfficial: newStatus });
+                                          setDbUsers((prev: any) => {
+                                            const next = { ...prev, [u.id]: { ...(prev[u.id] || u), isOfficial: newStatus } };
+                                            safeStorage.setItem('wase_db_users', JSON.stringify(next));
+                                            return next;
+                                          });
+                                          if (loginUser?.id === u.id) {
+                                            setLoginUser((prev: any) => (prev ? { ...prev, isOfficial: newStatus } : prev));
                                           }
+                                          showToast(`@${u.id} を公式アカウントに${newStatus ? '設定しました' : '解除しました'}！`);
+                                        } catch (err: any) {
+                                          showToast(formatFirestoreWriteError(err, '公式アカウント設定の更新に失敗しました。'));
+                                        } finally {
+                                          setIsPending(false);
                                         }
                                       }}
                                       disabled={isPending}
@@ -9157,7 +9159,7 @@ export default function App() {
       )}
 
       {customNotification && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[200] bg-[#4f46e5] border border-[#818cf8] px-6 py-3.5 rounded-2xl shadow-2xl flex items-center gap-2 animate-bounce text-white font-bold text-sm" style={getCustomInlineStyle('primary')}><Icon name="Info" size={18}/> {customNotification}</div>
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[11000] bg-[#4f46e5] border border-[#818cf8] px-6 py-3.5 rounded-2xl shadow-2xl flex items-center gap-2 animate-bounce text-white font-bold text-sm" style={getCustomInlineStyle('primary')}><Icon name="Info" size={18}/> {customNotification}</div>
       )}
 
       {isPrivateMode && (

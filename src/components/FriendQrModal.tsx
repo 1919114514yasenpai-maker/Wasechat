@@ -100,7 +100,7 @@ interface FriendQrModalProps {
     reason?: string;
     info?: ScannedQrTokenInfo;
   }>;
-  onRedeemQrToken: (token: string, openChat?: boolean) => Promise<{ ok: boolean; ownerId?: string }>;
+  onRedeemQrToken: (token: string, openChat?: boolean) => Promise<{ ok: boolean; ownerId?: string; error?: string }>;
   onOpenDm: (friendId: string) => void;
   onShowToast: (msg: string) => void;
   onOpenSettings?: () => void;
@@ -326,8 +326,13 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
       } else {
         setScannedResult(res.info);
       }
-    } catch {
-      setScanError('QRコードの検証に失敗しました。通信環境をご確認ください。');
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (msg.includes('Missing or insufficient permissions') || msg.includes('permission-denied')) {
+        setScanError('Firestoreの権限エラーによりQRコードを確認できませんでした。最新のルール（firestore.rules）の反映またはGoogle/メールでの再認証をご確認ください。');
+      } else {
+        setScanError('QRコードの検証に失敗しました。通信環境をご確認ください。');
+      }
     } finally {
       setIsLookingUp(false);
     }
@@ -722,11 +727,14 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
                       disabled={isAdding}
                       onClick={async () => {
                         setIsAdding(true);
+                        setScanError('');
                         const res = await onRedeemQrToken(scannedResult.token, true);
                         setIsAdding(false);
                         if (res.ok) {
                           setScannedResult(null);
                           onClose();
+                        } else if (res.error) {
+                          setScanError(res.error);
                         }
                       }}
                       className="w-full py-2.5 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-xl text-xs border-0 cursor-pointer flex items-center justify-center gap-1.5 shadow-md disabled:opacity-50"
@@ -739,16 +747,24 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
                       disabled={isAdding}
                       onClick={async () => {
                         setIsAdding(true);
+                        setScanError('');
                         const res = await onRedeemQrToken(scannedResult.token, false);
                         setIsAdding(false);
                         if (res.ok) {
                           setScannedResult(null);
+                        } else if (res.error) {
+                          setScanError(res.error);
                         }
                       }}
                       className={`w-full py-2 rounded-xl text-xs font-bold border ${styles.borderMain} ${styles.bgInput} cursor-pointer`}
                     >
                       友達に追加のみ（このQRは無効化されます）
                     </button>
+                    {scanError && (
+                      <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-500 text-[11px] font-bold leading-relaxed">
+                        {scanError}
+                      </div>
+                    )}
                   </div>
                 )}
 

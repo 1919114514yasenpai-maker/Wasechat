@@ -22,7 +22,7 @@
         "pinnedTweet": { "type": "string", "maxLength": 64 },
         "pushSubscription": { "type": "object" },
         "email": { "type": "string", "maxLength": 128 },
-        "authProvider": { "type": "string", "enum": ["google", "password", "anonymous"] },
+        "authProvider": { "type": "string", "enum": ["google", "password", "anonymous", "legacy"] },
         "statusMsg": { "type": "string", "maxLength": 140 },
         "lastNewsBonusTime": { "type": "string", "maxLength": 32 },
         "passkeys": { "type": "array", "maxItems": 10 },
@@ -30,12 +30,15 @@
         "disabledLegacyLogin": { "type": "boolean" },
         "lastGiftTxId": { "type": "string", "maxLength": 128 },
         "isOfficial": { "type": "boolean" },
-        "avatarResetReason": { "type": "string", "maxLength": 300 },
+        "avatarResetReason": { "type": "string", "maxLength": 900 },
         "avatarResetAt": { "type": "number" },
         "avatarResetBy": { "type": "string", "maxLength": 48 },
-        "avatarResetAckAt": { "type": "number" }
+        "avatarResetAckAt": { "type": "number" },
+        "following": { "type": "object" },
+        "followers": { "type": "object" },
+        "roles": { "type": "array", "maxItems": 20 }
       },
-      "required": ["id", "authUid", "time"]
+      "required": ["id", "time"]
     },
     "UserSecret": {
       "title": "UserSecret",

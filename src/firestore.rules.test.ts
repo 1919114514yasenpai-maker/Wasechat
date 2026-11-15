@@ -195,6 +195,54 @@ describe('Wasechat Security Fortress Rules', () => {
     await assertFails(db.doc(`${rootPath}/shop_themes/theme_1`).update({ price: 0 }));
   });
 
+  it('Payload [12c] - Should allow admin to approve and reject both modern and legacy stamp applications', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/admins/admin_uid`).set({ role: 'admin', userId: 'admin_user', time: 0 });
+      await db.doc(`${rootPath}/stamp_applications/legacy_theme_1`).set({
+        u: 'legacy_creator',
+        title: '旧テーマ',
+        price: 0,
+        status: 'pending',
+        isTheme: true,
+        themeConfig: { primary: '#8b5cf6' },
+        legacyExtra: true
+      });
+      await db.doc(`${rootPath}/stamp_applications/modern_pack_1`).set({
+        id: 'modern_pack_1',
+        u: 'creator_1',
+        applicantId: 'creator_1',
+        authUid: 'creator_uid',
+        title: 'スタンプパック',
+        price: 100,
+        imageUrl: 'data:image/png;base64,iVBORw0KGgo=',
+        items: ['data:image/png;base64,iVBORw0KGgo='],
+        isPack: true,
+        status: 'pending',
+        time: 1700000000000
+      });
+    });
+
+    const adminCtx = testEnv.authenticatedContext('admin_uid');
+    const adminDb = adminCtx.firestore();
+
+    // Admin can reject legacy theme application even with missing applicantId/authUid & extra fields
+    await assertSucceeds(adminDb.doc(`${rootPath}/stamp_applications/legacy_theme_1`).update({ status: 'rejected' }));
+
+    // Admin can approve modern pack application and publish to shop_stickers
+    await assertSucceeds(adminDb.doc(`${rootPath}/shop_stickers/pack_modern_pack_1`).set({
+      id: 'pack_modern_pack_1',
+      name: 'スタンプパック',
+      price: 100,
+      icon: '🎨',
+      creator: 'creator_1',
+      imageUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      items: ['data:image/png;base64,iVBORw0KGgo='],
+      time: Date.now()
+    }));
+    await assertSucceeds(adminDb.doc(`${rootPath}/stamp_applications/modern_pack_1`).update({ status: 'approved' }));
+  });
+
   // [13] Verified-Email Cross-Device Sync & Unverified Spoofing Denial
   it('Payload [13] - Should allow verified matching email to sync authUid without dropping authUids and deny unverified email', async () => {
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
@@ -354,12 +402,18 @@ describe('Wasechat Security Fortress Rules', () => {
     // Eve cannot list Alice's active QR tokens
     await assertFails(eveCtx.firestore().collection(`${rootPath}/friend_qr_tokens`).get());
 
-    // Bob redeems token once (active -> used)
+    // Bob checks non-existent friend doc before redeeming, redeems token, and creates friend doc
+    await assertSucceeds(bobCtx.firestore().doc(`${rootPath}/friends/fr_alice_bob`).get());
     await assertSucceeds(bobCtx.firestore().doc(`${rootPath}/friend_qr_tokens/${tokenId}`).update({
       status: 'used',
       usedBy: 'bob',
       usedByUid: 'bob_uid',
       usedAt: now + 1000
+    }));
+    await assertSucceeds(bobCtx.firestore().doc(`${rootPath}/friends/fr_alice_bob`).set({
+      user: 'bob',
+      friend: 'alice',
+      time: now + 1000
     }));
 
     // Eve cannot replay or reset the already-used token
@@ -544,6 +598,15 @@ describe('Wasechat Security Fortress Rules', () => {
       avatarResetAt: Date.now(),
       avatarResetBy: 'admin_user'
     }));
+
+    // Admin can also set isOfficial on a legacy user doc (missing id/time, has following/authProvider: 'legacy')
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await ctx.firestore().doc(`${rootPath}/users/Everychat`).set({
+        following: { alice: true },
+        authProvider: 'legacy'
+      });
+    });
+    await assertSucceeds(adminCtx.firestore().doc(`${rootPath}/users/Everychat`).update({ isOfficial: true }));
 
     // Admin can ban alice, and alice cannot ban bob
     await assertFails(aliceCtx.firestore().doc(`${rootPath}/bans/bob`).set({

@@ -65,6 +65,7 @@ service cloud.firestore {
                'roleName', 'roleColor', 'roles', 'subIntro', 'ownsCustomId',
                'email', 'authProvider', 'isMigrated', 'disabledLegacyLogin', 'lastGiftTxId',
                'isOfficial', 'avatarResetReason', 'avatarResetAt', 'avatarResetBy', 'avatarResetAckAt',
+               'following', 'followers',
                'pass', 'secretQuestion', 'secretAnswer', 'masterKey'
              ]) &&
              data.id is string && data.id.size() <= 48 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
@@ -90,10 +91,23 @@ service cloud.firestore {
              (!('unlockedTemplates' in data) || (data.unlockedTemplates is map && data.unlockedTemplates.size() <= 50)) &&
              (!('passkeys' in data) || (data.passkeys is list && data.passkeys.size() <= 10 && (data.passkeys.size() == 0 || (data.passkeys[0] is map && 'id' in data.passkeys[0] && data.passkeys[0].id is string && data.passkeys[0].id.size() <= 512)))) &&
              (!('email' in data) || (data.email is string && data.email.size() <= 128)) &&
-             (!('authProvider' in data) || (data.authProvider in ['google', 'password', 'anonymous'])) &&
+             (!('authProvider' in data) || (data.authProvider in ['google', 'password', 'anonymous', 'legacy'])) &&
              (!('isMigrated' in data) || data.isMigrated is bool) &&
              (!('disabledLegacyLogin' in data) || data.disabledLegacyLogin is bool) &&
              (!('authUids' in data) || (data.authUids is list && data.authUids.size() <= 10));
+    }
+
+    function isValidAdminUserUpdate(data) {
+      return (!('id' in data) || (data.id is string && data.id.size() <= 48 && data.id.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+             (!('isOfficial' in data) || data.isOfficial is bool) &&
+             (!('isAdmin' in data) || data.isAdmin is bool) &&
+             (!('role' in data) || (data.role is string && data.role.size() <= 32)) &&
+             (!('coins' in data) || (data.coins is number && data.coins >= 0 && data.coins <= 100000000)) &&
+             (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 300000)) &&
+             (!('avatarResetReason' in data) || (data.avatarResetReason is string && data.avatarResetReason.size() <= 900)) &&
+             (!('avatarResetAt' in data) || (data.avatarResetAt is number && data.avatarResetAt >= 0)) &&
+             (!('avatarResetBy' in data) || (data.avatarResetBy is string && data.avatarResetBy.size() <= 48)) &&
+             (!('roles' in data) || (data.roles is list && data.roles.size() <= 20));
     }
 
     function isValidUserSecret(data) {
@@ -313,6 +327,23 @@ service cloud.firestore {
              (!('isPack' in data) || data.isPack == false || 'items' in data);
     }
 
+    function isValidAdminStampApplicationUpdate(data) {
+      return data.keys().hasAll(['status']) &&
+             data.status in ['pending', 'approved', 'rejected', 'cancelled'] &&
+             (!('id' in data) || (data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+             (!('u' in data) || (data.u is string && data.u.size() <= 48)) &&
+             (!('applicantId' in data) || (data.applicantId is string && data.applicantId.size() <= 48)) &&
+             (!('authUid' in data) || (data.authUid is string && data.authUid.size() <= 128)) &&
+             (!('title' in data) || (data.title is string && data.title.size() <= 128)) &&
+             (!('price' in data) || (data.price is number && data.price >= 0 && data.price <= 100000) || (data.price is string && data.price.size() <= 16)) &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 900000)) &&
+             (!('isTheme' in data) || data.isTheme is bool) &&
+             (!('isPack' in data) || data.isPack is bool) &&
+             (!('themeConfig' in data) || data.themeConfig is map) &&
+             (!('items' in data) || (data.items is list && data.items.size() <= 20)) &&
+             (!('time' in data) || data.time is number);
+    }
+
     function isValidShopTheme(data) {
       return data.keys().hasAll(['id', 'name', 'price', 'themeConfig']) &&
              data.keys().hasOnly(['id', 'name', 'price', 'icon', 'creator', 'themeConfig', 'imageUrl', 'time', 'salesCount']) &&
@@ -322,7 +353,7 @@ service cloud.firestore {
              isValidThemeConfig(data.themeConfig) &&
              (!('icon' in data) || (data.icon is string && data.icon.size() <= 32)) &&
              (!('creator' in data) || (data.creator is string && data.creator.size() <= 48 && data.creator.matches('^[a-zA-Z0-9_\\-]+$'))) &&
-             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 300000)) &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 600000)) &&
              (!('time' in data) || (data.time is number && data.time > 0)) &&
              (!('salesCount' in data) || (data.salesCount is number && data.salesCount >= 0));
     }
@@ -334,10 +365,10 @@ service cloud.firestore {
              data.name is string && data.name.size() >= 1 && data.name.size() <= 64 &&
              data.price is number && data.price >= 0 && data.price <= 100000 &&
              data.items is list && data.items.size() >= 1 && data.items.size() <= 20 &&
-             data.items[0] is string && data.items[0].size() <= 300000 &&
+             data.items[0] is string && data.items[0].size() <= 600000 &&
              (!('icon' in data) || (data.icon is string && data.icon.size() <= 32)) &&
              (!('creator' in data) || (data.creator is string && data.creator.size() <= 48 && data.creator.matches('^[a-zA-Z0-9_\\-]+$'))) &&
-             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 300000)) &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 600000)) &&
              (!('time' in data) || (data.time is number && data.time > 0)) &&
              (!('salesCount' in data) || (data.salesCount is number && data.salesCount >= 0));
     }
@@ -362,10 +393,10 @@ service cloud.firestore {
                          (!('coins' in incoming()) || (incoming().coins is number && incoming().coins >= 0 && incoming().coins <= 50));
         allow update: if isSignedIn() &&
                          isValidId(userId) &&
-                         isValidUser(incoming()) &&
-                         incoming().id == existing().id && (
-          // Admin override
-          isAdmin(appId) ||
+                         (!('id' in existing()) || incoming().id == existing().id) && (
+          // Admin override (also supports legacy user docs that may predate newer schema fields)
+          (isAdmin(appId) && isValidAdminUserUpdate(incoming())) ||
+          (isValidUser(incoming()) && (
           // User self-update: strictly requires existing authUid/authUids ownership, caps self-coin increase to <= 100 per operation, and protects existing authUids
           ((existing().authUid == request.auth.uid || ('authUids' in existing() && request.auth.uid in existing().authUids)) &&
            (!incoming().diff(existing()).affectedKeys().hasAny(['authUid']) || incoming().authUid == request.auth.uid) &&
@@ -409,6 +440,7 @@ service cloud.firestore {
            incoming().authUid == request.auth.uid &&
            (!('authUids' in existing()) || incoming().authUids.hasAll(existing().authUids)) &&
            incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'authUids', 'authProvider', 'isMigrated', 'disabledLegacyLogin']))
+          ))
         );
         allow delete: if isAdmin(appId) && isValidId(userId);
       }
@@ -520,7 +552,7 @@ service cloud.firestore {
 
       // -- FRIENDS --
       match /friends/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (ownsCustomId(appId, existing().user) || ownsCustomId(appId, existing().friend) || isAdmin(appId));
+        allow get: if isSignedIn() && isValidId(docId) && (resource == null || ownsCustomId(appId, existing().user) || ownsCustomId(appId, existing().friend) || isAdmin(appId));
         allow list: if isSignedIn() && (ownsCustomId(appId, resource.data.user) || ownsCustomId(appId, resource.data.friend) || isAdmin(appId));
         allow create: if isSignedIn() && isValidId(docId) && isValidFriend(incoming()) && ownsCustomId(appId, incoming().user);
         allow delete: if isSignedIn() && isValidId(docId) && (ownsCustomId(appId, existing().user) || ownsCustomId(appId, existing().friend) || isAdmin(appId));
@@ -759,12 +791,12 @@ service cloud.firestore {
 
       match /stamp_applications/{id} {
         allow get: if isSignedIn() && isValidId(id) && (
-          existing().authUid == request.auth.uid ||
-          ownsCustomId(appId, existing().u) ||
+          ('authUid' in existing() && existing().authUid == request.auth.uid) ||
+          ('u' in existing() && ownsCustomId(appId, existing().u)) ||
           isAdmin(appId)
         );
         allow list: if isSignedIn() && (
-          resource.data.authUid == request.auth.uid ||
+          ('authUid' in resource.data && resource.data.authUid == request.auth.uid) ||
           isAdmin(appId)
         );
         allow create: if isSignedIn() &&
@@ -774,15 +806,19 @@ service cloud.firestore {
                          incoming().authUid == request.auth.uid &&
                          incoming().status == 'pending' &&
                          ownsCustomId(appId, incoming().u);
-        allow update: if isSignedIn() &&
-                         isValidId(id) &&
-                         isValidStampApplication(incoming()) &&
-                         incoming().id == existing().id &&
-                         incoming().u == existing().u &&
-                         incoming().applicantId == existing().applicantId &&
-                         incoming().authUid == existing().authUid && (
-          isAdmin(appId) ||
-          ((existing().authUid == request.auth.uid || ownsCustomId(appId, existing().u)) && (
+        allow update: if isSignedIn() && isValidId(id) && (
+          (isAdmin(appId) &&
+           isValidAdminStampApplicationUpdate(incoming()) &&
+           (!('id' in existing()) || incoming().id == existing().id) &&
+           (!('u' in existing()) || incoming().u == existing().u) &&
+           (!('applicantId' in existing()) || incoming().applicantId == existing().applicantId) &&
+           (!('authUid' in existing()) || incoming().authUid == existing().authUid)) ||
+          (isValidStampApplication(incoming()) &&
+           incoming().id == existing().id &&
+           incoming().u == existing().u &&
+           incoming().applicantId == existing().applicantId &&
+           incoming().authUid == existing().authUid &&
+           (existing().authUid == request.auth.uid || ownsCustomId(appId, existing().u)) && (
             (existing().status in ['pending', 'approved'] &&
              incoming().status == 'cancelled' &&
              incoming().diff(existing()).affectedKeys().hasOnly(['status'])) ||
@@ -797,7 +833,7 @@ service cloud.firestore {
       match /shop_themes/{themeId} {
         allow read: if isSignedIn();
         allow create: if isAdmin(appId) && isValidId(themeId) && isValidShopTheme(incoming()) && incoming().id == themeId;
-        allow update: if isSignedIn() && isValidId(themeId) && isValidShopTheme(incoming()) && incoming().id == existing().id && (
+        allow update: if isSignedIn() && isValidId(themeId) && isValidShopTheme(incoming()) && (!('id' in existing()) || incoming().id == existing().id) && (
           isAdmin(appId) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['salesCount']) &&
            incoming().salesCount is number &&
@@ -812,7 +848,7 @@ service cloud.firestore {
       match /shop_stickers/{stickerId} {
         allow read: if isSignedIn();
         allow create: if isAdmin(appId) && isValidId(stickerId) && isValidShopSticker(incoming()) && incoming().id == stickerId;
-        allow update: if isSignedIn() && isValidId(stickerId) && isValidShopSticker(incoming()) && incoming().id == existing().id && (
+        allow update: if isSignedIn() && isValidId(stickerId) && isValidShopSticker(incoming()) && (!('id' in existing()) || incoming().id == existing().id) && (
           isAdmin(appId) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['salesCount']) &&
            incoming().salesCount is number &&
