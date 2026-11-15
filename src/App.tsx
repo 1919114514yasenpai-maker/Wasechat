@@ -3856,20 +3856,37 @@ export default function App() {
   const QR_TOKEN_TTL_MS = 15 * 60 * 1000;
 
   const issueOneTimeQrToken = async () => {
-    if (!loginUser?.id || !fb.auth.currentUser?.uid) {
+    const uid = fb.auth.currentUser?.uid;
+    if (!loginUser?.id || !uid) {
       throw new Error("ログイン状態を確認してください。");
+    }
+    const targetUser = dbUsers?.[loginUser.id] || loginUser;
+    const knownUids = Array.from(new Set([
+      ...(targetUser?.authUid ? [targetUser.authUid] : []),
+      ...(Array.isArray(targetUser?.authUids) ? targetUser.authUids : [])
+    ].filter(Boolean)));
+    if (fb.auth.currentUser?.isAnonymous && knownUids.length > 0 && !knownUids.includes(uid)) {
+      throw new Error(`このブラウザは現在ゲスト（匿名）状態のため、@${loginUser.id} のQRコードを発行できません。右上の「設定」からGoogleまたはメールアドレスでログイン・連携してからお試しください。`);
     }
     const token = generateSecureId('fqr');
     const createdAt = Date.now();
     const expiresAt = createdAt + QR_TOKEN_TTL_MS;
-    await fb.setDoc(getDocRef('friend_qr_tokens', token), {
-      token,
-      ownerId: loginUser.id,
-      ownerUid: fb.auth.currentUser.uid,
-      status: 'active',
-      createdAt,
-      expiresAt
-    });
+    try {
+      await fb.setDoc(getDocRef('friend_qr_tokens', token), {
+        token,
+        ownerId: loginUser.id,
+        ownerUid: uid,
+        status: 'active',
+        createdAt,
+        expiresAt
+      });
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (msg.includes('Missing or insufficient permissions') || msg.includes('permission-denied')) {
+        throw new Error('Firestoreの権限エラーによりQRを発行できませんでした。最新のセキュリティルール（firestore.rules）がFirebaseへ未デプロイか、ログインセッションの再認証（Google/メール）が必要です。');
+      }
+      throw err;
+    }
     return { token, ownerId: loginUser.id, createdAt, expiresAt };
   };
 
@@ -3961,6 +3978,17 @@ export default function App() {
         if (td.ownerId === loginUser.id) {
           throw new Error("自分自身のQRコードは追加できません。");
         }
+        const friendDocId = `fr_${[loginUser.id, td.ownerId].sort().join('_')}`;
+        const friendRef = getDocRef('friends', friendDocId);
+        const alreadyFriend = allFriends.some(
+          (f) => (f.user === loginUser.id && f.friend === td.ownerId) || (f.friend === loginUser.id && f.user === td.ownerId)
+        );
+        let shouldCreateFriend = !alreadyFriend;
+        if (shouldCreateFriend) {
+          const friendSnap = await tx.get(friendRef);
+          if (friendSnap.exists()) shouldCreateFriend = false;
+        }
+
         const now = Date.now();
         tx.update(tokenRef, {
           status: 'used',
@@ -3969,12 +3997,8 @@ export default function App() {
           usedAt: now
         });
 
-        const alreadyFriend = allFriends.some(
-          (f) => (f.user === loginUser.id && f.friend === td.ownerId) || (f.friend === loginUser.id && f.user === td.ownerId)
-        );
-        if (!alreadyFriend) {
-          const friendDocId = `fr_${[loginUser.id, td.ownerId].sort().join('_')}`;
-          tx.set(getDocRef('friends', friendDocId), {
+        if (shouldCreateFriend) {
+          tx.set(friendRef, {
             user: loginUser.id,
             friend: td.ownerId,
             time: now
@@ -3990,7 +4014,12 @@ export default function App() {
       }
       return { ok: true, ownerId: redeemedOwnerId };
     } catch (err: any) {
-      showToast(err?.message || "QRコードの検証・友達追加に失敗しました。");
+      const rawMsg = String(err?.message || '');
+      if (rawMsg.includes('Missing or insufficient permissions') || rawMsg.includes('permission-denied')) {
+        showToast("権限エラーによりQR追加を実行できませんでした。最新ルールのデプロイまたは再ログインをご確認ください。");
+      } else {
+        showToast(rawMsg || "QRコードの検証・友達追加に失敗しました。");
+      }
       return { ok: false };
     }
   };
@@ -9372,6 +9401,11 @@ export default function App() {
             showToast(`@${fid} との個別チャットに入室しました！`);
           }}
           onShowToast={showToast}
+          onOpenSettings={() => {
+            setIsFriendQrModalOpen(false);
+            setPendingQrToken(null);
+            setIsSettingsOpen(true);
+          }}
           onClose={() => {
             setIsFriendQrModalOpen(false);
             setPendingQrToken(null);

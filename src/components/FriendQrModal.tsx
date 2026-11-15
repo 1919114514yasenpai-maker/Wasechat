@@ -103,6 +103,7 @@ interface FriendQrModalProps {
   onRedeemQrToken: (token: string, openChat?: boolean) => Promise<{ ok: boolean; ownerId?: string }>;
   onOpenDm: (friendId: string) => void;
   onShowToast: (msg: string) => void;
+  onOpenSettings?: () => void;
   onClose: () => void;
   styles: {
     bgCard: string;
@@ -126,6 +127,7 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
   onRedeemQrToken,
   onOpenDm,
   onShowToast,
+  onOpenSettings,
   onClose,
   styles,
   customCardStyle
@@ -569,10 +571,32 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
                 <span>1回使い切り・使用後自動切り替え</span>
               </div>
 
-              <div className="bg-white p-3.5 rounded-2xl shadow-lg border border-slate-100">
+              <div className="bg-white p-3.5 rounded-2xl shadow-lg border border-slate-100 max-w-full">
                 {qrError ? (
-                  <div className="w-52 h-52 flex items-center justify-center text-xs font-bold text-rose-500 px-3">
-                    {qrError}
+                  <div className="w-60 min-h-[13rem] flex flex-col items-center justify-center gap-3 text-xs font-bold text-rose-600 px-3 py-2 text-center leading-relaxed break-words">
+                    <Icon name="AlertTriangle" size={24} className="text-rose-500 shrink-0" />
+                    <span>{qrError}</span>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => issueFreshToken()}
+                        disabled={isIssuingToken}
+                        className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-[11px] font-extrabold cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <Icon name="RefreshCw" size={12} />
+                        再試行
+                      </button>
+                      {onOpenSettings && (
+                        <button
+                          type="button"
+                          onClick={onOpenSettings}
+                          className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white border-0 text-[11px] font-extrabold cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <Icon name="Settings" size={12} />
+                          設定を開く
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ) : qrDataUrl && !isIssuingToken ? (
                   <img
