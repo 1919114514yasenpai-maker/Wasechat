@@ -599,14 +599,38 @@ describe('Wasechat Security Fortress Rules', () => {
       avatarResetBy: 'admin_user'
     }));
 
-    // Admin can also set isOfficial on a legacy user doc (missing id/time, has following/authProvider: 'legacy')
+    // Admin can also set isOfficial on a legacy user doc (missing id/time, has following/authProvider: 'legacy' and null fields)
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       await ctx.firestore().doc(`${rootPath}/users/Everychat`).set({
         following: { alice: true },
-        authProvider: 'legacy'
+        authProvider: 'legacy',
+        role: null,
+        avatarUrl: null
+      });
+      await ctx.firestore().doc(`${rootPath}/users/Mutsu_0120`).set({
+        id: 'Mutsu_0120',
+        authUid: 'mutsu_uid',
+        time: 0
+      });
+      await ctx.firestore().doc(`${rootPath}/stamp_applications/legacy_app_null`).set({
+        u: 'alice',
+        title: null,
+        imageUrl: null,
+        status: 'pending'
       });
     });
     await assertSucceeds(adminCtx.firestore().doc(`${rootPath}/users/Everychat`).update({ isOfficial: true }));
+
+    // Mutsu_0120 owner UID (even without /admins/{uid} doc or aimutsu0120 email) passes isAdmin() for official & shop approvals
+    const mutsuCtx = testEnv.authenticatedContext('mutsu_uid');
+    await assertSucceeds(mutsuCtx.firestore().doc(`${rootPath}/users/Everychat`).update({ isOfficial: false }));
+    await assertSucceeds(mutsuCtx.firestore().doc(`${rootPath}/stamp_applications/legacy_app_null`).update({ status: 'rejected' }));
+
+    // Non-admin cannot hijack Mutsu_0120 via legacy migration
+    await assertFails(aliceCtx.firestore().doc(`${rootPath}/users/Mutsu_0120`).update({
+      authUid: 'alice_uid',
+      authUids: ['mutsu_uid', 'alice_uid']
+    }));
 
     // Admin can ban alice, and alice cannot ban bob
     await assertFails(aliceCtx.firestore().doc(`${rootPath}/bans/bob`).set({

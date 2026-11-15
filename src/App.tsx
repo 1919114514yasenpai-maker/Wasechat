@@ -1099,7 +1099,10 @@ export default function App() {
   // Ensure verified admin UID has an explicit /admins/{uid} record
   useEffect(() => {
     if (!isDbReady || !isAdmin || !hasActiveFirebaseOwnership || !currentFbUid) return;
-    if (currentUser?.email === 'aimutsu0120@gmail.com' && currentUser?.emailVerified && loginUser?.id) {
+    if (
+      loginUser?.id &&
+      (ADMIN_USERS.includes(loginUser.id) || (currentUser?.email === 'aimutsu0120@gmail.com' && currentUser?.emailVerified))
+    ) {
       fb.setDoc(
         getDocRef('admins', currentFbUid),
         { role: 'admin', userId: loginUser.id, time: Date.now() },

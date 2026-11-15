@@ -29,14 +29,24 @@ service cloud.firestore {
       return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    // Admin check: explicit admins doc OR verified bootstrapped admin email
+    function isAdminUserDoc(appId, adminUserId) {
+      return exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(adminUserId)) &&
+             (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(adminUserId)).data.authUid == request.auth.uid ||
+              ('authUids' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(adminUserId)).data &&
+               request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(adminUserId)).data.authUids));
+    }
+
+    // Admin check: explicit admins doc OR verified bootstrapped admin email OR verified ownership of designated root admin docs
     function isAdmin(appId) {
       return isSignedIn() && (
         exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/admins/$(request.auth.uid)) ||
         ('email' in request.auth.token &&
          request.auth.token.email == 'aimutsu0120@gmail.com' &&
          'email_verified' in request.auth.token &&
-         request.auth.token.email_verified == true)
+         request.auth.token.email_verified == true) ||
+        isAdminUserDoc(appId, 'Mutsu_0120') ||
+        isAdminUserDoc(appId, 'Mutsu_0120sub') ||
+        isAdminUserDoc(appId, 'wasechat_develop')
       );
     }
 
@@ -98,16 +108,16 @@ service cloud.firestore {
     }
 
     function isValidAdminUserUpdate(data) {
-      return (!('id' in data) || (data.id is string && data.id.size() <= 48 && data.id.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+      return (!('id' in data) || data.id == null || (data.id is string && data.id.size() <= 48 && data.id.matches('^[a-zA-Z0-9_\\-]+$'))) &&
              (!('isOfficial' in data) || data.isOfficial is bool) &&
              (!('isAdmin' in data) || data.isAdmin is bool) &&
-             (!('role' in data) || (data.role is string && data.role.size() <= 32)) &&
-             (!('coins' in data) || (data.coins is number && data.coins >= 0 && data.coins <= 100000000)) &&
-             (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 300000)) &&
-             (!('avatarResetReason' in data) || (data.avatarResetReason is string && data.avatarResetReason.size() <= 900)) &&
-             (!('avatarResetAt' in data) || (data.avatarResetAt is number && data.avatarResetAt >= 0)) &&
-             (!('avatarResetBy' in data) || (data.avatarResetBy is string && data.avatarResetBy.size() <= 48)) &&
-             (!('roles' in data) || (data.roles is list && data.roles.size() <= 20));
+             (!('role' in data) || data.role == null || (data.role is string && data.role.size() <= 32)) &&
+             (!('coins' in data) || data.coins == null || (data.coins is number && data.coins >= 0 && data.coins <= 100000000)) &&
+             (!('avatarUrl' in data) || data.avatarUrl == null || (data.avatarUrl is string && data.avatarUrl.size() <= 900000)) &&
+             (!('avatarResetReason' in data) || data.avatarResetReason == null || (data.avatarResetReason is string && data.avatarResetReason.size() <= 900)) &&
+             (!('avatarResetAt' in data) || data.avatarResetAt == null || (data.avatarResetAt is number && data.avatarResetAt >= 0)) &&
+             (!('avatarResetBy' in data) || data.avatarResetBy == null || (data.avatarResetBy is string && data.avatarResetBy.size() <= 48)) &&
+             (!('roles' in data) || data.roles == null || (data.roles is list && data.roles.size() <= 20));
     }
 
     function isValidUserSecret(data) {
@@ -330,18 +340,18 @@ service cloud.firestore {
     function isValidAdminStampApplicationUpdate(data) {
       return data.keys().hasAll(['status']) &&
              data.status in ['pending', 'approved', 'rejected', 'cancelled'] &&
-             (!('id' in data) || (data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$'))) &&
-             (!('u' in data) || (data.u is string && data.u.size() <= 48)) &&
-             (!('applicantId' in data) || (data.applicantId is string && data.applicantId.size() <= 48)) &&
-             (!('authUid' in data) || (data.authUid is string && data.authUid.size() <= 128)) &&
-             (!('title' in data) || (data.title is string && data.title.size() <= 128)) &&
-             (!('price' in data) || (data.price is number && data.price >= 0 && data.price <= 100000) || (data.price is string && data.price.size() <= 16)) &&
-             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 900000)) &&
-             (!('isTheme' in data) || data.isTheme is bool) &&
-             (!('isPack' in data) || data.isPack is bool) &&
-             (!('themeConfig' in data) || data.themeConfig is map) &&
-             (!('items' in data) || (data.items is list && data.items.size() <= 20)) &&
-             (!('time' in data) || data.time is number);
+             (!('id' in data) || data.id == null || (data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+             (!('u' in data) || data.u == null || (data.u is string && data.u.size() <= 48)) &&
+             (!('applicantId' in data) || data.applicantId == null || (data.applicantId is string && data.applicantId.size() <= 48)) &&
+             (!('authUid' in data) || data.authUid == null || (data.authUid is string && data.authUid.size() <= 128)) &&
+             (!('title' in data) || data.title == null || (data.title is string && data.title.size() <= 128)) &&
+             (!('price' in data) || data.price == null || (data.price is number && data.price >= 0 && data.price <= 100000) || (data.price is string && data.price.size() <= 16)) &&
+             (!('imageUrl' in data) || data.imageUrl == null || (data.imageUrl is string && data.imageUrl.size() <= 900000)) &&
+             (!('isTheme' in data) || data.isTheme == null || data.isTheme is bool) &&
+             (!('isPack' in data) || data.isPack == null || data.isPack is bool) &&
+             (!('themeConfig' in data) || data.themeConfig == null || data.themeConfig is map) &&
+             (!('items' in data) || data.items == null || (data.items is list && data.items.size() <= 20)) &&
+             (!('time' in data) || data.time == null || data.time is number);
     }
 
     function isValidShopTheme(data) {
@@ -393,7 +403,7 @@ service cloud.firestore {
                          (!('coins' in incoming()) || (incoming().coins is number && incoming().coins >= 0 && incoming().coins <= 50));
         allow update: if isSignedIn() &&
                          isValidId(userId) &&
-                         (!('id' in existing()) || incoming().id == existing().id) && (
+                         (!('id' in existing()) || existing().id == null || incoming().id == existing().id) && (
           // Admin override (also supports legacy user docs that may predate newer schema fields)
           (isAdmin(appId) && isValidAdminUserUpdate(incoming())) ||
           (isValidUser(incoming()) && (
@@ -421,8 +431,9 @@ service cloud.firestore {
              'roleColor', 'roles', 'subIntro', 'authUid', 'authUids', 'email', 'authProvider',
              'isMigrated', 'disabledLegacyLogin', 'coins', 'unlockedStickers', 'unlockedThemes', 'unlockedTemplates'
            ])) ||
-          // Legacy account migration ONLY: blocks hijacking already-migrated or anonymous-only linking
+          // Legacy account migration ONLY: blocks hijacking already-migrated, root-admin, or anonymous-only linking
           (request.auth.token.firebase.sign_in_provider != 'anonymous' &&
+           !(userId in ['Mutsu_0120', 'Mutsu_0120sub', 'wasechat_develop']) &&
            !('isMigrated' in existing() && existing().isMigrated == true) &&
            !('disabledLegacyLogin' in existing() && existing().disabledLegacyLogin == true) &&
            !('authProvider' in existing() && existing().authProvider in ['google', 'password']) &&
@@ -809,10 +820,10 @@ service cloud.firestore {
         allow update: if isSignedIn() && isValidId(id) && (
           (isAdmin(appId) &&
            isValidAdminStampApplicationUpdate(incoming()) &&
-           (!('id' in existing()) || incoming().id == existing().id) &&
-           (!('u' in existing()) || incoming().u == existing().u) &&
-           (!('applicantId' in existing()) || incoming().applicantId == existing().applicantId) &&
-           (!('authUid' in existing()) || incoming().authUid == existing().authUid)) ||
+           (!('id' in existing()) || existing().id == null || incoming().id == existing().id) &&
+           (!('u' in existing()) || existing().u == null || incoming().u == existing().u) &&
+           (!('applicantId' in existing()) || existing().applicantId == null || incoming().applicantId == existing().applicantId) &&
+           (!('authUid' in existing()) || existing().authUid == null || incoming().authUid == existing().authUid)) ||
           (isValidStampApplication(incoming()) &&
            incoming().id == existing().id &&
            incoming().u == existing().u &&
