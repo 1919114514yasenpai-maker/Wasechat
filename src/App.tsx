@@ -923,11 +923,19 @@ export default function App() {
   const [isResetPassModalOpen, setIsResetPassModalOpen] = useState(false);
   const [resetPassId, setResetPassId] = useState('');
   const [resetPassAnswer, setResetPassAnswer] = useState('');
+  const [showResetPassAnswer, setShowResetPassAnswer] = useState(true);
   const [resetPassNewPass, setResetPassNewPass] = useState('');
   const [resetMasterKey, setResetMasterKey] = useState('');
   const [isMasterKeyMode, setIsMasterKeyMode] = useState(false);
   const [secretQuestionInput, setSecretQuestionInput] = useState('');
-  const [secretAnswerInput, setSecretAnswerInput] = useState('');
+  const [settingsSecretQuestion, setSettingsSecretQuestion] = useState('');
+  const [settingsSecretAnswer, setSettingsSecretAnswer] = useState('');
+  const [savedSecretQuestionLabel, setSavedSecretQuestionLabel] = useState('');
+  const [showSettingsSecretAnswer, setShowSettingsSecretAnswer] = useState(true);
+  const [banUserIdInput, setBanUserIdInput] = useState('');
+  const [avatarResetTarget, setAvatarResetTarget] = useState<string | null>(null);
+  const [avatarResetReasonInput, setAvatarResetReasonInput] = useState('');
+  const [dismissedAvatarResetAt, setDismissedAvatarResetAt] = useState<number>(0);
   const [notifPermission, setNotifPermission] = useState(typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'default');
 
   // ページフォーカス時や定期的に通知権限の変更をチェックする
@@ -1073,6 +1081,32 @@ export default function App() {
       setIsFriendQrModalOpen(true);
     }
   }, [pendingQrToken, loginUser?.id, isDbReady, isEnforcedLegacyLinkModalOpen]);
+
+  // Load current secretQuestion status when Settings opens
+  useEffect(() => {
+    if (!isSettingsOpen || !loginUser?.id || !isDbReady || !hasActiveFirebaseOwnership) return;
+    let cancelled = false;
+    fb.getDoc(getDocRef('users_secrets', loginUser.id))
+      .then((snap: any) => {
+        if (cancelled) return;
+        const q = snap?.exists?.() ? (snap.data()?.secretQuestion || '') : '';
+        setSavedSecretQuestionLabel(q);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [isSettingsOpen, loginUser?.id, isDbReady, hasActiveFirebaseOwnership]);
+
+  // Ensure verified admin UID has an explicit /admins/{uid} record
+  useEffect(() => {
+    if (!isDbReady || !isAdmin || !hasActiveFirebaseOwnership || !currentFbUid) return;
+    if (currentUser?.email === 'aimutsu0120@gmail.com' && currentUser?.emailVerified && loginUser?.id) {
+      fb.setDoc(
+        getDocRef('admins', currentFbUid),
+        { role: 'admin', userId: loginUser.id, time: Date.now() },
+        { merge: true }
+      ).catch(() => {});
+    }
+  }, [isDbReady, isAdmin, hasActiveFirebaseOwnership, currentFbUid, currentUser?.email, currentUser?.emailVerified, loginUser?.id]);
 
   const toastTimerRef = useRef<any>(null);
   const newsBonusClaimedRef = useRef<string>('');
@@ -1461,7 +1495,7 @@ export default function App() {
     });
 
     return () => { [u1,u1_s,ub,u2,u3,u4,u6,u7,u8,u9,u10,u11].forEach(f=>f()); };
-  }, [isDbReady, currentUser, loginUser?.id, loginUser?.role]);
+  }, [isDbReady, currentUser, loginUser?.id, loginUser?.role, isAdmin]);
 
   // Dynamic subscription for friends (queries restricted to current user to satisfy rules)
   useEffect(() => {
@@ -2109,7 +2143,24 @@ export default function App() {
                   </div>
                   <div>
                     <label className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">秘密の回答</label>
-                    <input className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`} type="password" value={resetPassAnswer} onChange={e=>setResetPassAnswer(e.target.value)} placeholder="回答を入力"/>
+                    <div className="relative flex items-center">
+                      <input
+                        className={`w-full p-2.5 pr-9 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`}
+                        type={showResetPassAnswer ? "text" : "password"}
+                        autoComplete="off"
+                        value={resetPassAnswer}
+                        onChange={e=>setResetPassAnswer(e.target.value)}
+                        placeholder="回答を入力（すべての文字に対応）"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowResetPassAnswer(v => !v)}
+                        className="absolute right-2.5 text-slate-400 hover:text-purple-500 bg-transparent border-0 cursor-pointer p-1"
+                        title={showResetPassAnswer ? "回答を隠す" : "回答を表示する"}
+                      >
+                        <Icon name={showResetPassAnswer ? "EyeOff" : "Eye"} size={14} />
+                      </button>
+                    </div>
                   </div>
                   <div>
                     <label className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">新しいパスワード</label>
@@ -4811,17 +4862,102 @@ export default function App() {
     }
   };
 
-  const handleAddBan = async (targetId: string, isBan = true) => {
-    if (!targetId.trim()) return;
-    if (ADMIN_USERS.includes(targetId)) return showToast("管理者をBANすることはできません！");
+  const handleAddBan = async (targetId: string, isBan = true, reason?: string): Promise<boolean> => {
+    const cleanId = targetId.trim().replace(/^@+/, '');
+    if (!cleanId) return false;
+    if (!/^[a-zA-Z0-9_\-]+$/.test(cleanId) || cleanId.length > 128) {
+      showToast("ユーザーIDの形式が正しくありません（半角英数字・_・- のみ）");
+      return false;
+    }
+    if (ADMIN_USERS.includes(cleanId)) {
+      showToast("管理者をBANすることはできません！");
+      return false;
+    }
+    if (!ensureUidOwnershipForWrite(isBan ? 'ユーザーのBAN' : 'BAN解除')) return false;
     setIsPending(true);
     try {
-      await fb.setDoc(getDocRef('bans', targetId), { banned: isBan, time: Date.now(), adminId: loginUser?.id });
-      showToast(isBan ? `@${targetId} をBANしました！` : `@${targetId} のBANを解除しました！`);
-    } catch (e) {
-      showToast("操作に失敗しました。");
+      const payload: any = { banned: isBan, time: Date.now(), adminId: loginUser?.id || '' };
+      if (reason && reason.trim()) {
+        payload.reason = reason.trim().slice(0, 300);
+      }
+      await fb.setDoc(getDocRef('bans', cleanId), payload);
+      setBanList((prev) => {
+        const next = isBan
+          ? (prev.includes(cleanId) ? prev : [...prev, cleanId])
+          : prev.filter((id) => id !== cleanId);
+        safeStorage.setItem('wase_ban_list', JSON.stringify(next));
+        return next;
+      });
+      showToast(isBan ? `@${cleanId} をBANしました！` : `@${cleanId} のBANを解除しました！`);
+      return true;
+    } catch (e: any) {
+      showToast(formatFirestoreWriteError(e, isBan ? "BAN処理に失敗しました。" : "BAN解除に失敗しました。"));
+      return false;
     } finally {
       setIsPending(false);
+    }
+  };
+
+  const handleAdminResetAvatar = async () => {
+    if (!avatarResetTarget || !loginUser?.id) return;
+    if (!ensureUidOwnershipForWrite('プロフィール画像の初期化')) return;
+    const reasonText = avatarResetReasonInput.trim().slice(0, 300);
+    const now = Date.now();
+    setIsPending(true);
+    try {
+      await fb.upd(getDocRef('users', avatarResetTarget), {
+        avatarUrl: '',
+        avatar: fb.delField(),
+        avatarResetReason: reasonText,
+        avatarResetAt: now,
+        avatarResetBy: loginUser.id,
+      });
+      setDbUsers((prev: any) => {
+        const existing = prev[avatarResetTarget] || { id: avatarResetTarget };
+        const updatedTarget = {
+          ...existing,
+          avatarUrl: '',
+          avatarResetReason: reasonText,
+          avatarResetAt: now,
+          avatarResetBy: loginUser.id,
+        };
+        delete updatedTarget.avatar;
+        const nextDict = { ...prev, [avatarResetTarget]: updatedTarget };
+        safeStorage.setItem('wase_db_users', JSON.stringify(nextDict));
+        return nextDict;
+      });
+      if (avatarResetTarget === loginUser.id) {
+        setLoginUser((prev: any) => {
+          if (!prev) return prev;
+          const next = {
+            ...prev,
+            avatarUrl: '',
+            avatarResetReason: reasonText,
+            avatarResetAt: now,
+            avatarResetBy: loginUser.id,
+          };
+          delete next.avatar;
+          return next;
+        });
+      }
+      showToast(`@${avatarResetTarget} のプロフィール画像を初期版に戻しました`);
+      setAvatarResetTarget(null);
+      setAvatarResetReasonInput('');
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, 'プロフィール画像の初期化に失敗しました。'));
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  const handleAcknowledgeAvatarReset = async (resetAt: number) => {
+    if (!loginUser?.id) return;
+    const ackAt = Math.max(Date.now(), resetAt);
+    setDismissedAvatarResetAt(ackAt);
+    safeStorage.setItem('wase_avatar_reset_ack_' + loginUser.id, String(ackAt));
+    setLoginUser((prev: any) => (prev ? { ...prev, avatarResetAckAt: ackAt } : prev));
+    if (hasActiveFirebaseOwnership) {
+      fb.upd(getDocRef('users', loginUser.id), { avatarResetAckAt: ackAt }).catch(() => {});
     }
   };
 
@@ -5680,6 +5816,39 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {/* 管理者によるプロフィール画像初期化の通知バナー */}
+        {(() => {
+          if (!loginUser?.id) return null;
+          const liveSelf = dbUsers?.[loginUser.id] || loginUser;
+          const resetAt = Number(liveSelf?.avatarResetAt || 0);
+          const localAck = Number(safeStorage.getItem('wase_avatar_reset_ack_' + loginUser.id) || 0);
+          const ackAt = Math.max(Number(liveSelf?.avatarResetAckAt || 0), localAck, dismissedAvatarResetAt);
+          if (!resetAt || resetAt <= ackAt) return null;
+          const resetReason = liveSelf?.avatarResetReason || '';
+          const resetBy = liveSelf?.avatarResetBy || '管理者';
+          return (
+            <div className="bg-amber-500/15 border-b border-amber-500/40 px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 shrink-0 z-40 animate-fadeIn">
+              <div className="flex items-start gap-2 min-w-0">
+                <Icon name="AlertTriangle" size={16} className="text-amber-500 shrink-0 mt-0.5" />
+                <div className="min-w-0 leading-relaxed">
+                  <div className="font-black text-amber-700 dark:text-amber-300">
+                    管理者（@{resetBy}）によりプロフィール画像が初期状態に戻されました
+                  </div>
+                  <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                    理由: {resetReason ? resetReason : '記載なし（管理者判断による初期化）'}
+                  </div>
+                </div>
+              </div>
+              <button
+                onClick={() => handleAcknowledgeAvatarReset(resetAt)}
+                className="px-3 py-1 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-[11px] font-black shadow-sm cursor-pointer border-0 shrink-0"
+              >
+                確認して閉じる
+              </button>
+            </div>
+          );
+        })()}
 
         {/* 未連携アカウントに対する引き継ぎ・保護バナー */}
         {loginUser && (!loginUser.authProvider || loginUser.authProvider === 'anonymous') && !isLinkPromptDismissed && (
@@ -7978,8 +8147,29 @@ export default function App() {
                       <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-rose-450"><Icon name="ShieldAlert" size={16} /> 制限・BANコントロール</h4>
                       <p className={`text-[11px] ${styles.textMuted} leading-normal`}>不審な行動やルール違反を行った特定のユーザーIDを指定して、即時にログイン制限・書き込み利用を停止します。</p>
                       <div className="flex gap-2">
-                        <input id="banUserIdInput" placeholder="BANするユーザーID (Mutsu_0120等)" className={`flex-1 p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-rose-500`} />
-                        <button onClick={() => { const el:any = document.getElementById('banUserIdInput'); if(el&&el.value.trim()) { handleAddBan(el.value.trim(), true); el.value=''; } }} className="px-4 py-2.5 bg-red-600 hover:bg-red-750 text-white text-xs font-black rounded-xl shadow-md flex items-center gap-1"><Icon name="UserX" size={13} /> BAN</button>
+                        <input
+                          value={banUserIdInput}
+                          onChange={e => setBanUserIdInput(e.target.value)}
+                          onKeyDown={async (e) => {
+                            if (e.key === 'Enter' && banUserIdInput.trim() && !isPending) {
+                              const ok = await handleAddBan(banUserIdInput, true);
+                              if (ok) setBanUserIdInput('');
+                            }
+                          }}
+                          placeholder="BANするユーザーID (例: user_123)"
+                          className={`flex-1 p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-rose-500`}
+                        />
+                        <button
+                          onClick={async () => {
+                            if (!banUserIdInput.trim()) return;
+                            const ok = await handleAddBan(banUserIdInput, true);
+                            if (ok) setBanUserIdInput('');
+                          }}
+                          disabled={isPending || !banUserIdInput.trim()}
+                          className="px-4 py-2.5 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-black rounded-xl shadow-md flex items-center gap-1 border-0 cursor-pointer"
+                        >
+                          <Icon name="UserX" size={13} /> BAN
+                        </button>
                       </div>
                       
                       <div className="border-t border-slate-200 dark:border-slate-800 pt-3">
@@ -7991,7 +8181,7 @@ export default function App() {
                             banList.map(bId => (
                               <div key={bId} className="flex justify-between items-center text-[11px] bg-red-500/5 border border-red-500/15 p-1.5 rounded-lg">
                                 <span className="font-bold text-red-500">@{bId}</span>
-                                <button onClick={() => handleAddBan(bId, false)} className="px-2 py-0.5 bg-green-600 text-white text-[9px] rounded font-black">解除</button>
+                                <button onClick={() => handleAddBan(bId, false)} disabled={isPending} className="px-2 py-0.5 bg-green-600 hover:bg-green-700 text-white text-[9px] rounded font-black border-0 cursor-pointer">解除</button>
                               </div>
                             ))
                           )}
@@ -8031,7 +8221,7 @@ export default function App() {
                             <div className="p-2 bg-white/50 dark:bg-black/20 rounded-lg whitespace-pre-wrap">{r.targetContent}</div>
                             <div className="font-bold text-rose-600 dark:text-rose-400 mt-2">理由: {r.reason}</div>
                             <div className="mt-2 flex gap-2">
-                              <button onClick={() => { handleAddBan(r.targetUser, true); showToast(`@${r.targetUser}をBANしました`); }} className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-black transition shadow-sm">
+                              <button onClick={() => handleAddBan(r.targetUser, true, r.reason)} disabled={isPending} className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-black transition shadow-sm border-0 cursor-pointer">
                                 対象ユーザーをBAN
                               </button>
                             </div>
@@ -8148,35 +8338,28 @@ export default function App() {
                                   </div>
                                 </td>
                                 <td className="p-3">
-                                  {isSuper ? (
-                                    <span className="text-[10px] text-slate-400 font-bold italic">システム側で保護</span>
-                                  ) : !ADMIN_USERS.includes(loginUser?.id) ? (
-                                    <span className="text-[10px] text-slate-400 font-bold italic">操作不可</span>
-                                  ) : (
-                                    <div className="flex items-center gap-1.5">
-                                      {isDynAdmin ? (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {isSuper ? (
+                                      <span className="text-[10px] text-slate-400 font-bold italic">所有者保護</span>
+                                    ) : ADMIN_USERS.includes(loginUser?.id) ? (
+                                      isDynAdmin ? (
                                         <button
                                           onClick={async () => {
                                             if (u.id === loginUser?.id) {
                                               showToast("自分の管理者権限を解除することはできません！");
                                               return;
                                             }
+                                            if (!ensureUidOwnershipForWrite('管理者権限の解除')) return;
                                             if (confirm(`@${u.id} の管理者権限を解除しますか？`)) {
                                               try {
                                                 await fb.upd(getDocRef('users', u.id), { role: 'user', isAdmin: false });
-                                                if (u.authUid) {
-                                                  await fb.del(getDocRef('admins', u.authUid)).catch(() => {});
+                                                const targetUids = Array.from(new Set([u.authUid, ...(Array.isArray(u.authUids) ? u.authUids : [])].filter(Boolean)));
+                                                for (const targetUid of targetUids) {
+                                                  await fb.del(getDocRef('admins', targetUid)).catch(() => {});
                                                 }
                                                 showToast(`@${u.id} の管理者権限を解除しました！`);
                                               } catch (err: any) {
-                                                try {
-                                                  const s = safeStorage.getItem('wase_db_users');
-                                                  if (s) {
-                                                    const dict = JSON.parse(s);
-                                                    if(dict[u.id]) { dict[u.id].role = 'user'; dict[u.id].isAdmin = false; safeStorage.setItem('wase_db_users', JSON.stringify(dict)); }
-                                                  }
-                                                } catch(e){}
-                                                showToast(`⚠️DB制限中: ローカルで管理者を解除しました`);
+                                                showToast(formatFirestoreWriteError(err, '管理者権限の解除に失敗しました。'));
                                               }
                                             }
                                           }}
@@ -8187,22 +8370,17 @@ export default function App() {
                                       ) : (
                                         <button
                                           onClick={async () => {
+                                            if (!ensureUidOwnershipForWrite('管理者権限の付与')) return;
                                             if (confirm(`@${u.id} を管理者（Admin）に指名しますか？`)) {
                                               try {
                                                 await fb.upd(getDocRef('users', u.id), { role: 'admin', isAdmin: true });
-                                                if (u.authUid) {
-                                                  await fb.setDoc(getDocRef('admins', u.authUid), { role: 'admin', userId: u.id, time: Date.now() }).catch(() => {});
+                                                const targetUids = Array.from(new Set([u.authUid, ...(Array.isArray(u.authUids) ? u.authUids : [])].filter(Boolean)));
+                                                for (const targetUid of targetUids) {
+                                                  await fb.setDoc(getDocRef('admins', targetUid), { role: 'admin', userId: u.id, time: Date.now() }).catch(() => {});
                                                 }
                                                 showToast(`@${u.id} に管理者権限を付与しました！`);
                                               } catch (err: any) {
-                                                try {
-                                                  const s = safeStorage.getItem('wase_db_users');
-                                                  if (s) {
-                                                    const dict = JSON.parse(s);
-                                                    if(dict[u.id]) { dict[u.id].role = 'admin'; dict[u.id].isAdmin = true; safeStorage.setItem('wase_db_users', JSON.stringify(dict)); }
-                                                  }
-                                                } catch(e){}
-                                                showToast(`⚠️DB制限中: ローカルで管理者に設定しました`);
+                                                showToast(formatFirestoreWriteError(err, '管理者権限の付与に失敗しました。'));
                                               }
                                             }
                                           }}
@@ -8210,38 +8388,60 @@ export default function App() {
                                         >
                                           管理者にする
                                         </button>
-                                      )}
-                                      <button
-                                        onClick={async () => {
-                                          const newStatus = !isOfficial;
-                                          if (confirm(`@${u.id} の公式アカウント設定を${newStatus ? '有効' : '無効'}にしますか？`)) {
-                                            try {
-                                              await fb.upd(getDocRef('users', u.id), { isOfficial: newStatus });
-                                              showToast(`@${u.id} を公式アカウントに${newStatus ? '設定しました' : '解除しました'}！`);
-                                            } catch (err) {
-                                              showToast(`エラーが発生しました`);
+                                      )
+                                    ) : null}
+                                    <button
+                                      onClick={async () => {
+                                        if (!ensureUidOwnershipForWrite('公式アカウント設定')) return;
+                                        const newStatus = !isOfficial;
+                                        if (confirm(`@${u.id} の公式アカウント設定を${newStatus ? '有効' : '無効'}にしますか？`)) {
+                                          setIsPending(true);
+                                          try {
+                                            await fb.upd(getDocRef('users', u.id), { isOfficial: newStatus });
+                                            setDbUsers((prev: any) => {
+                                              const next = { ...prev, [u.id]: { ...(prev[u.id] || u), isOfficial: newStatus } };
+                                              safeStorage.setItem('wase_db_users', JSON.stringify(next));
+                                              return next;
+                                            });
+                                            if (loginUser?.id === u.id) {
+                                              setLoginUser((prev: any) => (prev ? { ...prev, isOfficial: newStatus } : prev));
                                             }
+                                            showToast(`@${u.id} を公式アカウントに${newStatus ? '設定しました' : '解除しました'}！`);
+                                          } catch (err: any) {
+                                            showToast(formatFirestoreWriteError(err, '公式アカウント設定の更新に失敗しました。'));
+                                          } finally {
+                                            setIsPending(false);
                                           }
-                                        }}
-                                        className={`px-2 py-1 rounded text-[10px] font-black transition border-0 cursor-pointer shadow-sm ${isOfficial ? 'bg-blue-600 hover:bg-blue-700 text-white' : 'bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-300'}`}
-                                      >
-                                        {isOfficial ? '公式解除' : '公式にする'}
-                                      </button>
-                                    </div>
-                                  )}
+                                        }
+                                      }}
+                                      disabled={isPending}
+                                      className={`px-2 py-1 rounded text-[10px] font-black transition border-0 cursor-pointer shadow-sm ${isOfficial ? 'bg-blue-600 hover:bg-blue-700 text-white' : 'bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-300'}`}
+                                    >
+                                      {isOfficial ? '公式解除' : '公式にする'}
+                                    </button>
+                                  </div>
                                 </td>
                                 <td className="p-3 text-right">
                                   <div className="flex flex-col gap-1 items-end">
+                                    <button
+                                      onClick={() => { setAvatarResetTarget(u.id); setAvatarResetReasonInput(''); }}
+                                      className="px-3 py-1.5 bg-slate-500/10 text-slate-600 dark:text-slate-300 hover:bg-amber-500 hover:text-white rounded text-[10px] font-black transition border-0 cursor-pointer"
+                                      title="プロフィール画像を初期版に戻す（理由付き）"
+                                    >
+                                      画像初期化
+                                    </button>
                                     {u.id !== loginUser?.id && !isSuper && (
                                       <button 
                                         onClick={() => handleAddBan(u.id, !isUserBanned)} 
-                                        className={`px-3 py-1.5 rounded text-[10px] font-black transiton ${isUserBanned ? 'bg-emerald-500 text-white hover:bg-emerald-600' : 'bg-rose-500/10 text-rose-500 hover:bg-rose-500 hover:text-white'}`}
+                                        disabled={isPending}
+                                        className={`px-3 py-1.5 rounded text-[10px] font-black transition border-0 cursor-pointer ${isUserBanned ? 'bg-emerald-500 text-white hover:bg-emerald-600' : 'bg-rose-500/10 text-rose-500 hover:bg-rose-500 hover:text-white'}`}
                                       >
                                         {isUserBanned ? 'BAN解除' : 'BANする'}
                                       </button>
                                     )}
                                     <button 
                                       onClick={async () => {
+                                        if (!ensureUidOwnershipForWrite('マスターキー発行')) return;
                                         const bytes = randomBytes(12);
                                         const key = `MK-${Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
                                         if (confirm(`@${u.id} のマスターキーを発行しますか？\nキー: ${key}\n\nこのキーはDBにはSHA3-512ハッシュ化して保存されます。ユーザーに安全な経路で伝えてください。`)) {
@@ -8249,7 +8449,7 @@ export default function App() {
                                             await fb.setDoc(getDocRef('users_secrets', u.id), { masterKey: hashNewInput(key) }, { merge: true });
                                             window.prompt("マスターキーをコピーしてください (再表示不可):", key);
                                             showToast('マスターキーをハッシュ化して保護保存しました');
-                                          } catch(e) { showToast('エラーが発生しました'); }
+                                          } catch(e: any) { showToast(formatFirestoreWriteError(e, 'マスターキー発行に失敗しました。')); }
                                         }
                                       }}
                                       className="px-3 py-1.5 bg-amber-500/10 text-amber-600 hover:bg-amber-500 hover:text-white rounded text-[10px] font-black transition border-0 cursor-pointer"
@@ -9161,7 +9361,11 @@ export default function App() {
                            try {
                              const safeStatus = sanitizeMessageText(profileStatusMsgInput);
                              const safeAvatar = profileAvatarUrlInput ? (sanitizeImageSrc(profileAvatarUrlInput) || '') : '';
+                             const now = Date.now();
                              let updateData: any = { statusMsg: safeStatus, avatarUrl: safeAvatar };
+                             if (pUser.avatarResetAt && safeAvatar) {
+                               updateData.avatarResetAckAt = now;
+                             }
                              // Ensure 'pass' is completely cleared/removed from public 'users' collection
                              updateData.pass = fb.delField();
                              await fb.upd(getDocRef('users', pUser.id), updateData);
@@ -9170,7 +9374,7 @@ export default function App() {
                                await fb.setDoc(getDocRef('users_secrets', pUser.id), { pass: hashedPass }, { merge: true });
                              }
                              if (updateData.statusMsg !== undefined || updateData.avatarUrl !== undefined) {
-                               const updatedUser = { ...loginUser, statusMsg: safeStatus, avatarUrl: safeAvatar };
+                               const updatedUser = { ...loginUser, statusMsg: safeStatus, avatarUrl: safeAvatar, ...(updateData.avatarResetAckAt ? { avatarResetAckAt: now } : {}) };
                                delete (updatedUser as any).pass;
                                delete (updatedUser as any).secretQuestion;
                                delete (updatedUser as any).secretAnswer;
@@ -9188,6 +9392,16 @@ export default function App() {
                        </div>
                     ) : (
                       <>
+                        {pUser.avatarResetAt && (
+                          <div className="mt-3 w-full p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-[11px] font-bold text-amber-700 dark:text-amber-300 space-y-1">
+                            <div className="flex items-center gap-1 font-black">
+                              <Icon name="AlertTriangle" size={13} /> 管理者（@{pUser.avatarResetBy || '運営'}）により画像が初期状態に戻されました
+                            </div>
+                            <div className="text-[10px] text-slate-600 dark:text-slate-300">
+                              理由: {pUser.avatarResetReason || '記載なし（管理者判断による初期化）'}
+                            </div>
+                          </div>
+                        )}
                         <p className="mt-2 text-xs text-slate-500 font-bold whitespace-pre-wrap text-center">{pUser.statusMsg || 'ステータスメッセージがありません'}</p>
                         <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
                           <button onClick={()=>{setIsEditingProfile(true); setProfileStatusMsgInput(pUser.statusMsg||''); setProfileAvatarUrlInput(pUser.avatarUrl||''); setProfilePasswordInput('');}} className="px-4 py-1.5 rounded-full text-[10px] font-black border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 bg-transparent cursor-pointer"><Icon name="Edit3" size={12} className="inline mr-1" /> 編集する</button>
@@ -9231,6 +9445,29 @@ export default function App() {
                           >
                             <Icon name="ScanLine" size={12} /> QRで追加
                           </button>
+                        </div>
+                      )}
+                      {isAdmin && (
+                        <div className="mt-3 pt-3 border-t border-dashed border-slate-200 dark:border-slate-800 w-full flex flex-wrap items-center justify-center gap-2">
+                          <button
+                            onClick={() => { setAvatarResetTarget(pUser.id); setAvatarResetReasonInput(''); }}
+                            className="px-3 py-1.5 rounded-full text-[10px] font-black bg-amber-500/15 hover:bg-amber-500 hover:text-white text-amber-600 dark:text-amber-400 border border-amber-500/30 cursor-pointer flex items-center gap-1 transition"
+                          >
+                            <Icon name="RefreshCw" size={12} /> 初期画像に戻す（理由付き）
+                          </button>
+                          {!ADMIN_USERS.includes(pUser.id) && (
+                            <button
+                              onClick={() => handleAddBan(pUser.id, !banList.includes(pUser.id))}
+                              disabled={isPending}
+                              className={`px-3 py-1.5 rounded-full text-[10px] font-black border cursor-pointer flex items-center gap-1 transition ${
+                                banList.includes(pUser.id)
+                                  ? 'bg-emerald-500/15 text-emerald-600 border-emerald-500/30 hover:bg-emerald-500 hover:text-white'
+                                  : 'bg-rose-500/15 text-rose-600 border-rose-500/30 hover:bg-rose-600 hover:text-white'
+                              }`}
+                            >
+                              <Icon name="UserX" size={12} /> {banList.includes(pUser.id) ? 'BAN解除' : 'BANする'}
+                            </button>
+                          )}
                         </div>
                       )}
                     </>
@@ -9584,41 +9821,68 @@ export default function App() {
                   </span>
                   <div className="text-xs text-slate-400 font-bold mb-3 leading-normal">
                     パスワードを忘れた場合の設定を行います。<br/>
-                    質問は「好きな食べ物は？」などを設定してください。
+                    ひらがな・カタカナ・漢字・英数字・記号・スペースなどすべての基本文字に対応しています（入力しながら確認できます）。
                   </div>
+                  {savedSecretQuestionLabel && (
+                    <div className="mb-3 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-bold text-emerald-600 dark:text-emerald-300">
+                      設定済みの質問: 「{savedSecretQuestionLabel}」
+                    </div>
+                  )}
                   <div className="space-y-2">
-                    <input 
-                      value={secretQuestionInput} 
-                      onChange={e=>setSecretQuestionInput(e.target.value)} 
-                      placeholder="秘密の質問（例：出身地は？）"
+                    <input
+                      type="text"
+                      maxLength={150}
+                      value={settingsSecretQuestion}
+                      onChange={e=>setSettingsSecretQuestion(e.target.value)}
+                      placeholder="秘密の質問（例：好きな食べ物や思い出の場所は？）"
                       className={`w-full p-2.5 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-purple-500`}
                     />
-                    <input 
-                      type="password"
-                      value={secretAnswerInput} 
-                      onChange={e=>setSecretAnswerInput(e.target.value)} 
-                      placeholder="秘密の回答"
-                      className={`w-full p-2.5 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-purple-500`}
-                    />
-                    <button 
+                    <div className="relative flex items-center">
+                      <input
+                        type={showSettingsSecretAnswer ? "text" : "password"}
+                        autoComplete="off"
+                        value={settingsSecretAnswer}
+                        onChange={e=>setSettingsSecretAnswer(e.target.value)}
+                        placeholder="秘密の回答（文字を見ながら入力できます）"
+                        className={`w-full p-2.5 pr-9 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-purple-500`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowSettingsSecretAnswer(v => !v)}
+                        className="absolute right-2.5 text-slate-400 hover:text-purple-500 bg-transparent border-0 cursor-pointer p-1"
+                        title={showSettingsSecretAnswer ? "回答を隠す" : "回答を表示する"}
+                      >
+                        <Icon name={showSettingsSecretAnswer ? "EyeOff" : "Eye"} size={14} />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
                       onClick={async () => {
-                        if (!secretQuestionInput.trim() || !secretAnswerInput.trim()) return showToast('質問と回答を入力してください');
+                        const q = settingsSecretQuestion.trim();
+                        const a = settingsSecretAnswer.trim();
+                        if (!q || !a) return showToast('質問と回答を入力してください');
+                        if (!ensureUidOwnershipForWrite('秘密の質問設定')) return;
                         setIsPending(true);
                         try {
-                          await fb.setDoc(getDocRef('users_secrets', loginUser.id), { secretQuestion: secretQuestionInput.trim(), secretAnswer: hashNewInput(secretAnswerInput) }, { merge: true });
+                          await fb.setDoc(
+                            getDocRef('users_secrets', loginUser.id),
+                            { secretQuestion: q, secretAnswer: hashNewInput(a) },
+                            { merge: true }
+                          );
+                          setSavedSecretQuestionLabel(q);
+                          setSettingsSecretQuestion('');
+                          setSettingsSecretAnswer('');
                           showToast('秘密の質問を設定しました！');
-                          setSecretQuestionInput('');
-                          setSecretAnswerInput('');
-                        } catch(e) {
-                          showToast('設定に失敗しました');
+                        } catch(e: any) {
+                          showToast(formatFirestoreWriteError(e, '秘密の質問の設定に失敗しました。'));
                         } finally {
                           setIsPending(false);
                         }
                       }}
-                      disabled={isPending || (!secretQuestionInput.trim() || !secretAnswerInput.trim())}
-                      className="w-full py-2 bg-rose-500 hover:bg-rose-600 text-white rounded-xl text-xs font-bold cursor-pointer border-0 mt-1"
+                      disabled={isPending || (!settingsSecretQuestion.trim() || !settingsSecretAnswer.trim())}
+                      className="w-full py-2 bg-rose-500 hover:bg-rose-600 disabled:opacity-50 text-white rounded-xl text-xs font-bold cursor-pointer border-0 mt-1"
                     >
-                      設定を保存する
+                      {isPending ? "保存中..." : "設定を保存する"}
                     </button>
                   </div>
                 </div>
@@ -10169,6 +10433,85 @@ export default function App() {
           customCardStyle={getCustomInlineStyle('card')}
         />
       </Suspense>
+      {avatarResetTarget && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-[520] p-4 animate-fadeIn">
+          <div className={`w-full max-w-md p-6 rounded-3xl border shadow-2xl space-y-4 ${styles.bgCard} ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
+            <div className={`flex justify-between items-center border-b pb-3 ${styles.borderMain}`}>
+              <h3 className="font-black text-sm flex items-center gap-2 text-amber-500">
+                <Icon name="RefreshCw" size={16} /> プロフィール画像を初期版に戻す
+              </h3>
+              <button
+                type="button"
+                onClick={() => { setAvatarResetTarget(null); setAvatarResetReasonInput(''); }}
+                className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"
+              >
+                <Icon name="X" size={18} />
+              </button>
+            </div>
+
+            <div className={`flex items-center gap-3 p-3 rounded-2xl border ${styles.borderMain} ${styles.bgCardInner}`}>
+              {renderAvatarBox(avatarResetTarget, false, "w-12 h-12 text-base font-black")}
+              <div className="min-w-0">
+                <div className="font-black text-sm truncate">@{avatarResetTarget}</div>
+                <div className={`text-[11px] font-bold ${styles.textMuted}`}>
+                  現在のアイコンを削除し、初期画像（イニシャル）に戻します。
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-[10px] font-black uppercase text-slate-400">理由を選択または入力（対象ユーザーに表示されます）</div>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  '不適切な画像・ガイドライン違反のため',
+                  '著作権・プライバシー配慮のため',
+                  'なりすまし・誤認防止のため',
+                  '管理者確認による初期化'
+                ].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setAvatarResetReasonInput(preset)}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border cursor-pointer transition ${
+                      avatarResetReasonInput === preset
+                        ? 'bg-amber-500 text-white border-amber-500'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-amber-500'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <textarea
+                value={avatarResetReasonInput}
+                onChange={e => setAvatarResetReasonInput(e.target.value)}
+                maxLength={300}
+                rows={3}
+                placeholder="リセット理由を入力（例：不適切な画像のため／空欄でも実行可）"
+                className={`w-full p-3 rounded-xl text-xs font-bold outline-none border focus:border-amber-500 resize-none ${styles.bgInput}`}
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => { setAvatarResetTarget(null); setAvatarResetReasonInput(''); }}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-0 cursor-pointer"
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                onClick={handleAdminResetAvatar}
+                disabled={isPending}
+                className="px-5 py-2 rounded-xl text-xs font-black bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white border-0 cursor-pointer shadow-md flex items-center gap-1.5"
+              >
+                <Icon name="RefreshCw" size={13} /> {isPending ? '処理中...' : '初期版に戻す'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {renderEnforcedLegacyLinkModal()}
       {renderCookieConsentBanner()}
       {renderCookieModal()}

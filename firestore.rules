@@ -64,6 +64,7 @@ service cloud.firestore {
                'lastActive', 'lastNewsBonusTime', 'passkeys',
                'roleName', 'roleColor', 'roles', 'subIntro', 'ownsCustomId',
                'email', 'authProvider', 'isMigrated', 'disabledLegacyLogin', 'lastGiftTxId',
+               'isOfficial', 'avatarResetReason', 'avatarResetAt', 'avatarResetBy', 'avatarResetAckAt',
                'pass', 'secretQuestion', 'secretAnswer', 'masterKey'
              ]) &&
              data.id is string && data.id.size() <= 48 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
@@ -72,11 +73,16 @@ service cloud.firestore {
              (!('name' in data) || (data.name is string && data.name.size() <= 64)) &&
              (!('coins' in data) || (data.coins is number && data.coins >= 0 && data.coins <= 100000000)) &&
              (!('isAdmin' in data) || data.isAdmin is bool) &&
+             (!('isOfficial' in data) || data.isOfficial is bool) &&
              (!('role' in data) || (data.role is string && data.role.size() <= 32)) &&
              (!('status' in data) || (data.status is string && data.status.size() <= 140)) &&
              (!('statusMsg' in data) || (data.statusMsg is string && data.statusMsg.size() <= 140)) &&
              (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 64)) &&
              (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 300000)) &&
+             (!('avatarResetReason' in data) || (data.avatarResetReason is string && data.avatarResetReason.size() <= 900)) &&
+             (!('avatarResetAt' in data) || (data.avatarResetAt is number && data.avatarResetAt >= 0)) &&
+             (!('avatarResetBy' in data) || (data.avatarResetBy is string && data.avatarResetBy.size() <= 48)) &&
+             (!('avatarResetAckAt' in data) || (data.avatarResetAckAt is number && data.avatarResetAckAt >= 0)) &&
              (!('lastNewsBonusTime' in data) || (data.lastNewsBonusTime is string && data.lastNewsBonusTime.size() <= 32)) &&
              (!('lastGiftTxId' in data) || (data.lastGiftTxId is string && data.lastGiftTxId.size() <= 128)) &&
              (!('unlockedStickers' in data) || (data.unlockedStickers is map && data.unlockedStickers.size() <= 200)) &&
@@ -91,12 +97,21 @@ service cloud.firestore {
     }
 
     function isValidUserSecret(data) {
-      return data.keys().hasAll(['pass']) &&
+      return data.keys().size() >= 1 &&
              data.keys().hasOnly(['pass', 'secretQuestion', 'secretAnswer', 'masterKey']) &&
-             data.pass is string && data.pass.size() >= 64 && data.pass.size() <= 128 &&
-             (!('secretQuestion' in data) || (data.secretQuestion is string && data.secretQuestion.size() <= 128)) &&
-             (!('secretAnswer' in data) || (data.secretAnswer is string && data.secretAnswer.size() <= 128)) &&
+             (!('pass' in data) || (data.pass is string && data.pass.size() <= 128)) &&
+             (!('secretQuestion' in data) || (data.secretQuestion is string && data.secretQuestion.size() <= 600)) &&
+             (!('secretAnswer' in data) || (data.secretAnswer is string && data.secretAnswer.size() <= 256)) &&
              (!('masterKey' in data) || (data.masterKey is string && data.masterKey.size() <= 128));
+    }
+
+    function isValidBan(data) {
+      return data.keys().hasAll(['banned', 'time']) &&
+             data.keys().hasOnly(['banned', 'time', 'adminId', 'reason']) &&
+             data.banned is bool &&
+             data.time is number &&
+             (!('adminId' in data) || (data.adminId is string && data.adminId.size() <= 48)) &&
+             (!('reason' in data) || (data.reason is string && data.reason.size() <= 900));
     }
 
     function isValidMessage(data) {
@@ -342,6 +357,7 @@ service cloud.firestore {
                          userId == incoming().id &&
                          incoming().authUid == request.auth.uid &&
                          !('isAdmin' in incoming()) &&
+                         !('isOfficial' in incoming()) &&
                          (!('role' in incoming()) || incoming().role == 'user') &&
                          (!('coins' in incoming()) || (incoming().coins is number && incoming().coins >= 0 && incoming().coins <= 50));
         allow update: if isSignedIn() &&
@@ -369,7 +385,7 @@ service cloud.firestore {
               )
             )) &&
            incoming().diff(existing()).affectedKeys().hasOnly([
-             'name', 'status', 'statusMsg', 'avatar', 'avatarUrl', 'currentTheme', 'pinnedTweet',
+             'name', 'status', 'statusMsg', 'avatar', 'avatarUrl', 'avatarResetAckAt', 'currentTheme', 'pinnedTweet',
              'pushSubscription', 'lastReadTimes', 'lastActive', 'lastNewsBonusTime', 'lastGiftTxId', 'passkeys', 'roleName',
              'roleColor', 'roles', 'subIntro', 'authUid', 'authUids', 'email', 'authProvider',
              'isMigrated', 'disabledLegacyLogin', 'coins', 'unlockedStickers', 'unlockedThemes', 'unlockedTemplates'
@@ -695,7 +711,20 @@ service cloud.firestore {
 
       // -- ADMIN & SYSTEM COLLECTIONS --
       match /news/{docId} { allow read: if isSignedIn(); allow write: if isAdmin(appId) && isValidId(docId); }
-      match /bans/{targetId} { allow read: if isSignedIn(); allow write: if isAdmin(appId) && isValidId(targetId); }
+      match /bans/{targetId} {
+        allow read: if isSignedIn();
+        allow create, update: if isValidId(targetId) && isValidBan(incoming()) && (
+          isAdmin(appId) ||
+          ('adminId' in incoming() &&
+           ownsCustomId(appId, incoming().adminId) &&
+           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().adminId)) &&
+           (('isAdmin' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().adminId)).data &&
+             get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().adminId)).data.isAdmin == true) ||
+            ('role' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().adminId)).data &&
+             get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().adminId)).data.role == 'admin')))
+        );
+        allow delete: if isAdmin(appId) && isValidId(targetId);
+      }
       match /policy/{policyId} { allow read: if isSignedIn(); allow write: if isAdmin(appId) && isValidId(policyId); }
       match /admins/{uid} { allow read: if isSignedIn(); allow write: if isAdmin(appId) && isValidId(uid); }
 

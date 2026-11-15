@@ -520,6 +520,72 @@ describe('Wasechat Security Fortress Rules', () => {
       lastGiftTxId: 'gift_fake_999'
     }));
   });
+
+  // [21] Admin Official Account Toggle, Avatar Reset With Reason & Ban Controls
+  it('Payload [21] - Should allow admin to set isOfficial, reset avatar with reason, and ban users while denying non-admins', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/admins/admin_uid`).set({ role: 'admin', userId: 'admin_user', time: 0 });
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', avatarUrl: 'https://example.com/a.png', time: 0 });
+    });
+
+    const adminCtx = testEnv.authenticatedContext('admin_uid');
+    const aliceCtx = testEnv.authenticatedContext('alice_uid');
+
+    // Non-admin cannot self-assign isOfficial or forge avatarResetReason
+    await assertFails(aliceCtx.firestore().doc(`${rootPath}/users/alice`).update({ isOfficial: true }));
+    await assertFails(aliceCtx.firestore().doc(`${rootPath}/users/alice`).update({ avatarResetReason: 'fake' }));
+
+    // Admin can set isOfficial and reset another user's avatar with reason
+    await assertSucceeds(adminCtx.firestore().doc(`${rootPath}/users/alice`).update({ isOfficial: true }));
+    await assertSucceeds(adminCtx.firestore().doc(`${rootPath}/users/alice`).update({
+      avatarUrl: '',
+      avatarResetReason: 'ガイドライン違反のため初期画像に戻しました',
+      avatarResetAt: Date.now(),
+      avatarResetBy: 'admin_user'
+    }));
+
+    // Admin can ban alice, and alice cannot ban bob
+    await assertFails(aliceCtx.firestore().doc(`${rootPath}/bans/bob`).set({
+      banned: true,
+      time: Date.now(),
+      adminId: 'alice'
+    }));
+    await assertSucceeds(adminCtx.firestore().doc(`${rootPath}/bans/alice`).set({
+      banned: true,
+      time: Date.now(),
+      adminId: 'admin_user',
+      reason: '迷惑行為'
+    }));
+  });
+
+  // [22] Secret Question Setup for Google/Email Accounts (without legacy pass field)
+  it('Payload [22] - Should allow owner without pass field to save UTF-8 secretQuestion and secretAnswer', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/google_u`).set({
+        id: 'google_u',
+        authUid: 'google_uid',
+        authProvider: 'google',
+        time: 0
+      });
+    });
+
+    const googleCtx = testEnv.authenticatedContext('google_uid');
+    const otherCtx = testEnv.authenticatedContext('other_uid');
+
+    // Owner without `pass` can save Japanese UTF-8 secretQuestion & secretAnswer hash
+    await assertSucceeds(googleCtx.firestore().doc(`${rootPath}/users_secrets/google_u`).set({
+      secretQuestion: '子どもの頃に一番大好きだった思い出の場所と食べ物の組み合わせは何ですか？',
+      secretAnswer: 'f'.repeat(128)
+    }, { merge: true }));
+
+    // Non-owner cannot overwrite
+    await assertFails(otherCtx.firestore().doc(`${rootPath}/users_secrets/google_u`).set({
+      secretQuestion: '乗っ取り質問',
+      secretAnswer: '0'.repeat(128)
+    }, { merge: true }));
+  });
 });
 
 

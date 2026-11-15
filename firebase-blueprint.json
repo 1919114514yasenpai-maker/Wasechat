@@ -28,7 +28,12 @@
         "passkeys": { "type": "array", "maxItems": 10 },
         "isMigrated": { "type": "boolean" },
         "disabledLegacyLogin": { "type": "boolean" },
-        "lastGiftTxId": { "type": "string", "maxLength": 128 }
+        "lastGiftTxId": { "type": "string", "maxLength": 128 },
+        "isOfficial": { "type": "boolean" },
+        "avatarResetReason": { "type": "string", "maxLength": 300 },
+        "avatarResetAt": { "type": "number" },
+        "avatarResetBy": { "type": "string", "maxLength": 48 },
+        "avatarResetAckAt": { "type": "number" }
       },
       "required": ["id", "authUid", "time"]
     },
@@ -37,12 +42,12 @@
       "description": "Secured and isolated credentials for standard account recovery.",
       "type": "object",
       "properties": {
-        "pass": { "type": "string", "minLength": 64, "maxLength": 128 },
-        "secretQuestion": { "type": "string", "maxLength": 128 },
-        "secretAnswer": { "type": "string", "maxLength": 128 },
+        "pass": { "type": "string", "maxLength": 128 },
+        "secretQuestion": { "type": "string", "maxLength": 600 },
+        "secretAnswer": { "type": "string", "maxLength": 256 },
         "masterKey": { "type": "string", "maxLength": 128 }
       },
-      "required": ["pass"]
+      "required": []
     },
     "Message": {
       "title": "Message",
