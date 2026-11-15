@@ -15,10 +15,12 @@ import {
   randomBase64Url,
   sha256,
   signChallengeToken,
+  stripControlChars,
   validatePqPublicKey,
   validateSpkiPublicKey,
   verifyChallengeToken,
   verifyClientDataAndRp,
+  verifyFirebaseIdToken,
   verifyPasskeyAgainstFirestoreAndMintToken,
   verifyPqSignature,
   verifyWebAuthnAssertionSignature
@@ -149,11 +151,20 @@ app.get("/sw.js", (_req, res) => {
   res.sendFile(swPath);
 });
 
-// Stateless Web Push gateway (SSRF-protected & rate-limited)
+// Authenticated Web Push gateway (Firebase ID token verified, SSRF-protected & rate-limited)
 app.post("/api/send-push", async (req: any, res: any) => {
   res.set("Cache-Control", "private, max-age=0, s-maxage=0, no-cache, no-store");
   if (!checkApiRateLimit(req, "push", 20)) {
     return res.status(429).json({ error: "リクエスト回数が上限に達しました。しばらく待ってから再試行してください。" });
+  }
+  const authHeader = String(req.headers.authorization || "").trim();
+  if (!authHeader.toLowerCase().startsWith("bearer ")) {
+    return res.status(401).json({ error: "Push送信にはFirebase認証トークンが必要です" });
+  }
+  try {
+    await verifyFirebaseIdToken(authHeader.slice(7).trim(), "wasechat-c6d1f");
+  } catch (authErr: any) {
+    return res.status(401).json({ error: authErr?.message || "認証トークンが無効です" });
   }
   if (!webPushConfigured) {
     return res.status(503).json({ error: "Web Pushサーバーキー(VAPID_PRIVATE_KEY)が未設定です" });
@@ -164,8 +175,8 @@ app.post("/api/send-push", async (req: any, res: any) => {
     return res.status(400).json({ error: "許可されていない、または不正なPushサブスクリプションエンドポイントです" });
   }
 
-  const safeTitle = String(title || "Wasechat").slice(0, 100);
-  const safeBody = String(body || "新着メッセージがあります").slice(0, 500);
+  const safeTitle = stripControlChars(title || "Wasechat", 100) || "Wasechat";
+  const safeBody = stripControlChars(body || "新着メッセージがあります", 500) || "新着メッセージがあります";
   const boundedDelay = typeof delay === "number" && Number.isFinite(delay) && delay > 0 ? Math.min(delay, 15000) : 0;
 
   const payload = JSON.stringify({
@@ -213,6 +224,7 @@ const PASSKEY_HMAC_SECRET =
     : randomBase64Url(32);
 const PASSKEY_CHALLENGE_TTL_MS = 2 * 60 * 1000;
 const issuedChallengeNonces = new Map<string, number>();
+const passkeyUserFailures = new Map<string, { count: number; lockedUntil: number }>();
 
 app.use("/api/passkey", (req: any, res: any, next: any) => {
   if (!checkApiRateLimit(req, "passkey", 30)) {
@@ -378,6 +390,11 @@ app.post("/api/passkey/register/verify", async (req: any, res: any) => {
       validatedPqKey = String(pqPublicKey);
     }
 
+    const safeLabel = stripControlChars(
+      label || (validatedPqKey ? "耐量子PQC + FIDO2 パスキー" : "FIDO2 パスキー"),
+      64
+    ) || "FIDO2 パスキー";
+
     return res.json({
       verified: true,
       pqProtected: Boolean(validatedPqKey),
@@ -390,7 +407,7 @@ app.post("/api/passkey/register/verify", async (req: any, res: any) => {
         pqPublicKey: validatedPqKey || undefined,
         pqAlgorithm: validatedPqKey ? (pqAlgorithm || "ML-DSA-65") : undefined,
         createdAt: Date.now(),
-        label: String(label || (validatedPqKey ? "耐量子PQC + FIDO2 パスキー" : "FIDO2 パスキー")).slice(0, 64),
+        label: safeLabel,
         issuer: validatedPqKey ? "Wasechat (FIDO2 + ML-DSA-65)" : "Wasechat FIDO2 WebAuthn"
       }
     });
@@ -451,6 +468,25 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
 
     const { challengeToken, credential, userId, pqSignature } = req.body || {};
     let { publicKey, algorithm, pqPublicKey } = req.body || {};
+    const trimmedUserId = typeof userId === "string" ? userId.trim() : "";
+    const now = Date.now();
+    if (trimmedUserId) {
+      const lockState = passkeyUserFailures.get(trimmedUserId);
+      if (lockState && lockState.lockedUntil > now) {
+        const waitSec = Math.ceil((lockState.lockedUntil - now) / 1000);
+        return res.status(429).json({ error: `連続失敗のためアカウント保護ロック中です。${waitSec}秒後に再試行してください。` });
+      }
+    }
+    const recordFailure = () => {
+      if (!trimmedUserId) return;
+      const cur = passkeyUserFailures.get(trimmedUserId) || { count: 0, lockedUntil: 0 };
+      const nextCount = cur.count + 1;
+      passkeyUserFailures.set(trimmedUserId, {
+        count: nextCount,
+        lockedUntil: nextCount >= 5 ? Date.now() + 60_000 : 0
+      });
+    };
+
     const payload = await verifyChallengeToken(challengeToken, PASSKEY_HMAC_SECRET);
     if (payload.type !== "authenticate") {
       return res.status(400).json({ error: "Invalid challenge type" });
@@ -472,10 +508,10 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
 
     const sa = parseFirebaseServiceAccount(process.env as any);
     let customTokenTargetUid = "";
-    if (sa && typeof userId === "string" && userId.trim()) {
+    if (sa && trimmedUserId) {
       const authz = await verifyPasskeyAgainstFirestoreAndMintToken({
         sa,
-        userId: userId.trim(),
+        userId: trimmedUserId,
         credentialId: credential.id,
         pqVerified: false
       });
@@ -486,6 +522,7 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
     }
 
     if (!publicKey || typeof publicKey !== "string") {
+      recordFailure();
       return res.status(401).json({ error: "公開鍵が未登録のため署名検証できません。ログイン後パスキーを再登録してください。" });
     }
 
@@ -505,19 +542,26 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
       rpId: payload.rpId
     });
     if (!signatureVerified) {
+      recordFailure();
       return res.status(401).json({ error: "パスキーの署名検証に失敗しました" });
     }
 
     let pqVerified = false;
     if (pqPublicKey && typeof pqPublicKey === "string") {
       if (!pqSignature || typeof pqSignature !== "string") {
+        recordFailure();
         return res.status(401).json({ error: "耐量子署名(ML-DSA-65)が送信されていません。再登録したパスキーをご使用ください。" });
       }
       const pqMessage = `${payload.challenge}:${payload.origin}:${credential.id}`;
       pqVerified = verifyPqSignature(pqPublicKey, pqSignature, pqMessage);
       if (!pqVerified) {
+        recordFailure();
         return res.status(401).json({ error: "耐量子署名(ML-DSA-65)の検証に失敗しました" });
       }
+    }
+
+    if (trimmedUserId) {
+      passkeyUserFailures.delete(trimmedUserId);
     }
 
     let firebaseCustomToken: string | undefined;
@@ -525,7 +569,7 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
       firebaseCustomToken = await createFirebaseCustomToken({
         sa,
         uid: customTokenTargetUid,
-        claims: { passkeyAuth: true, waseId: String(userId).trim(), pqVerified }
+        claims: { passkeyAuth: true, waseId: trimmedUserId, pqVerified }
       });
     }
 

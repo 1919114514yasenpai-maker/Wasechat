@@ -56,7 +56,9 @@
         "img": { "type": "string", "maxLength": 100000 },
         "isSticker": { "type": "boolean" },
         "isAnonymous": { "type": "boolean" },
-        "reactions": { "type": "object", "maxLength": 20 }
+        "reactions": { "type": "object", "maxLength": 30 },
+        "participants": { "type": "array", "maxLength": 20 },
+        "participantUids": { "type": "array", "maxLength": 20 }
       },
       "required": ["id", "u", "t", "time", "roomId"]
     },
@@ -72,7 +74,7 @@
         "img": { "type": "string", "maxLength": 100000 },
         "isSticker": { "type": "boolean" },
         "isAnonymous": { "type": "boolean" },
-        "likes": { "type": "object", "maxLength": 1000 }
+        "likes": { "type": "object", "maxLength": 2000 }
       },
       "required": ["id", "u", "t", "time"]
     },
@@ -81,10 +83,10 @@
       "description": "Replies associated with specific tweets on the timeline.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "pattern": "^rep_[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "tweetId": { "type": "string", "maxLength": 128 },
         "u": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 48 },
-        "t": { "type": "string", "maxLength": 200 },
+        "t": { "type": "string", "maxLength": 500 },
         "time": { "type": "number" },
         "isAnonymous": { "type": "boolean" }
       },
@@ -95,14 +97,15 @@
       "description": "Metadata for active discussion rooms.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "pattern": "^(room|pri)_[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "id": { "type": "string", "pattern": "^(room|pri|th)_[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "name": { "type": "string", "minLength": 1, "maxLength": 64 },
         "creator": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 48 },
         "time": { "type": "number" },
         "isPrivate": { "type": "boolean" },
-        "pass": { "type": "string", "maxLength": 64 },
-        "members": { "type": "array", "maxItems": 100 },
-        "memberUids": { "type": "array", "maxItems": 100 }
+        "isThread": { "type": "boolean" },
+        "passHash": { "type": "string", "maxLength": 128 },
+        "members": { "type": "array", "maxLength": 200 },
+        "memberUids": { "type": "array", "maxLength": 200 }
       },
       "required": ["id", "name", "creator", "time"]
     },
@@ -116,6 +119,23 @@
         "time": { "type": "number" }
       },
       "required": ["user", "friend", "time"]
+    },
+    "FriendQrToken": {
+      "title": "FriendQrToken",
+      "description": "Single-use rotating friend QR code token preventing QR replay attacks.",
+      "type": "object",
+      "properties": {
+        "token": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "minLength": 16, "maxLength": 64 },
+        "ownerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "minLength": 1, "maxLength": 48 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "used", "revoked"] },
+        "createdAt": { "type": "number" },
+        "expiresAt": { "type": "number" },
+        "usedBy": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 48 },
+        "usedByUid": { "type": "string", "maxLength": 128 },
+        "usedAt": { "type": "number" }
+      },
+      "required": ["token", "ownerId", "ownerUid", "status", "createdAt", "expiresAt"]
     },
     "News": {
       "title": "News",
@@ -290,6 +310,10 @@
     "/artifacts/{appId}/public/data/friends/{docId}": {
       "schema": "Friend",
       "description": "Relationships and friendship states."
+    },
+    "/artifacts/{appId}/public/data/friend_qr_tokens/{tokenId}": {
+      "schema": "FriendQrToken",
+      "description": "Single-use rotating QR code tokens for secure friend additions."
     },
     "/artifacts/{appId}/public/data/news/{docId}": {
       "schema": "News",

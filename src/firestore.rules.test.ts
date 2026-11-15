@@ -325,6 +325,87 @@ describe('Wasechat Security Fortress Rules', () => {
       time: Date.now()
     }));
   });
+
+  // [17] One-Time Friend QR Token Replay Prevention
+  it('Payload [17] - Should allow single-use QR token redemption once and deny replay or unauthorized list', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', time: 0 });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', time: 0 });
+      await db.doc(`${rootPath}/users/eve`).set({ id: 'eve', authUid: 'eve_uid', time: 0 });
+    });
+
+    const aliceCtx = testEnv.authenticatedContext('alice_uid');
+    const bobCtx = testEnv.authenticatedContext('bob_uid');
+    const eveCtx = testEnv.authenticatedContext('eve_uid');
+    const tokenId = 'fqr_1700000000000_AbCdEfGh123456';
+    const now = Date.now();
+
+    // Alice mints active token
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/friend_qr_tokens/${tokenId}`).set({
+      token: tokenId,
+      ownerId: 'alice',
+      ownerUid: 'alice_uid',
+      status: 'active',
+      createdAt: now,
+      expiresAt: now + 900000
+    }));
+
+    // Eve cannot list Alice's active QR tokens
+    await assertFails(eveCtx.firestore().collection(`${rootPath}/friend_qr_tokens`).get());
+
+    // Bob redeems token once (active -> used)
+    await assertSucceeds(bobCtx.firestore().doc(`${rootPath}/friend_qr_tokens/${tokenId}`).update({
+      status: 'used',
+      usedBy: 'bob',
+      usedByUid: 'bob_uid',
+      usedAt: now + 1000
+    }));
+
+    // Eve cannot replay or reset the already-used token
+    await assertFails(eveCtx.firestore().doc(`${rootPath}/friend_qr_tokens/${tokenId}`).update({
+      status: 'used',
+      usedBy: 'eve',
+      usedByUid: 'eve_uid',
+      usedAt: now + 2000
+    }));
+    await assertFails(eveCtx.firestore().doc(`${rootPath}/friend_qr_tokens/${tokenId}`).update({
+      status: 'active'
+    }));
+  });
+
+  // [18] DM Anti-Spoofing & Participant Privacy
+  it('Payload [18] - Should deny injecting forged messages into another pair DM or reading restricted DMs', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', time: 0 });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', time: 0 });
+      await db.doc(`${rootPath}/users/eve`).set({ id: 'eve', authUid: 'eve_uid', time: 0 });
+      await db.doc(`${rootPath}/messages/msg_secret_1`).set({
+        id: 'msg_secret_1',
+        u: 'alice',
+        t: 'Secret DM',
+        time: 1000,
+        roomId: 'dm_alice_bob',
+        participants: ['alice', 'bob'],
+        participantUids: ['alice_uid', 'bob_uid']
+      });
+    });
+
+    const eveCtx = testEnv.authenticatedContext('eve_uid');
+    // Eve cannot inject a message into dm_alice_bob
+    await assertFails(eveCtx.firestore().doc(`${rootPath}/messages/msg_forged_1`).set({
+      id: 'msg_forged_1',
+      u: 'eve',
+      t: 'Injected',
+      time: Date.now(),
+      roomId: 'dm_alice_bob',
+      participants: ['alice', 'bob']
+    }));
+    // Eve cannot read alice & bob's DM
+    await assertFails(eveCtx.firestore().doc(`${rootPath}/messages/msg_secret_1`).get());
+  });
 });
+
 
 

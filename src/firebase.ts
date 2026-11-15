@@ -15,7 +15,7 @@ import {
   linkWithPopup,
   linkWithCredential
 } from "firebase/auth";
-import { initializeFirestore, collection, doc, setDoc, addDoc, getDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, limit, getDocFromServer, increment, where, getDocs, deleteField, arrayUnion } from "firebase/firestore";
+import { initializeFirestore, collection, doc, setDoc, addDoc, getDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, limit, getDocFromServer, increment, where, getDocs, deleteField, arrayUnion, runTransaction } from "firebase/firestore";
 
 const firebaseConfig = {
   apiKey: "AIzaSyCK8yqjpDPz1J-yRusOWTNOy9Ve9NFj8uI",
@@ -215,6 +215,13 @@ export const fb = {
       return (await getDocs(q)) as any;
     } catch (error) {
       throw handleFirestoreError(error, OperationType.LIST, q.path || 'query');
+    }
+  },
+  runTransaction: async <T>(fn: (tx: any) => Promise<T>): Promise<T> => {
+    try {
+      return await runTransaction(db, fn);
+    } catch (error) {
+      throw handleFirestoreError(error, OperationType.WRITE, 'transaction');
     }
   },
   arrayUnion,

@@ -797,16 +797,18 @@ export default function App() {
   const [friendIdInput, setFriendIdInput] = useState('');
   const [isFriendQrModalOpen, setIsFriendQrModalOpen] = useState(false);
   const [friendQrTab, setFriendQrTab] = useState<'my_qr' | 'scan'>('my_qr');
-  const [friendQrTargetId, setFriendQrTargetId] = useState<string>('');
-  const [pendingQrFriendId, setPendingQrFriendId] = useState<string | null>(() => {
+  const [pendingQrToken, setPendingQrToken] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     try {
       const params = new URLSearchParams(window.location.search);
-      const raw = (params.get('addFriend') || '').trim();
-      if (raw && /^[a-zA-Z0-9_\-]{1,48}$/.test(raw)) {
+      const tokenRaw = (params.get('addFriendToken') || params.get('qrToken') || '').trim();
+      const legacyRaw = (params.get('addFriend') || '').trim();
+      if (tokenRaw || legacyRaw) {
         const cleanUrl = window.location.pathname + window.location.hash;
         window.history.replaceState({}, '', cleanUrl || '/');
-        return raw;
+      }
+      if (tokenRaw && /^[a-zA-Z0-9_\-]{16,64}$/.test(tokenRaw)) {
+        return tokenRaw;
       }
     } catch {}
     return null;
@@ -1004,25 +1006,36 @@ export default function App() {
     )
   );
 
+  const sanitizePublicUserRecord = (u: any) => {
+    if (!u || typeof u !== 'object') return u;
+    const copy = { ...u };
+    delete copy.pass;
+    delete copy.secretQuestion;
+    delete copy.secretAnswer;
+    delete copy.masterKey;
+    delete copy.email;
+    delete copy.pushSubscription;
+    delete copy.passkeys;
+    return copy;
+  };
+
   useEffect(() => {
     if (typeof window !== 'undefined' && dbUsers) {
-      (window as any).wase_db_users = dbUsers;
+      const safeDict: any = {};
+      Object.keys(dbUsers).forEach((k) => {
+        safeDict[k] = sanitizePublicUserRecord(dbUsers[k]);
+      });
+      (window as any).wase_db_users = safeDict;
     }
   }, [dbUsers]);
 
-  // Open Friend QR confirmation automatically when opened via ?addFriend=<userId> QR link
+  // Open Friend QR confirmation automatically when opened via ?addFriendToken=<token>
   useEffect(() => {
-    if (pendingQrFriendId && loginUser?.id && isDbReady && !isEnforcedLegacyLinkModalOpen) {
-      if (pendingQrFriendId === loginUser.id) {
-        showToast('自分のQRコードリンクです');
-        setPendingQrFriendId(null);
-        return;
-      }
-      setFriendQrTargetId(loginUser.id);
+    if (pendingQrToken && loginUser?.id && isDbReady && !isEnforcedLegacyLinkModalOpen) {
       setFriendQrTab('scan');
       setIsFriendQrModalOpen(true);
     }
-  }, [pendingQrFriendId, loginUser?.id, isDbReady, isEnforcedLegacyLinkModalOpen]);
+  }, [pendingQrToken, loginUser?.id, isDbReady, isEnforcedLegacyLinkModalOpen]);
 
   const toastTimerRef = useRef<any>(null);
   const newsBonusClaimedRef = useRef<string>('');
@@ -1322,10 +1335,14 @@ export default function App() {
     
     const u4 = oS('users', (list, dict) => {
       setDbUsers(dict);
+      const safeDict: any = {};
+      Object.keys(dict).forEach((k) => {
+        safeDict[k] = sanitizePublicUserRecord(dict[k]);
+      });
       if (typeof window !== 'undefined') {
-        (window as any).wase_db_users = dict;
+        (window as any).wase_db_users = safeDict;
       }
-      safeStorage.setItem('wase_db_users', JSON.stringify(dict));
+      safeStorage.setItem('wase_db_users', JSON.stringify(safeDict));
       setLoginUser((prev:any) => {
         if(prev && dict[prev.id]) {
           const fresh = { ...dict[prev.id] };
@@ -2187,17 +2204,6 @@ export default function App() {
             storedPass = secretSnap.data().pass;
           }
 
-          // フォールバック: users_secrets が取得できなかった場合、ローカルキャッシュを確認
-          if (!storedPass) {
-            try {
-              const uStr = safeStorage.getItem('wase_db_users');
-              if (uStr) {
-                const parsed = JSON.parse(uStr);
-                if (parsed[id]?.pass) storedPass = parsed[id].pass;
-              }
-            } catch(e) {}
-          }
-
           if (checkPassword(loginPass, storedPass)) {
             // Add ownership for the current anonymous uid if not already present
             let shouldUpdateUids = false;
@@ -2637,17 +2643,6 @@ export default function App() {
       const secretSnap = await fb.getDoc(getDocRef('users_secrets', targetId)).catch(() => null);
       if (secretSnap && secretSnap.exists()) {
         storedPass = secretSnap.data().pass;
-      }
-
-      // フォールバック: users_secrets が取得できなかった場合、ローカルストレージを確認
-      if (!storedPass) {
-        try {
-          const uStr = safeStorage.getItem('wase_db_users');
-          if (uStr) {
-            const parsed = JSON.parse(uStr);
-            if (parsed[targetId]?.pass) storedPass = parsed[targetId].pass;
-          }
-        } catch(e) {}
       }
 
       if (!storedPass) {
@@ -3468,6 +3463,11 @@ export default function App() {
         const subscription = targetUserData.pushSubscription;
         if (subscription) {
           const payload = JSON.stringify({ subscription, title, body });
+          const idToken = await fb.auth.currentUser?.getIdToken().catch(() => '');
+          const pushHeaders: Record<string, string> = {
+            'Content-Type': 'application/json',
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {})
+          };
           let res: any;
           try {
             // 1. Primary: 24/7 Cloudflare Worker (always awake, 0 latency, free)
@@ -3485,20 +3485,20 @@ export default function App() {
             try {
               res = await fetch('/api/send-push', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: pushHeaders,
                 body: payload
               });
               if (!res.ok && res.status === 404) {
                 res = await fetch('https://ais-dev-6ojzjvjuc57edlq5kzxhjo-554926909913.asia-northeast1.run.app/api/send-push', {
                   method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
+                  headers: pushHeaders,
                   body: payload
                 });
               }
             } catch {
               res = await fetch('https://ais-dev-6ojzjvjuc57edlq5kzxhjo-554926909913.asia-northeast1.run.app/api/send-push', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: pushHeaders,
                 body: payload
               }).catch(() => null);
             }
@@ -3586,6 +3586,31 @@ export default function App() {
     return false;
   };
 
+  const resolveDmParticipants = (roomId: string) => {
+    if (!roomId || !roomId.startsWith('dm_') || !loginUser?.id) return {};
+    const matchedFriend = allFriends.find((f) => {
+      const fId = f.user === loginUser.id ? f.friend : f.user;
+      return 'dm_' + [loginUser.id, fId].sort().join('_') === roomId;
+    });
+    let peerId = matchedFriend ? (matchedFriend.user === loginUser.id ? matchedFriend.friend : matchedFriend.user) : '';
+    if (!peerId && dbUsers) {
+      peerId = Object.keys(dbUsers).find((uid) => uid !== loginUser.id && ('dm_' + [loginUser.id, uid].sort().join('_')) === roomId) || '';
+    }
+    if (!peerId) return {};
+    const peerDoc = dbUsers?.[peerId];
+    const uidSet = new Set<string>([
+      ...(currentUser?.uid ? [currentUser.uid] : []),
+      ...(loginUser.authUid ? [loginUser.authUid] : []),
+      ...(Array.isArray(loginUser.authUids) ? loginUser.authUids : []),
+      ...(peerDoc?.authUid ? [peerDoc.authUid] : []),
+      ...(Array.isArray(peerDoc?.authUids) ? peerDoc.authUids : [])
+    ].filter(Boolean));
+    return {
+      participants: [loginUser.id, peerId],
+      ...(uidSet.size > 0 ? { participantUids: Array.from(uidSet).slice(0, 20) } : {})
+    };
+  };
+
   const handleSendMessage = async () => {
     if (checkNeedsLinkGuard()) return;
     if ((!input.trim() && !chatSelectedImage) || !loginUser) return;
@@ -3594,7 +3619,8 @@ export default function App() {
     setInput('');
     setChatSelectedImage(null);
     const msgId = generateSecureId('msg');
-    const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: textToSave, time: Date.now(), isAnonymous: isAnonymousPost };
+    const dmMeta = resolveDmParticipants(room);
+    const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: textToSave, time: Date.now(), isAnonymous: isAnonymousPost, ...dmMeta };
     if (imageToSave) msgDoc.img = imageToSave;
 
     // 即時UI反映 (Optimistic UI update)
@@ -3615,7 +3641,8 @@ export default function App() {
     if (!loginUser) return;
     setIsStickerMenuOpen(false);
     const msgId = generateSecureId('msg_stk');
-    const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: sticker, isSticker: true, time: Date.now(), isAnonymous: isAnonymousPost };
+    const dmMeta = resolveDmParticipants(room);
+    const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: sticker, isSticker: true, time: Date.now(), isAnonymous: isAnonymousPost, ...dmMeta };
     
     // 即時UI反映 (Optimistic UI update)
     const updatedMessages = [...allMessages, msgDoc];
@@ -3625,7 +3652,7 @@ export default function App() {
     try { 
       await fb.setDoc(getDocRef('messages', msgDoc.id), msgDoc); 
       triggerPushForMessage(msgDoc);
-    } catch (e) {
+    } catch (e) { 
       console.warn("Firestore error on sticker send: using local state fallback", e);
     }
   };
@@ -3817,14 +3844,155 @@ export default function App() {
     }
   };
 
-  const openFriendQrModal = (tab: 'my_qr' | 'scan' = 'my_qr', userId?: string) => {
+  const openFriendQrModal = (tab: 'my_qr' | 'scan' = 'my_qr') => {
     if (!loginUser?.id) {
       showToast("ログイン後にご利用いただけます。");
       return;
     }
-    setFriendQrTargetId(userId || loginUser.id);
     setFriendQrTab(tab);
     setIsFriendQrModalOpen(true);
+  };
+
+  const QR_TOKEN_TTL_MS = 15 * 60 * 1000;
+
+  const issueOneTimeQrToken = async () => {
+    if (!loginUser?.id || !fb.auth.currentUser?.uid) {
+      throw new Error("ログイン状態を確認してください。");
+    }
+    const token = generateSecureId('fqr');
+    const createdAt = Date.now();
+    const expiresAt = createdAt + QR_TOKEN_TTL_MS;
+    await fb.setDoc(getDocRef('friend_qr_tokens', token), {
+      token,
+      ownerId: loginUser.id,
+      ownerUid: fb.auth.currentUser.uid,
+      status: 'active',
+      createdAt,
+      expiresAt
+    });
+    return { token, ownerId: loginUser.id, createdAt, expiresAt };
+  };
+
+  const revokeQrToken = async (token: string) => {
+    if (!token || !fb.auth.currentUser?.uid) return;
+    try {
+      await fb.upd(getDocRef('friend_qr_tokens', token), { status: 'revoked' });
+    } catch {}
+  };
+
+  const subscribeToQrToken = (
+    token: string,
+    cb: (state: { status: 'active' | 'used' | 'revoked' | 'missing'; usedBy?: string }) => void
+  ) => {
+    if (!token) return () => {};
+    return fb.onSnap(
+      getDocRef('friend_qr_tokens', token),
+      (snap: any) => {
+        if (!snap || !snap.exists()) {
+          cb({ status: 'missing' });
+          return;
+        }
+        const d = snap.data() || {};
+        cb({
+          status: (d.status as 'active' | 'used' | 'revoked') || 'active',
+          usedBy: typeof d.usedBy === 'string' ? d.usedBy : undefined
+        });
+      },
+      () => {}
+    );
+  };
+
+  const lookupOneTimeQrToken = async (token: string) => {
+    if (!token || !/^[a-zA-Z0-9_\-]{16,64}$/.test(token)) {
+      return { ok: false, reason: '無効なQRトークン形式です。' };
+    }
+    const tokenSnap = await fb.getDoc(getDocRef('friend_qr_tokens', token));
+    if (!tokenSnap.exists()) {
+      return { ok: false, reason: 'QRコードが存在しないか、すでに削除されています。' };
+    }
+    const td: any = tokenSnap.data();
+    if (td.status === 'used') {
+      return { ok: false, reason: 'このQRコードはすでに1回使用済みのため無効化されています。相手の画面に表示された新しいQRコードを読み取ってください。' };
+    }
+    if (td.status !== 'active') {
+      return { ok: false, reason: 'このQRコードは無効化（切り替え済み）されています。最新のQRコードを読み取ってください。' };
+    }
+    if (typeof td.expiresAt === 'number' && Date.now() > td.expiresAt) {
+      return { ok: false, reason: 'このQRコードの有効期限（15分）が切れています。相手側でQRを更新してください。' };
+    }
+    const ownerSnap = await fb.getDoc(getDocRef('users', td.ownerId));
+    if (!ownerSnap.exists()) {
+      return { ok: false, reason: `ユーザー @${td.ownerId} が見つかりませんでした。` };
+    }
+    const ud: any = ownerSnap.data() || {};
+    return {
+      ok: true,
+      info: {
+        token,
+        ownerId: td.ownerId,
+        name: ud.name,
+        statusMsg: ud.statusMsg,
+        avatarUrl: sanitizeImageSrc(ud.avatarUrl) || undefined,
+        expiresAt: Number(td.expiresAt)
+      }
+    };
+  };
+
+  const redeemOneTimeQrToken = async (token: string, openChat = false): Promise<{ ok: boolean; ownerId?: string }> => {
+    const uid = fb.auth.currentUser?.uid || currentUser?.uid;
+    if (!loginUser?.id || !uid) {
+      showToast("ログイン状態を確認してください。");
+      return { ok: false };
+    }
+    try {
+      const tokenRef = getDocRef('friend_qr_tokens', token);
+      const redeemedOwnerId = await fb.runTransaction(async (tx: any) => {
+        const tokenSnap = await tx.get(tokenRef);
+        if (!tokenSnap.exists()) {
+          throw new Error("QRコードが見つかりません。");
+        }
+        const td: any = tokenSnap.data();
+        if (td.status !== 'active') {
+          throw new Error("このQRコードは既に使用済みまたは無効化されています。");
+        }
+        if (typeof td.expiresAt === 'number' && Date.now() > td.expiresAt) {
+          throw new Error("このQRコードの有効期限が切れています。");
+        }
+        if (td.ownerId === loginUser.id) {
+          throw new Error("自分自身のQRコードは追加できません。");
+        }
+        const now = Date.now();
+        tx.update(tokenRef, {
+          status: 'used',
+          usedBy: loginUser.id,
+          usedByUid: uid,
+          usedAt: now
+        });
+
+        const alreadyFriend = allFriends.some(
+          (f) => (f.user === loginUser.id && f.friend === td.ownerId) || (f.friend === loginUser.id && f.user === td.ownerId)
+        );
+        if (!alreadyFriend) {
+          const friendDocId = `fr_${[loginUser.id, td.ownerId].sort().join('_')}`;
+          tx.set(getDocRef('friends', friendDocId), {
+            user: loginUser.id,
+            friend: td.ownerId,
+            time: now
+          });
+        }
+        return String(td.ownerId);
+      });
+
+      showToast(`@${redeemedOwnerId} を友達に追加しました！（QRは自動切り替えされました）`);
+      if (openChat) {
+        const dmRoomId = 'dm_' + [loginUser.id, redeemedOwnerId].sort().join('_');
+        setRoom(dmRoomId);
+      }
+      return { ok: true, ownerId: redeemedOwnerId };
+    } catch (err: any) {
+      showToast(err?.message || "QRコードの検証・友達追加に失敗しました。");
+      return { ok: false };
+    }
   };
 
   const handleAddFriendById = async (rawFriendId: string, openChat = false): Promise<boolean> => {
@@ -3880,16 +4048,19 @@ export default function App() {
     }
     setIsPending(true);
     try {
-      const newId = 'pri_' + Date.now();
-      await fb.setDoc(getDocRef('rooms', newId), {
+      const newId = generateSecureId('pri');
+      const trimmedPass = newPrivatePass.trim();
+      const roomPayload: any = {
         id: newId,
         name: newPrivateName.trim(),
         isPrivate: true,
         creator: loginUser.id,
         members: [loginUser.id],
         memberUids: [currentUser.uid],
-        time: Date.now()
-      });
+        time: Date.now(),
+        ...(trimmedPass ? { passHash: pqHashSecret(trimmedPass, 'wasechat_room_v1') } : {})
+      };
+      await fb.setDoc(getDocRef('rooms', newId), roomPayload);
       const updatedRooms = [...joinedPrivateRooms, newId];
       setJoinedPrivateRooms(updatedRooms);
       safeStorage.setItem('wasechat_private_rooms', JSON.stringify(updatedRooms));
@@ -3938,6 +4109,13 @@ export default function App() {
       if (!roomData.isPrivate) {
         showToast("この部屋はパブリックルームです。公開チャットから入出できます。");
         return;
+      }
+      if (roomData.passHash && typeof roomData.passHash === 'string') {
+        const inputHash = pqHashSecret(joinPrivatePass.trim(), 'wasechat_room_v1');
+        if (!joinPrivatePass.trim() || !constantTimeStringEqual(inputHash, roomData.passHash)) {
+          showToast("このプライベートルームの合い言葉が一致しません。");
+          return;
+        }
       }
 
       // Add user info to members and memberUids arrays in Firestore
@@ -6037,6 +6215,11 @@ export default function App() {
                             delay: 5000
                           });
                           const runTestPush = async () => {
+                            const idToken = await fb.auth.currentUser?.getIdToken().catch(() => '');
+                            const pushHeaders: Record<string, string> = {
+                              'Content-Type': 'application/json',
+                              ...(idToken ? { Authorization: `Bearer ${idToken}` } : {})
+                            };
                             try {
                               const r = await fetch(CLOUDFLARE_PUSH_API, {
                                 method: 'POST',
@@ -6049,7 +6232,7 @@ export default function App() {
                             try {
                               const r = await fetch('/api/send-push', {
                                 method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
+                                headers: pushHeaders,
                                 keepalive: true,
                                 body: testPayload
                               });
@@ -6057,7 +6240,7 @@ export default function App() {
                             } catch {}
                             return fetch('https://ais-dev-6ojzjvjuc57edlq5kzxhjo-554926909913.asia-northeast1.run.app/api/send-push', {
                               method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
+                              headers: pushHeaders,
                               keepalive: true,
                               body: testPayload
                             });
@@ -6791,7 +6974,7 @@ export default function App() {
                   {!isPrivateListCollapsed && (
                     <div className="space-y-3 mb-3 border-b pb-3 border-slate-200 dark:border-slate-800">
                       {/* IDで入室 */}
-                      <div className="space-y-1 select-none">
+                      <div className="space-y-1.5 select-none">
                         <span className="text-[10px] font-black text-purple-500 uppercase block">🔑 IDで入室</span>
                         <div className="flex gap-1.5">
                           <input 
@@ -6810,10 +6993,18 @@ export default function App() {
                             入室
                           </button>
                         </div>
+                        <input
+                          type="password"
+                          value={joinPrivatePass}
+                          onChange={e => setJoinPrivatePass(e.target.value)}
+                          placeholder="合い言葉（設定されている場合）"
+                          className={`w-full p-2 ${styles.bgInput} rounded-xl text-[11px] font-bold outline-none border focus:border-purple-500`}
+                          onKeyDown={e => { if (e.key === 'Enter') handleJoinPrivateRoom(); }}
+                        />
                       </div>
 
                       {/* 新規部屋を作成 */}
-                      <div className="space-y-1 select-none">
+                      <div className="space-y-1.5 select-none">
                         <span className="text-[10px] font-black text-teal-500 uppercase block">＋ 新規部屋作成</span>
                         <div className="flex gap-1.5">
                           <input 
@@ -6831,6 +7022,14 @@ export default function App() {
                             作成
                           </button>
                         </div>
+                        <input
+                          type="password"
+                          value={newPrivatePass}
+                          onChange={e => setNewPrivatePass(e.target.value)}
+                          placeholder="合い言葉（任意・SHA3-512暗号保護）"
+                          className={`w-full p-2 ${styles.bgInput} rounded-xl text-[11px] font-bold outline-none border focus:border-teal-500`}
+                          onKeyDown={e => { if (e.key === 'Enter') handleCreatePrivateRoom(); }}
+                        />
                       </div>
                     </div>
                   )}
@@ -8023,6 +8222,7 @@ export default function App() {
               <div className="flex-1 space-y-1.5 select-none">
                 <span className="text-[10px] font-black text-purple-400 uppercase block">🔑 IDで入室</span>
                 <input className={`w-full p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-purple-500`} placeholder="部屋のIDまたは名前" value={joinPrivateId} onChange={e=>setJoinPrivateId(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleJoinPrivateRoom();}} />
+                <input type="password" className={`w-full p-2 ${styles.bgInput} rounded-xl text-[11px] font-bold outline-none border focus:border-purple-500`} placeholder="合い言葉（設定時のみ）" value={joinPrivatePass} onChange={e=>setJoinPrivatePass(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleJoinPrivateRoom();}} />
                 <button onClick={handleJoinPrivateRoom} disabled={isPending} className="w-full py-2 bg-purple-600 hover:bg-purple-750 text-white rounded-xl text-xs font-black shadow-sm flex items-center justify-center gap-1 cursor-pointer border-0"><Icon name="LogIn" size={14}/> 入室</button>
               </div>
 
@@ -8030,6 +8230,7 @@ export default function App() {
               <div className="flex-1 space-y-1.5 select-none">
                 <span className="text-[10px] font-black text-teal-400 uppercase block">＋ 新規部屋作成</span>
                 <input className={`w-full p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-teal-500`} placeholder="新規部屋の名前" value={newPrivateName} onChange={e=>setNewPrivateName(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleCreatePrivateRoom();}} />
+                <input type="password" className={`w-full p-2 ${styles.bgInput} rounded-xl text-[11px] font-bold outline-none border focus:border-teal-500`} placeholder="合い言葉（任意）" value={newPrivatePass} onChange={e=>setNewPrivatePass(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleCreatePrivateRoom();}} />
                 <button onClick={handleCreatePrivateRoom} disabled={isPending} className="w-full py-2 bg-teal-600 hover:bg-teal-750 text-white rounded-xl text-xs font-black shadow-sm flex items-center justify-center gap-1 cursor-pointer border-0"><Icon name="Plus" size={14}/> 作成</button>
               </div>
             </div>
@@ -8206,8 +8407,8 @@ export default function App() {
                         <p className="mt-2 text-xs text-slate-500 font-bold whitespace-pre-wrap text-center">{pUser.statusMsg || 'ステータスメッセージがありません'}</p>
                         <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
                           <button onClick={()=>{setIsEditingProfile(true); setProfileStatusMsgInput(pUser.statusMsg||''); setProfileAvatarUrlInput(pUser.avatarUrl||''); setProfilePasswordInput('');}} className="px-4 py-1.5 rounded-full text-[10px] font-black border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 bg-transparent cursor-pointer"><Icon name="Edit3" size={12} className="inline mr-1" /> 編集する</button>
-                          <button onClick={() => openFriendQrModal('my_qr', pUser.id)} className="px-4 py-1.5 rounded-full text-[10px] font-black bg-purple-600/10 hover:bg-purple-600/20 text-purple-600 dark:text-purple-300 border border-purple-500/30 cursor-pointer flex items-center gap-1"><Icon name="QrCode" size={12} /> マイQR</button>
-                          <button onClick={() => openFriendQrModal('scan', pUser.id)} className="px-4 py-1.5 rounded-full text-[10px] font-black bg-indigo-600/10 hover:bg-indigo-600/20 text-indigo-600 dark:text-indigo-300 border border-indigo-500/30 cursor-pointer flex items-center gap-1"><Icon name="ScanLine" size={12} /> QR読取</button>
+                          <button onClick={() => openFriendQrModal('my_qr')} className="px-4 py-1.5 rounded-full text-[10px] font-black bg-purple-600/10 hover:bg-purple-600/20 text-purple-600 dark:text-purple-300 border border-purple-500/30 cursor-pointer flex items-center gap-1"><Icon name="QrCode" size={12} /> マイQR</button>
+                          <button onClick={() => openFriendQrModal('scan')} className="px-4 py-1.5 rounded-full text-[10px] font-black bg-indigo-600/10 hover:bg-indigo-600/20 text-indigo-600 dark:text-indigo-300 border border-indigo-500/30 cursor-pointer flex items-center gap-1"><Icon name="ScanLine" size={12} /> QR読取</button>
                         </div>
                       </>
                     )
@@ -8241,10 +8442,10 @@ export default function App() {
                             );
                           })()}
                           <button
-                            onClick={() => openFriendQrModal('my_qr', pUser.id)}
+                            onClick={() => openFriendQrModal('scan')}
                             className="px-4 py-1.5 rounded-full text-[10px] font-black border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 bg-transparent cursor-pointer flex items-center gap-1"
                           >
-                            <Icon name="QrCode" size={12} /> QRコード
+                            <Icon name="ScanLine" size={12} /> QRで追加
                           </button>
                         </div>
                       )}
@@ -9148,9 +9349,8 @@ export default function App() {
         <FriendQrModal
           isOpen={isFriendQrModalOpen}
           initialTab={friendQrTab}
-          targetUserId={friendQrTargetId || loginUser?.id || ''}
           currentLoginUserId={loginUser?.id || ''}
-          initialScannedId={pendingQrFriendId}
+          initialScannedToken={pendingQrToken}
           alreadyFriendsSet={(() => {
             const set = new Set<string>();
             if (loginUser?.id) {
@@ -9161,29 +9361,11 @@ export default function App() {
             }
             return set;
           })()}
-          lookupUserInDb={async (uid: string) => {
-            const local = dbUsers[uid];
-            if (local) {
-              return {
-                id: uid,
-                name: local.name,
-                statusMsg: local.statusMsg,
-                avatarUrl: sanitizeImageSrc(local.avatarUrl) || undefined,
-                existsInDb: true
-              };
-            }
-            const snap = await fb.getDoc(getDocRef('users', uid));
-            if (!snap.exists()) return null;
-            const d = snap.data();
-            return {
-              id: snap.id,
-              name: d?.name,
-              statusMsg: d?.statusMsg,
-              avatarUrl: sanitizeImageSrc(d?.avatarUrl) || undefined,
-              existsInDb: true
-            };
-          }}
-          onAddFriend={(fid, openChat) => handleAddFriendById(fid, openChat)}
+          onIssueQrToken={issueOneTimeQrToken}
+          onRevokeQrToken={revokeQrToken}
+          onSubscribeQrToken={subscribeToQrToken}
+          lookupQrTokenInDb={lookupOneTimeQrToken}
+          onRedeemQrToken={(tok, openChat) => redeemOneTimeQrToken(tok, openChat)}
           onOpenDm={(fid) => {
             if (!loginUser?.id) return;
             setRoom('dm_' + [loginUser.id, fid].sort().join('_'));
@@ -9192,7 +9374,7 @@ export default function App() {
           onShowToast={showToast}
           onClose={() => {
             setIsFriendQrModalOpen(false);
-            setPendingQrFriendId(null);
+            setPendingQrToken(null);
           }}
           styles={styles}
           customCardStyle={getCustomInlineStyle('card')}

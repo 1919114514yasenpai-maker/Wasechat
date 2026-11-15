@@ -3,64 +3,104 @@ import QRCode from 'qrcode';
 import jsQR from 'jsqr';
 import Icon from './Icon';
 
-export function parseFriendQrPayload(raw: string): string | null {
+export type ParsedQrPayload =
+  | { kind: 'token'; token: string }
+  | { kind: 'legacy_static'; userId: string }
+  | null;
+
+const TOKEN_REGEX = /^[a-zA-Z0-9_\-]{16,64}$/;
+const USER_ID_REGEX = /^[a-zA-Z0-9_\-]{1,48}$/;
+
+export function parseFriendQrPayload(raw: string): ParsedQrPayload {
   if (!raw || typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  const isValidUserId = (id: string) => /^[a-zA-Z0-9_\-]{1,48}$/.test(id);
-
-  // 1. Custom URI scheme: wasechat:add:<userId> or wasechat://addFriend/<userId>
+  // 1. Custom URI scheme: wasechat:qr:<token> or wasechat://qr/<token>
   if (trimmed.toLowerCase().startsWith('wasechat:')) {
-    const match = trimmed.match(/(?:addFriend|add|friend)[:/]([a-zA-Z0-9_\-]{1,48})/i);
-    if (match?.[1] && isValidUserId(match[1])) return match[1];
+    const tokenMatch = trimmed.match(/qr[:/]([a-zA-Z0-9_\-]{16,64})/i);
+    if (tokenMatch?.[1] && TOKEN_REGEX.test(tokenMatch[1])) {
+      return { kind: 'token', token: tokenMatch[1] };
+    }
+    const legacyMatch = trimmed.match(/(?:addFriend|add|friend)[:/]([a-zA-Z0-9_\-]{1,48})/i);
+    if (legacyMatch?.[1] && USER_ID_REGEX.test(legacyMatch[1])) {
+      return { kind: 'legacy_static', userId: legacyMatch[1] };
+    }
   }
 
-  // 2. HTTPS/HTTP deep-link URL: https://.../?addFriend=<userId>
+  // 2. HTTPS/HTTP deep-link URL: https://.../?addFriendToken=<token>
   try {
     const url = new URL(trimmed);
-    const paramId = url.searchParams.get('addFriend') || url.searchParams.get('friend');
-    if (paramId && isValidUserId(paramId.trim())) {
-      return paramId.trim();
+    const tokenParam = (url.searchParams.get('addFriendToken') || url.searchParams.get('qrToken') || '').trim();
+    if (tokenParam && TOKEN_REGEX.test(tokenParam)) {
+      return { kind: 'token', token: tokenParam };
+    }
+    const legacyParam = (url.searchParams.get('addFriend') || url.searchParams.get('friend') || '').trim();
+    if (legacyParam && USER_ID_REGEX.test(legacyParam)) {
+      return { kind: 'legacy_static', userId: legacyParam };
     }
   } catch {
     // Not a full URL
   }
 
-  // 3. @userId or plain userId
+  // 3. Direct rotating token string (e.g. fqr_...)
+  if (trimmed.startsWith('fqr_') && TOKEN_REGEX.test(trimmed)) {
+    return { kind: 'token', token: trimmed };
+  }
+
+  // 4. Plain @userId or static ID (rejected for QR scanning to prevent replay)
   const stripped = trimmed.startsWith('@') ? trimmed.slice(1).trim() : trimmed;
-  if (isValidUserId(stripped)) {
-    return stripped;
+  if (USER_ID_REGEX.test(stripped)) {
+    return { kind: 'legacy_static', userId: stripped };
   }
 
   return null;
 }
 
-export function buildFriendShareUrl(userId: string): string {
+export function buildFriendShareUrl(token: string): string {
   const origin =
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
       : 'https://wasechat-c6d1f.web.app';
-  return `${origin}/?addFriend=${encodeURIComponent(userId)}`;
+  return `${origin}/?addFriendToken=${encodeURIComponent(token)}`;
 }
 
-interface ScannedUserInfo {
-  id: string;
+export interface IssuedQrToken {
+  token: string;
+  ownerId: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface QrTokenLiveState {
+  status: 'active' | 'used' | 'revoked' | 'missing';
+  usedBy?: string;
+}
+
+export interface ScannedQrTokenInfo {
+  token: string;
+  ownerId: string;
   name?: string;
   statusMsg?: string;
   avatarUrl?: string;
-  existsInDb: boolean;
+  expiresAt: number;
 }
 
 interface FriendQrModalProps {
   isOpen: boolean;
   initialTab?: 'my_qr' | 'scan';
-  targetUserId: string;
   currentLoginUserId: string;
-  initialScannedId?: string | null;
+  initialScannedToken?: string | null;
   alreadyFriendsSet: Set<string>;
-  lookupUserInDb: (userId: string) => Promise<ScannedUserInfo | null>;
-  onAddFriend: (friendId: string, openChat?: boolean) => Promise<boolean>;
+  onIssueQrToken: () => Promise<IssuedQrToken>;
+  onRevokeQrToken: (token: string) => Promise<void>;
+  onSubscribeQrToken: (token: string, cb: (state: QrTokenLiveState) => void) => () => void;
+  lookupQrTokenInDb: (token: string) => Promise<{
+    ok: boolean;
+    reason?: string;
+    info?: ScannedQrTokenInfo;
+  }>;
+  onRedeemQrToken: (token: string, openChat?: boolean) => Promise<{ ok: boolean; ownerId?: string }>;
   onOpenDm: (friendId: string) => void;
   onShowToast: (msg: string) => void;
   onClose: () => void;
@@ -76,12 +116,14 @@ interface FriendQrModalProps {
 export const FriendQrModal: React.FC<FriendQrModalProps> = ({
   isOpen,
   initialTab = 'my_qr',
-  targetUserId,
   currentLoginUserId,
-  initialScannedId = null,
+  initialScannedToken = null,
   alreadyFriendsSet,
-  lookupUserInDb,
-  onAddFriend,
+  onIssueQrToken,
+  onRevokeQrToken,
+  onSubscribeQrToken,
+  lookupQrTokenInDb,
+  onRedeemQrToken,
   onOpenDm,
   onShowToast,
   onClose,
@@ -89,15 +131,19 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
   customCardStyle
 }) => {
   const [activeTab, setActiveTab] = useState<'my_qr' | 'scan'>(initialTab);
+  const [activeToken, setActiveToken] = useState<IssuedQrToken | null>(null);
+  const [isIssuingToken, setIsIssuingToken] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [qrError, setQrError] = useState<string>('');
+  const [rotationNotice, setRotationNotice] = useState<string>('');
+  const [remainingSec, setRemainingSec] = useState<number>(0);
   const [copiedLink, setCopiedLink] = useState(false);
 
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string>('');
   const [isLookingUp, setIsLookingUp] = useState(false);
   const [isAdding, setIsAdding] = useState(false);
-  const [scannedResult, setScannedResult] = useState<ScannedUserInfo | null>(null);
+  const [scannedResult, setScannedResult] = useState<ScannedQrTokenInfo | null>(null);
   const [scanError, setScanError] = useState<string>('');
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -105,8 +151,9 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const rotatingRef = useRef<boolean>(false);
 
-  const shareUrl = buildFriendShareUrl(targetUserId);
+  const shareUrl = activeToken ? buildFriendShareUrl(activeToken.token) : '';
 
   const stopCamera = () => {
     if (rafRef.current !== null) {
@@ -127,16 +174,40 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
     setCameraActive(false);
   };
 
+  const issueFreshToken = async (opts?: { revokeOldToken?: string; notice?: string }) => {
+    if (!currentLoginUserId || rotatingRef.current) return;
+    rotatingRef.current = true;
+    setIsIssuingToken(true);
+    setQrError('');
+    try {
+      if (opts?.revokeOldToken) {
+        await onRevokeQrToken(opts.revokeOldToken).catch(() => {});
+      }
+      const issued = await onIssueQrToken();
+      setActiveToken(issued);
+      setRemainingSec(Math.max(0, Math.floor((issued.expiresAt - Date.now()) / 1000)));
+      if (opts?.notice) {
+        setRotationNotice(opts.notice);
+      }
+    } catch (err: any) {
+      setQrError(err?.message || 'ワンタイムQRコードの発行に失敗しました');
+    } finally {
+      setIsIssuingToken(false);
+      rotatingRef.current = false;
+    }
+  };
+
   useEffect(() => {
     if (!isOpen) {
       stopCamera();
       return;
     }
-    setActiveTab(initialScannedId ? 'scan' : initialTab);
+    setActiveTab(initialScannedToken ? 'scan' : initialTab);
     setScanError('');
     setCameraError('');
-    if (initialScannedId) {
-      handleDetectedPayload(initialScannedId);
+    setRotationNotice('');
+    if (initialScannedToken) {
+      handleDetectedPayload(`wasechat:qr:${initialScannedToken}`);
     } else {
       setScannedResult(null);
     }
@@ -144,10 +215,64 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
       stopCamera();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, initialTab, initialScannedId, targetUserId]);
+  }, [isOpen, initialTab, initialScannedToken, currentLoginUserId]);
 
+  // Ensure an active one-time QR token exists whenever viewing "My QR"
   useEffect(() => {
-    if (!isOpen || !targetUserId) return;
+    if (!isOpen || !currentLoginUserId || activeTab !== 'my_qr') return;
+    if (!activeToken || activeToken.ownerId !== currentLoginUserId || Date.now() >= activeToken.expiresAt - 5000) {
+      issueFreshToken();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, activeTab, currentLoginUserId]);
+
+  // Real-time listener: the instant another user scans/uses the active QR token, auto-rotate to a brand-new QR!
+  useEffect(() => {
+    if (!isOpen || !activeToken?.token) return;
+    const watchedToken = activeToken.token;
+    const unsub = onSubscribeQrToken(watchedToken, (state) => {
+      if (state.status === 'used') {
+        const who = state.usedBy ? `@${state.usedBy}` : '他のユーザー';
+        const msg = `${who} が読み取ったため、古いQRを無効化し新しいQRコードに切り替えました 🔒`;
+        onShowToast('QRコードが使用されたため、新しいQRに自動切り替えしました 🔒');
+        issueFreshToken({ notice: msg });
+      } else if (state.status === 'revoked') {
+        if (!rotatingRef.current) {
+          issueFreshToken({ notice: '以前のQRコードが無効化されたため、新しいQRを発行しました。' });
+        }
+      }
+    });
+    return () => {
+      unsub();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, activeToken?.token]);
+
+  // Countdown timer & auto-rotation on expiry
+  useEffect(() => {
+    if (!isOpen || !activeToken || activeTab !== 'my_qr') return;
+    const updateTick = () => {
+      const rem = Math.max(0, Math.floor((activeToken.expiresAt - Date.now()) / 1000));
+      setRemainingSec(rem);
+      if (rem === 0 && !rotatingRef.current) {
+        issueFreshToken({
+          revokeOldToken: activeToken.token,
+          notice: '有効期限切れのため、新しいワンタイムQRコードに自動更新しました。'
+        });
+      }
+    };
+    updateTick();
+    const timer = setInterval(updateTick, 1000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, activeToken?.token, activeToken?.expiresAt, activeTab]);
+
+  // Render QR PNG whenever shareUrl changes
+  useEffect(() => {
+    if (!isOpen || !shareUrl) {
+      setQrDataUrl('');
+      return;
+    }
     let cancelled = false;
     setQrError('');
     QRCode.toDataURL(shareUrl, {
@@ -168,32 +293,39 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, shareUrl, targetUserId]);
+  }, [isOpen, shareUrl]);
 
   const handleDetectedPayload = async (rawPayload: string) => {
-    const parsedId = parseFriendQrPayload(rawPayload);
-    if (!parsedId) {
-      setScanError('有効な Wasechat ユーザーQRコードではありません。');
+    const parsed = parseFriendQrPayload(rawPayload);
+    if (!parsed) {
+      setScanError('有効な Wasechat 友達QRコードではありません。');
       return;
     }
-    if (parsedId === currentLoginUserId) {
-      setScanError('あなた自身のQRコードです。他のユーザーのQRコードを読み取ってください。');
+    if (parsed.kind === 'legacy_static') {
       stopCamera();
+      setScannedResult(null);
+      setScanError(
+        `旧形式の固定QR（@${parsed.userId}）はセキュリティ強化により無効化されています。相手の画面に表示された最新の「1回使い切りQRコード」を読み取ってください。`
+      );
       return;
     }
+
     stopCamera();
     setScanError('');
     setIsLookingUp(true);
     try {
-      const info = await lookupUserInDb(parsedId);
-      if (!info || !info.existsInDb) {
+      const res = await lookupQrTokenInDb(parsed.token);
+      if (!res.ok || !res.info) {
         setScannedResult(null);
-        setScanError(`ユーザー @${parsedId} が見つかりませんでした。`);
+        setScanError(res.reason || 'このQRコードは無効または既に使用済みです。');
+      } else if (res.info.ownerId === currentLoginUserId) {
+        setScannedResult(null);
+        setScanError('あなた自身のQRコードです。他のユーザーのQRコードを読み取ってください。');
       } else {
-        setScannedResult(info);
+        setScannedResult(res.info);
       }
     } catch {
-      setScanError('ユーザー情報の取得に失敗しました。通信環境をご確認ください。');
+      setScanError('QRコードの検証に失敗しました。通信環境をご確認ください。');
     } finally {
       setIsLookingUp(false);
     }
@@ -321,10 +453,11 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
   };
 
   const handleCopyInvite = async () => {
+    if (!shareUrl) return;
     try {
       await navigator.clipboard.writeText(shareUrl);
       setCopiedLink(true);
-      onShowToast('友達追加リンクをコピーしました！');
+      onShowToast('1回限りの招待リンクをコピーしました！');
       setTimeout(() => setCopiedLink(false), 2000);
     } catch {
       onShowToast('コピーに失敗しました');
@@ -332,20 +465,21 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
   };
 
   const handleDownloadQr = () => {
-    if (!qrDataUrl) return;
+    if (!qrDataUrl || !activeToken) return;
     const link = document.createElement('a');
     link.href = qrDataUrl;
-    link.download = `wasechat-qr-${targetUserId}.png`;
+    link.download = `wasechat-qr-${currentLoginUserId}-${activeToken.token.slice(-6)}.png`;
     link.click();
-    onShowToast('QRコード画像を保存しました');
+    onShowToast('ワンタイムQRコード画像を保存しました');
   };
 
   const handleShareInvite = async () => {
+    if (!shareUrl) return;
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
-          title: `Wasechat (@${targetUserId})`,
-          text: `@${targetUserId} を Wasechat で友達に追加しよう！`,
+          title: `Wasechat (@${currentLoginUserId})`,
+          text: `@${currentLoginUserId} の1回限り招待リンクです。使用すると自動で別のQRに切り替わります。`,
           url: shareUrl
         });
         return;
@@ -358,7 +492,10 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
 
   if (!isOpen) return null;
 
-  const isScannedAlreadyFriend = scannedResult ? alreadyFriendsSet.has(scannedResult.id) : false;
+  const isScannedAlreadyFriend = scannedResult ? alreadyFriendsSet.has(scannedResult.ownerId) : false;
+  const mins = Math.floor(remainingSec / 60);
+  const secs = remainingSec % 60;
+  const formattedCountdown = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 
   return (
     <div className="fixed inset-0 bg-black/85 backdrop-blur-sm flex items-center justify-center z-[260] p-4 animate-fadeIn">
@@ -369,7 +506,7 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
         <div className={`flex justify-between items-center border-b pb-3 ${styles.borderMain}`}>
           <h3 className="font-black text-sm flex items-center gap-2 text-purple-600 dark:text-purple-400">
             <Icon name="QrCode" size={18} />
-            友達QRコード
+            ワンタイム友達QRコード
           </h3>
           <button
             type="button"
@@ -399,7 +536,7 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
             }`}
           >
             <Icon name="QrCode" size={14} />
-            {targetUserId === currentLoginUserId ? 'マイQRコード' : `@${targetUserId} のQR`}
+            マイQR（自動更新）
           </button>
           <button
             type="button"
@@ -418,39 +555,76 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
         </div>
 
         {activeTab === 'my_qr' ? (
-          <div className="space-y-4 animate-fadeIn">
-            <div className="bg-gradient-to-br from-purple-600/10 via-indigo-500/10 to-teal-500/10 border border-purple-500/20 rounded-3xl p-5 flex flex-col items-center text-center">
-              <div className="text-[10px] font-black tracking-widest uppercase text-purple-500 mb-2">
-                Wasechat ID Card
+          <div className="space-y-3.5 animate-fadeIn">
+            {rotationNotice && (
+              <div className="p-3 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-300 text-[11px] font-extrabold flex items-start gap-2 leading-relaxed">
+                <Icon name="ShieldCheck" size={16} className="shrink-0 mt-0.5" />
+                <span>{rotationNotice}</span>
               </div>
+            )}
+
+            <div className="bg-gradient-to-br from-purple-600/10 via-indigo-500/10 to-teal-500/10 border border-purple-500/20 rounded-3xl p-5 flex flex-col items-center text-center">
+              <div className="flex items-center justify-center gap-1.5 text-[10px] font-black tracking-wider uppercase text-emerald-600 dark:text-emerald-400 mb-2.5">
+                <Icon name="Lock" size={12} />
+                <span>1回使い切り・使用後自動切り替え</span>
+              </div>
+
               <div className="bg-white p-3.5 rounded-2xl shadow-lg border border-slate-100">
                 {qrError ? (
-                  <div className="w-52 h-52 flex items-center justify-center text-xs font-bold text-rose-500">
+                  <div className="w-52 h-52 flex items-center justify-center text-xs font-bold text-rose-500 px-3">
                     {qrError}
                   </div>
-                ) : qrDataUrl ? (
+                ) : qrDataUrl && !isIssuingToken ? (
                   <img
                     src={qrDataUrl}
-                    alt={`QR code for @${targetUserId}`}
+                    alt={`One-time QR code for @${currentLoginUserId}`}
                     className="w-52 h-52 block rounded-lg"
                   />
                 ) : (
                   <div className="w-52 h-52 flex items-center justify-center text-xs text-slate-400 font-bold">
-                    QR生成中...
+                    ワンタイムQR生成中...
                   </div>
                 )}
               </div>
-              <div className="mt-3 font-black text-base tracking-tight">@{targetUserId}</div>
-              <p className={`text-[11px] ${styles.textMuted} mt-1 leading-relaxed`}>
-                このQRコードを相手がスキャンすると、すぐに友達追加できます。
+
+              <div className="mt-3 font-black text-base tracking-tight">@{currentLoginUserId}</div>
+
+              {activeToken && (
+                <div className="mt-1.5 flex items-center justify-center gap-3 text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                  <span className="inline-flex items-center gap-1">
+                    <Icon name="Timer" size={12} className="text-purple-500" />
+                    有効期限: {formattedCountdown}
+                  </span>
+                  <span className="font-mono opacity-80">ID: ...{activeToken.token.slice(-6)}</span>
+                </div>
+              )}
+
+              <p className={`text-[11px] ${styles.textMuted} mt-2 leading-relaxed`}>
+                一度読み取られて友達追加されると即座に無効化され、自動で別の新しいQRコードに切り替わります。
               </p>
+
+              <button
+                type="button"
+                disabled={isIssuingToken}
+                onClick={() =>
+                  issueFreshToken({
+                    revokeOldToken: activeToken?.token,
+                    notice: '手動操作により古いQRを無効化し、新しいQRコードに切り替えました。'
+                  })
+                }
+                className="mt-3 px-4 py-1.5 rounded-full text-[11px] font-extrabold bg-purple-600/15 hover:bg-purple-600/25 text-purple-600 dark:text-purple-300 border border-purple-500/30 cursor-pointer inline-flex items-center gap-1.5 transition disabled:opacity-50"
+              >
+                <Icon name="RefreshCw" size={13} className={isIssuingToken ? 'animate-spin' : ''} />
+                今すぐ別のQRに切り替える
+              </button>
             </div>
 
             <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
                 onClick={handleCopyInvite}
-                className={`py-2.5 px-2 rounded-xl text-[11px] font-extrabold border ${styles.borderMain} ${styles.bgInput} hover:border-purple-500 flex flex-col items-center justify-center gap-1 cursor-pointer transition`}
+                disabled={!shareUrl || isIssuingToken}
+                className={`py-2.5 px-2 rounded-xl text-[11px] font-extrabold border ${styles.borderMain} ${styles.bgInput} hover:border-purple-500 flex flex-col items-center justify-center gap-1 cursor-pointer transition disabled:opacity-50`}
               >
                 <Icon name={copiedLink ? 'Check' : 'Copy'} size={15} className={copiedLink ? 'text-emerald-500' : 'text-purple-500'} />
                 <span>{copiedLink ? 'コピー済み' : 'リンクコピー'}</span>
@@ -458,7 +632,7 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
               <button
                 type="button"
                 onClick={handleDownloadQr}
-                disabled={!qrDataUrl}
+                disabled={!qrDataUrl || isIssuingToken}
                 className={`py-2.5 px-2 rounded-xl text-[11px] font-extrabold border ${styles.borderMain} ${styles.bgInput} hover:border-purple-500 flex flex-col items-center justify-center gap-1 cursor-pointer transition disabled:opacity-50`}
               >
                 <Icon name="Download" size={15} className="text-indigo-500" />
@@ -467,7 +641,8 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
               <button
                 type="button"
                 onClick={handleShareInvite}
-                className="py-2.5 px-2 rounded-xl text-[11px] font-extrabold bg-purple-600 hover:bg-purple-700 text-white border-0 flex flex-col items-center justify-center gap-1 cursor-pointer transition shadow-sm"
+                disabled={!shareUrl || isIssuingToken}
+                className="py-2.5 px-2 rounded-xl text-[11px] font-extrabold bg-purple-600 hover:bg-purple-700 text-white border-0 flex flex-col items-center justify-center gap-1 cursor-pointer transition shadow-sm disabled:opacity-50"
               >
                 <Icon name="Share2" size={15} />
                 <span>シェア</span>
@@ -481,14 +656,17 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
                 <div className="flex items-center gap-3">
                   <div className="w-12 h-12 rounded-full bg-purple-600 text-white font-black flex items-center justify-center text-sm shrink-0 overflow-hidden border border-white/20">
                     {scannedResult.avatarUrl ? (
-                      <img src={scannedResult.avatarUrl} alt={scannedResult.id} className="w-full h-full object-cover" />
+                      <img src={scannedResult.avatarUrl} alt={scannedResult.ownerId} className="w-full h-full object-cover" />
                     ) : (
-                      scannedResult.id.substring(0, 2).toUpperCase()
+                      scannedResult.ownerId.substring(0, 2).toUpperCase()
                     )}
                   </div>
                   <div className="min-w-0 flex-1 text-left">
-                    <div className="text-[10px] font-black text-emerald-500 uppercase">ユーザーが見つかりました</div>
-                    <div className="font-black text-base truncate">@{scannedResult.id}</div>
+                    <div className="text-[10px] font-black text-emerald-500 uppercase flex items-center gap-1">
+                      <Icon name="ShieldCheck" size={12} />
+                      1回限りの有効なQRコードを確認済み
+                    </div>
+                    <div className="font-black text-base truncate">@{scannedResult.ownerId}</div>
                     {scannedResult.statusMsg && (
                       <div className={`text-[11px] ${styles.textMuted} truncate`}>{scannedResult.statusMsg}</div>
                     )}
@@ -504,7 +682,7 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        onOpenDm(scannedResult.id);
+                        onOpenDm(scannedResult.ownerId);
                         onClose();
                       }}
                       className="w-full py-2.5 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-xl text-xs border-0 cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
@@ -520,31 +698,32 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
                       disabled={isAdding}
                       onClick={async () => {
                         setIsAdding(true);
-                        const ok = await onAddFriend(scannedResult.id, true);
+                        const res = await onRedeemQrToken(scannedResult.token, true);
                         setIsAdding(false);
-                        if (ok) {
+                        if (res.ok) {
+                          setScannedResult(null);
                           onClose();
                         }
                       }}
                       className="w-full py-2.5 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-xl text-xs border-0 cursor-pointer flex items-center justify-center gap-1.5 shadow-md disabled:opacity-50"
                     >
                       <Icon name="UserPlus" size={15} />
-                      {isAdding ? '追加中...' : '友達に追加してトークを開く'}
+                      {isAdding ? '検証して追加中...' : '友達に追加してトークを開く'}
                     </button>
                     <button
                       type="button"
                       disabled={isAdding}
                       onClick={async () => {
                         setIsAdding(true);
-                        const ok = await onAddFriend(scannedResult.id, false);
+                        const res = await onRedeemQrToken(scannedResult.token, false);
                         setIsAdding(false);
-                        if (ok) {
+                        if (res.ok) {
                           setScannedResult(null);
                         }
                       }}
                       className={`w-full py-2 rounded-xl text-xs font-bold border ${styles.borderMain} ${styles.bgInput} cursor-pointer`}
                     >
-                      友達に追加のみ
+                      友達に追加のみ（このQRは無効化されます）
                     </button>
                   </div>
                 )}
@@ -591,7 +770,7 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
                         <Icon name="Camera" size={28} />
                       </div>
                       <div className="text-xs font-bold text-slate-300 leading-relaxed">
-                        相手の「マイQRコード」をカメラで映すか、保存済みのQR画像を選択してください。
+                        相手の「ワンタイムマイQRコード」をカメラで映すか、保存済みのQR画像を選択してください。
                       </div>
                       <button
                         type="button"
@@ -620,7 +799,7 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
 
                 {isLookingUp && (
                   <div className="text-center text-xs font-bold text-purple-500 py-1">
-                    ユーザーを確認中...
+                    ワンタイムQRトークンを検証中...
                   </div>
                 )}
 

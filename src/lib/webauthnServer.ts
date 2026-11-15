@@ -15,6 +15,13 @@ export interface ChallengePayload {
   nonce: string;
 }
 
+export function stripControlChars(input: unknown, maxLen = 256): string {
+  return String(input ?? '')
+    .replace(/[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g, '')
+    .trim()
+    .slice(0, maxLen);
+}
+
 export function isValidBase64Url(str: unknown, maxLen = 8192): str is string {
   return typeof str === 'string' && str.length > 0 && str.length <= maxLen && /^[A-Za-z0-9\-_]+$/.test(str);
 }
@@ -580,4 +587,92 @@ export async function createFirebaseCustomToken(params: {
     sa.privateKeyPem
   );
 }
+
+let cachedFirebaseJwks: { keys: any[]; expMs: number } | null = null;
+
+async function getFirebasePublicJwks(): Promise<any[]> {
+  const now = Date.now();
+  if (cachedFirebaseJwks && cachedFirebaseJwks.expMs > now && cachedFirebaseJwks.keys.length > 0) {
+    return cachedFirebaseJwks.keys;
+  }
+  const resp = await fetch('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com');
+  if (!resp.ok) {
+    throw new Error(`Firebase公開鍵の取得に失敗しました (${resp.status})`);
+  }
+  const cacheHeader = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheHeader.match(/max-age=(\d+)/i);
+  const ttlMs = maxAgeMatch ? Math.max(60_000, Number(maxAgeMatch[1]) * 1000) : 3600_000;
+  const data = (await resp.json()) as { keys?: any[] };
+  const keys = Array.isArray(data?.keys) ? data.keys : [];
+  cachedFirebaseJwks = { keys, expMs: now + ttlMs };
+  return keys;
+}
+
+export async function verifyFirebaseIdToken(
+  idToken: string,
+  expectedProjectId = 'wasechat-c6d1f'
+): Promise<{ uid: string; email?: string; emailVerified?: boolean; signInProvider?: string }> {
+  if (!idToken || typeof idToken !== 'string' || idToken.length > 16384) {
+    throw new Error('Firebase認証トークンが指定されていません');
+  }
+  const parts = idToken.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Firebase認証トークン形式が不正です');
+  }
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = JSON.parse(new TextDecoder().decode(base64UrlToBytes(headerB64)));
+  const payload = JSON.parse(new TextDecoder().decode(base64UrlToBytes(payloadB64)));
+  if (header?.alg !== 'RS256' || !header?.kid) {
+    throw new Error('サポートされていないトークン署名方式です');
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload?.aud !== expectedProjectId) {
+    throw new Error('トークンの対象プロジェクト(aud)が一致しません');
+  }
+  if (payload?.iss !== `https://securetoken.google.com/${expectedProjectId}`) {
+    throw new Error('トークンの発行者(iss)が一致しません');
+  }
+  if (typeof payload?.sub !== 'string' || !payload.sub || payload.sub.length > 128) {
+    throw new Error('トークンのユーザーID(sub)が不正です');
+  }
+  if (typeof payload?.exp !== 'number' || payload.exp <= nowSec) {
+    throw new Error('Firebase認証トークンの有効期限が切れています');
+  }
+  if (typeof payload?.iat !== 'number' || payload.iat > nowSec + 300) {
+    throw new Error('Firebase認証トークンの発行時刻が不正です');
+  }
+
+  const jwks = await getFirebasePublicJwks();
+  const jwk = jwks.find((k: any) => k?.kid === header.kid);
+  if (!jwk) {
+    cachedFirebaseJwks = null;
+    throw new Error('一致するFirebase公開鍵が見つかりません');
+  }
+  const cryptoKey = await crypto.subtle.importKey(
+    'jwk',
+    jwk,
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['verify']
+  );
+  const sigBytes = base64UrlToBytes(sigB64);
+  const signedBytes = new TextEncoder().encode(`${headerB64}.${payloadB64}`);
+  const ok = await crypto.subtle.verify(
+    { name: 'RSASSA-PKCS1-v1_5' },
+    cryptoKey,
+    sigBytes as BufferSource,
+    signedBytes as BufferSource
+  );
+  if (!ok) {
+    throw new Error('Firebase認証トークンの署名検証に失敗しました');
+  }
+  return {
+    uid: payload.sub,
+    email: typeof payload.email === 'string' ? payload.email : undefined,
+    emailVerified: Boolean(payload.email_verified),
+    signInProvider: typeof payload?.firebase?.sign_in_provider === 'string' ? payload.firebase.sign_in_provider : undefined
+  };
+}
+
 
