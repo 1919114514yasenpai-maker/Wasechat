@@ -29,11 +29,14 @@ service cloud.firestore {
       return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function matchesAuthUidInUserData(userData) {
+      return ('authUid' in userData && userData.authUid == request.auth.uid) ||
+             ('authUids' in userData && request.auth.uid in userData.authUids);
+    }
+
     function isAdminUserDoc(appId, adminUserId) {
       return exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(adminUserId)) &&
-             (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(adminUserId)).data.authUid == request.auth.uid ||
-              ('authUids' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(adminUserId)).data &&
-               request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(adminUserId)).data.authUids));
+             matchesAuthUidInUserData(get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(adminUserId)).data);
     }
 
     // Admin check: explicit admins doc OR verified bootstrapped admin email OR verified ownership of designated root admin docs
@@ -55,9 +58,7 @@ service cloud.firestore {
       return isSignedIn() &&
              isValidId(customId) &&
              exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)) &&
-             (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)).data.authUid == request.auth.uid ||
-              ('authUids' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)).data &&
-               request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)).data.authUids));
+             matchesAuthUidInUserData(get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)).data);
     }
 
     // -------------------------------------------------------------------------
@@ -909,8 +910,8 @@ service cloud.firestore {
 
       // -- PRIVATE BOOKMARKS & CURATED LISTS (OWNER-ISOLATED, FREE FOR ALL USERS) --
       match /bookmark_lists/{listId} {
-        allow get: if isSignedIn() && isValidId(listId) && (resource == null || existing().ownerUid == request.auth.uid || isAdmin(appId));
-        allow list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isAdmin(appId));
+        allow get: if isSignedIn() && isValidId(listId) && (resource == null || existing().ownerUid == request.auth.uid);
+        allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
         allow create: if isSignedIn() &&
                          isValidId(listId) &&
                          isValidBookmarkList(incoming()) &&
@@ -923,17 +924,15 @@ service cloud.firestore {
                          incoming().id == existing().id &&
                          incoming().ownerId == existing().ownerId &&
                          incoming().ownerUid == existing().ownerUid &&
-                         incoming().createdAt == existing().createdAt && (
-          isAdmin(appId) ||
-          (existing().ownerUid == request.auth.uid &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'emoji', 'description', 'updatedAt']))
-        );
-        allow delete: if isSignedIn() && isValidId(listId) && (existing().ownerUid == request.auth.uid || ownsCustomId(appId, existing().ownerId) || isAdmin(appId));
+                         incoming().createdAt == existing().createdAt &&
+                         existing().ownerUid == request.auth.uid &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'emoji', 'description', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(listId) && (existing().ownerUid == request.auth.uid || ownsCustomId(appId, existing().ownerId));
       }
 
       match /bookmarks/{bookmarkId} {
-        allow get: if isSignedIn() && isValidId(bookmarkId) && (resource == null || existing().ownerUid == request.auth.uid || isAdmin(appId));
-        allow list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isAdmin(appId));
+        allow get: if isSignedIn() && isValidId(bookmarkId) && (resource == null || existing().ownerUid == request.auth.uid);
+        allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
         allow create: if isSignedIn() &&
                          isValidId(bookmarkId) &&
                          isValidBookmark(incoming()) &&
@@ -948,12 +947,10 @@ service cloud.firestore {
                          incoming().ownerUid == existing().ownerUid &&
                          incoming().targetType == existing().targetType &&
                          incoming().targetId == existing().targetId &&
-                         incoming().createdAt == existing().createdAt && (
-          isAdmin(appId) ||
-          (existing().ownerUid == request.auth.uid &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['listIds', 'note', 'previewText', 'roomName', 'updatedAt']))
-        );
-        allow delete: if isSignedIn() && isValidId(bookmarkId) && (existing().ownerUid == request.auth.uid || ownsCustomId(appId, existing().ownerId) || isAdmin(appId));
+                         incoming().createdAt == existing().createdAt &&
+                         existing().ownerUid == request.auth.uid &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['listIds', 'note', 'previewText', 'roomName', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(bookmarkId) && (existing().ownerUid == request.auth.uid || ownsCustomId(appId, existing().ownerId));
       }
 
       // -- DYNAMIC COLLECTIONS --
