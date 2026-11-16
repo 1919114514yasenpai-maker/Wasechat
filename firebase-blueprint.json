@@ -332,6 +332,47 @@
         "time": { "type": "number" }
       },
       "required": ["content", "time"]
+    },
+    "BookmarkList": {
+      "title": "BookmarkList",
+      "description": "Private curated collection folders for organizing bookmarked posts and chat messages.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^bmlist_[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "ownerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "minLength": 1, "maxLength": 48 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "emoji": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "description": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "ownerId", "ownerUid", "name", "emoji", "createdAt", "updatedAt"]
+    },
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "Owner-isolated bookmarked timeline posts and chat/DM messages with curated list memberships.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^bm_[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "ownerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "minLength": 1, "maxLength": 48 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["tweet", "message"] },
+        "targetId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "minLength": 1, "maxLength": 128 },
+        "roomId": { "type": "string", "maxLength": 128 },
+        "roomName": { "type": "string", "maxLength": 64 },
+        "listIds": { "type": "array", "maxLength": 10 },
+        "authorId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "minLength": 1, "maxLength": 48 },
+        "isAnonymous": { "type": "boolean" },
+        "previewText": { "type": "string", "maxLength": 500 },
+        "previewImg": { "type": "string", "maxLength": 100000 },
+        "isSticker": { "type": "boolean" },
+        "sourceTime": { "type": "number" },
+        "note": { "type": "string", "maxLength": 140 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "ownerId", "ownerUid", "targetType", "targetId", "listIds", "authorId", "previewText", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -414,6 +455,14 @@
     "/artifacts/{appId}/public/data/policy/{policyId}": {
       "schema": "Policy",
       "description": "Platform policies and guidelines."
+    },
+    "/artifacts/{appId}/public/data/bookmark_lists/{listId}": {
+      "schema": "BookmarkList",
+      "description": "Private curated bookmark lists owned by individual users."
+    },
+    "/artifacts/{appId}/public/data/bookmarks/{bookmarkId}": {
+      "schema": "Bookmark",
+      "description": "Private bookmarked timeline posts and chat messages owned by individual users."
     }
   }
 }

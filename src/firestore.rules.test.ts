@@ -673,6 +673,85 @@ describe('Wasechat Security Fortress Rules', () => {
       secretAnswer: '0'.repeat(128)
     }, { merge: true }));
   });
+
+  // [23] Private Bookmarks & Curated Lists Isolation and Schema Integrity
+  it('Payload [23] - Should enforce owner-only access, list query isolation, and strict schema validation for bookmarks and bookmark_lists', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', time: 0 });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', time: 0 });
+    });
+
+    const aliceCtx = testEnv.authenticatedContext('alice_uid');
+    const bobCtx = testEnv.authenticatedContext('bob_uid');
+    const now = Date.now();
+
+    const listPayload = {
+      id: 'bmlist_test123',
+      ownerId: 'alice',
+      ownerUid: 'alice_uid',
+      name: '推し投稿まとめ',
+      emoji: '📌',
+      description: 'あとで見返すお気に入り',
+      createdAt: now,
+      updatedAt: now
+    };
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/bookmark_lists/bmlist_test123`).set(listPayload));
+
+    // Bob cannot create a list claiming Alice's ownerId or ownerUid
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/bookmark_lists/bmlist_spoof`).set({
+      ...listPayload,
+      id: 'bmlist_spoof',
+      ownerUid: 'alice_uid'
+    }));
+
+    // Shadow field rejection on bookmark_lists
+    await assertFails(aliceCtx.firestore().doc(`${rootPath}/bookmark_lists/bmlist_shadow`).set({
+      ...listPayload,
+      id: 'bmlist_shadow',
+      isPublic: true
+    }));
+
+    const bmPayload = {
+      id: 'bm_1234567890abcdef',
+      ownerId: 'alice',
+      ownerUid: 'alice_uid',
+      targetType: 'tweet',
+      targetId: 'tweet_abc123',
+      listIds: ['bmlist_test123'],
+      authorId: 'bob',
+      isAnonymous: false,
+      previewText: '素敵な投稿のプレビュー',
+      createdAt: now,
+      updatedAt: now
+    };
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/bookmarks/bm_1234567890abcdef`).set(bmPayload));
+
+    // Bob cannot read Alice's bookmark or list
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/bookmarks/bm_1234567890abcdef`).get());
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/bookmark_lists/bmlist_test123`).get());
+
+    // Blanket list without ownerUid filter is denied for Bob
+    await assertFails(bobCtx.firestore().collection(`${rootPath}/bookmarks`).get());
+    // Scoped ownerUid query succeeds for Alice
+    await assertSucceeds(
+      aliceCtx.firestore().collection(`${rootPath}/bookmarks`).where('ownerUid', '==', 'alice_uid').get()
+    );
+
+    // Owner can update listIds and note, but cannot alter immutable targetId
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/bookmarks/bm_1234567890abcdef`).update({
+      listIds: ['bmlist_test123'],
+      note: '週末に確認する',
+      updatedAt: now + 1000
+    }));
+    await assertFails(aliceCtx.firestore().doc(`${rootPath}/bookmarks/bm_1234567890abcdef`).update({
+      targetId: 'tweet_tampered',
+      updatedAt: now + 2000
+    }));
+
+    // Bob cannot delete Alice's bookmark
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/bookmarks/bm_1234567890abcdef`).delete());
+  });
 });
 
 

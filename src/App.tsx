@@ -39,6 +39,21 @@ import {
   type CreatePollInput,
   type SendGiftInput,
 } from './components/PollsGiftsModals';
+import {
+  BookmarkPickerModal,
+  BookmarkListEditModal,
+  RoomBookmarksDrawer,
+  ShareBookmarkListModal,
+  computeBookmarkDocId,
+  formatBookmarkShareText,
+  MAX_BOOKMARKS,
+  MAX_BOOKMARK_LISTS,
+  MAX_LISTS_PER_BOOKMARK,
+  type BookmarkItem,
+  type BookmarkListItem,
+  type BookmarkTargetType,
+  type ShareTargetRoomOption,
+} from './components/BookmarkModals';
 
 const ADMIN_USERS = ["Mutsu_0120", "Mutsu_0120sub", "wasechat_develop",];
 const appId = 'c_68da442d1d346823_migration_html-842';
@@ -797,6 +812,16 @@ export default function App() {
     } finally { setIsPending(false); }
   };
   const [timelineTab, setTimelineTab] = useState('all'); 
+  const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
+  const [bookmarkLists, setBookmarkLists] = useState<BookmarkListItem[]>([]);
+  const [activeBookmarkFilter, setActiveBookmarkFilter] = useState<string>('all');
+  const [bookmarkPickerTarget, setBookmarkPickerTarget] = useState<BookmarkItem | null>(null);
+  const [isBookmarkListEditOpen, setIsBookmarkListEditOpen] = useState(false);
+  const [editingBookmarkList, setEditingBookmarkList] = useState<BookmarkListItem | null>(null);
+  const [isRoomBookmarksOpen, setIsRoomBookmarksOpen] = useState(false);
+  const [sharingBookmarkList, setSharingBookmarkList] = useState<BookmarkListItem | null>(null);
+  const [isBookmarkBusy, setIsBookmarkBusy] = useState(false);
+  const [recentSavedBookmark, setRecentSavedBookmark] = useState<BookmarkItem | null>(null);
   const [reelsTab, setReelsTab] = useState('all');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
 
@@ -1642,6 +1667,60 @@ export default function App() {
       unsubParticipantPolls();
       unsubSentGifts();
       unsubRecvGifts();
+    };
+  }, [isDbReady, currentUser?.uid, loginUser?.id]);
+
+  // Dynamic subscriptions for owner-isolated Bookmarks & Curated Lists (free for all users)
+  useEffect(() => {
+    const uid = fb.auth.currentUser?.uid || currentUser?.uid;
+    if (!isDbReady || !currentUser || !loginUser?.id || !uid) {
+      setBookmarks([]);
+      setBookmarkLists([]);
+      return;
+    }
+
+    const bmCacheKey = `wase_bookmarks_${loginUser.id}`;
+    const listCacheKey = `wase_bookmark_lists_${loginUser.id}`;
+    try {
+      const cachedBm = safeStorage.getItem(bmCacheKey);
+      if (cachedBm) {
+        const parsed = JSON.parse(cachedBm);
+        if (Array.isArray(parsed)) setBookmarks(parsed);
+      }
+      const cachedLists = safeStorage.getItem(listCacheKey);
+      if (cachedLists) {
+        const parsedLists = JSON.parse(cachedLists);
+        if (Array.isArray(parsedLists)) setBookmarkLists(parsedLists);
+      }
+    } catch {}
+
+    const unsubBookmarks = fb.onSnap(
+      fb.query(getColRef('bookmarks'), fb.where('ownerUid', '==', uid), fb.limit(MAX_BOOKMARKS)),
+      (snap: any) => {
+        const list: BookmarkItem[] = [];
+        snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() } as BookmarkItem));
+        list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        setBookmarks(list);
+        safeStorage.setItem(bmCacheKey, JSON.stringify(list));
+      },
+      (err: any) => console.warn('Bookmarks sub warning:', err)
+    );
+
+    const unsubLists = fb.onSnap(
+      fb.query(getColRef('bookmark_lists'), fb.where('ownerUid', '==', uid), fb.limit(MAX_BOOKMARK_LISTS)),
+      (snap: any) => {
+        const list: BookmarkListItem[] = [];
+        snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() } as BookmarkListItem));
+        list.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+        setBookmarkLists(list);
+        safeStorage.setItem(listCacheKey, JSON.stringify(list));
+      },
+      (err: any) => console.warn('Bookmark lists sub warning:', err)
+    );
+
+    return () => {
+      unsubBookmarks();
+      unsubLists();
     };
   }, [isDbReady, currentUser?.uid, loginUser?.id]);
 
@@ -3515,6 +3594,11 @@ export default function App() {
       await fb.signOutUser();
     } catch(e) {}
     setLoginUser(null);
+    setBookmarks([]);
+    setBookmarkLists([]);
+    setBookmarkPickerTarget(null);
+    setIsRoomBookmarksOpen(false);
+    setRecentSavedBookmark(null);
     showToast("ログアウトしました");
     try {
       await fb.signAnon(fb.auth);
@@ -3964,6 +4048,385 @@ export default function App() {
     } catch(e){}
     if (failed) showToast(newPin ? "⚠️DB一時制限: ローカルで固定しました" : "⚠️DB一時制限: 固定を解除しました");
     else showToast(newPin ? "投稿をタイムライン上部に固定しました 📌" : "固定を解除しました");
+  };
+
+  // --- ブックマーク＆まとめリスト操作 (コイン消費なし・全ユーザー無料) ---
+  const findExistingBookmark = (targetType: BookmarkTargetType, targetId: string): BookmarkItem | undefined => {
+    if (!loginUser?.id) return undefined;
+    const expectedId = computeBookmarkDocId(loginUser.id, targetType, targetId);
+    return bookmarks.find((b) => b.id === expectedId || (b.targetType === targetType && b.targetId === targetId));
+  };
+
+  const resolveRoomDisplayName = (rId?: string): string => {
+    if (!rId) return 'トーク';
+    if (publicRooms[rId]) return publicRooms[rId];
+    if (threadRooms[rId]) return threadRooms[rId];
+    if (rId.startsWith('dm_') && loginUser?.id) {
+      const peer = rId
+        .slice(3)
+        .split('_')
+        .find((part) => part !== loginUser.id);
+      return peer ? `@${peer} とのDM` : 'DM';
+    }
+    const pri = allRoomsList.find((r) => r.id === rId);
+    return pri?.name || 'プライベートルーム';
+  };
+
+  const handleSaveOrOpenBookmark = async (
+    targetType: BookmarkTargetType,
+    item: any,
+    roomIdOverride?: string
+  ) => {
+    if (checkNeedsLinkGuard()) return;
+    if (!loginUser?.id) return showToast("ログインしていません");
+    const uid = fb.auth.currentUser?.uid || currentUser?.uid;
+    if (!uid) return showToast("認証セッションを確認中です。少しお待ちください");
+
+    const existing = findExistingBookmark(targetType, item.id);
+    if (existing) {
+      setBookmarkPickerTarget(existing);
+      return;
+    }
+
+    if (bookmarks.length >= MAX_BOOKMARKS) {
+      showToast(`ブックマークは最大${MAX_BOOKMARKS}件までです。不要なものを整理してください`);
+      return;
+    }
+
+    const now = Date.now();
+    const bmId = computeBookmarkDocId(loginUser.id, targetType, item.id);
+    const isAnon = Boolean(item.isAnonymous);
+    const safeAuthor = !isAnon && item.u && /^[a-zA-Z0-9_\-]{1,48}$/.test(item.u) ? item.u : 'anon';
+    const rawText = sanitizeMessageText(String(item.t || '')).trim();
+    const previewText = rawText
+      ? rawText.slice(0, 480)
+      : item.isSticker
+      ? 'スタンプ'
+      : item.img
+      ? '画像'
+      : '投稿';
+    const rawImg = targetType === 'tweet' ? item.img : item.img;
+    const safeImg = rawImg ? sanitizeImageSrc(rawImg) : null;
+    const targetRoomId = targetType === 'message' ? String(roomIdOverride || item.roomId || room || 'public').slice(0, 128) : undefined;
+    const roomLabel = targetRoomId ? resolveRoomDisplayName(targetRoomId).slice(0, 64) : undefined;
+
+    const newBm: BookmarkItem = {
+      id: bmId,
+      ownerId: loginUser.id,
+      ownerUid: uid,
+      targetType,
+      targetId: String(item.id).slice(0, 128),
+      ...(targetRoomId ? { roomId: targetRoomId } : {}),
+      ...(roomLabel ? { roomName: roomLabel } : {}),
+      listIds: [],
+      authorId: safeAuthor,
+      isAnonymous: isAnon,
+      previewText,
+      ...(safeImg && safeImg.length <= 100000 ? { previewImg: safeImg } : {}),
+      ...(item.isSticker ? { isSticker: true } : {}),
+      sourceTime: typeof item.time === 'number' ? item.time : now,
+      note: '',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const prevList = bookmarks;
+    const nextList = [newBm, ...bookmarks.filter((b) => b.id !== newBm.id)];
+    setBookmarks(nextList);
+    safeStorage.setItem(`wase_bookmarks_${loginUser.id}`, JSON.stringify(nextList));
+    setRecentSavedBookmark(newBm);
+    setTimeout(() => {
+      setRecentSavedBookmark((cur) => (cur?.id === newBm.id ? null : cur));
+    }, 5500);
+
+    try {
+      await fb.setDoc(getDocRef('bookmarks', bmId), newBm);
+      showToast("ブックマークに保存しました 🔖");
+    } catch (err: any) {
+      console.warn("Bookmark save error:", err);
+      setBookmarks(prevList);
+      safeStorage.setItem(`wase_bookmarks_${loginUser.id}`, JSON.stringify(prevList));
+      setRecentSavedBookmark(null);
+      showToast("保存に失敗しました: " + (err?.message || "権限制限"));
+    }
+  };
+
+  const handleToggleBookmarkListMembership = async (bookmarkId: string, listId: string) => {
+    if (!loginUser?.id) return;
+    const target = bookmarks.find((b) => b.id === bookmarkId);
+    if (!target) return;
+    const currentIds = Array.isArray(target.listIds) ? target.listIds : [];
+    const existsInList = currentIds.includes(listId);
+    if (!existsInList && currentIds.length >= MAX_LISTS_PER_BOOKMARK) {
+      showToast(`1つの保存アイテムに追加できるリストは最大${MAX_LISTS_PER_BOOKMARK}件です`);
+      return;
+    }
+    const nextIds = existsInList
+      ? currentIds.filter((id) => id !== listId)
+      : [...currentIds, listId];
+    const updatedAt = Date.now();
+    const prevBookmarks = bookmarks;
+    const nextBookmarks = bookmarks.map((b) =>
+      b.id === bookmarkId ? { ...b, listIds: nextIds, updatedAt } : b
+    );
+    setBookmarks(nextBookmarks);
+    safeStorage.setItem(`wase_bookmarks_${loginUser.id}`, JSON.stringify(nextBookmarks));
+
+    setIsBookmarkBusy(true);
+    try {
+      await fb.upd(getDocRef('bookmarks', bookmarkId), { listIds: nextIds, updatedAt });
+    } catch (err: any) {
+      console.warn("Bookmark list toggle error:", err);
+      setBookmarks(prevBookmarks);
+      safeStorage.setItem(`wase_bookmarks_${loginUser.id}`, JSON.stringify(prevBookmarks));
+      showToast("リスト更新に失敗しました: " + (err?.message || "通信エラー"));
+    } finally {
+      setIsBookmarkBusy(false);
+    }
+  };
+
+  const handleUpdateBookmarkNote = async (bookmarkId: string, note: string) => {
+    if (!loginUser?.id) return;
+    const cleanNote = sanitizeMessageText(note).slice(0, 140);
+    const updatedAt = Date.now();
+    const prevBookmarks = bookmarks;
+    const nextBookmarks = bookmarks.map((b) =>
+      b.id === bookmarkId ? { ...b, note: cleanNote, updatedAt } : b
+    );
+    setBookmarks(nextBookmarks);
+    safeStorage.setItem(`wase_bookmarks_${loginUser.id}`, JSON.stringify(nextBookmarks));
+
+    setIsBookmarkBusy(true);
+    try {
+      await fb.upd(getDocRef('bookmarks', bookmarkId), { note: cleanNote, updatedAt });
+      showToast("メモを保存しました");
+    } catch (err: any) {
+      console.warn("Bookmark note update error:", err);
+      setBookmarks(prevBookmarks);
+      safeStorage.setItem(`wase_bookmarks_${loginUser.id}`, JSON.stringify(prevBookmarks));
+      showToast("メモの保存に失敗しました");
+    } finally {
+      setIsBookmarkBusy(false);
+    }
+  };
+
+  const handleRemoveBookmark = async (bookmarkId: string) => {
+    if (!loginUser?.id) return;
+    const prevBookmarks = bookmarks;
+    const nextBookmarks = bookmarks.filter((b) => b.id !== bookmarkId);
+    setBookmarks(nextBookmarks);
+    safeStorage.setItem(`wase_bookmarks_${loginUser.id}`, JSON.stringify(nextBookmarks));
+    if (recentSavedBookmark?.id === bookmarkId) setRecentSavedBookmark(null);
+
+    setIsBookmarkBusy(true);
+    try {
+      await fb.del(getDocRef('bookmarks', bookmarkId));
+      showToast("ブックマークを解除しました");
+    } catch (err: any) {
+      console.warn("Bookmark delete error:", err);
+      setBookmarks(prevBookmarks);
+      safeStorage.setItem(`wase_bookmarks_${loginUser.id}`, JSON.stringify(prevBookmarks));
+      showToast("解除に失敗しました: " + (err?.message || "権限制限"));
+    } finally {
+      setIsBookmarkBusy(false);
+    }
+  };
+
+  const handleCreateOrUpdateBookmarkList = async (
+    data: { id?: string; name: string; emoji: string; description: string },
+    assignToBookmarkId?: string
+  ): Promise<boolean> => {
+    if (!loginUser?.id) {
+      showToast("ログインしていません");
+      return false;
+    }
+    const uid = fb.auth.currentUser?.uid || currentUser?.uid;
+    if (!uid) {
+      showToast("認証セッションを確認中です");
+      return false;
+    }
+    const cleanName = sanitizeMessageText(data.name).trim().slice(0, 32);
+    const cleanEmoji = (data.emoji || '📌').trim().slice(0, 16) || '📌';
+    const cleanDesc = sanitizeMessageText(data.description || '').trim().slice(0, 120);
+    if (!cleanName) {
+      showToast("リスト名を入力してください");
+      return false;
+    }
+
+    const now = Date.now();
+    if (data.id) {
+      const prevLists = bookmarkLists;
+      const nextLists = bookmarkLists.map((l) =>
+        l.id === data.id
+          ? { ...l, name: cleanName, emoji: cleanEmoji, description: cleanDesc, updatedAt: now }
+          : l
+      );
+      setBookmarkLists(nextLists);
+      safeStorage.setItem(`wase_bookmark_lists_${loginUser.id}`, JSON.stringify(nextLists));
+      try {
+        await fb.upd(getDocRef('bookmark_lists', data.id), {
+          name: cleanName,
+          emoji: cleanEmoji,
+          description: cleanDesc,
+          updatedAt: now,
+        });
+        showToast("まとめリストを更新しました");
+        return true;
+      } catch (err: any) {
+        console.warn("Bookmark list update error:", err);
+        setBookmarkLists(prevLists);
+        safeStorage.setItem(`wase_bookmark_lists_${loginUser.id}`, JSON.stringify(prevLists));
+        showToast("リストの更新に失敗しました");
+        return false;
+      }
+    }
+
+    if (bookmarkLists.length >= MAX_BOOKMARK_LISTS) {
+      showToast(`まとめリストは最大${MAX_BOOKMARK_LISTS}件までです`);
+      return false;
+    }
+
+    const newListId = generateSecureId('bmlist');
+    const newList: BookmarkListItem = {
+      id: newListId,
+      ownerId: loginUser.id,
+      ownerUid: uid,
+      name: cleanName,
+      emoji: cleanEmoji,
+      description: cleanDesc,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const prevLists = bookmarkLists;
+    const nextLists = [newList, ...bookmarkLists];
+    setBookmarkLists(nextLists);
+    safeStorage.setItem(`wase_bookmark_lists_${loginUser.id}`, JSON.stringify(nextLists));
+
+    try {
+      await fb.setDoc(getDocRef('bookmark_lists', newListId), newList);
+      if (assignToBookmarkId) {
+        await handleToggleBookmarkListMembership(assignToBookmarkId, newListId);
+      }
+      showToast(`「${cleanEmoji} ${cleanName}」を作成しました`);
+      return true;
+    } catch (err: any) {
+      console.warn("Bookmark list create error:", err);
+      setBookmarkLists(prevLists);
+      safeStorage.setItem(`wase_bookmark_lists_${loginUser.id}`, JSON.stringify(prevLists));
+      showToast("リストの作成に失敗しました: " + (err?.message || "権限制限"));
+      return false;
+    }
+  };
+
+  const handleDeleteBookmarkList = async (listId: string) => {
+    if (!loginUser?.id) return;
+    const prevLists = bookmarkLists;
+    const nextLists = bookmarkLists.filter((l) => l.id !== listId);
+    setBookmarkLists(nextLists);
+    safeStorage.setItem(`wase_bookmark_lists_${loginUser.id}`, JSON.stringify(nextLists));
+    if (activeBookmarkFilter === listId) setActiveBookmarkFilter('all');
+
+    try {
+      await fb.del(getDocRef('bookmark_lists', listId));
+      const affected = bookmarks.filter((b) => (b.listIds || []).includes(listId));
+      const updatedAt = Date.now();
+      if (affected.length > 0) {
+        const nextBookmarks = bookmarks.map((b) =>
+          (b.listIds || []).includes(listId)
+            ? { ...b, listIds: b.listIds.filter((x) => x !== listId), updatedAt }
+            : b
+        );
+        setBookmarks(nextBookmarks);
+        safeStorage.setItem(`wase_bookmarks_${loginUser.id}`, JSON.stringify(nextBookmarks));
+        await Promise.all(
+          affected.map((b) =>
+            fb.upd(getDocRef('bookmarks', b.id), {
+              listIds: b.listIds.filter((x) => x !== listId),
+              updatedAt,
+            }).catch(() => {})
+          )
+        );
+      }
+      showToast("まとめリストを削除しました");
+    } catch (err: any) {
+      console.warn("Bookmark list delete error:", err);
+      setBookmarkLists(prevLists);
+      safeStorage.setItem(`wase_bookmark_lists_${loginUser.id}`, JSON.stringify(prevLists));
+      showToast("リストの削除に失敗しました");
+    }
+  };
+
+  const getShareRoomOptions = (): ShareTargetRoomOption[] => {
+    if (!loginUser?.id) return [];
+    const options: ShareTargetRoomOption[] = [];
+    const seen = new Set<string>();
+
+    allFriends.forEach((f) => {
+      const peerId = f.user === loginUser.id ? f.friend : f.user;
+      if (!peerId) return;
+      const dmId = 'dm_' + [loginUser.id, peerId].sort().join('_');
+      if (!seen.has(dmId)) {
+        seen.add(dmId);
+        options.push({ id: dmId, label: `DM: @${peerId}`, category: 'dm' });
+      }
+    });
+
+    allRoomsList.forEach((r) => {
+      if (
+        r?.id &&
+        r.isPrivate &&
+        !seen.has(r.id) &&
+        (r.creator === loginUser.id || (Array.isArray(r.members) && r.members.includes(loginUser.id)))
+      ) {
+        seen.add(r.id);
+        options.push({ id: r.id, label: `🔒 ${r.name || r.id}`, category: 'private' });
+      }
+    });
+
+    Object.entries(publicRooms).forEach(([rId, rName]) => {
+      if (!seen.has(rId)) {
+        seen.add(rId);
+        options.push({ id: rId, label: `🌐 ${String(rName)}`, category: 'public' });
+      }
+    });
+
+    return options;
+  };
+
+  const handleShareBookmarkListToRoom = async (
+    targetRoomId: string,
+    list: BookmarkListItem,
+    items: BookmarkItem[]
+  ) => {
+    if (checkNeedsLinkGuard()) return;
+    if (!loginUser?.id) return showToast("ログインしていません");
+    if (items.length === 0) return showToast("共有するアイテムがリストに入っていません");
+
+    const text = sanitizeMessageText(formatBookmarkShareText(list, items));
+    const msgId = generateSecureId('msg');
+    const dmMeta = resolveDmParticipants(targetRoomId);
+    const msgDoc: any = {
+      id: msgId,
+      roomId: targetRoomId,
+      u: loginUser.id,
+      t: text,
+      time: Date.now(),
+      isAnonymous: false,
+      ...dmMeta,
+    };
+
+    try {
+      await fb.setDoc(getDocRef('messages', msgId), msgDoc);
+      const updatedMessages = [...allMessages, msgDoc];
+      setAllMessages(updatedMessages);
+      safeStorage.setItem('wase_all_messages', JSON.stringify(updatedMessages));
+      triggerPushForMessage(msgDoc);
+      showToast(`「${list.name}」を${resolveRoomDisplayName(targetRoomId)}へ共有しました！`);
+    } catch (err: any) {
+      console.warn("Share bookmark list error:", err);
+      showToast("共有メッセージの送信に失敗しました: " + (err?.message || "権限制限"));
+    }
   };
 
   const handleDeleteTweet = async (tweet: any) => {
@@ -5163,10 +5626,32 @@ export default function App() {
           )}
         </div>
 
-        <div className={`flex items-center justify-start gap-6 ${styles.textMuted} pt-3.5 border-t ${styles.borderMain} mt-1 text-xs font-semibold`}>
-          <button onClick={async()=>{ const itemRef = getDocRef('timeline', t.id); const snap = await fb.getDoc(itemRef); if(snap.exists()) { const d:any = snap.data(); const ls = d.likes||{}; if(ls[loginUser.id]) delete ls[loginUser.id]; else ls[loginUser.id]=Date.now(); await fb.upd(itemRef, {likes:ls}); } }} className={`flex items-center gap-1.5 transition-colors hover:text-pink-400 bg-transparent py-1 ${isLiked?'text-pink-500':''}`}><Icon name="Heart" size={15} className={isLiked?"fill-current":""} /> いいね <span className={`${theme==='dark'?'bg-[#1e293b] text-[#38bdf8]':'bg-slate-100 text-purple-700'} text-[10px] px-2 py-0.5 rounded-full min-w-[18px]`}>{likes.length}</span></button>
-          <button onClick={() => setExpandedReplies((p:any) => ({ ...p, [t.id]: !p[t.id] }))} className={`flex items-center gap-1.5 transition-colors hover:text-purple-400 bg-transparent py-1 ${isReplyExpanded ? 'text-purple-500' : ''}`}><Icon name="MessageSquare" size={15} /> 返信 <span className={`${theme==='dark'?'bg-[#1e293b] text-[#38bdf8]':'bg-slate-100 text-purple-700'} text-[10px] px-2 py-0.5 rounded-full min-w-[18px]`}>{replyList.length}</span></button>
-          <button onClick={()=>handlePostTweet(isAnon ? `♻️ 匿名の投稿をリツイート:\n${t.t}` : `♻️ @${t.u} の投稿をリツイート:\n${t.t}`, true, t.img || null)} className="flex items-center gap-1.5 transition-colors hover:text-emerald-500 bg-transparent py-1"><Icon name="Repeat" size={15} /> リツイート</button>
+        <div className={`flex items-center justify-between gap-2 ${styles.textMuted} pt-3.5 border-t ${styles.borderMain} mt-1 text-xs font-semibold`}>
+          <div className="flex items-center gap-4 sm:gap-6 flex-wrap">
+            <button onClick={async()=>{ const itemRef = getDocRef('timeline', t.id); const snap = await fb.getDoc(itemRef); if(snap.exists()) { const d:any = snap.data(); const ls = d.likes||{}; if(ls[loginUser.id]) delete ls[loginUser.id]; else ls[loginUser.id]=Date.now(); await fb.upd(itemRef, {likes:ls}); } }} className={`flex items-center gap-1.5 transition-colors hover:text-pink-400 bg-transparent py-1 ${isLiked?'text-pink-500':''}`}><Icon name="Heart" size={15} className={isLiked?"fill-current":""} /> いいね <span className={`${theme==='dark'?'bg-[#1e293b] text-[#38bdf8]':'bg-slate-100 text-purple-700'} text-[10px] px-2 py-0.5 rounded-full min-w-[18px]`}>{likes.length}</span></button>
+            <button onClick={() => setExpandedReplies((p:any) => ({ ...p, [t.id]: !p[t.id] }))} className={`flex items-center gap-1.5 transition-colors hover:text-purple-400 bg-transparent py-1 ${isReplyExpanded ? 'text-purple-500' : ''}`}><Icon name="MessageSquare" size={15} /> 返信 <span className={`${theme==='dark'?'bg-[#1e293b] text-[#38bdf8]':'bg-slate-100 text-purple-700'} text-[10px] px-2 py-0.5 rounded-full min-w-[18px]`}>{replyList.length}</span></button>
+            <button onClick={()=>handlePostTweet(isAnon ? `♻️ 匿名の投稿をリツイート:\n${t.t}` : `♻️ @${t.u} の投稿をリツイート:\n${t.t}`, true, t.img || null)} className="flex items-center gap-1.5 transition-colors hover:text-emerald-500 bg-transparent py-1"><Icon name="Repeat" size={15} /> リツイート</button>
+          </div>
+          {(() => {
+            const savedBm = findExistingBookmark('tweet', t.id);
+            const listCount = savedBm?.listIds?.length || 0;
+            return (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleSaveOrOpenBookmark('tweet', t);
+                }}
+                className={`min-h-[36px] px-2 flex items-center gap-1 transition-colors bg-transparent border-0 cursor-pointer shrink-0 ${
+                  savedBm ? 'text-amber-500 font-bold' : 'hover:text-amber-500'
+                }`}
+                title={savedBm ? 'まとめリストを整理 / 保存済み' : 'ブックマークに保存'}
+              >
+                <Icon name="Bookmark" size={15} className={savedBm ? 'fill-current' : ''} />
+                <span>{savedBm ? (listCount > 0 ? `保存済み(${listCount})` : '保存済み') : '保存'}</span>
+              </button>
+            );
+          })()}
         </div>
 
         {isReplyExpanded && (
@@ -5785,6 +6270,26 @@ export default function App() {
               </div>
             </div>
             <div className="flex items-center gap-2 md:gap-4">
+              {isChatRoom && (
+                <button
+                  type="button"
+                  onClick={() => setIsRoomBookmarksOpen(true)}
+                  className="p-2 relative bg-transparent border-0 cursor-pointer text-slate-500 hover:text-amber-500 transition"
+                  title="このトークの保存済み・まとめ"
+                  aria-label="このトークの保存済み・まとめ"
+                >
+                  <Icon name="Bookmark" size={19} />
+                  {(() => {
+                    const roomBmCount = bookmarks.filter((b) => b.roomId === room).length;
+                    if (roomBmCount === 0) return null;
+                    return (
+                      <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[9px] font-black flex items-center justify-center tabular-nums">
+                        {roomBmCount > 99 ? '99+' : roomBmCount}
+                      </span>
+                    );
+                  })()}
+                </button>
+              )}
               <button onClick={() => setNotificationsOpen(true)} className="p-2 relative bg-transparent border-0 cursor-pointer text-slate-500 hover:text-purple-500 transition">
                 <Icon name="Bell" size={20} />
                 {notifications.length > 0 && <div className="absolute top-1.5 right-1.5 w-2.5 h-2.5 bg-red-500 rounded-full border border-white dark:border-slate-900 animate-pulse" />}
@@ -5887,11 +6392,12 @@ export default function App() {
           
           {room === 'timeline' && (
             <div className="flex-1 flex flex-col overflow-hidden relative min-h-0 w-full">
-              <div className={`p-4 border-b shrink-0 z-20 shadow-sm ${styles.headerClass}`} style={getCustomInlineStyle('card')}>
-                <div className="max-w-xl mx-auto flex text-xs font-bold">
-                  <button onClick={()=>setTimelineTab('all')} className={`flex-1 pb-3 transition-all border-b-2 flex items-center justify-center gap-1.5 ${timelineTab==='all'?'border-purple-600 text-purple-600 dark:text-purple-400 font-bold':'border-transparent text-slate-400'}`} style={timelineTab==='all'?getCustomInlineStyle('primaryBorder'):{}}><Icon name="Globe" size={12}/>すべての投稿</button>
-                  <button onClick={()=>setTimelineTab('recommended')} className={`flex-1 pb-3 transition-all border-b-2 flex items-center justify-center gap-1.5 ${timelineTab==='recommended'?'border-purple-600 text-purple-600 dark:text-purple-400 font-bold':'border-transparent text-slate-400'}`} style={timelineTab==='recommended'?getCustomInlineStyle('primaryBorder'):{}}><Icon name="Sparkles" size={12}/>おすすめ</button>
-                  <button onClick={()=>setTimelineTab('following')} className={`flex-1 pb-3 transition-all border-b-2 flex items-center justify-center gap-1.5 ${timelineTab==='following'?'border-purple-600 text-purple-600 dark:text-purple-400 font-bold':'border-transparent text-slate-400'}`} style={timelineTab==='following'?getCustomInlineStyle('primaryBorder'):{}}><Icon name="Heart" size={12}/>フォロー中 ({myFollowingList.length})</button>
+              <div className={`px-3 pt-3.5 pb-0 border-b shrink-0 z-20 shadow-sm ${styles.headerClass}`} style={getCustomInlineStyle('card')}>
+                <div className="max-w-xl mx-auto flex text-[11px] sm:text-xs font-bold overflow-x-auto no-scrollbar">
+                  <button onClick={()=>setTimelineTab('all')} className={`flex-1 min-w-[78px] pb-3 transition-all border-b-2 flex items-center justify-center gap-1 whitespace-nowrap ${timelineTab==='all'?'border-purple-600 text-purple-600 dark:text-purple-400 font-bold':'border-transparent text-slate-400'}`} style={timelineTab==='all'?getCustomInlineStyle('primaryBorder'):{}}><Icon name="Globe" size={12}/>すべて</button>
+                  <button onClick={()=>setTimelineTab('recommended')} className={`flex-1 min-w-[74px] pb-3 transition-all border-b-2 flex items-center justify-center gap-1 whitespace-nowrap ${timelineTab==='recommended'?'border-purple-600 text-purple-600 dark:text-purple-400 font-bold':'border-transparent text-slate-400'}`} style={timelineTab==='recommended'?getCustomInlineStyle('primaryBorder'):{}}><Icon name="Sparkles" size={12}/>おすすめ</button>
+                  <button onClick={()=>setTimelineTab('following')} className={`flex-1 min-w-[92px] pb-3 transition-all border-b-2 flex items-center justify-center gap-1 whitespace-nowrap ${timelineTab==='following'?'border-purple-600 text-purple-600 dark:text-purple-400 font-bold':'border-transparent text-slate-400'}`} style={timelineTab==='following'?getCustomInlineStyle('primaryBorder'):{}}><Icon name="Heart" size={12}/>フォロー中 ({myFollowingList.length})</button>
+                  <button onClick={()=>setTimelineTab('bookmarks')} className={`flex-1 min-w-[96px] pb-3 transition-all border-b-2 flex items-center justify-center gap-1 whitespace-nowrap ${timelineTab==='bookmarks'?'border-amber-500 text-amber-500 font-bold':'border-transparent text-slate-400'}`}><Icon name="Bookmark" size={12}/>ブックマーク{bookmarks.length > 0 ? ` (${bookmarks.length})` : ''}</button>
                 </div>
               </div>
 
@@ -5902,7 +6408,7 @@ export default function App() {
                   <input
                     value={timelineSearchQuery}
                     onChange={(e) => setTimelineSearchQuery(e.target.value)}
-                    placeholder="キーワード、タグ、または @ユーザーID で検索..."
+                    placeholder={timelineTab === 'bookmarks' ? "保存した投稿・トーク・メモを検索..." : "キーワード、タグ、または @ユーザーID で検索..."}
                     className={`w-full pl-9 pr-8 py-2 text-xs font-bold rounded-xl outline-none border transition-all ${styles.bgInput} focus:border-purple-500`}
                   />
                   {timelineSearchQuery && (
@@ -5917,7 +6423,7 @@ export default function App() {
                 </div>
               </div>
               <div id="timeline-container" className="flex-1 overflow-y-auto min-h-0 p-4 pb-0 md:pb-0 space-y-4 relative ">
-                <div className="max-w-xl mx-auto space-y-4">
+                <div className="max-w-xl mx-auto space-y-4 pb-20">
                   {firebaseError && (
                     <div className={`p-4 rounded-xl border text-xs font-bold leading-relaxed shadow-sm ${theme === 'dark' ? 'bg-amber-950/40 border-amber-900/50 text-amber-300' : 'bg-amber-50 border-amber-200 text-amber-700'}`}>
                       <Icon name="AlertTriangle" size={14} className="inline mr-1" />
@@ -5925,48 +6431,362 @@ export default function App() {
                       <span className="opacity-80 text-[10px] mt-1 block font-medium">{firebaseError}</span>
                     </div>
                   )}
-                  {/* ストーリー横スクロールリスト */}
-                  <div className={`flex gap-3.5 overflow-x-auto no-scrollbar pb-3.5 border-b ${styles.borderMain} mb-4`}>
-                    {/* 自分自身のストーリー追加 */}
-                    <div className="flex flex-col items-center shrink-0 cursor-pointer" onClick={() => setIsStoryFormOpen(true)}>
-                      <div className="relative w-14 h-14 rounded-full p-0.5 bg-gradient-to-tr from-pink-500 to-purple-650 flex items-center justify-center shadow-md">
-                        <div className="w-full h-full rounded-full bg-slate-900 border-2 border-slate-900 overflow-hidden flex items-center justify-center">
-                          {renderAvatarBox(loginUser.id, false, "w-full h-full text-xs")}
-                        </div>
-                        <div className="absolute bottom-0 right-0 bg-purple-600 text-white rounded-full p-0.5 border border-white text-[9px] font-bold shadow-sm">
-                          <Icon name="Plus" size={10} />
-                        </div>
-                      </div>
-                      <span className="text-[10px] font-bold mt-1 text-slate-500 dark:text-slate-400">ストーリー</span>
-                    </div>
 
-                    {(() => {
-                      const activeStories = stories.filter((s: any) => !deletedDocIds.includes(s.id) && Date.now() - (s.time || 0) < 24 * 60 * 60 * 1000);
-                      const uids = Array.from(new Set(activeStories.map((s: any) => s.u)));
-                      return uids.map((sUid: any) => {
-                        if (sUid === loginUser.id) return null;
-                        return (
-                          <div key={sUid} className="flex flex-col items-center shrink-0 cursor-pointer" onClick={() => { setActiveStoryUser(sUid); setCurrentStoryIndex(0); }}>
-                            <div className="w-14 h-14 rounded-full p-[3px] bg-gradient-to-tr from-purple-650 via-pink-500 to-amber-400 flex items-center justify-center">
-                              <div className="w-full h-full rounded-full bg-slate-100 dark:bg-slate-900 border-2 border-white dark:border-slate-900 overflow-hidden">
-                                {renderAvatarBox(sUid, false, "w-full h-full text-xs")}
+                  {recentSavedBookmark && timelineTab !== 'bookmarks' && (
+                    <div className={`${styles.bgCard} border border-amber-500/40 rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 animate-fadeIn shadow-sm`}>
+                      <div className="flex items-center gap-2 min-w-0 text-xs font-bold">
+                        <Icon name="Bookmark" size={15} className="text-amber-500 fill-current shrink-0" />
+                        <span className="truncate">保存しました。まとめリストに整理しますか？</span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const target = recentSavedBookmark;
+                            setRecentSavedBookmark(null);
+                            setBookmarkPickerTarget(target);
+                          }}
+                          className="min-h-[34px] px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-black border-0 cursor-pointer"
+                        >
+                          リスト整理
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRecentSavedBookmark(null)}
+                          className="p-1.5 text-slate-400 hover:text-slate-600 bg-transparent border-0 cursor-pointer"
+                          aria-label="閉じる"
+                        >
+                          <Icon name="X" size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {timelineTab === 'bookmarks' ? (
+                    (() => {
+                      const activeListObj = bookmarkLists.find((l) => l.id === activeBookmarkFilter) || null;
+                      const filteredBookmarks = bookmarks.filter((b) => {
+                        if (activeBookmarkFilter === 'tweets' && b.targetType !== 'tweet') return false;
+                        if (activeBookmarkFilter === 'messages' && b.targetType !== 'message') return false;
+                        if (activeBookmarkFilter === 'unassigned' && (b.listIds || []).length > 0) return false;
+                        if (
+                          activeBookmarkFilter !== 'all' &&
+                          activeBookmarkFilter !== 'tweets' &&
+                          activeBookmarkFilter !== 'messages' &&
+                          activeBookmarkFilter !== 'unassigned' &&
+                          !(b.listIds || []).includes(activeBookmarkFilter)
+                        ) {
+                          return false;
+                        }
+                        if (timelineSearchQuery.trim()) {
+                          const q = timelineSearchQuery.toLowerCase();
+                          const listNames = bookmarkLists
+                            .filter((l) => (b.listIds || []).includes(l.id))
+                            .map((l) => l.name)
+                            .join(' ');
+                          const hay = `${b.previewText || ''} ${b.authorId || ''} ${b.note || ''} ${b.roomName || ''} ${listNames}`.toLowerCase();
+                          if (!hay.includes(q)) return false;
+                        }
+                        return true;
+                      });
+
+                      return (
+                        <div className="space-y-3.5 animate-fadeIn">
+                          {/* まとめリスト切替バー */}
+                          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                            {[
+                              { id: 'all', label: `すべて (${bookmarks.length})` },
+                              { id: 'tweets', label: `投稿 (${bookmarks.filter((b) => b.targetType === 'tweet').length})` },
+                              { id: 'messages', label: `トーク (${bookmarks.filter((b) => b.targetType === 'message').length})` },
+                              { id: 'unassigned', label: '未分類' },
+                            ].map((chip) => (
+                              <button
+                                key={chip.id}
+                                type="button"
+                                onClick={() => setActiveBookmarkFilter(chip.id)}
+                                className={`min-h-[38px] px-3 rounded-xl text-xs font-bold shrink-0 border cursor-pointer transition-colors ${
+                                  activeBookmarkFilter === chip.id
+                                    ? 'bg-purple-600 border-purple-600 text-white'
+                                    : `${styles.bgCard} ${styles.borderMain} ${styles.textMuted} hover:border-purple-500`
+                                }`}
+                                style={activeBookmarkFilter === chip.id ? getCustomInlineStyle('primary') : undefined}
+                              >
+                                {chip.label}
+                              </button>
+                            ))}
+
+                            {bookmarkLists.map((l) => {
+                              const count = bookmarks.filter((b) => (b.listIds || []).includes(l.id)).length;
+                              return (
+                                <button
+                                  key={l.id}
+                                  type="button"
+                                  onClick={() => setActiveBookmarkFilter(l.id)}
+                                  className={`min-h-[38px] px-3 rounded-xl text-xs font-bold shrink-0 border cursor-pointer flex items-center gap-1.5 transition-colors ${
+                                    activeBookmarkFilter === l.id
+                                      ? 'bg-purple-600 border-purple-600 text-white'
+                                      : `${styles.bgCard} ${styles.borderMain} hover:border-purple-500`
+                                  }`}
+                                  style={activeBookmarkFilter === l.id ? getCustomInlineStyle('primary') : undefined}
+                                >
+                                  <span>{l.emoji || '📌'}</span>
+                                  <span>{l.name}</span>
+                                  <span className="opacity-75 text-[11px]">({count})</span>
+                                </button>
+                              );
+                            })}
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingBookmarkList(null);
+                                setIsBookmarkListEditOpen(true);
+                              }}
+                              className={`min-h-[38px] px-3 rounded-xl text-xs font-black shrink-0 border border-dashed border-purple-500/60 text-purple-600 dark:text-purple-300 bg-transparent hover:bg-purple-500/10 cursor-pointer flex items-center gap-1`}
+                            >
+                              <Icon name="FolderPlus" size={14} /> 新規リスト
+                            </button>
+                          </div>
+
+                          {/* 選択中まとめリストの操作バー */}
+                          {activeListObj && (
+                            <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3`} style={getCustomInlineStyle('card')}>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-2 font-black text-sm">
+                                  <span className="text-lg">{activeListObj.emoji || '📌'}</span>
+                                  <span className="truncate">{activeListObj.name}</span>
+                                </div>
+                                <div className={`text-[11px] ${styles.textMuted} mt-1`}>
+                                  {filteredBookmarks.length}件{activeListObj.description ? ` · ${activeListObj.description}` : ''}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingBookmarkList(activeListObj);
+                                    setIsBookmarkListEditOpen(true);
+                                  }}
+                                  className={`min-h-[38px] px-3 rounded-xl border ${styles.borderMain} ${styles.bgCardInner} text-xs font-bold cursor-pointer flex items-center gap-1`}
+                                >
+                                  <Icon name="Edit3" size={13} /> 編集
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={filteredBookmarks.length === 0}
+                                  onClick={() => setSharingBookmarkList(activeListObj)}
+                                  className="min-h-[38px] px-3 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-black border-0 cursor-pointer flex items-center gap-1 disabled:opacity-40"
+                                  style={getCustomInlineStyle('primary')}
+                                >
+                                  <Icon name="Share2" size={13} /> トークへ共有
+                                </button>
                               </div>
                             </div>
-                            <span className="text-[10px] font-bold mt-1 max-w-[64px] truncate text-slate-500 dark:text-slate-400">@{sUid}</span>
-                          </div>
-                        );
-                      });
-                    })()}
-                  </div>
+                          )}
 
-                  {pinnedTweetId && (() => {
-                    const t = tweets.find(x => x.id === pinnedTweetId);
-                    if(!t || (timelineTab==='following' && !(t.u===loginUser.id || myFollowingList.includes(t.u)))) return null;
-                    if(selectedHashTag && !(t.t && t.t.includes(selectedHashTag))) return null;
-                    return <div className="border-b pb-1 border-slate-200 dark:border-slate-800/60">{renderTweetCard(t, true)}</div>;
-                  })()}
-                  {filteredTweets.filter(t => t.id !== pinnedTweetId).map(t => renderTweetCard(t, false))}
-                  {filteredTweets.length===0 && <div className="text-center py-16 text-xs text-slate-400">投稿がありません。</div>}
+                          {/* 保存アイテム一覧 */}
+                          {filteredBookmarks.length === 0 ? (
+                            <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl py-12 px-6 text-center space-y-3`}>
+                              <div className="text-3xl opacity-80">🔖</div>
+                              <div className="font-black text-sm">
+                                {bookmarks.length === 0 ? 'まだブックマークがありません' : '一致する保存アイテムがありません'}
+                              </div>
+                              <p className={`text-xs ${styles.textMuted} leading-relaxed max-w-sm mx-auto`}>
+                                タイムライン投稿の下部にある「保存」ボタンや、トーク画面のメッセージタップメニューから無料でいつでも保存・まとめ整理できます。
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => setTimelineTab('all')}
+                                className="min-h-[40px] px-4 rounded-xl bg-purple-600 text-white text-xs font-black border-0 cursor-pointer"
+                                style={getCustomInlineStyle('primary')}
+                              >
+                                投稿を見にいく
+                              </button>
+                            </div>
+                          ) : (
+                            filteredBookmarks.map((bm) => {
+                              const liveTweet = bm.targetType === 'tweet' ? tweets.find((t) => t.id === bm.targetId) : null;
+                              const isAnonBm = Boolean(bm.isAnonymous) || bm.authorId === 'anon';
+                              const listLabels = bookmarkLists
+                                .filter((l) => (bm.listIds || []).includes(l.id))
+                                .map((l) => `${l.emoji || '📌'} ${l.name}`);
+                              const liveLikes = liveTweet?.likes ? Object.keys(liveTweet.likes) : [];
+                              const isLiveLiked = Boolean(liveTweet && loginUser?.id && liveLikes.includes(loginUser.id));
+
+                              return (
+                                <div
+                                  key={bm.id}
+                                  className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 flex flex-col gap-3 animate-fadeIn`}
+                                  style={getCustomInlineStyle('card')}
+                                >
+                                  <div className="flex items-start justify-between gap-3">
+                                    <div
+                                      onClick={() => !isAnonBm && setProfileTarget(bm.authorId)}
+                                      className={`flex items-center gap-3 min-w-0 ${!isAnonBm ? 'cursor-pointer' : ''}`}
+                                    >
+                                      {renderAvatarBox(bm.authorId, isAnonBm, "w-10 h-10 text-xs")}
+                                      <div className="min-w-0">
+                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                          <UserLabel
+                                            userId={isAnonBm ? '匿名' : bm.authorId}
+                                            textClassName="font-bold text-sm text-slate-800 dark:text-white"
+                                          />
+                                        </div>
+                                        <div className={`text-[11px] ${styles.textMuted} mt-0.5 font-medium truncate`}>
+                                          {bm.targetType === 'tweet' ? 'タイムライン投稿' : bm.roomName || 'トークメッセージ'}
+                                          {' · '}
+                                          {new Date(bm.sourceTime || bm.createdAt).toLocaleString('ja-JP')}
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => setBookmarkPickerTarget(bm)}
+                                      className="min-h-[36px] px-2.5 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 text-[11px] font-black border-0 cursor-pointer shrink-0 flex items-center gap-1"
+                                    >
+                                      <Icon name="Folder" size={13} /> リスト整理
+                                    </button>
+                                  </div>
+
+                                  {bm.previewText && (
+                                    <p className="text-[13px] md:text-sm whitespace-pre-wrap leading-relaxed break-all tracking-wide text-slate-800 dark:text-slate-200">
+                                      {renderTextWithLinksAndTags(liveTweet?.t || bm.previewText)}
+                                    </p>
+                                  )}
+
+                                  {sanitizeImageSrc(liveTweet?.img || bm.previewImg) && (
+                                    <div
+                                      onClick={() => setZoomedImage(sanitizeImageSrc(liveTweet?.img || bm.previewImg))}
+                                      className={`w-full overflow-hidden rounded-xl border ${styles.borderMain} bg-black/5 max-h-[320px] flex items-center justify-center cursor-zoom-in`}
+                                    >
+                                      <img
+                                        src={sanitizeImageSrc(liveTweet?.img || bm.previewImg)!}
+                                        loading="lazy"
+                                        decoding="async"
+                                        className="w-full h-auto max-h-[320px] object-contain"
+                                        referrerPolicy="no-referrer"
+                                      />
+                                    </div>
+                                  )}
+
+                                  {bm.note && (
+                                    <div className={`text-xs ${styles.textMuted} pl-3 border-l-2 border-purple-500/60 leading-relaxed`}>
+                                      メモ: {bm.note}
+                                    </div>
+                                  )}
+
+                                  {listLabels.length > 0 && (
+                                    <div className={`text-[11px] font-medium ${styles.textMuted}`}>
+                                      まとめ: {listLabels.join(' · ')}
+                                    </div>
+                                  )}
+
+                                  <div className={`flex items-center justify-between gap-2 pt-3 border-t ${styles.borderMain} text-xs font-semibold ${styles.textMuted}`}>
+                                    <div className="flex items-center gap-4">
+                                      {liveTweet && (
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            const itemRef = getDocRef('timeline', liveTweet.id);
+                                            const snap = await fb.getDoc(itemRef);
+                                            if (snap.exists()) {
+                                              const d: any = snap.data();
+                                              const ls = d.likes || {};
+                                              if (ls[loginUser.id]) delete ls[loginUser.id];
+                                              else ls[loginUser.id] = Date.now();
+                                              await fb.upd(itemRef, { likes: ls });
+                                            }
+                                          }}
+                                          className={`flex items-center gap-1 bg-transparent border-0 cursor-pointer py-1 ${isLiveLiked ? 'text-pink-500' : 'hover:text-pink-400'}`}
+                                        >
+                                          <Icon name="Heart" size={14} className={isLiveLiked ? 'fill-current' : ''} /> いいね ({liveLikes.length})
+                                        </button>
+                                      )}
+                                      {bm.targetType === 'message' && bm.roomId && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setRoom(bm.roomId!);
+                                            showToast(`${bm.roomName || 'トーク'}を開きました`);
+                                          }}
+                                          className="flex items-center gap-1 bg-transparent border-0 cursor-pointer py-1 hover:text-purple-500"
+                                        >
+                                          <Icon name="MessageCircle" size={14} /> トークへ移動
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          navigator.clipboard.writeText(liveTweet?.t || bm.previewText || '');
+                                          showToast("テキストをコピーしました");
+                                        }}
+                                        className="flex items-center gap-1 bg-transparent border-0 cursor-pointer py-1 hover:text-purple-500"
+                                      >
+                                        <Icon name="Copy" size={14} /> コピー
+                                      </button>
+                                    </div>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveBookmark(bm.id)}
+                                      className="flex items-center gap-1 bg-transparent border-0 cursor-pointer py-1 text-rose-500 hover:underline"
+                                    >
+                                      <Icon name="Trash2" size={13} /> 解除
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      );
+                    })()
+                  ) : (
+                    <>
+                      {/* ストーリー横スクロールリスト */}
+                      <div className={`flex gap-3.5 overflow-x-auto no-scrollbar pb-3.5 border-b ${styles.borderMain} mb-4`}>
+                        {/* 自分自身のストーリー追加 */}
+                        <div className="flex flex-col items-center shrink-0 cursor-pointer" onClick={() => setIsStoryFormOpen(true)}>
+                          <div className="relative w-14 h-14 rounded-full p-0.5 bg-gradient-to-tr from-pink-500 to-purple-650 flex items-center justify-center shadow-md">
+                            <div className="w-full h-full rounded-full bg-slate-900 border-2 border-slate-900 overflow-hidden flex items-center justify-center">
+                              {renderAvatarBox(loginUser.id, false, "w-full h-full text-xs")}
+                            </div>
+                            <div className="absolute bottom-0 right-0 bg-purple-600 text-white rounded-full p-0.5 border border-white text-[9px] font-bold shadow-sm">
+                              <Icon name="Plus" size={10} />
+                            </div>
+                          </div>
+                          <span className="text-[10px] font-bold mt-1 text-slate-500 dark:text-slate-400">ストーリー</span>
+                        </div>
+
+                        {(() => {
+                          const activeStories = stories.filter((s: any) => !deletedDocIds.includes(s.id) && Date.now() - (s.time || 0) < 24 * 60 * 60 * 1000);
+                          const uids = Array.from(new Set(activeStories.map((s: any) => s.u)));
+                          return uids.map((sUid: any) => {
+                            if (sUid === loginUser.id) return null;
+                            return (
+                              <div key={sUid} className="flex flex-col items-center shrink-0 cursor-pointer" onClick={() => { setActiveStoryUser(sUid); setCurrentStoryIndex(0); }}>
+                                <div className="w-14 h-14 rounded-full p-[3px] bg-gradient-to-tr from-purple-650 via-pink-500 to-amber-400 flex items-center justify-center">
+                                  <div className="w-full h-full rounded-full bg-slate-100 dark:bg-slate-900 border-2 border-white dark:border-slate-900 overflow-hidden">
+                                    {renderAvatarBox(sUid, false, "w-full h-full text-xs")}
+                                  </div>
+                                </div>
+                                <span className="text-[10px] font-bold mt-1 max-w-[64px] truncate text-slate-500 dark:text-slate-400">@{sUid}</span>
+                              </div>
+                            );
+                          });
+                        })()}
+                      </div>
+
+                      {pinnedTweetId && (() => {
+                        const t = tweets.find(x => x.id === pinnedTweetId);
+                        if(!t || (timelineTab==='following' && !(t.u===loginUser.id || myFollowingList.includes(t.u)))) return null;
+                        if(selectedHashTag && !(t.t && t.t.includes(selectedHashTag))) return null;
+                        return <div className="border-b pb-1 border-slate-200 dark:border-slate-800/60">{renderTweetCard(t, true)}</div>;
+                      })()}
+                      {filteredTweets.filter(t => t.id !== pinnedTweetId).map(t => renderTweetCard(t, false))}
+                      {filteredTweets.length===0 && <div className="text-center py-16 text-xs text-slate-400">投稿がありません。</div>}
+                    </>
+                  )}
                 </div>
                 <button
                   onClick={() => {
@@ -10355,6 +11175,18 @@ export default function App() {
 
                 <button
                   onClick={() => {
+                    const msgTarget = m;
+                    setLineContextMenuMsg(null);
+                    handleSaveOrOpenBookmark('message', msgTarget, msgTarget.roomId || room);
+                  }}
+                  className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-amber-300 hover:text-amber-200 flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
+                >
+                  <Icon name="Bookmark" size={14} className={findExistingBookmark('message', m.id) ? "text-amber-400 fill-current" : "text-amber-400"} />
+                  <span>{findExistingBookmark('message', m.id) ? 'ブックマーク整理・リスト追加' : 'ブックマーク / リストに保存'}</span>
+                </button>
+
+                <button
+                  onClick={() => {
                     if (!keeps.find(k => k.id === m.id)) {
                       const newKeeps = [m, ...keeps];
                       setKeeps(newKeeps);
@@ -10517,6 +11349,80 @@ export default function App() {
           </div>
         </div>
       )}
+      <BookmarkPickerModal
+        isOpen={Boolean(bookmarkPickerTarget)}
+        bookmark={bookmarkPickerTarget}
+        lists={bookmarkLists}
+        allBookmarks={bookmarks}
+        onClose={() => setBookmarkPickerTarget(null)}
+        onToggleListMembership={handleToggleBookmarkListMembership}
+        onCreateListAndAssign={(name, emoji, desc, assignId) =>
+          handleCreateOrUpdateBookmarkList({ name, emoji, description: desc }, assignId)
+        }
+        onUpdateNote={handleUpdateBookmarkNote}
+        onRemoveBookmark={handleRemoveBookmark}
+        isBusy={isBookmarkBusy}
+        styles={styles}
+        primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+      />
+
+      <BookmarkListEditModal
+        isOpen={isBookmarkListEditOpen}
+        editingList={editingBookmarkList}
+        listCount={bookmarkLists.length}
+        onClose={() => {
+          setIsBookmarkListEditOpen(false);
+          setEditingBookmarkList(null);
+        }}
+        onSave={(data) => handleCreateOrUpdateBookmarkList(data)}
+        onDelete={handleDeleteBookmarkList}
+        styles={styles}
+        primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+      />
+
+      <RoomBookmarksDrawer
+        isOpen={isRoomBookmarksOpen && isChatRoom}
+        activeRoomId={room}
+        activeRoomName={resolveRoomDisplayName(room)}
+        bookmarks={bookmarks}
+        lists={bookmarkLists}
+        onClose={() => setIsRoomBookmarksOpen(false)}
+        onOpenPicker={(bm) => setBookmarkPickerTarget(bm)}
+        onOpenCreateList={() => {
+          setEditingBookmarkList(null);
+          setIsBookmarkListEditOpen(true);
+        }}
+        onCopyText={(txt) => {
+          navigator.clipboard.writeText(txt);
+          showToast("コピーしました 📋");
+        }}
+        onInsertQuote={(quote) => {
+          setInput((prev: string) => `${quote}${prev}`);
+          showToast("引用文を入力欄に追加しました");
+        }}
+        onRemoveBookmark={handleRemoveBookmark}
+        onShareListToCurrentRoom={(list, items) => handleShareBookmarkListToRoom(room, list, items)}
+        styles={styles}
+        primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+      />
+
+      <ShareBookmarkListModal
+        isOpen={Boolean(sharingBookmarkList)}
+        list={sharingBookmarkList}
+        items={
+          sharingBookmarkList
+            ? bookmarks
+                .filter((b) => (b.listIds || []).includes(sharingBookmarkList.id))
+                .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+            : []
+        }
+        roomOptions={getShareRoomOptions()}
+        onClose={() => setSharingBookmarkList(null)}
+        onConfirmShare={handleShareBookmarkListToRoom}
+        styles={styles}
+        primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+      />
+
       {renderEnforcedLegacyLinkModal()}
       {renderCookieConsentBanner()}
       {renderCookieModal()}
