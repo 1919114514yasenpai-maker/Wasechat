@@ -893,6 +893,45 @@ describe('Wasechat Security Fortress Rules', () => {
       following: { bob: 1 }
     }));
   });
+
+  // [27] Per-Tweet Visibility Control
+  it('Payload [27] - Should allow author to set and update per-tweet visibility while blocking others and invalid values', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', time: 0 });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', time: 0 });
+    });
+
+    const aliceCtx = testEnv.authenticatedContext('alice_uid');
+    const bobCtx = testEnv.authenticatedContext('bob_uid');
+
+    // Author can create tweet with per-post visibility
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/timeline/tweet_priv_1`).set({
+      id: 'tweet_priv_1',
+      u: 'alice',
+      t: '相互フォロー向けの投稿',
+      visibility: 'mutual',
+      time: Date.now()
+    }));
+
+    // Author can update visibility afterwards
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/timeline/tweet_priv_1`).update({
+      visibility: 'followers'
+    }));
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/timeline/tweet_priv_1`).update({
+      visibility: 'public'
+    }));
+
+    // Invalid visibility value is rejected
+    await assertFails(aliceCtx.firestore().doc(`${rootPath}/timeline/tweet_priv_1`).update({
+      visibility: 'secret_only'
+    }));
+
+    // Bob cannot alter Alice's tweet visibility
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/timeline/tweet_priv_1`).update({
+      visibility: 'public'
+    }));
+  });
 });
 
 

@@ -164,7 +164,7 @@ service cloud.firestore {
 
     function isValidTweet(data) {
       return data.keys().hasAll(['id', 'u', 't', 'time']) &&
-             data.keys().hasOnly(['id', 'u', 't', 'time', 'img', 'isSticker', 'isAnonymous', 'likes']) &&
+             data.keys().hasOnly(['id', 'u', 't', 'time', 'img', 'isSticker', 'isAnonymous', 'likes', 'visibility']) &&
              data.id is string && data.id.size() <= 128 && data.id.matches('^tweet_[a-zA-Z0-9_\\-]+$') &&
              data.u is string && data.u.size() >= 1 && data.u.size() <= 48 && data.u.matches('^[a-zA-Z0-9_\\-]+$') &&
              data.t is string && data.t.size() <= 200 &&
@@ -172,7 +172,8 @@ service cloud.firestore {
              (!('img' in data) || (data.img is string && data.img.size() <= 100000)) &&
              (!('isSticker' in data) || data.isSticker is bool) &&
              (!('isAnonymous' in data) || data.isAnonymous is bool) &&
-             (!('likes' in data) || (data.likes is map && data.likes.size() <= 2000));
+             (!('likes' in data) || (data.likes is map && data.likes.size() <= 2000)) &&
+             (!('visibility' in data) || (data.visibility in ['public', 'mutual', 'followers', 'following']));
     }
 
     function isValidReply(data) {
@@ -590,8 +591,8 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && ownsCustomId(appId, incoming().u);
         allow update: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && (
           (incoming().diff(existing()).affectedKeys().hasOnly(['likes'])) ||
-          (ownsCustomId(appId, existing().u) && incoming().diff(existing()).affectedKeys().hasOnly(['t', 'img']) &&
-           incoming().u == existing().u && incoming().id == existing().id) ||
+          (ownsCustomId(appId, existing().u) && incoming().diff(existing()).affectedKeys().hasOnly(['t', 'img', 'visibility']) &&
+           incoming().u == existing().u && incoming().id == existing().id && incoming().time == existing().time) ||
           isAdmin(appId)
         );
         allow delete: if isSignedIn() && isValidId(tweetId) && (ownsCustomId(appId, existing().u) || isAdmin(appId));

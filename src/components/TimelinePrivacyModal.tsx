@@ -17,7 +17,7 @@ export const TIMELINE_VISIBILITY_OPTIONS: TimelineVisibilityOption[] = [
     id: 'public',
     label: '全体公開（鍵なし）',
     shortLabel: '全体公開',
-    description: 'すべてのユーザーがあなたのタイムライン投稿を閲覧できます。',
+    description: 'すべてのユーザーがタイムライン投稿を閲覧できます。',
     icon: 'Globe',
     isLocked: false,
   },
@@ -91,18 +91,18 @@ export function getMutualFollowIds(userId: string, dbUsers: Record<string, any> 
   return followingIds.filter((targetId) => Boolean(dbUsers[targetId]?.following?.[userId]));
 }
 
-export function canViewUserTimeline(
+export function canViewByVisibility(
+  visibility: TimelineVisibility,
   authorId: string | null | undefined,
   viewerId: string | null | undefined,
   dbUsers: Record<string, any> | null | undefined
 ): boolean {
   if (!authorId) return false;
   if (viewerId && authorId === viewerId) return true;
-  const author = dbUsers?.[authorId];
-  const visibility = getUserTimelineVisibility(author);
   if (visibility === 'public') return true;
   if (!viewerId) return false;
 
+  const author = dbUsers?.[authorId];
   const viewerFollowsAuthor = Boolean(dbUsers?.[viewerId]?.following?.[authorId]);
   const authorFollowsViewer = Boolean(author?.following?.[viewerId]);
 
@@ -112,6 +112,32 @@ export function canViewUserTimeline(
   return false;
 }
 
+export function canViewUserTimeline(
+  authorId: string | null | undefined,
+  viewerId: string | null | undefined,
+  dbUsers: Record<string, any> | null | undefined
+): boolean {
+  if (!authorId) return false;
+  const visibility = getUserTimelineVisibility(dbUsers?.[authorId]);
+  return canViewByVisibility(visibility, authorId, viewerId, dbUsers);
+}
+
+export function getEffectiveTweetVisibility(
+  tweet: any,
+  dbUsers: Record<string, any> | null | undefined
+): TimelineVisibility {
+  if (!tweet) return 'public';
+  if (
+    tweet.visibility === 'public' ||
+    tweet.visibility === 'mutual' ||
+    tweet.visibility === 'followers' ||
+    tweet.visibility === 'following'
+  ) {
+    return tweet.visibility;
+  }
+  return getUserTimelineVisibility(dbUsers?.[tweet.u]);
+}
+
 export function canViewTweet(
   tweet: any,
   viewerId: string | null | undefined,
@@ -119,30 +145,38 @@ export function canViewTweet(
 ): boolean {
   if (!tweet) return false;
   if (tweet.isAnonymous) return true;
-  return canViewUserTimeline(tweet.u, viewerId, dbUsers);
+  const effectiveVisibility = getEffectiveTweetVisibility(tweet, dbUsers);
+  return canViewByVisibility(effectiveVisibility, tweet.u, viewerId, dbUsers);
 }
 
 interface TimelineLockBadgeProps {
   visibility: TimelineVisibility;
   size?: number;
   showLabel?: boolean;
-  onClick?: () => void;
+  labelPrefix?: string;
+  onClick?: (e: React.MouseEvent) => void;
 }
 
 export const TimelineLockBadge: React.FC<TimelineLockBadgeProps> = ({
   visibility,
   size = 12,
   showLabel = false,
+  labelPrefix,
   onClick,
 }) => {
   if (visibility === 'public' && !showLabel) return null;
   const meta = getTimelineVisibilityMeta(visibility);
+  const labelText = meta.isLocked
+    ? labelPrefix
+      ? `${labelPrefix}${meta.shortLabel}`
+      : `鍵: ${meta.shortLabel}`
+    : '全体公開';
 
   if (!showLabel) {
     return (
       <span
         className="inline-flex items-center justify-center text-amber-500 shrink-0 align-middle"
-        title={`鍵垢（${meta.shortLabel}）`}
+        title={`限定公開（${meta.shortLabel}）`}
       >
         <Icon name="Lock" size={size} />
       </span>
@@ -153,21 +187,24 @@ export const TimelineLockBadge: React.FC<TimelineLockBadgeProps> = ({
   return (
     <Tag
       {...(onClick ? { type: 'button' as const, onClick } : {})}
-      title={meta.description}
-      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black border transition ${
+      title={onClick ? `${meta.description}（タップで変更）` : meta.description}
+      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black border transition shrink-0 ${
         meta.isLocked
           ? 'bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400'
           : 'bg-slate-500/10 border-slate-400/30 text-slate-600 dark:text-slate-300'
       } ${onClick ? 'cursor-pointer hover:opacity-85' : ''}`}
     >
       <Icon name={meta.isLocked ? 'Lock' : 'Globe'} size={size} />
-      <span>{meta.isLocked ? `鍵垢: ${meta.shortLabel}` : '全体公開'}</span>
+      <span>{labelText}</span>
     </Tag>
   );
 };
 
 interface TimelinePrivacyModalProps {
   isOpen: boolean;
+  mode?: 'account' | 'tweet';
+  title?: string;
+  subtitle?: string;
   currentVisibility: TimelineVisibility;
   followingCount: number;
   followersCount: number;
@@ -181,6 +218,9 @@ interface TimelinePrivacyModalProps {
 
 export const TimelinePrivacyModal: React.FC<TimelinePrivacyModalProps> = ({
   isOpen,
+  mode = 'account',
+  title,
+  subtitle,
   currentVisibility,
   followingCount,
   followersCount,
@@ -192,6 +232,14 @@ export const TimelinePrivacyModal: React.FC<TimelinePrivacyModalProps> = ({
   primaryStyle,
 }) => {
   if (!isOpen) return null;
+
+  const isTweetMode = mode === 'tweet';
+  const heading = title || (isTweetMode ? 'この投稿の公開範囲を変更' : '鍵垢・デフォルト公開範囲');
+  const sub =
+    subtitle ||
+    (isTweetMode
+      ? 'この投稿を見られる相手をいつでも切り替えられます'
+      : 'アカウント全体のデフォルト公開範囲を設定できます');
 
   const countForOption = (id: TimelineVisibility): string | null => {
     if (id === 'mutual') return `現在 ${mutualCount}人が閲覧可能`;
@@ -216,10 +264,8 @@ export const TimelinePrivacyModal: React.FC<TimelinePrivacyModalProps> = ({
               <Icon name="Lock" size={16} />
             </div>
             <div className="min-w-0">
-              <h3 className="font-black text-sm truncate">鍵垢・タイムライン公開範囲</h3>
-              <p className={`text-[10px] font-bold ${styles.textMuted} truncate`}>
-                タイムライン投稿と画像リールを見られる相手を選べます
-              </p>
+              <h3 className="font-black text-sm truncate">{heading}</h3>
+              <p className={`text-[10px] font-bold ${styles.textMuted} truncate`}>{sub}</p>
             </div>
           </div>
           <button
@@ -236,6 +282,11 @@ export const TimelinePrivacyModal: React.FC<TimelinePrivacyModalProps> = ({
           {TIMELINE_VISIBILITY_OPTIONS.map((opt) => {
             const isSelected = currentVisibility === opt.id;
             const audienceHint = countForOption(opt.id);
+            const optionLabel = isTweetMode
+              ? opt.id === 'public'
+                ? '全体公開（誰でも閲覧可能）'
+                : `${opt.shortLabel}（限定公開）`
+              : opt.label;
             return (
               <button
                 key={opt.id}
@@ -266,7 +317,7 @@ export const TimelinePrivacyModal: React.FC<TimelinePrivacyModalProps> = ({
                 </div>
                 <div className="flex-1 min-w-0 space-y-1">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-black text-xs">{opt.label}</span>
+                    <span className="font-black text-xs">{optionLabel}</span>
                     {isSelected && (
                       <span
                         className={`text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 ${
@@ -294,7 +345,9 @@ export const TimelinePrivacyModal: React.FC<TimelinePrivacyModalProps> = ({
           })}
 
           <div className={`p-3 rounded-2xl border ${styles.borderMain} bg-slate-500/5 text-[10px] font-bold ${styles.textMuted} leading-relaxed`}>
-            ※ あなた自身のタイムライン・プロフィールでは常に自分の投稿を確認できます。匿名投稿は引き続き公開されます。
+            {isTweetMode
+              ? '※ 変更は即座にタイムラインとプロフィールへ反映されます。投稿者本人は常に閲覧できます。'
+              : '※ 投稿作成時にも投稿ごとに公開範囲を選べ、投稿後から1件ずつ変更することもできます。'}
           </div>
         </div>
       </div>

@@ -87,7 +87,8 @@
         "img": { "type": "string", "maxLength": 100000 },
         "isSticker": { "type": "boolean" },
         "isAnonymous": { "type": "boolean" },
-        "likes": { "type": "object", "maxLength": 2000 }
+        "likes": { "type": "object", "maxLength": 2000 },
+        "visibility": { "type": "string", "enum": ["public", "mutual", "followers", "following"] }
       },
       "required": ["id", "u", "t", "time"]
     },

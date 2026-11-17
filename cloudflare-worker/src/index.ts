@@ -625,6 +625,12 @@ export default {
           return jsonResponse({ error: 'RP ID がオリジンと一致しません' }, 400, headers);
         }
 
+        const rawAttachment = body.authenticatorAttachment;
+        const authenticatorAttachment =
+          rawAttachment === 'platform' || rawAttachment === 'cross-platform'
+            ? rawAttachment
+            : undefined;
+
         const challenge = randomBase64Url(32);
         const nonce = randomBase64Url(16);
         const exp = Date.now() + CHALLENGE_TTL_MS;
@@ -655,11 +661,12 @@ export default {
               { alg: -257, type: 'public-key' }
             ],
             authenticatorSelection: {
-              authenticatorAttachment: 'platform',
+              ...(authenticatorAttachment ? { authenticatorAttachment } : {}),
               userVerification: 'preferred',
-              residentKey: 'preferred'
+              residentKey: 'required',
+              requireResidentKey: true
             },
-            timeout: 60000,
+            timeout: 90000,
             attestation: 'none'
           },
           200,
@@ -795,7 +802,7 @@ export default {
             challengeToken,
             rpId,
             userVerification: 'preferred',
-            timeout: 60000,
+            timeout: 90000,
             allowCredentials: allowIds.map((id) => ({ id, type: 'public-key' }))
           },
           200,
@@ -911,16 +918,9 @@ export default {
           return jsonResponse({ error: 'パスキーの署名検証に失敗しました' }, 401, headers);
         }
 
-        // Verify Post-Quantum ML-DSA-65 signature when registered on this credential
+        // Verify Post-Quantum ML-DSA-65 signature when provided by the registering device
         let pqVerified = false;
-        if (pqPublicKey && typeof pqPublicKey === 'string') {
-          if (!pqSignature || typeof pqSignature !== 'string') {
-            return jsonResponse(
-              { error: '耐量子署名(ML-DSA-65)が送信されていません。この端末で再登録したパスキーをご使用ください。' },
-              401,
-              headers
-            );
-          }
+        if (pqPublicKey && typeof pqPublicKey === 'string' && typeof pqSignature === 'string' && pqSignature.length > 0) {
           const pqMessage = `${payload.challenge}:${payload.origin}:${credential.id}`;
           pqVerified = verifyPqSignature(pqPublicKey, pqSignature, pqMessage);
           if (!pqVerified) {

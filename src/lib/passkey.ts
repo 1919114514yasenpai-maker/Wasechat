@@ -55,18 +55,12 @@ export function base64UrlToBuffer(base64url: string): ArrayBuffer {
   return bytes.buffer;
 }
 
+export type PasskeyAttachmentMode = 'all' | 'platform' | 'cross-platform';
+
 // ブラウザがパスキー（WebAuthn）に対応しているか判定
 export async function isPasskeySupported(): Promise<boolean> {
   if (typeof window === 'undefined') return false;
-  if (!window.PublicKeyCredential) return false;
-  if (typeof window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable !== 'function') {
-    return false;
-  }
-  try {
-    return await window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
-  } catch (e) {
-    return false;
-  }
+  return Boolean(window.PublicKeyCredential);
 }
 
 // パスキーのローカル保存キャッシュの取得
@@ -109,18 +103,42 @@ async function postPasskeyApi<T = any>(path: string, body: Record<string, any>):
 }
 
 // パスキー（Cloudflare FIDO2 + NIST FIPS 204 ML-DSA-65 ハイブリッド耐量子）の登録
-export async function registerPasskey(userId: string, userName?: string, label?: string): Promise<PasskeyInfo> {
+export async function registerPasskey(
+  userId: string,
+  userName?: string,
+  label?: string,
+  options?: { attachment?: PasskeyAttachmentMode }
+): Promise<PasskeyInfo> {
   if (!window.PublicKeyCredential) {
     throw new Error('このブラウザまたは端末はパスキーに対応していません。');
   }
+
+  const attachmentMode: PasskeyAttachmentMode = options?.attachment || 'all';
+  const requestedAttachment =
+    attachmentMode === 'platform' || attachmentMode === 'cross-platform'
+      ? attachmentMode
+      : undefined;
 
   // 1. Cloudflare / WebAuthn バックエンドから暗号化チャレンジとオプションを取得
   const optionsResp = await postPasskeyApi<any>('/register/options', {
     userId,
     userName: userName || userId,
     rpId: window.location.hostname,
-    origin: window.location.origin
+    origin: window.location.origin,
+    ...(requestedAttachment ? { authenticatorAttachment: requestedAttachment } : {})
   });
+
+  const serverSel = optionsResp.authenticatorSelection || {};
+  const authenticatorSelection: AuthenticatorSelectionCriteria = {
+    userVerification: serverSel.userVerification || 'preferred',
+    residentKey: 'required',
+    requireResidentKey: true,
+    ...(requestedAttachment
+      ? { authenticatorAttachment: requestedAttachment }
+      : serverSel.authenticatorAttachment && attachmentMode !== 'all'
+        ? { authenticatorAttachment: serverSel.authenticatorAttachment }
+        : {})
+  };
 
   const creationOptions: PublicKeyCredentialCreationOptions = {
     challenge: base64UrlToBuffer(optionsResp.challenge),
@@ -137,19 +155,28 @@ export async function registerPasskey(userId: string, userName?: string, label?:
       { alg: -7, type: 'public-key' },
       { alg: -257, type: 'public-key' }
     ],
-    authenticatorSelection: optionsResp.authenticatorSelection || {
-      authenticatorAttachment: 'platform',
-      userVerification: 'preferred',
-      residentKey: 'preferred'
-    },
-    timeout: optionsResp.timeout || 60000,
+    authenticatorSelection,
+    timeout: optionsResp.timeout || 90000,
     attestation: 'none'
   };
 
-  // 2. 端末の生体認証（Touch ID / Face ID / Windows Hello）で公開鍵ペアを生成
-  const credential = await navigator.credentials.create({
-    publicKey: creationOptions
-  }) as PublicKeyCredential;
+  // 2. 認証器（生体認証 / スマホ / セキュリティキー / パスキー管理アプリ）で公開鍵ペアを生成
+  let credential: PublicKeyCredential | null = null;
+  try {
+    credential = await navigator.credentials.create({
+      publicKey: creationOptions
+    }) as PublicKeyCredential | null;
+  } catch (webauthnErr: any) {
+    const name = String(webauthnErr?.name || '');
+    const msg = String(webauthnErr?.message || '');
+    if (name === 'NotAllowedError' || msg.includes('not allowed')) {
+      throw new Error('パスキーの作成がキャンセルされたか、この環境ではパスキー操作が許可されませんでした。');
+    }
+    if (name === 'NotSupportedError') {
+      throw new Error('選択した認証方式（生体認証・外部キー等）はこの端末/ブラウザでサポートされていません。「標準（保存先を自由に選択）」でお試しください。');
+    }
+    throw webauthnErr;
+  }
 
   if (!credential) {
     throw new Error('パスキーの作成がキャンセルされました。');
@@ -206,22 +233,27 @@ export async function registerPasskey(userId: string, userName?: string, label?:
       ? `Cloudflare Workers (${verifyResp.edgeColo || 'EDGE'} / ML-DSA-65)`
       : (verifyResp?.passkey?.issuer || 'Wasechat FIDO2 + ML-DSA-65'),
     createdAt: verifyResp?.passkey?.createdAt || Date.now(),
-    label: label || '生体認証 + 耐量子ML-DSA-65'
+    label: label || 'FIDO2 パスキー + 耐量子ML-DSA-65'
   };
 
   saveLocalPasskey(passkeyInfo);
   return passkeyInfo;
 }
 
-// パスキーによるハイブリッド認証（FIDO2 + ML-DSA-65 二重署名検証）
+export type PasskeyCredentialLookupResult = {
+  userId?: string;
+  publicKey?: string;
+  algorithm?: number;
+  pqPublicKey?: string;
+};
+
+// パスキーによるハイブリッド認証（FIDO2 必須検証 + 同一端末時は ML-DSA-65 二重署名検証）
 export async function authenticatePasskey(
   allowIds?: string[],
-  lookupCredential?: (credentialId: string) => {
-    userId?: string;
-    publicKey?: string;
-    algorithm?: number;
-    pqPublicKey?: string;
-  } | undefined
+  lookupCredential?: (
+    credentialId: string,
+    decodedUserHandle?: string
+  ) => Promise<PasskeyCredentialLookupResult | undefined> | PasskeyCredentialLookupResult | undefined
 ): Promise<{
   credentialId: string;
   userId?: string;
@@ -252,11 +284,11 @@ export async function authenticatePasskey(
     challenge: base64UrlToBuffer(optionsResp.challenge),
     rpId: optionsResp.rpId || window.location.hostname,
     userVerification: 'preferred',
-    timeout: optionsResp.timeout || 60000,
-    allowCredentials
+    timeout: optionsResp.timeout || 90000,
+    ...(allowCredentials ? { allowCredentials } : {})
   };
 
-  // 2. 端末の生体認証でチャレンジに署名
+  // 2. パスキー（Chrome保存・端末生体認証/PIN・スマホ・セキュリティキー）でチャレンジに署名
   let assertion: PublicKeyCredential | null = null;
   try {
     assertion = await navigator.credentials.get({
@@ -267,7 +299,7 @@ export async function authenticatePasskey(
     const msg = String(webauthnErr?.message || '');
     if (name === 'NotAllowedError' || msg.includes('not allowed')) {
       throw new Error(
-        'この端末・ブラウザ（iCloudキーチェーン等）に一致するパスキーが見つからないか、生体認証が拒否されました。別のブラウザで登録した場合は現在のブラウザで再登録するか、キャッシュされたパスキーを削除してお試しください。'
+        '一致するパスキーが見つからないか、認証がキャンセルされました。別ブラウザや別URL（例: 本番サイトとプレビュー）で登録したパスキーは異なるパスキーとして扱われます。通常ログイン後に「設定」から現在のサイト用パスキーを登録し直してください。'
       );
     }
     throw webauthnErr;
@@ -292,35 +324,37 @@ export async function authenticatePasskey(
 
   const localList = getLocalPasskeys();
   const localMatched = localList.find(p => p.id === credentialId);
-  const externalMatched = lookupCredential ? lookupCredential(credentialId) : undefined;
+  const externalMatched = lookupCredential
+    ? await Promise.resolve(lookupCredential(credentialId, decodedUserHandle || undefined))
+    : undefined;
   const matchedUserId = externalMatched?.userId || localMatched?.userId || decodedUserHandle || undefined;
   const matchedPublicKey = externalMatched?.publicKey || localMatched?.publicKey;
   const matchedAlgorithm = externalMatched?.algorithm ?? localMatched?.algorithm ?? -7;
   const matchedPqPublicKey = externalMatched?.pqPublicKey || localMatched?.pqPublicKey;
 
   if (!matchedPublicKey) {
-    throw new Error('このパスキーには公開鍵が保存されていません。セキュリティ強化のため、通常ログイン後に設定画面からパスキーを再登録してください。');
+    throw new Error('選択されたパスキーの公開鍵がサーバー（Firestore）に登録されていません。Googleまたはメール等で通常ログイン後、「設定」からパスキーを再登録してください。');
   }
 
-  // 2.5 耐量子公開鍵が紐づいている場合は ML-DSA-65 署名も生成
+  // 2.5 このブラウザ内に耐量子秘密鍵(ML-DSA-65)がある場合は二重署名を生成
+  // Chromeパスワードマネージャー / iCloudキーチェーン同期や他プロファイル時は FIDO2 署名のみで継続
   let pqSignature: string | undefined;
   if (matchedPqPublicKey) {
     const pqMessage = `${optionsResp.challenge}:${window.location.origin}:${credentialId}`;
     const sig = await signWithPqPasskeyIdentity(credentialId, pqMessage);
-    if (!sig) {
-      throw new Error('この端末の耐量子秘密鍵(ML-DSA-65)にアクセスできません。パスキーを登録した端末からログインするか、再登録してください。');
+    if (sig) {
+      pqSignature = sig;
     }
-    pqSignature = sig;
   }
 
-  // 3. Cloudflare / WebAuthn バックエンドで古典FIDO2署名 + 耐量子ML-DSA-65署名を検証
+  // 3. Cloudflare / WebAuthn バックエンドでFIDO2署名（＋あれば耐量子ML-DSA-65署名）を検証
   const verifyResp = await postPasskeyApi<any>('/login/verify', {
     challengeToken: optionsResp.challengeToken,
     origin: window.location.origin,
     userId: matchedUserId,
     publicKey: matchedPublicKey,
     algorithm: matchedAlgorithm,
-    pqPublicKey: matchedPqPublicKey,
+    pqPublicKey: pqSignature ? matchedPqPublicKey : undefined,
     pqSignature,
     credential: {
       id: credentialId,

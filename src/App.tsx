@@ -8,8 +8,10 @@ import {
   registerPasskey, 
   authenticatePasskey, 
   getLocalPasskeys, 
+  saveLocalPasskey,
   removeLocalPasskey, 
-  type PasskeyInfo 
+  type PasskeyInfo,
+  type PasskeyAttachmentMode
 } from './lib/passkey';
 import {
   generateSecureId,
@@ -509,6 +511,7 @@ export default function App() {
   // パスキー (WebAuthn + ML-DSA-65 ハイブリッド) & 耐量子KEM状態
   const [isPasskeyAvail, setIsPasskeyAvail] = useState(false);
   const [savedPasskeys, setSavedPasskeys] = useState<PasskeyInfo[]>(() => getLocalPasskeys());
+  const [passkeyAttachmentMode, setPasskeyAttachmentMode] = useState<PasskeyAttachmentMode>('all');
   const [hybridKemReady, setHybridKemReady] = useState(false);
   const authFailureRef = useRef<{ count: number; lockedUntil: number }>({ count: 0, lockedUntil: 0 });
 
@@ -2898,26 +2901,47 @@ export default function App() {
     setIsPending(true);
     setUiError('');
     try {
-      const passkey = await registerPasskey(loginUser.id, loginUser.name, `${loginUser.id}の耐量子生体認証`);
+      const modeLabel =
+        passkeyAttachmentMode === 'cross-platform'
+          ? `${loginUser.id}のスマホ/外部キー`
+          : passkeyAttachmentMode === 'platform'
+            ? `${loginUser.id}の端末パスキー`
+            : `${loginUser.id}のパスキー`;
+      const passkey = await registerPasskey(loginUser.id, loginUser.name, modeLabel, {
+        attachment: passkeyAttachmentMode
+      });
+      const firestorePasskeyEntry = {
+        id: passkey.id,
+        createdAt: passkey.createdAt,
+        label: passkey.label,
+        publicKey: passkey.publicKey || '',
+        algorithm: passkey.algorithm ?? -7,
+        pqPublicKey: passkey.pqPublicKey || '',
+        pqAlgorithm: passkey.pqAlgorithm || 'ML-DSA-65',
+        issuer: passkey.issuer || 'Cloudflare WebAuthn + ML-DSA-65'
+      };
+      let firestoreSynced = false;
       try {
         const uRef = getDocRef('users', loginUser.id);
         await fb.upd(uRef, {
-          passkeys: fb.arrayUnion({
-            id: passkey.id,
-            createdAt: passkey.createdAt,
-            label: passkey.label,
-            publicKey: passkey.publicKey || '',
-            algorithm: passkey.algorithm ?? -7,
-            pqPublicKey: passkey.pqPublicKey || '',
-            pqAlgorithm: passkey.pqAlgorithm || 'ML-DSA-65',
-            issuer: passkey.issuer || 'Cloudflare WebAuthn + ML-DSA-65'
-          })
+          passkeys: fb.arrayUnion(firestorePasskeyEntry)
         });
-      } catch (e) {
-        console.warn("Could not save passkey to firestore (local cache active)", e);
+        firestoreSynced = true;
+        setDbUsers((prev: any) => {
+          const cur = prev?.[loginUser.id];
+          if (!cur) return prev;
+          const prevList = Array.isArray(cur.passkeys) ? cur.passkeys : [];
+          const nextList = [...prevList.filter((p: any) => p.id !== passkey.id), firestorePasskeyEntry];
+          return { ...prev, [loginUser.id]: { ...cur, passkeys: nextList } };
+        });
+      } catch (e: any) {
+        console.warn("Could not save passkey to firestore:", e);
+        showToast("⚠️ 端末には作成しましたがサーバー同期に失敗しました。「設定」からGoogle/メール連携後に再登録してください。");
       }
       setSavedPasskeys(getLocalPasskeys());
-      showToast(`耐量子パスキーを発行・登録しました (${passkey.issuer || 'FIDO2 + ML-DSA-65'}) 🎉`);
+      if (firestoreSynced) {
+        showToast(`パスキーを発行・登録しました (${passkey.issuer || 'FIDO2 + ML-DSA-65'}) 🎉`);
+      }
     } catch (err: any) {
       console.warn("Passkey registration error:", err);
       showToast("パスキー登録エラー: " + (err.message || String(err)));
@@ -2944,25 +2968,60 @@ export default function App() {
     showToast("パスキーを削除しました");
   };
 
-  // パスキーでログイン
-  const handlePasskeyLogin = async (ignoreLocalCache = false) => {
+  // パスキーでログイン（既定はdiscoverable方式でChrome保存/端末認証/外部キーすべてに対応）
+  const handlePasskeyLogin = async (specificAllowIds?: string[] | boolean) => {
     setIsPending(true);
     setUiError('');
     try {
       const localKeys = getLocalPasskeys();
-      const allowIds = !ignoreLocalCache && localKeys.length > 0 ? localKeys.map(k => k.id) : undefined;
-      const res = await authenticatePasskey(allowIds, (credentialId) => {
-        const allUsers = Object.values(dbUsers) as any[];
-        for (const u of allUsers) {
-          const found = u.passkeys?.find((p: any) => p.id === credentialId);
-          if (found) {
-            return {
-              userId: u.id,
-              publicKey: found.publicKey,
-              algorithm: found.algorithm,
-              pqPublicKey: found.pqPublicKey
-            };
+      const allowIds = Array.isArray(specificAllowIds) && specificAllowIds.length > 0
+        ? specificAllowIds
+        : undefined;
+      let resolvedUserDocFromLookup: any = null;
+
+      const res = await authenticatePasskey(allowIds, async (credentialId, decodedUserHandle) => {
+        const findInList = (users: any[]) => {
+          for (const u of users) {
+            const found = u?.passkeys?.find((p: any) => p && p.id === credentialId);
+            if (found && found.publicKey) {
+              resolvedUserDocFromLookup = u;
+              return {
+                userId: u.id,
+                publicKey: found.publicKey,
+                algorithm: found.algorithm,
+                pqPublicKey: found.pqPublicKey
+              };
+            }
           }
+          return undefined;
+        };
+
+        // 1. メモリ上の dbUsers から検索
+        const fromMem = findInList(Object.values(dbUsers || {}) as any[]);
+        if (fromMem) return fromMem;
+
+        // 2. 未ログイン直後などでキャッシュがストリップ済み・未同期の場合は Firestore から直接取得
+        try {
+          if (!fb.auth.currentUser) {
+            await fb.signAnon(fb.auth).catch(() => null);
+          }
+          if (decodedUserHandle) {
+            const directSnap = await fb.getDoc(getDocRef('users', decodedUserHandle)).catch(() => null);
+            if (directSnap?.exists?.()) {
+              const docObj = { id: directSnap.id, ...directSnap.data() };
+              const matched = findInList([docObj]);
+              if (matched) return matched;
+            }
+          }
+          const allSnap = await fb.getDocs(getColRef('users')).catch(() => null);
+          if (allSnap && !allSnap.empty) {
+            const liveList: any[] = [];
+            allSnap.forEach((d: any) => liveList.push({ id: d.id, ...d.data() }));
+            const matched = findInList(liveList);
+            if (matched) return matched;
+          }
+        } catch (lookupErr) {
+          console.warn("Passkey live Firestore lookup fallback failed:", lookupErr);
         }
         return undefined;
       });
@@ -3000,12 +3059,35 @@ export default function App() {
         if (snap.exists()) userDoc = { id: snap.id, ...snap.data() };
       } catch (e) {}
 
+      if (!userDoc && resolvedUserDocFromLookup?.id === targetUserId) {
+        userDoc = resolvedUserDocFromLookup;
+      }
+
       if (!userDoc && dbUsers[targetUserId]) {
         userDoc = dbUsers[targetUserId];
       }
 
       if (!userDoc) {
         throw new Error("アカウントデータを取得できませんでした。ネットワーク接続をご確認のうえ再試行してください。");
+      }
+
+      const matchedServerPasskey = Array.isArray(userDoc.passkeys)
+        ? userDoc.passkeys.find((p: any) => p && p.id === res.credentialId)
+        : null;
+      if (matchedServerPasskey && !localKeys.some(k => k.id === res.credentialId)) {
+        saveLocalPasskey({
+          id: res.credentialId,
+          userId: targetUserId,
+          userName: userDoc.name || targetUserId,
+          publicKey: matchedServerPasskey.publicKey,
+          algorithm: matchedServerPasskey.algorithm ?? -7,
+          pqPublicKey: matchedServerPasskey.pqPublicKey,
+          pqAlgorithm: matchedServerPasskey.pqAlgorithm,
+          issuer: matchedServerPasskey.issuer,
+          createdAt: matchedServerPasskey.createdAt || Date.now(),
+          label: matchedServerPasskey.label || '同期済みパスキー'
+        });
+        setSavedPasskeys(getLocalPasskeys());
       }
 
       const clean = { ...userDoc };
@@ -3045,7 +3127,7 @@ export default function App() {
         showToast(
           res.pqVerified
             ? `耐量子ハイブリッドパスキー(FIDO2 + ML-DSA-65${customTokenSignedIn ? ' + Firebase認証' : ''})でログインしました！ (@${clean.id}) 🛡️`
-            : `パスキーでログインしました！ (@${clean.id}) ✨`
+            : `パスキー(FIDO2検証${customTokenSignedIn ? ' + Firebase認証' : ''})でログインしました！ (@${clean.id}) ✨`
         );
       }
     } catch (err: any) {
@@ -6509,6 +6591,15 @@ export default function App() {
                         <span className="text-[9px] opacity-60">{new Date(pk.createdAt).toLocaleDateString()}</span>
                         <button
                           type="button"
+                          onClick={() => handlePasskeyLogin([pk.id])}
+                          disabled={isPending}
+                          className="text-[10px] font-black text-purple-600 dark:text-purple-400 hover:underline bg-transparent border-0 cursor-pointer px-1"
+                          title="このキャッシュ済みキーを直接指定してログイン"
+                        >
+                          使う
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => {
                             removeLocalPasskey(pk.id);
                             setSavedPasskeys(getLocalPasskeys());
@@ -6527,27 +6618,16 @@ export default function App() {
               )}
 
               <button 
-                onClick={() => handlePasskeyLogin(false)}
+                onClick={() => handlePasskeyLogin()}
                 disabled={isPending}
                 className="w-full py-3 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-extrabold text-xs rounded-xl shadow-md flex items-center justify-center gap-2 cursor-pointer transition border-0"
               >
                 <Icon name="Key" size={16} />
-                {isPending ? "生体認証・耐量子署名を待機中..." : "耐量子パスキーでログイン"}
+                {isPending ? "パスキー認証を待機中..." : "パスキーでログイン（Chrome/端末/スマホ対応）"}
               </button>
 
-              {savedPasskeys.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => handlePasskeyLogin(true)}
-                  disabled={isPending}
-                  className="w-full py-2 text-[10.5px] font-bold text-purple-600 dark:text-purple-400 hover:underline bg-transparent border-0 cursor-pointer"
-                >
-                  保存済み指定なしで端末内のパスキー全体から検索してログイン
-                </button>
-              )}
-
               <div className="p-2.5 bg-slate-100 dark:bg-slate-800/60 rounded-xl text-[10.5px] text-slate-500 dark:text-slate-400 font-medium leading-relaxed text-center">
-                💡 初めての方はGoogleまたはメールでログイン後、アプリの「設定」からお使いの端末（Touch ID / Face ID）を耐量子パスキーとしてワンクリック登録できます。
+                💡 Chromeや端末パスワード・iCloudキーチェーン・スマホに保存したパスキーから直接選択してログインできます。登録時はGoogle/メールでログイン後「設定」から保存先を選んで登録できます。
               </div>
             </div>
           )}
@@ -11825,13 +11905,43 @@ export default function App() {
                     </div>
                   )}
 
+                  <div className="mb-3">
+                    <span className="text-[10px] font-black text-slate-400 uppercase block mb-1.5">パスキーの保存先方式</span>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {([
+                        { id: 'all' as PasskeyAttachmentMode, label: '保存先を選ぶ', desc: '推奨・標準' },
+                        { id: 'cross-platform' as PasskeyAttachmentMode, label: 'スマホ/外部キー', desc: 'Chrome非保存' },
+                        { id: 'platform' as PasskeyAttachmentMode, label: 'この端末のみ', desc: '生体/端末PW' }
+                      ]).map(opt => {
+                        const active = passkeyAttachmentMode === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setPasskeyAttachmentMode(opt.id)}
+                            className={`p-2 rounded-xl border text-left transition cursor-pointer ${
+                              active
+                                ? 'bg-indigo-600 text-white border-indigo-500 shadow-sm'
+                                : theme === 'dark'
+                                  ? 'bg-slate-900/60 text-slate-300 border-slate-700 hover:border-slate-500'
+                                  : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
+                            }`}
+                          >
+                            <div className="text-[10.5px] font-extrabold leading-tight">{opt.label}</div>
+                            <div className={`text-[9px] mt-0.5 ${active ? 'text-indigo-100' : 'text-slate-400'}`}>{opt.desc}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <button 
                     onClick={handleRegisterPasskey}
                     disabled={isPending}
                     className="w-full py-2.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white rounded-xl text-xs font-black shadow-md flex items-center justify-center gap-2 cursor-pointer transition border-0"
                   >
                     <Icon name="Key" size={14} />
-                    {isPending ? "端末を待機中..." : "この端末の耐量子パスキーを新しく登録する"}
+                    {isPending ? "認証器を待機中..." : "新しいパスキーを発行・登録する"}
                   </button>
                 </div>
 

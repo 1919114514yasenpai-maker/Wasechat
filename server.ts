@@ -285,13 +285,18 @@ app.post("/api/passkey/register/options", async (req: any, res: any) => {
     if (!/^[a-zA-Z0-9_\-]{1,32}$/.test(userId)) {
       return res.status(400).json({ error: "不正なユーザーID形式です" });
     }
-    if (reqOrigin && !isAllowedWebAuthnOrigin(reqOrigin)) {
+    if (reqOrigin && !isTrustedServerOrigin(reqOrigin)) {
       return res.status(403).json({ error: "許可されていないオリジンです" });
     }
     const rpId = reqOrigin ? new URL(reqOrigin).hostname : req.hostname;
     if (req.body?.rpId && String(req.body.rpId) !== rpId) {
       return res.status(400).json({ error: "RP ID がオリジンと一致しません" });
     }
+    const rawAttachment = req.body?.authenticatorAttachment;
+    const authenticatorAttachment =
+      rawAttachment === "platform" || rawAttachment === "cross-platform"
+        ? rawAttachment
+        : undefined;
 
     const now = Date.now();
     pruneIssuedNonces(now);
@@ -319,11 +324,12 @@ app.post("/api/passkey/register/options", async (req: any, res: any) => {
         { alg: -257, type: "public-key" }
       ],
       authenticatorSelection: {
-        authenticatorAttachment: "platform",
+        ...(authenticatorAttachment ? { authenticatorAttachment } : {}),
         userVerification: "preferred",
-        residentKey: "preferred"
+        residentKey: "required",
+        requireResidentKey: true
       },
-      timeout: 60000,
+      timeout: 90000,
       attestation: "none"
     });
   } catch (err: any) {
@@ -423,7 +429,7 @@ app.post("/api/passkey/login/options", async (req: any, res: any) => {
     const proxied = await proxyToCloudflarePasskey("/login/options", "POST", req.body, reqOrigin);
     if (proxied) return res.status(proxied.status).json(proxied.data);
 
-    if (reqOrigin && !isAllowedWebAuthnOrigin(reqOrigin)) {
+    if (reqOrigin && !isTrustedServerOrigin(reqOrigin)) {
       return res.status(403).json({ error: "許可されていないオリジンです" });
     }
     const rpId = reqOrigin ? new URL(reqOrigin).hostname : req.hostname;
@@ -451,7 +457,7 @@ app.post("/api/passkey/login/options", async (req: any, res: any) => {
       challengeToken,
       rpId,
       userVerification: "preferred",
-      timeout: 60000,
+      timeout: 90000,
       allowCredentials: allowIds.map((id) => ({ id, type: "public-key" }))
     });
   } catch (err: any) {
@@ -547,11 +553,7 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
     }
 
     let pqVerified = false;
-    if (pqPublicKey && typeof pqPublicKey === "string") {
-      if (!pqSignature || typeof pqSignature !== "string") {
-        recordFailure();
-        return res.status(401).json({ error: "耐量子署名(ML-DSA-65)が送信されていません。再登録したパスキーをご使用ください。" });
-      }
+    if (pqPublicKey && typeof pqPublicKey === "string" && typeof pqSignature === "string" && pqSignature.length > 0) {
       const pqMessage = `${payload.challenge}:${payload.origin}:${credential.id}`;
       pqVerified = verifyPqSignature(pqPublicKey, pqSignature, pqMessage);
       if (!pqVerified) {
