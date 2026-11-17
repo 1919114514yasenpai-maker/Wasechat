@@ -628,10 +628,6 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
                 </div>
               )}
 
-              <p className={`text-[11px] ${styles.textMuted} mt-2 leading-relaxed`}>
-                一度読み取られて友達追加されると即座に無効化され、自動で別の新しいQRコードに切り替わります。
-              </p>
-
               <button
                 type="button"
                 disabled={isIssuingToken}
@@ -808,9 +804,6 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
                     <div className="p-6 text-center space-y-3">
                       <div className="w-14 h-14 mx-auto rounded-2xl bg-purple-600/20 text-purple-400 flex items-center justify-center">
                         <Icon name="Camera" size={28} />
-                      </div>
-                      <div className="text-xs font-bold text-slate-300 leading-relaxed">
-                        相手の「ワンタイムマイQRコード」をカメラで映すか、保存済みのQR画像を選択してください。
                       </div>
                       <button
                         type="button"

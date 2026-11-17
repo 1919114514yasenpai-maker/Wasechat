@@ -1155,9 +1155,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
               <h2 className="text-xl md:text-2xl font-black tracking-tight flex items-center justify-center gap-2">
                 <Icon name="Sparkles" /> 自作スタンプ＆テーマクリエイター
               </h2>
-              <p className="text-white/80 text-[11px] max-w-md mx-auto">
-                写真をアップロードして透過・丸抜きし、スタンプを作成可能。さらにそれらをまとめたスタンプパックや、Wasechatのカラーテーマ（着せ替え）をデザインしてショップへ配信申請ができます！
-              </p>
               <div className="pt-2 flex flex-wrap justify-center gap-2">
                 <button onClick={startNewSticker} className="px-5 py-2.5 bg-white text-green-600 font-black rounded-xl shadow hover:scale-[1.03] active:scale-95 transition-all text-xs inline-flex items-center gap-2.5">
                   <Icon name="PlusCircle" size={14} /> スタンプを作成
@@ -1581,7 +1578,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
                 <h3 className="font-black text-sm text-green-500 flex items-center gap-1.5">
                   <Icon name="PackagePlus" /> 自作スタンプパックの新規申請
                 </h3>
-                <p className="text-[10px] text-slate-400">作成したスタンプを1パック(最大12個)にまとめて、Wasechatスタンプショップへ配信を申請できます。</p>
               </div>
             </div>
 
@@ -1637,9 +1633,11 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
 
                 {(needsAccountSync || submitError) && (
                   <div className={`p-3 rounded-xl border text-[11px] font-bold space-y-2 ${submitError ? 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-300' : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'}`}>
-                    <p className="leading-relaxed">
-                      {submitError || '⚠️ この端末ではパスキー等の簡易セッションでログイン中のため、申請前にメールまたはGoogleアカウントでの再連携が必要です。'}
-                    </p>
+                    {submitError && (
+                      <p className="leading-relaxed">
+                        {submitError}
+                      </p>
+                    )}
                     {onOpenSettings && (
                       <button
                         type="button"
@@ -1760,7 +1758,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
                   <div className="p-2.5 bg-purple-500/5 rounded-xl border border-purple-500/10 flex justify-between items-center">
                     <div>
                       <span className="font-bold block text-purple-600 dark:text-purple-400 text-[10px]">アイコン・アクセントキー</span>
-                      <p className="text-[9px] text-slate-400">アプリ全体の主役となるシンボル色です。</p>
                     </div>
                     <input type="color" value={themeConfig.primary} onChange={e => setThemeConfig({...themeConfig, primary: e.target.value})} className="w-8 h-8 rounded cursor-pointer" />
                   </div>
@@ -1830,9 +1827,11 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
 
                   {(needsAccountSync || submitError) && (
                     <div className={`p-3 rounded-xl border text-[11px] font-bold space-y-2 ${submitError ? 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-300' : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'}`}>
-                      <p className="leading-relaxed">
-                        {submitError || '⚠️ この端末ではパスキー等の簡易セッションでログイン中のため、申請前にメールまたはGoogleアカウントでの再連携が必要です。'}
-                      </p>
+                      {submitError && (
+                        <p className="leading-relaxed">
+                          {submitError}
+                        </p>
+                      )}
                       {onOpenSettings && (
                         <button
                           type="button"
@@ -1863,14 +1862,15 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
           <div className="max-w-4xl mx-auto space-y-4 py-2 animate-fadeIn text-xs">
             <div className="border-b border-slate-200 dark:border-slate-800 pb-2">
               <h3 className="font-extrabold text-sm text-red-500 flex items-center gap-1.5"><Icon name="ShieldAlert" /> WaseSticker 掲載申請マネージャー</h3>
-              <p className="text-[10px] text-slate-400 mt-1">一般の皆様から送信された自作スタンプパックやテーマの審査を行います。承認されると即座にショップへ追加・配信されます。</p>
             </div>
 
             {(needsAccountSync || adminError) && (
               <div className={`p-3 rounded-xl border text-[11px] font-bold space-y-2 ${adminError ? 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-300' : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'}`}>
-                <p className="leading-relaxed">
-                  {adminError || '⚠️ この端末では簡易・ゲスト認証で接続されているため、承認・却下を行う前にメールまたはGoogleアカウントでの再認証が必要です。'}
-                </p>
+                {adminError && (
+                  <p className="leading-relaxed">
+                    {adminError}
+                  </p>
+                )}
                 {onOpenSettings && needsAccountSync && (
                   <button
                     type="button"

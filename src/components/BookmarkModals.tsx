@@ -839,9 +839,6 @@ export const RoomBookmarksDrawer: React.FC<RoomBookmarksDrawerProps> = ({
               </div>
             ) : (
               <div className="space-y-2.5">
-                <p className={`text-[11px] ${styles.textMuted} leading-relaxed`}>
-                  自分のまとめリストの内容を、現在開いている「{activeRoomName}」に読みやすいテキストとして共有できます。
-                </p>
                 {lists.map((l) => {
                   const listItems = bookmarks
                     .filter((b) => (b.listIds || []).includes(l.id))
@@ -889,9 +886,6 @@ export const RoomBookmarksDrawer: React.FC<RoomBookmarksDrawerProps> = ({
                 {scope === 'room'
                   ? 'このトークで保存されたメッセージはまだありません。'
                   : '条件に一致するブックマークがありません。'}
-              </p>
-              <p className={`text-[11px] ${styles.textMuted}`}>
-                トークの吹き出しをタップして「ブックマークに保存」から追加できます。
               </p>
             </div>
           ) : (

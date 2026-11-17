@@ -789,12 +789,8 @@ export default function App() {
   const [uiError, setUiError] = useState('');
   const [isPending, setIsPending] = useState(false);
   
-  const [loginId, setLoginId] = useState('');
-  const [loginPass, setLoginPass] = useState('');
-  const [isRegisterMode, setIsRegisterMode] = useState(false);
-  
   // Google / Email / Passkey 認証 & 引き継ぎ用 State
-  const [authTab, setAuthTab] = useState<'google' | 'email' | 'legacy' | 'passkey'>('google');
+  const [authTab, setAuthTab] = useState<'google' | 'email' | 'passkey'>('google');
   const [emailInput, setEmailInput] = useState('');
   const [emailPassInput, setEmailPassInput] = useState('');
   const [isEmailRegister, setIsEmailRegister] = useState(false);
@@ -2444,9 +2440,6 @@ export default function App() {
               )}
               
               <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-col gap-2">
-                <p className="text-[10px] text-slate-400 font-bold leading-normal">
-                  ※ 質問が未設定でログインできない場合は、<br/>一度「匿名で始める」からチャットに参加し、管理者に発行をご依頼ください。
-                </p>
                 <button onClick={() => { setIsMasterKeyMode(true); setUiError(''); }} className="w-full py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-black shadow-sm flex items-center justify-center gap-1.5 cursor-pointer border-0">
                   <Icon name="Key" size={12}/> マスターキーで再設定
                 </button>
@@ -2483,10 +2476,6 @@ export default function App() {
             <Icon name="CheckCircle" size={16} className="text-purple-500 shrink-0" />
             <div className="truncate">ログイン中: <span className="underline">{identifier}</span></div>
           </div>
-
-          <p className="text-xs text-slate-600 dark:text-slate-300 font-medium">
-            この認証アカウントに紐付けるWasechatのIDを選択してください。
-          </p>
 
           {/* モード切り替えタブ */}
           <div className="flex bg-slate-100 dark:bg-slate-800/80 p-1 rounded-2xl border border-slate-200 dark:border-slate-700/60">
@@ -2531,9 +2520,6 @@ export default function App() {
                   placeholder="以前設定していたパスワード"
                 />
               </div>
-              <p className="text-[10px] text-slate-400 font-bold leading-relaxed">
-                ※ 引き継ぎを行うと、これまでのコイン・投稿・スタンプを保持したまま、次回以降ワンクリックでログインできるようになります。
-              </p>
               <button 
                 onClick={handleConfirmLinkAccount}
                 disabled={isPending}
@@ -2553,9 +2539,6 @@ export default function App() {
                   placeholder="半角英数字（例: taro_2026）"
                 />
               </div>
-              <p className="text-[10px] text-slate-400 font-bold leading-relaxed">
-                ※ チャットやタイムラインで「@ID」として表示されるあなた固有の識別子です（後から変更不可）。
-              </p>
               <button 
                 onClick={handleConfirmCreateNewWaseId}
                 disabled={isPending}
@@ -2568,167 +2551,6 @@ export default function App() {
         </div>
       </div>
     );
-  };
-
-  const handleLoginRegister = async () => {
-    setUiError('');
-    const now = Date.now();
-    if (authFailureRef.current.lockedUntil > now) {
-      const waitSec = Math.ceil((authFailureRef.current.lockedUntil - now) / 1000);
-      return setUiError(`ブルートフォース保護が作動しています。${waitSec}秒後に再試行してください。`);
-    }
-    if (!loginId.trim() || !loginPass.trim()) return setUiError("入力を完成させてください。");
-    const id = loginId.trim();
-    if (!/^[a-zA-Z0-9_\-]+$/.test(id) || id.length > 48) {
-      setUiError("IDは1〜48文字の半角英数字、アンダースコア、ハイフンのみ使用可能です。");
-      return;
-    }
-    setIsPending(true);
-    
-    try {
-      if (firebaseStatus !== "ready" || !currentUser) {
-        throw new Error("offline_force");
-      }
-      const userDocRef = getDocRef('users', id);
-      const isBanned = ADMIN_USERS.includes(id) ? false : await checkBanStatus(id).catch(() => false);
-      if (isBanned) { setUiError("制限されています。"); setIsPending(false); return; }
-      const userSnap = await fb.getDoc(userDocRef);
-      if (isRegisterMode) {
-        if (userSnap.exists()) { setUiError("既に使用されています。"); } 
-        else {
-          const newUser = { id, coins: 50, unlockedStickers: { 'basic_emoji': true }, unlockedThemes: {}, time: Date.now(), statusMsg: "よろしくお願いします！", authUid: currentUser?.uid || '', authUids: currentUser?.uid ? [currentUser.uid] : [] };
-          try {
-            await fb.setDoc(userDocRef, newUser);
-          } catch(err: any) {
-            throw new Error("users作成エラー: " + err.message);
-          }
-          await new Promise(r => setTimeout(r, 1000));
-          try {
-            await fb.setDoc(getDocRef('users_secrets', id), { pass: hashNewInput(loginPass), secretQuestion: '', secretAnswer: '', masterKey: '' });
-          } catch(err: any) {
-            throw new Error("users_secrets作成エラー: " + err.message);
-          }
-          setLoginUser(newUser); showToast("新規作成成功！ウェルカムコイン50枚をプレゼントしました！");
-        }
-      } else {
-        if (!userSnap.exists()) {
-          if (ADMIN_USERS.includes(id)) {
-            const newUser = { id, coins: 50, unlockedStickers: { 'basic_emoji': true }, unlockedThemes: {}, time: Date.now(), statusMsg: "公式管理者です。", authUid: currentUser?.uid || '', authUids: currentUser?.uid ? [currentUser.uid] : [] };
-            try {
-              await fb.setDoc(userDocRef, newUser);
-            } catch(err: any) {
-              throw new Error("admin_users作成エラー: " + err.message);
-            }
-            await new Promise(r => setTimeout(r, 1000));
-            try {
-              await fb.setDoc(getDocRef('users_secrets', id), { pass: hashNewInput(loginPass), secretQuestion: '', secretAnswer: '', masterKey: '' });
-            } catch (err: any) {
-              throw new Error("admin_users_secrets作成エラー: " + err.message);
-            }
-            setLoginUser(newUser); showToast("管理者として新規作成・自動ログインしました。");
-          } else {
-            setUiError("見つかりません。");
-          }
-        } 
-        else {
-          const ud: any = { id: userSnap.id, ...userSnap.data() };
-
-          // 引き継ぎ済み（Google/Email連携済み）チェック: 連携済み旧IDでのログインを拒否
-          const isAlreadyMigrated = ud.isMigrated || ud.disabledLegacyLogin || (ud.email && ud.authProvider && ud.authProvider !== 'legacy' && ud.authProvider !== 'anonymous');
-          if (isAlreadyMigrated) {
-            setUiError("⚠️ このWasechat IDは既にGoogleまたはメールアドレスアカウントに引き継ぎ済みです。連携済みのGoogleまたはメールアドレスでログインしてください。");
-            setIsPending(false);
-            return;
-          }
-
-          let storedPass = ud.pass;
-          let secretSnap = await fb.getDoc(getDocRef('users_secrets', id)).catch(() => null);
-          if (secretSnap && secretSnap.exists()) {
-            storedPass = secretSnap.data().pass;
-          }
-
-          if (checkPassword(loginPass, storedPass)) {
-            // Add ownership for the current anonymous uid if not already present
-            let shouldUpdateUids = false;
-            let newUids: string[] = [];
-            if (currentUser && currentUser.uid) {
-              const currentUids = ud.authUids || (ud.authUid ? [ud.authUid] : []);
-              if (!currentUids.includes(currentUser.uid)) {
-                newUids = [...currentUids, currentUser.uid];
-                shouldUpdateUids = true;
-              }
-            }
-
-            // users ドキュメントの authUids 同期を先に実施し、users_secrets 書き込み権限を満たす
-            try {
-              if (shouldUpdateUids) {
-                await fb.upd(userDocRef, { authUids: newUids });
-                ud.authUids = newUids;
-              }
-            } catch (migrationErr: any) {
-              console.warn("Failed to update user doc in login:", migrationErr);
-            }
-
-            // Safe password migration to Post-Quantum SHA3-512 in users_secrets
-            const hashedPass = hashNewInput(loginPass);
-            try {
-              await fb.setDoc(getDocRef('users_secrets', id), {
-                pass: hashedPass,
-                secretQuestion: secretSnap?.data()?.secretQuestion || ud.secretQuestion || '',
-                secretAnswer: secretSnap?.data()?.secretAnswer || ud.secretAnswer || '',
-                masterKey: secretSnap?.data()?.masterKey || ud.masterKey || ''
-              }, { merge: true });
-            } catch(e) {
-              console.warn("users_secrets update warning:", e);
-            }
-
-            // Remove potentially sensitive fields from local loginUser state object
-            const cleanUser = { ...ud };
-            delete cleanUser.pass;
-            delete cleanUser.secretQuestion;
-            delete cleanUser.secretAnswer;
-            delete cleanUser.masterKey;
-
-            setLoginUser(cleanUser); 
-            authFailureRef.current = { count: 0, lockedUntil: 0 };
-            if (cleanUser.pinnedTweet) setPinnedTweetId(cleanUser.pinnedTweet); 
-            
-            // 旧IDログインの場合、全操作を制限して専用引き継ぎモーダルを強制表示
-            const isUnlinked = !cleanUser.email && (!cleanUser.authProvider || cleanUser.authProvider === 'legacy') && (!cleanUser.authUid || cleanUser.authUid.startsWith('anon'));
-            if (isUnlinked) {
-              setIsEnforcedLegacyLinkModalOpen(true);
-              showToast("Wasechat IDを確認しました。Googleまたはメール連携を完了してください。");
-            } else {
-              showToast("ログイン成功！（耐量子SHA3-512保護適用済み）"); 
-            }
-          } 
-          else {
-            const nextCount = authFailureRef.current.count + 1;
-            authFailureRef.current = {
-              count: nextCount,
-              lockedUntil: nextCount >= 5 ? Date.now() + 30000 : 0
-            };
-            setUiError(nextCount >= 5
-              ? "ログイン試行回数が上限に達しました。セキュリティ保護のため30秒間ロックされます。"
-              : "パスワードが違います。大文字・小文字や全角・半角をご確認ください。"
-            );
-          }
-        }
-      }
-    } catch(e:any) {
-      console.error("Auth / Quota error:", e);
-      // 🚨 SECURITY: Never auto-create local admin/user accounts or bypass server verification offline
-      const nextCount = authFailureRef.current.count + 1;
-      authFailureRef.current = {
-        count: nextCount,
-        lockedUntil: nextCount >= 5 ? Date.now() + 30000 : 0
-      };
-      setUiError(
-        e?.message === "offline_force"
-          ? "セキュリティ保護のため、オフラインまたはデータベース未接続時のアカウント作成・ログインはできません。通信状態をご確認のうえ再試行してください。"
-          : "認証サーバーに接続できませんでした。時間をおいて再度お試しください。"
-      );
-    } finally { setIsPending(false); }
   };
 
   // Google ログイン・新規登録
@@ -3581,12 +3403,6 @@ export default function App() {
             </button>
           </div>
 
-          <div className="p-3 bg-amber-500/10 border border-amber-500/20 rounded-2xl text-[11.5px] font-bold text-amber-700 dark:text-amber-300 leading-relaxed">
-            🔒 <strong>データ保護と引き継ぎのお願い</strong><br/>
-            Wasechat ID (@{loginUser.id}) での認証を確認しました。<br/>
-            セキュリティ強化のため、旧IDのみでのデータの読み書き・投稿は一時制限されています。Googleアカウントまたはメールアドレスと連携して引き継ぎを完了してください。
-          </div>
-
           <div className="flex bg-slate-100 dark:bg-slate-800/90 p-1 rounded-2xl border border-slate-200 dark:border-slate-700">
             <button
               onClick={() => { setLegacyLinkTab('google'); setUiError(''); }}
@@ -3610,9 +3426,6 @@ export default function App() {
 
           {legacyLinkTab === 'google' ? (
             <div className="space-y-4 pt-2 text-center">
-              <p className="text-xs text-slate-600 dark:text-slate-300 font-medium leading-relaxed">
-                Googleアカウントを連携すると、次回からワンタップでログインでき、パスワード紛失時も簡単に復元できます。
-              </p>
               <button
                 onClick={handleLinkCurrentAccountWithGoogle}
                 disabled={isPending}
@@ -3669,9 +3482,6 @@ export default function App() {
               <span>Cookieの使用について</span>
               <span className="text-[9px] bg-amber-500/20 text-amber-400 px-1.5 py-0.5 rounded font-mono">Lax/Secure</span>
             </h4>
-            <p className="text-slate-300 leading-relaxed font-medium">
-              Wasechatでは、ログイン状態の安全な維持、テーマ設定、オフライン同期のためにCookieを使用しています。
-            </p>
           </div>
         </div>
         <div className="flex items-center gap-2 justify-end pt-2 border-t border-slate-800">
@@ -3720,15 +3530,6 @@ export default function App() {
           </div>
 
           <div className="space-y-3 text-xs">
-            <p className="text-slate-600 dark:text-slate-300 leading-relaxed font-medium">
-              Wasechatでは、ブラウザのCookie技術を活用して以下の情報セキュリティと利便性を確保しています：
-            </p>
-            <ul className="list-disc pl-4 space-y-1 text-[11px] text-slate-500 dark:text-slate-400 font-bold">
-              <li>ログインセッションの二重保護（ブラウザ再起動時の自動復元）</li>
-              <li>ダークモード・カスタムテーマ設定の自動保存</li>
-              <li>セキュリティ規約およびCookie同意状態の記憶</li>
-            </ul>
-
             <div className="p-3 bg-slate-100 dark:bg-slate-800/80 rounded-2xl space-y-2 border border-slate-200 dark:border-slate-700 font-mono text-[10px]">
               <div className="flex justify-between border-b pb-1 border-slate-200 dark:border-slate-700">
                 <span className="text-slate-500">同意状態 (wase_cookie_consent):</span>
@@ -6476,12 +6277,6 @@ export default function App() {
             >
               <Icon name="Key" size={13} /> パスキー
             </button>
-            <button 
-              onClick={() => { setAuthTab('legacy'); setUiError(''); }}
-              className={`flex-1 py-1.5 text-xs font-black rounded-xl transition cursor-pointer border-0 flex items-center justify-center gap-1 ${authTab === 'legacy' ? 'bg-white dark:bg-slate-700 text-purple-600 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 bg-transparent'}`}
-            >
-              <Icon name="Lock" size={13} /> 従来ID
-            </button>
           </div>
 
           {uiError && <div className="mb-4 p-3 bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400 rounded-xl text-[11px] font-bold">{uiError}</div>}
@@ -6493,10 +6288,7 @@ export default function App() {
                 <div className="w-12 h-12 mx-auto rounded-2xl bg-purple-500/10 flex items-center justify-center mb-2">
                   <GoogleIcon size={24} />
                 </div>
-                <h3 className="font-extrabold text-sm mb-1">Googleアカウントで安全にログイン</h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-                  パスワード管理不要。既存のIDをお持ちの方も、初回ログイン後に引き継ぎ可能です。
-                </p>
+                <h3 className="font-extrabold text-sm mb-1">Googleアカウントでログイン</h3>
               </div>
 
               <button 
@@ -6564,10 +6356,7 @@ export default function App() {
                 <div className="w-12 h-12 mx-auto rounded-2xl bg-gradient-to-tr from-purple-600 to-indigo-600 flex items-center justify-center mb-2 text-white shadow-lg shadow-purple-500/20">
                   <Icon name="Key" size={24} />
                 </div>
-                <h3 className="font-extrabold text-sm mb-1">パスキーで安全にログイン</h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium leading-relaxed">
-                  Touch ID、Face ID、Windows Helloなどの生体認証に加えて、NIST FIPS 204 <strong className="text-emerald-500">ML-DSA-65 耐量子二重署名</strong>で保護されています。
-                </p>
+                <h3 className="font-extrabold text-sm mb-1">パスキーでログイン</h3>
                 <div className="mt-2 flex items-center justify-center gap-1.5 flex-wrap text-[9px] font-mono font-bold">
                   <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">ML-DSA-65 PQC</span>
                   <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-400 border border-indigo-500/30">FIDO2 / WebAuthn</span>
@@ -6623,54 +6412,8 @@ export default function App() {
                 className="w-full py-3 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-extrabold text-xs rounded-xl shadow-md flex items-center justify-center gap-2 cursor-pointer transition border-0"
               >
                 <Icon name="Key" size={16} />
-                {isPending ? "パスキー認証を待機中..." : "パスキーでログイン（Chrome/端末/スマホ対応）"}
+                {isPending ? "パスキー認証を待機中..." : "パスキーでログイン"}
               </button>
-
-              <div className="p-2.5 bg-slate-100 dark:bg-slate-800/60 rounded-xl text-[10.5px] text-slate-500 dark:text-slate-400 font-medium leading-relaxed text-center">
-                💡 Chromeや端末パスワード・iCloudキーチェーン・スマホに保存したパスキーから直接選択してログインできます。登録時はGoogle/メールでログイン後「設定」から保存先を選んで登録できます。
-              </div>
-            </div>
-          )}
-
-          {/* 4. 従来のID/パスワード認証タブ（引き継ぎ移行用） */}
-          {authTab === 'legacy' && (
-            <div className="space-y-3 animate-fadeIn">
-              <div className="p-2.5 bg-amber-500/10 border border-amber-500/20 rounded-xl text-[10.5px] font-bold text-amber-600 dark:text-amber-400 leading-relaxed">
-                💡 従来のID/パスワードでログイン後、Googleまたはメールアドレスと連携して安全に引き継ぎできます。
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-black text-slate-600 dark:text-white mb-1 uppercase">Wasechat ID</label>
-                <input className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`} value={loginId} onChange={e=>setLoginId(e.target.value)} placeholder="半角英数字"/>
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-black text-slate-600 dark:text-white mb-1 uppercase">パスワード</label>
-                <input className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`} type="password" value={loginPass} onChange={e=>setLoginPass(e.target.value)} placeholder="パスワード"/>
-              </div>
-
-              <button 
-                onClick={handleLoginRegister} 
-                disabled={isPending || firebaseStatus !== "ready"} 
-                className="w-full py-2.5 bg-[#7c3aed] text-white font-extrabold rounded-xl shadow-md cursor-pointer border-0 mt-1"
-              >
-                {isPending ? "確認中..." : (isRegisterMode ? "新規作成してログイン" : "従来のIDでログイン")}
-              </button>
-
-              <div className="flex justify-between items-center text-[10px] pt-1">
-                <button 
-                  onClick={() => { setUiError(''); setIsResetPassModalOpen(true); }} 
-                  className="text-slate-500 hover:text-purple-500 font-bold bg-transparent border-0 cursor-pointer"
-                >
-                  パスワードを忘れた場合
-                </button>
-                <button 
-                  onClick={() => { setIsRegisterMode(!isRegisterMode); setUiError(''); }} 
-                  className="text-purple-500 font-black bg-transparent border-0 cursor-pointer"
-                >
-                  {isRegisterMode ? "既存IDで入る" : "ID新規登録はこちら"}
-                </button>
-              </div>
             </div>
           )}
 
@@ -7338,9 +7081,6 @@ export default function App() {
                               <div className="font-black text-sm">
                                 {bookmarks.length === 0 ? 'まだブックマークがありません' : '一致する保存アイテムがありません'}
                               </div>
-                              <p className={`text-xs ${styles.textMuted} leading-relaxed max-w-sm mx-auto`}>
-                                タイムライン投稿の下部にある「保存」ボタンや、トーク画面のメッセージタップメニューから無料でいつでも保存・まとめ整理できます。
-                              </p>
                               <button
                                 type="button"
                                 onClick={() => setTimelineTab('all')}
@@ -7564,7 +7304,6 @@ export default function App() {
                     <h3 className="text-base font-black flex items-center gap-2 text-purple-650 dark:text-purple-400">
                       <Icon name="Tv" size={20} /> 画像リール
                     </h3>
-                    <p className={`text-[10px] ${styles.textMuted} mt-1 font-bold`}>画像が添付されたすべての投稿がギャラリー表示されます。</p>
                   </div>
                   <button onClick={() => { setIsTweetFormOpen(true); setIsAnonymousPost(false); }} className="py-2 px-4 bg-[#7c3aed] text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow select-none hover:bg-purple-700 cursor-pointer border-0" style={getCustomInlineStyle('primary')}>
                     <Icon name="Camera" size={14} /> 画像を投稿する
@@ -8454,7 +8193,6 @@ export default function App() {
                                 <div className="w-4 h-4 rounded-full border border-slate-350" style={{ backgroundColor: themeItem.themeConfig?.bgDark || '#000000' }}></div>
                                 <div className="w-4 h-4 rounded-full border border-slate-350" style={{ backgroundColor: themeItem.themeConfig?.headerDark || '#1a1a1a' }}></div>
                               </div>
-                              <p className={`text-[10px] ${styles.textMuted}`}>適用すると、ヘッダーやボタンに特別エフェクト色が入ります。</p>
                             </div>
                             
                             {isApplied ? (
@@ -8508,56 +8246,6 @@ export default function App() {
                     </span>
                     <div>
                       <h2 className="font-black text-lg text-slate-800 dark:text-white">iPad通知センター 連携テスト</h2>
-                      <p className={`text-xs ${styles.textMuted} mt-0.5`}>iOS/iPadOS 16.4以降対応 — PWA &amp; ローカル通知テスト環境</p>
-                    </div>
-                  </div>
-
-                  {/* iPadOS PWA Explanation */}
-                  <div className="bg-purple-50/50 dark:bg-purple-950/25 border border-purple-100 dark:border-purple-900/40 rounded-2xl p-4 mb-6">
-                    <h3 className="font-extrabold text-sm text-[#7c3aed] dark:text-purple-400 flex items-center gap-1.5 mb-2">
-                      <Icon name="Info" size={16} />
-                      iPadの通知センターに通知を届ける方法（PWA方式）
-                    </h3>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed mb-3">
-                      iPadOS（iOS 16.4以降）の仕様により、通常のブラウザのタブ内（Safariなど）ではアプリを閉じているときの「プッシュ通知」が受け取れません。
-                      <strong>「1番目の方法」であるPWA（プログレッシブWebアプリ）方式</strong>を使うことで、アプリを閉じている間もiPadの通知センターに本物の通知を届けることができます。
-                    </p>
-                    <div className="space-y-2 pl-1.5 text-xs text-slate-600 dark:text-slate-300 font-medium">
-                      <div className="flex gap-2">
-                        <span className="font-black text-purple-600 dark:text-purple-400">❶</span>
-                        <span>
-                          <strong>「ホーム画面に追加」を行う:</strong><br />
-                          iPadのSafariでこのページを開き、アドレスバーの右側にある<strong>共有ボタン（四角から上矢印が出ているアイコン）</strong>をタップし、表示されるメニューから<strong>「ホーム画面に追加」</strong>を選択してインストールします。
-                        </span>
-                      </div>
-                      <div className="flex gap-2">
-                        <span className="font-black text-purple-600 dark:text-purple-400">❷</span>
-                        <span>
-                          <strong>ホーム画面から起動する:</strong><br />
-                          ホーム画面に追加された「Wasechat」アイコンをタップして起動します。
-                        </span>
-                      </div>
-                      <div className="flex gap-2">
-                        <span className="font-black text-purple-600 dark:text-purple-400">❸</span>
-                        <span>
-                          <strong>通知を許可する:</strong><br />
-                          下記の「通知許可をリクエストする」ボタンを押し、システムポップアップで<strong>「許可」</strong>を選択します。
-                        </span>
-                      </div>
-                      <div className="flex gap-2">
-                        <span className="font-black text-purple-600 dark:text-purple-400">❹</span>
-                        <span>
-                          <strong>24時間バックグラウンド通知を有効化する:</strong><br />
-                          下記のステータス欄の<strong>「24時間バックグラウンド通知を有効にする」</strong>ボタンをタップし、ブラウザのVAPID購読情報を登録します。これによりアプリを完全に終了・iPadがスリープしていてもリアルタイムにDMが届くようになります。
-                        </span>
-                      </div>
-                      <div className="flex gap-2">
-                        <span className="font-black text-purple-600 dark:text-purple-400">❺</span>
-                        <span>
-                          <strong>疑似DM通知で本番のバックグラウンドテストを行う:</strong><br />
-                          「5秒後に疑似DMを受信」ボタンをタップした直後、すぐに<strong>iPadをスリープ状態（ロック画面）にするかホーム画面に戻ってアプリを完全に終了</strong>してください。5秒後にサーバーからApple経由で本物のDM新着バナー通知がiPadに届きます！
-                        </span>
-                      </div>
                     </div>
                   </div>
 
@@ -8628,27 +8316,6 @@ export default function App() {
                       </div>
                     </div>
 
-                    {typeof window !== 'undefined' && 'Notification' in window && notifPermission === 'denied' && (
-                      <div className="border-t border-rose-500/10 pt-3 text-xs text-rose-600 dark:text-rose-400 space-y-1.5">
-                        <div className="font-bold flex items-center gap-1">
-                          <span>💡 iOS/iPadOSで通知をオンにしたのに「拒否されています」のまま変化しない場合：</span>
-                        </div>
-                        <ul className="list-disc pl-5 space-y-1 text-slate-600 dark:text-slate-300">
-                          <li>
-                            <strong className="text-rose-600 dark:text-rose-400">アプリを完全に終了（タスクキル）して再起動してください：</strong><br />
-                            iPadの設定で通知を「許可」に変更したあと、<strong>Wasechatアプリ（PWA）を一度下から上にスワイプして完全に終了し、再度ホーム画面から起動</strong>してください。iOSの仕様上、再起動しないとブラウザ側に新しい許可状態が反映されません。
-                          </li>
-                          <li>
-                            <strong>ホーム画面に追加したPWAから起動しているか：</strong><br />
-                            通常のSafariや別ブラウザのタブ内ではWeb Push通知の許可が正しく機能しないため、必ずアドレスバーの「共有ボタン」➔「ホーム画面に追加」をして、ホーム画面のアイコンから起動してください。
-                          </li>
-                          <li>
-                            <strong>正しいアプリの設定を確認しているか：</strong><br />
-                            iPadの「設定」アプリ ➔「通知」➔「Wasechat」がオンになっていることを確認してください。
-                          </li>
-                        </ul>
-                      </div>
-                    )}
                   </div>
 
                   {/* Actions Grid */}
@@ -8838,71 +8505,6 @@ export default function App() {
                       <span className="text-[10px] text-purple-650 dark:text-purple-400">本物のWeb Push: アプリを閉じてスリープ状態で検証可能</span>
                     </button>
 
-                  </div>
-                </div>
-
-                {/* Checklist & TroubleShooting */}
-                <div className={`${styles.bgCard} border ${styles.borderMain} rounded-3xl p-6 shadow-md space-y-5`} style={getCustomInlineStyle('card')}>
-                  <h3 className="font-black text-sm flex items-center gap-2 text-slate-800 dark:text-white border-b pb-2">
-                    <Icon name="Lightbulb" size={18} className="text-amber-500" />
-                    iPadで通知が届かない・数秒後に来なくなる場合の解説
-                  </h3>
-                  
-                  {/* Background Suspend Explanation Box */}
-                  <div className="p-4 bg-amber-500/10 border border-amber-500/20 rounded-2xl space-y-2">
-                    <h4 className="font-bold text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1">
-                      <Icon name="AlertTriangle" size={14} />
-                      ⚠️ 数秒〜数分経つと、閉じた状態（スリープ）で届かなくなる理由
-                    </h4>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                      お気づきの通り、タイマーやDMを受信してすぐの数秒間は通知が来ますが、しばらく（約5秒〜30秒以上）経過すると全く通知が届かなくなります。
-                      これは<strong>「iPadOS/iOSの仕様（バックグラウンドサスペンド）」</strong>による正常な挙動です。
-                    </p>
-                    <ul className="list-disc list-inside text-[10.5px] text-slate-600 dark:text-slate-300 space-y-1 pl-1">
-                      <li><strong>プロセスの凍結:</strong> iOS/iPadOSはバッテリーとメモリを節約するため、アプリがバックグラウンドに回る、または画面がスリープすると、<strong>数秒でアプリのJavaScriptプロセス（Firebaseのリアルタイム接続 `onSnapshot` など）を完全に凍結（サスペンド）</strong>します。</li>
-                      <li><strong>通信の遮断:</strong> プロセスが凍結されるため、アプリ側からFirestoreに届いた新着DMを検知することが不可能になり、ローカル通知もトリガーできなくなります。</li>
-                    </ul>
-                  </div>
-
-                  {/* Ultimate Solution Box */}
-                  <div className="p-4 bg-emerald-500/10 border border-emerald-500/20 rounded-2xl space-y-2">
-                    <h4 className="font-bold text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                      <Icon name="CheckCircle" size={14} />
-                      🛠️ Apple Developer契約やAPNs証明書は「不要」です！
-                    </h4>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                      ネットで検索すると「APNs証明書やAuth Keyが必要」と出てきますが、それは<strong>ネイティブアプリ（App Storeからインストールするアプリ）の場合</strong>です。<br />
-                      本アプリ（Wasechat）が採用している<strong>PWA方式のWeb Push（VAPID規格）</strong>は、Apple Developer有料契約（年間99ドル）や面倒な証明書作成は<strong>一切不要（完全無料）</strong>で動作します！
-                    </p>
-                    <div className="text-[10.5px] text-slate-600 dark:text-slate-300 space-y-1.5 pl-1 font-medium">
-                      <div className="flex gap-1">
-                        <span className="font-bold text-emerald-600 dark:text-emerald-400">● 仕組み:</span>
-                        <span>サーバーが標準プロトコル（VAPID）でAppleのWeb Pushサーバーへ直接信号を送り、Apple側が自動でiPadへ通知を配信します。</span>
-                      </div>
-                      <div className="flex gap-1">
-                        <span className="font-bold text-emerald-600 dark:text-emerald-400">● 必要なこと:</span>
-                        <span>ユーザーが「ホーム画面に追加」して、そこから起動して「24時間バックグラウンド通知を有効にする」をタップするだけです。</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* General CheckList */}
-                  <div className="space-y-2 pt-2">
-                    <h4 className="font-bold text-xs text-slate-700 dark:text-slate-300">💡 その他 基本的な確認項目</h4>
-                    <ul className="space-y-2 text-xs text-slate-600 dark:text-slate-300 pl-1 leading-relaxed">
-                      <li className="flex items-start gap-2">
-                        <span className="text-purple-600 dark:text-purple-400 mt-0.5">•</span>
-                        <span><strong>iPadの集中モード（おやすみモードなど）:</strong> 集中モードがオンになっていると、通知がバナー表示やサウンドなしで静かに通知センターへ格納される、または遮断されます。コントロールセンターで一時的に集中モードをオフにしてテストしてください。</span>
-                      </li>
-                      <li className="flex items-start gap-2">
-                        <span className="text-purple-600 dark:text-purple-400 mt-0.5">•</span>
-                        <span><strong>「通知」設定の確認:</strong> iPadの「設定」アプリを開き、「通知」➔「Wasechat」を選択し、「通知を許可」がオン、さらに「即時配信」や「ロック画面」「通知センター」「バナー」にチェックがあるか確認してください。</span>
-                      </li>
-                      <li className="flex items-start gap-2">
-                        <span className="text-purple-600 dark:text-purple-400 mt-0.5">•</span>
-                        <span><strong>必ずSafariで追加すること:</strong> iPadOSのChromeやFirefoxでは、PWAのプッシュ通知機能が正しく動作しない場合があります。必ず標準の「Safari」ブラウザでページを開いて「ホーム画面に追加」を実行してください。</span>
-                      </li>
-                    </ul>
                   </div>
                 </div>
 
@@ -9097,10 +8699,7 @@ export default function App() {
                     <Icon name="MessageCircle" size={320} />
                   </div>
                   <div className="p-4 bg-purple-500/10 rounded-full text-purple-600 mb-4 animate-pulse"><Icon name="MessageSquare" size={32} /></div>
-                  <h4 className="font-extrabold text-base mb-2">個別メッセージ（トーク）</h4>
-                  <p className={`text-xs ${styles.textMuted} max-w-sm leading-relaxed mb-6`}>
-                    友達をID検索またはQRコードで追加すると、こちらに一覧が表示されます。メンバーを選択して1対1のダイレクトメッセージを開始できます。
-                  </p>
+                  <h4 className="font-extrabold text-base mb-5">個別メッセージ（トーク）</h4>
                   <div className="flex flex-wrap items-center justify-center gap-2.5">
                     <button onClick={() => openFriendQrModal('my_qr')} className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-full text-xs font-black shadow-lg shadow-purple-500/15 select-none border-0 cursor-pointer flex items-center gap-1.5">
                       <Icon name="QrCode" size={15} /> マイQRを表示
@@ -9470,10 +9069,7 @@ export default function App() {
                     <Icon name="Flame" size={320} />
                   </div>
                   <div className="p-4 bg-amber-500/10 rounded-full text-amber-600 mb-4 animate-pulse"><Icon name="Flame" size={32} /></div>
-                  <h4 className="font-extrabold text-base mb-2">公開スレッド（24時間スレッド）</h4>
-                  <p className={`text-xs ${styles.textMuted} max-w-sm leading-relaxed mb-6`}>
-                    左側のリストからスレッドを選択するか、新しいテーマのスレッドを作成してください。24時間でメッセージが自動更新・保持される賑やかな掲示板です。
-                  </p>
+                  <h4 className="font-extrabold text-base mb-5">公開スレッド（24時間スレッド）</h4>
                   <div className="flex flex-wrap items-center justify-center gap-3">
                     <button onClick={() => { setRoom('public_24h'); showToast("メインスレッドに入室しました！"); }} className="px-6 py-2.5 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-white rounded-full text-xs font-black shadow-lg shadow-amber-500/20 select-none border-0 cursor-pointer flex items-center gap-1.5">
                       <Icon name="Flame" size={14} /> メインスレッドに入室
@@ -9654,10 +9250,7 @@ export default function App() {
                     <Icon name="Lock" size={320} />
                   </div>
                   <div className="p-4 bg-purple-500/10 rounded-full text-purple-600 mb-4 animate-pulse"><Icon name="Lock" size={32} /></div>
-                  <h4 className="font-extrabold text-base mb-2">プライベートルーム（暗号化チャット）</h4>
-                  <p className={`text-xs ${styles.textMuted} max-w-sm leading-relaxed mb-6`}>
-                    左側のリストから加入済みの秘密部屋を選択するか、新しい部屋名・部屋IDを入力して入室してください。完全暗号化されたグループチャットを開始できます。
-                  </p>
+                  <h4 className="font-extrabold text-base mb-5">プライベートルーム（暗号化チャット）</h4>
                   <button onClick={() => setRoom('timeline')} className="px-6 py-2.5 bg-purple-600 hover:bg-purple-750 text-white rounded-full text-xs font-black shadow-lg shadow-purple-500/10 select-none">タイムラインに戻る</button>
                 </div>
               </div>
@@ -9672,7 +9265,6 @@ export default function App() {
                   <h3 className="text-lg font-black flex items-center gap-2 text-amber-500">
                     <Icon name="Settings" size={22} className="text-amber-500" /> 管理者専用コントロールパネル
                   </h3>
-                  <p className={`text-[10px] ${styles.textMuted} mt-1`}>Wasechat システム管理・ユーザー制御・全体マネジメント</p>
                 </div>
 
                 <div className="flex-1 overflow-y-auto space-y-6 pr-1">
@@ -9701,7 +9293,6 @@ export default function App() {
                     {/* コインの一括配布 & クイックシード */}
                     <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4`}>
                       <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-purple-400"><Icon name="Coins" size={16} /> コイン一括配布</h4>
-                      <p className={`text-[11px] ${styles.textMuted} leading-normal`}>現在データベースに登録されているすべての一般ユーザーに追加コインを一斉にプレゼントします。</p>
                       <div className="flex gap-2">
                         <input value={adminBonusAmount} onChange={e=>setAdminBonusAmount(e.target.value)} type="number" placeholder="額数" className={`w-28 p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-purple-500`} />
                         <button onClick={handleGiveCoinsToAll} disabled={isPending} className="flex-1 py-2.5 bg-yellow-500 hover:bg-yellow-600 text-white text-xs font-black rounded-xl shadow-md transition flex items-center justify-center gap-1">
@@ -9710,9 +9301,8 @@ export default function App() {
                       </div>
 
                       {/* クイックデータの初期化 */}
-                      <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
+                      <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
                         <h4 className="font-extrabold text-[12px] flex items-center gap-1 text-teal-400"><Icon name="Database" size={12} /> ストアシード設定</h4>
-                        <p className={`text-[10px] ${styles.textMuted} leading-normal mb-3`}>ショップ用スタンプとテーマデータが空の場合、初期セットアップデータをワンクリックで自動登録します。</p>
                         <div className="flex gap-2">
                           <button onClick={setupShopInitialSeed} disabled={isPending} className="w-full py-2 bg-gradient-to-r from-emerald-500 to-teal-600 text-white text-[11px] font-black rounded-xl shadow-sm hover:opacity-90 flex items-center justify-center gap-1">
                             <Icon name="Sparkles" size={12} /> ショップのデータを投入
@@ -9725,9 +9315,6 @@ export default function App() {
                     <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4 flex flex-col justify-between`}>
                       <div>
                         <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-indigo-400"><Icon name="MessageSquare" size={16} /> 本部専用シークレットチャット</h4>
-                        <p className={`text-[11px] ${styles.textMuted} leading-normal mt-2`}>
-                          一般の参加者が一切立ち入ることのできない、暗号化された開発運営本部の対談スレッドです。システム構想やルール策定の議論に最適です。
-                        </p>
                       </div>
                       <button onClick={() => { setRoom('pri_admin_chat'); showToast("内部チャット（#pri_admin_chat）に入室しました！"); }} className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black rounded-xl shadow-md transition flex items-center justify-center gap-1 select-none">
                         <Icon name="Lock" size={13} /> 管理者専用スレッドを開く
@@ -9737,7 +9324,6 @@ export default function App() {
                     {/* チャットルーム管理 */}
                     <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4 flex flex-col`}>
                       <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-rose-400"><Icon name="Trash2" size={16} /> チャットルームの強制削除</h4>
-                      <p className={`text-[11px] ${styles.textMuted} leading-normal`}>作られたすべての公開およびプライベートルームを削除できます。内容の確認はできません。</p>
                       <div className="flex-1 overflow-y-auto max-h-[150px] space-y-2 pr-1">
                         {allRoomsList.map((r: any) => (
                           <div key={r.id} className="flex items-center justify-between p-2 rounded-lg bg-slate-100 dark:bg-slate-800/50">
@@ -9769,7 +9355,6 @@ export default function App() {
                     {/* システム管理ユーティリティ */}
                     <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4`}>
                       <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-amber-500"><Icon name="ShieldCheck" size={16} /> セキュリティ・保守</h4>
-                      <p className={`text-[11px] ${styles.textMuted} leading-normal`}>データベースの整合性チェックと、レガシーな平文パスワードの強制削除を実行します。</p>
                       <button 
                         onClick={async () => {
                           if (!confirm("全ユーザーのデータベースをスキャンし、レガシーなセキュリティ情報を削除しますか？\n(実行中、多くの書き込みが発生する可能性があります)")) return;
@@ -9804,7 +9389,6 @@ export default function App() {
                     {/* BAN管理 */}
                     <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4`}>
                       <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-rose-450"><Icon name="ShieldAlert" size={16} /> 制限・BANコントロール</h4>
-                      <p className={`text-[11px] ${styles.textMuted} leading-normal`}>不審な行動やルール違反を行った特定のユーザーIDを指定して、即時にログイン制限・書き込み利用を停止します。</p>
                       <div className="flex gap-2">
                         <input
                           value={banUserIdInput}
@@ -9852,7 +9436,6 @@ export default function App() {
                   {/* 通報管理 */}
                   <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4`}>
                     <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-rose-500"><Icon name="Flag" size={16} /> 通報レポート管理</h4>
-                    <p className={`text-[11px] ${styles.textMuted} leading-normal`}>ユーザーから寄せられた通報の一覧です。</p>
                     <div className="space-y-3 max-h-64 overflow-y-auto pr-2">
                       {reports.length === 0 ? (
                         <div className="text-xs text-slate-500 italic">通報はありません。</div>
@@ -9893,7 +9476,6 @@ export default function App() {
                   {/* ユーザー一元管理 */}
                   <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4`}>
                     <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-blue-400"><Icon name="Users" size={16} /> 登録ユーザー一元管理</h4>
-                    <p className={`text-[11px] ${styles.textMuted} leading-normal`}>データベースに登録されている全ユーザーの一覧です。ログイン状況や最終アクション、属性の確認・管理が可能です。</p>
                     <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
                       <table className="w-full text-left border-collapse min-w-[900px]">
                         <thead>
@@ -10128,7 +9710,6 @@ export default function App() {
                   {/* 公式ニュース投稿 */}
                   <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4`}>
                     <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-teal-400"><Icon name="Megaphone" size={16} /> 公式ニュースの作成と配信</h4>
-                    <p className={`text-[11px] ${styles.textMuted} leading-normal`}>配信された情報は、全一般ユーザーの公式ニュースタブ及びタイムライン、通知にリアルタイムで共有されます。</p>
                     <div className="space-y-3">
                       <input value={newsTitleInput} onChange={e=>setNewsTitleInput(e.target.value)} placeholder="ニュースタイトルを入力..." className={`w-full p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-teal-500`} />
                       <textarea value={newsContentInput} onChange={e=>setNewsContentInput(e.target.value)} placeholder="ニュースの内容を入力してください... Markdown調リンクやハッシュタグも利用できます。" className={`w-full p-3 ${styles.bgInput} rounded-xl text-xs outline-none min-h-[100px] border focus:border-teal-500`} />
@@ -10141,7 +9722,6 @@ export default function App() {
                   {/* 利用規約 ＆ プライバシーポリシーの管理 */}
                   <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4`}>
                     <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-amber-500"><Icon name="FileText" size={16} /> 利用規約 ＆ プライバシーポリシーの管理</h4>
-                    <p className={`text-[11px] ${styles.textMuted} leading-normal`}>一般ユーザーがログインや会員登録、設定画面でいつでも閲覧できる利用規約とプライバシーポリシーを適時カスタマイズ変更できます。</p>
                     
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       {/* 利用規約の編集 */}
@@ -10456,9 +10036,6 @@ export default function App() {
             <h3 className="font-extrabold mb-4 text-center text-lg flex items-center justify-center gap-2 text-blue-500">
               <Icon name="Send" /> 一斉DM送信
             </h3>
-            <p className={`text-xs ${styles.textMuted} mb-4 text-center leading-relaxed`}>
-              フォロワー全員に一斉にダイレクトメッセージ（DM）を送信します。※公式アカウント専用機能です。
-            </p>
             
             <div className="space-y-3">
               <textarea 
@@ -11002,7 +10579,6 @@ export default function App() {
             <button onClick={() => setIsStoryFormOpen(false)} className="absolute top-4 right-4 text-slate-400 hover:text-rose-500 bg-transparent border-0 cursor-pointer"><Icon name="X" size={18} /></button>
             <div className="mb-4 select-none">
               <h3 className="text-base font-black flex items-center gap-1.5 text-purple-400"><Icon name="Sparkles" /> 新しいストーリーを投稿</h3>
-              <p className={`text-[10px] ${styles.textMuted} mt-1`}>24時間で消え去る、その瞬間の出来事をシェアしましょう！</p>
             </div>
             
             <div className="space-y-4">
@@ -11173,11 +10749,6 @@ export default function App() {
                   {pUser.isOfficial && (
                     <div className="mt-1.5 flex flex-col items-center gap-1.5">
                       <OfficialBadge verified={isOfficialUserVerified(pUser)} size={13} showText />
-                      {isMe && !isOfficialUserVerified(pUser) && !isAdmin && (
-                        <span className="text-[10px] font-bold text-slate-400 text-center">
-                          管理者による公式認証が完了すると青色の公式マークになります
-                        </span>
-                      )}
                       {isAdmin && (
                         <button
                           type="button"
@@ -11370,13 +10941,6 @@ export default function App() {
                             <Icon name="Lock" size={18} />
                           </div>
                           <div className="font-black text-xs">このアカウントのタイムライン投稿は非公開です</div>
-                          <p className={`text-[11px] font-bold ${styles.textMuted} leading-relaxed`}>
-                            {vis === 'mutual'
-                              ? '「相互フォローのみ」閲覧できます。お互いがフォロー状態になると投稿が表示されます。'
-                              : vis === 'followers'
-                              ? '「フォロワーのみ」閲覧できます。フォローすると投稿が表示されます。'
-                              : '「このユーザーがフォロー中の相手のみ」閲覧できます。'}
-                          </p>
                           {loginUser && canUnlockByFollowing && (
                             <button
                               type="button"
@@ -11541,7 +11105,7 @@ export default function App() {
             
             <div className="flex-1 overflow-y-auto space-y-3 pr-2 min-h-0">
               {keeps.length === 0 ? (
-                <div className="text-center py-10 text-slate-400 text-xs font-bold w-full">保存されたアイテムはありません<br/><span className="text-[10px] mt-2 inline-block">メッセージを長押し（右クリック）して「ノート・Keepに保存」から追加できます</span></div>
+                <div className="text-center py-10 text-slate-400 text-xs font-bold w-full">保存されたアイテムはありません</div>
               ) : (
                 keeps.map((m: any, i: number) => (
                   <div key={`keep_${m.id}_${i}`} className={`p-4 rounded-2xl flex flex-col gap-2 border ${styles.borderMain} ${styles.bgCardInner}`}>
@@ -11594,9 +11158,6 @@ export default function App() {
                   <Icon name="Share2" size={24} />
                 </div>
                 <h4 className="font-black text-sm text-purple-600 dark:text-purple-400">アプリをみんなにシェアしよう！</h4>
-                <p className="text-xs text-slate-500 dark:text-slate-400 font-bold mb-2">
-                  友達にWasechatをシェアして誘うと、<br/>もれなく<span className="text-amber-500">100コイン</span>をプレゼントします。
-                </p>
                 <button onClick={handleShareApp} className="px-6 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-full text-xs font-black shadow-lg cursor-pointer border-0 flex items-center gap-1.5 transition">
                   <Icon name="Share" size={14} /> シェアしてボーナスをGET
                 </button>
@@ -11604,12 +11165,9 @@ export default function App() {
               
               <div className="space-y-2">
                 <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
-                  <span className="flex items-center gap-2 mb-2 text-blue-500">
+                  <span className="flex items-center gap-2 mb-3 text-blue-500">
                     <Icon name="Bell" size={16} /> 通知（ポップアップ）表示時間
                   </span>
-                  <div className="text-xs text-slate-400 font-bold mb-3 leading-normal">
-                    画面上部に表示される通知が消えるまでの時間を変更できます。
-                  </div>
                   <select
                     value={notificationDuration}
                     onChange={(e) => {
@@ -11630,14 +11188,11 @@ export default function App() {
                 {/* 鍵垢・タイムライン公開範囲設定 */}
                 {loginUser && (
                   <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
-                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <div className="flex items-center justify-between gap-2 mb-3">
                       <span className="flex items-center gap-2 text-amber-500">
                         <Icon name="Lock" size={16} /> 鍵垢・タイムライン公開範囲
                       </span>
                       <TimelineLockBadge visibility={getUserTimelineVisibility(activeUserAuthRecord)} size={11} showLabel />
-                    </div>
-                    <div className="text-xs text-slate-400 font-bold mb-3 leading-normal">
-                      タイムライン投稿や画像リールを見られる相手を選べます。
                     </div>
                     <div className="grid grid-cols-1 gap-2">
                       {TIMELINE_VISIBILITY_OPTIONS.map((opt) => {
@@ -11661,7 +11216,6 @@ export default function App() {
                               <Icon name={opt.icon} size={14} />
                               <div className="min-w-0">
                                 <div className="text-xs font-black truncate">{opt.label}</div>
-                                <div className="text-[10px] font-medium opacity-75 truncate">{opt.description}</div>
                               </div>
                             </div>
                             {isSelected && <Icon name="Check" size={14} />}
@@ -11714,12 +11268,6 @@ export default function App() {
                           </span>
                         </div>
                       </div>
-
-                      {needsSessionSync && (
-                        <div className="p-2.5 mb-3 rounded-xl bg-amber-500/15 border border-amber-500/30 text-[11px] font-bold text-amber-700 dark:text-amber-300 leading-relaxed">
-                          ⚠️ この端末はパスキー等の簡易セッションでログイン中のため、着せ替え・スタンプ申請や書き込みが権限エラーになることがあります。下からメールアドレスを追加（またはGoogleで再認証）して連携してください。
-                        </div>
-                      )}
 
                       {settingsLinkError && (
                         <div className="p-2.5 mb-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-[11px] font-bold text-rose-600 dark:text-rose-300 leading-relaxed">
@@ -11789,13 +11337,9 @@ export default function App() {
                 })()}
 
                 <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
-                  <span className="flex items-center gap-2 mb-2 text-rose-500">
+                  <span className="flex items-center gap-2 mb-3 text-rose-500">
                     <Icon name="Key" size={16} /> パスワード復元（秘密の質問）設定
                   </span>
-                  <div className="text-xs text-slate-400 font-bold mb-3 leading-normal">
-                    パスワードを忘れた場合の設定を行います。<br/>
-                    ひらがな・カタカナ・漢字・英数字・記号・スペースなどすべての基本文字に対応しています（入力しながら確認できます）。
-                  </div>
                   {savedSecretQuestionLabel && (
                     <div className="mb-3 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-bold text-emerald-600 dark:text-emerald-300">
                       設定済みの質問: 「{savedSecretQuestionLabel}」
@@ -11865,9 +11409,6 @@ export default function App() {
                   <span className="flex items-center gap-2 mb-2 text-indigo-500">
                     <Icon name="Key" size={16} /> パスキー（Cloudflare FIDO2 + ML-DSA-65 耐量子）
                   </span>
-                  <div className="text-xs text-slate-400 font-bold mb-2 leading-normal">
-                    Cloudflare Workers 上の FIDO2 署名検証に加え、端末内で AES-256-GCM 保護された NIST FIPS 204 <strong className="text-emerald-500">ML-DSA-65 耐量子鍵</strong>による二重署名を発行・検証します。
-                  </div>
                   <div className="flex flex-wrap gap-1.5 mb-3 text-[9px] font-mono">
                     <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">ML-DSA-65</span>
                     <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-400 border border-indigo-500/30">HMAC-SHA-512</span>
@@ -12015,10 +11556,7 @@ export default function App() {
       {confirmTweetDeleteTarget && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center z-[300] p-4 animate-fadeIn">
           <div className={`p-6 rounded-3xl w-full max-w-sm ${styles.bgCard} border ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
-            <h3 className="font-extrabold text-sm mb-3 text-rose-500 flex items-center gap-2 select-none"><Icon name="AlertTriangle" /> 投稿を完全削除しますか？</h3>
-            <p className={`text-xs ${styles.textMuted} mb-5 leading-normal`}>
-              この投稿はFirestoreデータベースから完全に削除され、元に戻すことはできません。よろしいですか？
-            </p>
+            <h3 className="font-extrabold text-sm mb-5 text-rose-500 flex items-center gap-2 select-none"><Icon name="AlertTriangle" /> 投稿を完全削除しますか？</h3>
             <div className="flex gap-3 justify-end select-none">
               <button onClick={() => setConfirmTweetDeleteTarget(null)} className="px-4 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 bg-transparent text-slate-500 cursor-pointer border-0">キャンセル</button>
               <button onClick={() => handleDeleteTweet(confirmTweetDeleteTarget)} disabled={isPending} className="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-md cursor-pointer border-0">{isPending ? "完全削除中..." : "Firestoreから完全削除"}</button>
@@ -12031,10 +11569,7 @@ export default function App() {
       {confirmDeleteTarget && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center z-[300] p-4 animate-fadeIn">
           <div className={`p-6 rounded-3xl w-full max-w-sm ${styles.bgCard} border ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
-            <h3 className="font-extrabold text-sm mb-3 text-rose-500 flex items-center gap-2 select-none"><Icon name="AlertTriangle" /> メッセージを完全削除しますか？</h3>
-            <p className={`text-xs ${styles.textMuted} mb-5 leading-normal`}>
-              このチャットメッセージはFirestoreデータベースから完全に削除され、元に戻すことはできません。よろしいですか？
-            </p>
+            <h3 className="font-extrabold text-sm mb-5 text-rose-500 flex items-center gap-2 select-none"><Icon name="AlertTriangle" /> メッセージを完全削除しますか？</h3>
             <div className="flex gap-3 justify-end select-none">
               <button onClick={() => setConfirmDeleteTarget(null)} className="px-4 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 bg-transparent text-slate-500 cursor-pointer border-0">キャンセル</button>
               <button onClick={() => handleDeleteMessage(confirmDeleteTarget)} disabled={isPending} className="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-md cursor-pointer border-0">{isPending ? "完全削除中..." : "Firestoreから完全削除"}</button>
@@ -12047,10 +11582,7 @@ export default function App() {
       {confirmReplyDeleteTarget && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center z-[300] p-4 animate-fadeIn">
           <div className={`p-6 rounded-3xl w-full max-w-sm ${styles.bgCard} border ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
-            <h3 className="font-extrabold text-sm mb-3 text-rose-500 flex items-center gap-2 select-none"><Icon name="AlertTriangle" /> 返信を完全削除しますか？</h3>
-            <p className={`text-xs ${styles.textMuted} mb-5 leading-normal`}>
-              この返信はFirestoreデータベースから完全に削除され、元に戻すことはできません。よろしいですか？
-            </p>
+            <h3 className="font-extrabold text-sm mb-5 text-rose-500 flex items-center gap-2 select-none"><Icon name="AlertTriangle" /> 返信を完全削除しますか？</h3>
             <div className="flex gap-3 justify-end select-none">
               <button onClick={() => setConfirmReplyDeleteTarget(null)} className="px-4 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 bg-transparent text-slate-500 cursor-pointer border-0">キャンセル</button>
               <button onClick={() => handleDeleteReply(confirmReplyDeleteTarget)} disabled={isPending} className="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-md cursor-pointer border-0">{isPending ? "完全削除中..." : "Firestoreから完全削除"}</button>
@@ -12063,10 +11595,7 @@ export default function App() {
       {confirmNewsDeleteTarget && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center z-[300] p-4 animate-fadeIn">
           <div className={`p-6 rounded-3xl w-full max-w-sm ${styles.bgCard} border ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
-            <h3 className="font-extrabold text-sm mb-3 text-rose-500 flex items-center gap-2 select-none"><Icon name="AlertTriangle" /> ニュースを完全削除しますか？</h3>
-            <p className={`text-xs ${styles.textMuted} mb-5 leading-normal`}>
-              この公式ニュースは管理者権限によりFirestoreデータベースから完全に削除されます。よろしいですか？
-            </p>
+            <h3 className="font-extrabold text-sm mb-5 text-rose-500 flex items-center gap-2 select-none"><Icon name="AlertTriangle" /> ニュースを完全削除しますか？</h3>
             <div className="flex gap-3 justify-end select-none">
               <button onClick={() => setConfirmNewsDeleteTarget(null)} className="px-4 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 bg-transparent text-slate-500 cursor-pointer border-0">キャンセル</button>
               <button onClick={() => handleDeleteNews(confirmNewsDeleteTarget)} disabled={isPending} className="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-md cursor-pointer border-0">{isPending ? "完全削除中..." : "Firestoreから完全削除"}</button>
@@ -12139,7 +11668,6 @@ export default function App() {
         <div className="fixed inset-0 bg-black/85 flex items-center justify-center z-[300] p-4 animate-fadeIn">
           <div className={`p-6 rounded-3xl w-full max-w-md shadow-2xl space-y-4 border ${styles.bgCard} ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
             <div className={`flex justify-between items-center border-b pb-2 ${styles.borderMain}`}><h3 className="font-black text-sm flex items-center gap-1.5 text-rose-500"><Icon name="Bug" /> バグを報告する</h3><button onClick={()=>{setIsBugReportModalOpen(false);setBugReportText('');}} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"><Icon name="X" /></button></div>
-            <div className="text-xs text-slate-500 font-bold mb-2">不具合の内容を詳しく教えてください。</div>
             <textarea
               className={`w-full p-3 rounded-xl min-h-[120px] text-xs font-bold outline-none border focus:border-rose-500 ${styles.bgInput}`}
               placeholder="・〇〇の画面でエラーが出る&#10;・〇〇のボタンが押せない&#10;・〇〇するとアプリが落ちる など"
@@ -12180,7 +11708,6 @@ export default function App() {
               対象ユーザー: @{reportTarget.u}<br/>
               内容: {reportTarget.type === 'tweet' ? reportTarget.t : (reportTarget.t || 'メディア/スタンプ')}
             </div>
-            <div className="text-xs text-slate-500 font-bold mb-2">通報理由を入力してください:</div>
             <textarea
               className={`w-full p-3 rounded-xl min-h-[100px] text-xs font-bold outline-none border focus:border-rose-500 ${styles.bgInput}`}
               placeholder="・スパム/荒らし&#10;・誹謗中傷&#10;・不適切なコンテンツ など"
@@ -12468,9 +11995,6 @@ export default function App() {
               {renderAvatarBox(avatarResetTarget, false, "w-12 h-12 text-base font-black")}
               <div className="min-w-0">
                 <div className="font-black text-sm truncate">@{avatarResetTarget}</div>
-                <div className={`text-[11px] font-bold ${styles.textMuted}`}>
-                  現在のアイコンを削除し、初期画像（イニシャル）に戻します。
-                </div>
               </div>
             </div>
 

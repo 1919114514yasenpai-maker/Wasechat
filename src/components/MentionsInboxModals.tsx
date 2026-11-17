@@ -448,9 +448,6 @@ export const NotificationInboxModal: React.FC<NotificationInboxModalProps> = ({
                   ? '@メンションの通知はまだありません'
                   : '通知はまだありません'}
               </div>
-              <p className={`text-[11px] ${styles.textMuted} leading-relaxed max-w-xs mx-auto`}>
-                投稿やトークで「@ユーザーID」とメンションされたときや、投稿への返信・いいねが届くとここに表示されます。
-              </p>
             </div>
           ) : (
             filteredEntries.map((entry) => {

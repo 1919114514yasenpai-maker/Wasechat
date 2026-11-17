@@ -265,7 +265,6 @@ export const TimelinePrivacyModal: React.FC<TimelinePrivacyModalProps> = ({
             </div>
             <div className="min-w-0">
               <h3 className="font-black text-sm truncate">{heading}</h3>
-              <p className={`text-[10px] font-bold ${styles.textMuted} truncate`}>{sub}</p>
             </div>
           </div>
           <button
@@ -330,9 +329,6 @@ export const TimelinePrivacyModal: React.FC<TimelinePrivacyModalProps> = ({
                       </span>
                     )}
                   </div>
-                  <p className={`text-[11px] font-medium leading-relaxed ${styles.textMuted}`}>
-                    {opt.description}
-                  </p>
                   {audienceHint && (
                     <div className="inline-flex items-center gap-1 text-[10px] font-black text-purple-600 dark:text-purple-300 bg-purple-500/10 px-2 py-0.5 rounded-full">
                       <Icon name={opt.icon} size={10} />
@@ -343,12 +339,6 @@ export const TimelinePrivacyModal: React.FC<TimelinePrivacyModalProps> = ({
               </button>
             );
           })}
-
-          <div className={`p-3 rounded-2xl border ${styles.borderMain} bg-slate-500/5 text-[10px] font-bold ${styles.textMuted} leading-relaxed`}>
-            {isTweetMode
-              ? '※ 変更は即座にタイムラインとプロフィールへ反映されます。投稿者本人は常に閲覧できます。'
-              : '※ 投稿作成時にも投稿ごとに公開範囲を選べ、投稿後から1件ずつ変更することもできます。'}
-          </div>
         </div>
       </div>
     </div>
