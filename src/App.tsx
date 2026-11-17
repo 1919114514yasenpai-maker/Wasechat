@@ -83,6 +83,12 @@ import TimelinePrivacyModal, {
   isLockedAccount,
   type TimelineVisibility,
 } from './components/TimelinePrivacyModal';
+import RoomSettingsModal, {
+  isRoomMutedForUser,
+  pruneExpiredMutedRooms,
+  formatMuteRemainingLabel,
+  type MutedRoomsMap,
+} from './components/RoomSettingsModal';
 
 const ADMIN_USERS = ["Mutsu_0120", "Mutsu_0120sub", "wasechat_develop",];
 const appId = 'c_68da442d1d346823_migration_html-842';
@@ -854,6 +860,10 @@ export default function App() {
   const [isBookmarkListEditOpen, setIsBookmarkListEditOpen] = useState(false);
   const [editingBookmarkList, setEditingBookmarkList] = useState<BookmarkListItem | null>(null);
   const [isRoomBookmarksOpen, setIsRoomBookmarksOpen] = useState(false);
+  const [isRoomSettingsOpen, setIsRoomSettingsOpen] = useState(false);
+  const [isMuteSaving, setIsMuteSaving] = useState(false);
+  const [muteClockTick, setMuteClockTick] = useState(() => Date.now());
+  const [localMutedRooms, setLocalMutedRooms] = useState<MutedRoomsMap>({});
   const [sharingBookmarkList, setSharingBookmarkList] = useState<BookmarkListItem | null>(null);
   const [isBookmarkBusy, setIsBookmarkBusy] = useState(false);
   const [recentSavedBookmark, setRecentSavedBookmark] = useState<BookmarkItem | null>(null);
@@ -1377,6 +1387,103 @@ export default function App() {
     });
   }, [allRoomsList, loginUser?.id, currentUser?.uid, leftPrivateRooms]);
 
+  // ルームごとの通知ミュート状態（Firestoreの users/{id}.mutedRooms とローカルキャッシュを同期）
+  useEffect(() => {
+    if (!loginUser?.id) {
+      setLocalMutedRooms({});
+      return;
+    }
+    const remoteMuted = dbUsers?.[loginUser.id]?.mutedRooms;
+    if (remoteMuted && typeof remoteMuted === 'object') {
+      const cleaned = pruneExpiredMutedRooms(remoteMuted);
+      setLocalMutedRooms(cleaned);
+      safeStorage.setItem('wase_muted_rooms_' + loginUser.id, JSON.stringify(cleaned));
+      return;
+    }
+    try {
+      const saved = safeStorage.getItem('wase_muted_rooms_' + loginUser.id);
+      if (saved) {
+        setLocalMutedRooms(pruneExpiredMutedRooms(JSON.parse(saved)));
+      }
+    } catch {}
+  }, [loginUser?.id, dbUsers?.[loginUser?.id]?.mutedRooms]);
+
+  const effectiveMutedRooms = useMemo<MutedRoomsMap>(() => {
+    const remoteMuted = loginUser?.id ? dbUsers?.[loginUser.id]?.mutedRooms : undefined;
+    if (remoteMuted && typeof remoteMuted === 'object') {
+      return remoteMuted;
+    }
+    return localMutedRooms;
+  }, [loginUser?.id, dbUsers, localMutedRooms]);
+
+  // 一時ミュートの期限切れをUIに自動反映するタイマー
+  useEffect(() => {
+    const hasTimedMute = Object.values(effectiveMutedRooms || {}).some(
+      (v) => typeof v === 'number' && v > 0
+    );
+    if (!hasTimedMute && !isRoomSettingsOpen) return;
+    setMuteClockTick(Date.now());
+    const timer = window.setInterval(() => {
+      setMuteClockTick(Date.now());
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [effectiveMutedRooms, isRoomSettingsOpen]);
+
+  const handleSetRoomMute = async (targetRoomId: string, durationMs: number) => {
+    if (!loginUser?.id || !targetRoomId || isMuteSaving) return;
+    setIsMuteSaving(true);
+    try {
+      const now = Date.now();
+      const nextMuted = pruneExpiredMutedRooms(effectiveMutedRooms, now);
+      nextMuted[targetRoomId] = durationMs === -1 ? -1 : now + durationMs;
+      setLocalMutedRooms(nextMuted);
+      setMuteClockTick(now);
+      safeStorage.setItem('wase_muted_rooms_' + loginUser.id, JSON.stringify(nextMuted));
+      setDbUsers((prev: any) =>
+        prev?.[loginUser.id]
+          ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], mutedRooms: nextMuted } }
+          : prev
+      );
+      if (isDbReady) {
+        await fb.upd(getDocRef('users', loginUser.id), { mutedRooms: nextMuted });
+      }
+      const label = formatMuteRemainingLabel(nextMuted[targetRoomId], now);
+      showToast(`🔕 通知をミュートしました（${label}）`);
+    } catch (e) {
+      console.error('Failed to mute room:', e);
+      showToast('⚠️ ミュート設定の保存に失敗しました');
+    } finally {
+      setIsMuteSaving(false);
+    }
+  };
+
+  const handleUnmuteRoom = async (targetRoomId: string) => {
+    if (!loginUser?.id || !targetRoomId || isMuteSaving) return;
+    setIsMuteSaving(true);
+    try {
+      const now = Date.now();
+      const nextMuted = pruneExpiredMutedRooms(effectiveMutedRooms, now);
+      delete nextMuted[targetRoomId];
+      setLocalMutedRooms(nextMuted);
+      setMuteClockTick(now);
+      safeStorage.setItem('wase_muted_rooms_' + loginUser.id, JSON.stringify(nextMuted));
+      setDbUsers((prev: any) =>
+        prev?.[loginUser.id]
+          ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], mutedRooms: nextMuted } }
+          : prev
+      );
+      if (isDbReady) {
+        await fb.upd(getDocRef('users', loginUser.id), { mutedRooms: nextMuted });
+      }
+      showToast('🔔 通知ミュートを解除しました');
+    } catch (e) {
+      console.error('Failed to unmute room:', e);
+      showToast('⚠️ ミュート解除の保存に失敗しました');
+    } finally {
+      setIsMuteSaving(false);
+    }
+  };
+
   useEffect(() => {
     if (!loginUser?.id) {
       seenMessageIdsRef.current = null;
@@ -1399,6 +1506,9 @@ export default function App() {
       if (m.u === loginUser.id) return;
       const isFreshMessage = typeof m.time === 'number' && m.time > appStartTimeRef.current - 5000;
       if (!isFreshMessage) return;
+
+      // ミュート中のルームは通知を抑止する
+      if (isRoomMutedForUser(effectiveMutedRooms, m.roomId)) return;
 
       const isDM =
         typeof m.roomId === 'string' &&
@@ -1443,7 +1553,7 @@ export default function App() {
     });
 
     prevMessagesRef.current = allMessages;
-  }, [allMessages, loginUser?.id, joinedPrivateRooms, allRoomsList, dbUsers, allFriends]);
+  }, [allMessages, loginUser?.id, joinedPrivateRooms, allRoomsList, dbUsers, allFriends, effectiveMutedRooms]);
 
   // 現在の部屋を閲覧したときに未読状態をクリア（既読タイムスタンプ更新）
   useEffect(() => {
@@ -4155,17 +4265,28 @@ export default function App() {
     }).catch(() => null);
   };
 
-  // 24/7 Serverless Web Push Sender with multi-device & automatic failover
-  const sendPushNotificationToUser = async (targetUserId: string, title: string, body: string, pushTag?: string) => {
+  // 24/7 Serverless Web Push Sender with multi-device, room mute check & automatic failover
+  const sendPushNotificationToUser = async (
+    targetUserId: string,
+    title: string,
+    body: string,
+    pushTag?: string,
+    roomId?: string
+  ) => {
     try {
       if (!targetUserId) return;
-      let targetPushData = dbUsers?.[targetUserId]?.pushSubscription;
-      if (!targetPushData) {
+      let targetUserData = dbUsers?.[targetUserId];
+      if (!targetUserData || !targetUserData.pushSubscription) {
         const targetUserSnap = await fb.getDoc(getDocRef('users', targetUserId));
         if (targetUserSnap.exists()) {
-          targetPushData = targetUserSnap.data()?.pushSubscription;
+          targetUserData = targetUserSnap.data();
         }
       }
+      // 対象ユーザーがこのルームをミュート中の場合はプッシュ通知を送信しない
+      if (roomId && isRoomMutedForUser(targetUserData?.mutedRooms, roomId)) {
+        return;
+      }
+      const targetPushData = targetUserData?.pushSubscription;
       const subscriptions = extractValidPushSubscriptions(targetPushData);
       if (subscriptions.length === 0) return;
 
@@ -4221,7 +4342,8 @@ export default function App() {
           dmTargetUserId,
           `💬 ${senderLabel} (DM)`,
           displayText,
-          pushTag
+          pushTag,
+          msgDoc.roomId
         );
       }
     }
@@ -4261,7 +4383,8 @@ export default function App() {
           targetId,
           `🔔 ${senderLabel} からのメンション`,
           displayText,
-          pushTag
+          pushTag,
+          msgDoc.roomId
         );
       });
     }
@@ -4275,7 +4398,8 @@ export default function App() {
           memberId,
           `🔒 ${priRoomName}`,
           `${senderLabel}: ${displayText}`,
-          pushTag
+          pushTag,
+          msgDoc.roomId
         );
       });
     }
@@ -7016,6 +7140,9 @@ export default function App() {
                               >
                                 <Icon name="Lock" size={11} className={isCurrentActive ? "text-purple-500 shrink-0" : "text-slate-400 shrink-0"} />
                                 <span className="truncate flex-1">{name}</span>
+                                {isRoomMutedForUser(effectiveMutedRooms, priId, muteClockTick) && (
+                                  <Icon name="BellOff" size={11} className="text-rose-400 shrink-0" />
+                                )}
                                 {renderUnreadBadge(priUnread)}
                               </button>
                               <button 
@@ -7122,24 +7249,46 @@ export default function App() {
             </div>
             <div className="flex items-center gap-2 md:gap-4">
               {isChatRoom && (
-                <button
-                  type="button"
-                  onClick={() => setIsRoomBookmarksOpen(true)}
-                  className="p-2 relative bg-transparent border-0 cursor-pointer text-slate-500 hover:text-amber-500 transition"
-                  title="このトークの保存済み・まとめ"
-                  aria-label="このトークの保存済み・まとめ"
-                >
-                  <Icon name="Bookmark" size={19} />
-                  {(() => {
-                    const roomBmCount = bookmarks.filter((b) => b.roomId === room).length;
-                    if (roomBmCount === 0) return null;
-                    return (
-                      <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[9px] font-black flex items-center justify-center tabular-nums">
-                        {roomBmCount > 99 ? '99+' : roomBmCount}
-                      </span>
-                    );
-                  })()}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setIsRoomSettingsOpen(true)}
+                    className={`p-2 relative bg-transparent border-0 cursor-pointer transition ${
+                      isRoomMutedForUser(effectiveMutedRooms, room, muteClockTick)
+                        ? 'text-rose-500 hover:text-rose-600'
+                        : 'text-slate-500 hover:text-purple-500'
+                    }`}
+                    title={
+                      isRoomMutedForUser(effectiveMutedRooms, room, muteClockTick)
+                        ? 'ルーム設定（通知ミュート中）'
+                        : 'ルーム設定'
+                    }
+                    aria-label="ルーム設定"
+                  >
+                    <Icon
+                      name={isRoomMutedForUser(effectiveMutedRooms, room, muteClockTick) ? 'BellOff' : 'Settings'}
+                      size={19}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsRoomBookmarksOpen(true)}
+                    className="p-2 relative bg-transparent border-0 cursor-pointer text-slate-500 hover:text-amber-500 transition"
+                    title="このトークの保存済み・まとめ"
+                    aria-label="このトークの保存済み・まとめ"
+                  >
+                    <Icon name="Bookmark" size={19} />
+                    {(() => {
+                      const roomBmCount = bookmarks.filter((b) => b.roomId === room).length;
+                      if (roomBmCount === 0) return null;
+                      return (
+                        <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[9px] font-black flex items-center justify-center tabular-nums">
+                          {roomBmCount > 99 ? '99+' : roomBmCount}
+                        </span>
+                      );
+                    })()}
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -7762,6 +7911,33 @@ export default function App() {
                   }} className="px-3 py-1.5 bg-purple-100 hover:bg-purple-200 text-purple-600 dark:bg-purple-900/30 dark:hover:bg-purple-900/50 dark:text-purple-400 rounded-lg text-xs font-black transition-colors">
                     <Icon name="UserPlus" size={12} className="inline mr-1" /> 招待
                   </button>
+                </div>
+              )}
+              {isRoomMutedForUser(effectiveMutedRooms, room, muteClockTick) && (
+                <div className="bg-rose-500/10 border-b border-rose-500/20 px-4 py-2 flex items-center justify-between gap-2 text-xs font-bold text-rose-600 dark:text-rose-300 shrink-0 z-20 animate-fadeIn">
+                  <span className="flex items-center gap-1.5 truncate">
+                    <Icon name="BellOff" size={13} className="shrink-0" />
+                    <span className="truncate">
+                      通知ミュート中（{formatMuteRemainingLabel(effectiveMutedRooms?.[room], muteClockTick)}）
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isMuteSaving}
+                      onClick={() => handleUnmuteRoom(room)}
+                      className="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-600 text-white text-[10px] font-black border-0 cursor-pointer transition"
+                    >
+                      解除
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsRoomSettingsOpen(true)}
+                      className="px-2 py-1 rounded-lg bg-transparent border border-rose-500/35 hover:bg-rose-500/15 text-rose-600 dark:text-rose-300 text-[10px] font-black cursor-pointer transition"
+                    >
+                      変更
+                    </button>
+                  </div>
                 </div>
               )}
               {/* ピン留めメッセージのヘッダーバナー */}
@@ -12446,6 +12622,30 @@ export default function App() {
         onShareListToCurrentRoom={(list, items) => handleShareBookmarkListToRoom(room, list, items)}
         styles={styles}
         primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+      />
+
+      <RoomSettingsModal
+        isOpen={isRoomSettingsOpen && isChatRoom}
+        onClose={() => setIsRoomSettingsOpen(false)}
+        roomId={room}
+        roomName={resolveRoomDisplayName(room)}
+        isDark={theme === 'dark'}
+        muteUntil={effectiveMutedRooms?.[room]}
+        nowTick={muteClockTick}
+        isSaving={isMuteSaving}
+        onSetMuteDuration={(durationMs) => handleSetRoomMute(room, durationMs)}
+        onUnmute={() => handleUnmuteRoom(room)}
+        isPrivateRoom={room.startsWith('pri_') && room !== 'private_rooms'}
+        onInviteFriend={
+          room.startsWith('pri_') && room !== 'private_rooms'
+            ? () => setIsInviteModalOpen(true)
+            : undefined
+        }
+        onLeavePrivateRoom={
+          room.startsWith('pri_') && room !== 'private_rooms'
+            ? () => handleLeavePrivateRoom(room)
+            : undefined
+        }
       />
 
       <ShareBookmarkListModal

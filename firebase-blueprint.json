@@ -38,7 +38,8 @@
         "following": { "type": "object" },
         "followers": { "type": "object" },
         "roles": { "type": "array", "maxItems": 20 },
-        "timelineVisibility": { "type": "string", "enum": ["public", "mutual", "followers", "following"] }
+        "timelineVisibility": { "type": "string", "enum": ["public", "mutual", "followers", "following"] },
+        "mutedRooms": { "type": "object", "description": "Map of roomId to mute expiration timestamp in ms (-1 for indefinite)." }
       },
       "required": ["id", "time"]
     },
