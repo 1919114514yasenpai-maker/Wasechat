@@ -752,6 +752,110 @@ describe('Wasechat Security Fortress Rules', () => {
     // Bob cannot delete Alice's bookmark
     await assertFails(bobCtx.firestore().doc(`${rootPath}/bookmarks/bm_1234567890abcdef`).delete());
   });
+
+  // [24] @Mentions & Dedicated Inbox Notifications Zero-Trust Isolation
+  it('Payload [24] - Should allow creating targeted mention notification for real user while blocking spoofing, cross-reads, and content tampering', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', time: 0 });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', time: 0 });
+      await db.doc(`${rootPath}/users/carol`).set({ id: 'carol', authUid: 'carol_uid', time: 0 });
+    });
+
+    const aliceCtx = testEnv.authenticatedContext('alice_uid');
+    const bobCtx = testEnv.authenticatedContext('bob_uid');
+    const carolCtx = testEnv.authenticatedContext('carol_uid');
+    const now = Date.now();
+
+    const validNotif = {
+      id: 'notif_mention_bob_1',
+      recipientId: 'bob',
+      recipientUid: 'bob_uid',
+      senderId: 'alice',
+      senderUid: 'alice_uid',
+      type: 'mention_tweet',
+      sourceId: 'tweet_123',
+      roomId: 'timeline',
+      roomName: 'タイムライン',
+      excerpt: '@bob お疲れ様です！',
+      isAnonymous: false,
+      isRead: false,
+      createdAt: now
+    };
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/inbox_notifications/notif_mention_bob_1`).set(validNotif));
+
+    // Spoofing senderId fails
+    await assertFails(carolCtx.firestore().doc(`${rootPath}/inbox_notifications/notif_spoof_1`).set({
+      ...validNotif,
+      id: 'notif_spoof_1',
+      senderUid: 'carol_uid'
+    }));
+
+    // Wrong recipientUid pairing fails
+    await assertFails(aliceCtx.firestore().doc(`${rootPath}/inbox_notifications/notif_mismatch`).set({
+      ...validNotif,
+      id: 'notif_mismatch',
+      recipientUid: 'carol_uid'
+    }));
+
+    // Pre-marked as read fails
+    await assertFails(aliceCtx.firestore().doc(`${rootPath}/inbox_notifications/notif_preread`).set({
+      ...validNotif,
+      id: 'notif_preread',
+      isRead: true
+    }));
+
+    // Carol cannot read or list Bob's notifications
+    await assertFails(carolCtx.firestore().doc(`${rootPath}/inbox_notifications/notif_mention_bob_1`).get());
+    await assertFails(carolCtx.firestore().collection(`${rootPath}/inbox_notifications`).get());
+
+    // Bob can list his own notifications and mark isRead = true, but cannot tamper with excerpt
+    await assertSucceeds(
+      bobCtx.firestore().collection(`${rootPath}/inbox_notifications`).where('recipientUid', '==', 'bob_uid').get()
+    );
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/inbox_notifications/notif_mention_bob_1`).update({
+      excerpt: 'tampered text',
+      isRead: true
+    }));
+    await assertSucceeds(bobCtx.firestore().doc(`${rootPath}/inbox_notifications/notif_mention_bob_1`).update({
+      isRead: true
+    }));
+  });
+
+  // [25] Admin-only Official Account & Verification Enforcement
+  it('Payload [25] - Should allow only admins to set isOfficial and isOfficialVerified and deny user self-verification', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/admin_u`).set({ id: 'admin_u', authUid: 'admin_uid', isAdmin: true, role: 'admin', time: 0 });
+      await db.doc(`${rootPath}/admins/admin_uid`).set({ role: 'admin', userId: 'admin_u', time: 0 });
+      await db.doc(`${rootPath}/users/official_u`).set({ id: 'official_u', authUid: 'official_uid', isOfficial: true, isOfficialVerified: false, time: 0 });
+    });
+
+    const adminCtx = testEnv.authenticatedContext('admin_uid');
+    const officialCtx = testEnv.authenticatedContext('official_uid');
+    const newUserCtx = testEnv.authenticatedContext('new_user_uid');
+
+    // New user cannot self-assign isOfficialVerified on create
+    await assertFails(newUserCtx.firestore().doc(`${rootPath}/users/self_verified`).set({
+      id: 'self_verified',
+      authUid: 'new_user_uid',
+      isOfficialVerified: true,
+      time: Date.now()
+    }));
+
+    // Official user cannot self-verify on update
+    await assertFails(officialCtx.firestore().doc(`${rootPath}/users/official_u`).update({
+      isOfficialVerified: true
+    }));
+
+    // Admin can grant and revoke official verification
+    await assertSucceeds(adminCtx.firestore().doc(`${rootPath}/users/official_u`).update({
+      isOfficialVerified: true
+    }));
+    await assertSucceeds(adminCtx.firestore().doc(`${rootPath}/users/official_u`).update({
+      isOfficialVerified: false
+    }));
+  });
 });
 
 

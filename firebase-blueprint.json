@@ -30,6 +30,7 @@
         "disabledLegacyLogin": { "type": "boolean" },
         "lastGiftTxId": { "type": "string", "maxLength": 128 },
         "isOfficial": { "type": "boolean" },
+        "isOfficialVerified": { "type": "boolean" },
         "avatarResetReason": { "type": "string", "maxLength": 900 },
         "avatarResetAt": { "type": "number" },
         "avatarResetBy": { "type": "string", "maxLength": 48 },
@@ -373,6 +374,28 @@
         "updatedAt": { "type": "number" }
       },
       "required": ["id", "ownerId", "ownerUid", "targetType", "targetId", "listIds", "authorId", "previewText", "createdAt", "updatedAt"]
+    },
+    "InboxNotification": {
+      "title": "InboxNotification",
+      "description": "Recipient-isolated cross-device notifications for @mentions, timeline replies, and likes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^notif_[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "recipientId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "minLength": 1, "maxLength": 48 },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "minLength": 1, "maxLength": 48 },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "enum": ["mention_tweet", "mention_reply", "mention_message", "reply_tweet", "like_tweet"] },
+        "sourceId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "minLength": 1, "maxLength": 128 },
+        "parentId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "roomId": { "type": "string", "maxLength": 128 },
+        "roomName": { "type": "string", "maxLength": 64 },
+        "excerpt": { "type": "string", "maxLength": 140 },
+        "isAnonymous": { "type": "boolean" },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "recipientId", "recipientUid", "senderId", "senderUid", "type", "sourceId", "excerpt", "isRead", "createdAt"]
     }
   },
   "firestore": {
@@ -463,6 +486,10 @@
     "/artifacts/{appId}/public/data/bookmarks/{bookmarkId}": {
       "schema": "Bookmark",
       "description": "Private bookmarked timeline posts and chat messages owned by individual users."
+    },
+    "/artifacts/{appId}/public/data/inbox_notifications/{notifId}": {
+      "schema": "InboxNotification",
+      "description": "Recipient-isolated @mention, reply, and like notification inbox entries."
     }
   }
 }

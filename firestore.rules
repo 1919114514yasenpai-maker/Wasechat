@@ -75,7 +75,7 @@ service cloud.firestore {
                'lastActive', 'lastNewsBonusTime', 'passkeys',
                'roleName', 'roleColor', 'roles', 'subIntro', 'ownsCustomId',
                'email', 'authProvider', 'isMigrated', 'disabledLegacyLogin', 'lastGiftTxId',
-               'isOfficial', 'avatarResetReason', 'avatarResetAt', 'avatarResetBy', 'avatarResetAckAt',
+               'isOfficial', 'isOfficialVerified', 'avatarResetReason', 'avatarResetAt', 'avatarResetBy', 'avatarResetAckAt',
                'following', 'followers',
                'pass', 'secretQuestion', 'secretAnswer', 'masterKey'
              ]) &&
@@ -86,6 +86,7 @@ service cloud.firestore {
              (!('coins' in data) || (data.coins is number && data.coins >= 0 && data.coins <= 100000000)) &&
              (!('isAdmin' in data) || data.isAdmin is bool) &&
              (!('isOfficial' in data) || data.isOfficial is bool) &&
+             (!('isOfficialVerified' in data) || data.isOfficialVerified is bool) &&
              (!('role' in data) || (data.role is string && data.role.size() <= 32)) &&
              (!('status' in data) || (data.status is string && data.status.size() <= 140)) &&
              (!('statusMsg' in data) || (data.statusMsg is string && data.statusMsg.size() <= 140)) &&
@@ -111,6 +112,7 @@ service cloud.firestore {
     function isValidAdminUserUpdate(data) {
       return (!('id' in data) || data.id == null || (data.id is string && data.id.size() <= 48 && data.id.matches('^[a-zA-Z0-9_\\-]+$'))) &&
              (!('isOfficial' in data) || data.isOfficial is bool) &&
+             (!('isOfficialVerified' in data) || data.isOfficialVerified is bool) &&
              (!('isAdmin' in data) || data.isAdmin is bool) &&
              (!('role' in data) || data.role == null || (data.role is string && data.role.size() <= 32)) &&
              (!('coins' in data) || data.coins == null || (data.coins is number && data.coins >= 0 && data.coins <= 100000000)) &&
@@ -420,6 +422,25 @@ service cloud.firestore {
              data.updatedAt is number && data.updatedAt >= 0;
     }
 
+    function isValidInboxNotification(data) {
+      return data.keys().hasAll(['id', 'recipientId', 'recipientUid', 'senderId', 'senderUid', 'type', 'sourceId', 'excerpt', 'isRead', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'recipientId', 'recipientUid', 'senderId', 'senderUid', 'type', 'sourceId', 'parentId', 'roomId', 'roomName', 'excerpt', 'isAnonymous', 'isRead', 'createdAt']) &&
+             data.id is string && data.id.size() >= 8 && data.id.size() <= 128 && data.id.matches('^notif_[a-zA-Z0-9_\\-]+$') &&
+             data.recipientId is string && data.recipientId.size() >= 1 && data.recipientId.size() <= 48 && data.recipientId.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.recipientUid is string && data.recipientUid.size() >= 1 && data.recipientUid.size() <= 128 &&
+             data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 48 && data.senderId.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+             data.type in ['mention_tweet', 'mention_reply', 'mention_message', 'reply_tweet', 'like_tweet'] &&
+             data.sourceId is string && data.sourceId.size() >= 1 && data.sourceId.size() <= 128 && data.sourceId.matches('^[a-zA-Z0-9_\\-]+$') &&
+             (!('parentId' in data) || (data.parentId is string && data.parentId.size() <= 128 && data.parentId.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+             (!('roomId' in data) || (data.roomId is string && data.roomId.size() <= 128)) &&
+             (!('roomName' in data) || (data.roomName is string && data.roomName.size() <= 64)) &&
+             data.excerpt is string && data.excerpt.size() <= 140 &&
+             (!('isAnonymous' in data) || data.isAnonymous is bool) &&
+             data.isRead is bool &&
+             data.createdAt is number && data.createdAt >= 0;
+    }
+
     // -------------------------------------------------------------------------
     // 3. APP DATA MATCH BLOCKS
     // -------------------------------------------------------------------------
@@ -436,6 +457,7 @@ service cloud.firestore {
                          incoming().authUid == request.auth.uid &&
                          !('isAdmin' in incoming()) &&
                          !('isOfficial' in incoming()) &&
+                         !('isOfficialVerified' in incoming()) &&
                          (!('role' in incoming()) || incoming().role == 'user') &&
                          (!('coins' in incoming()) || (incoming().coins is number && incoming().coins >= 0 && incoming().coins <= 50));
         allow update: if isSignedIn() &&
@@ -951,6 +973,38 @@ service cloud.firestore {
                          existing().ownerUid == request.auth.uid &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['listIds', 'note', 'previewText', 'roomName', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(bookmarkId) && (existing().ownerUid == request.auth.uid || ownsCustomId(appId, existing().ownerId));
+      }
+
+      // -- DEDICATED INBOX NOTIFICATIONS (@MENTIONS, REPLIES, LIKES) --
+      match /inbox_notifications/{notifId} {
+        allow get: if isSignedIn() && isValidId(notifId) && (resource == null || existing().recipientUid == request.auth.uid);
+        allow list: if isSignedIn() && resource.data.recipientUid == request.auth.uid;
+        allow create: if isSignedIn() &&
+                         isValidId(notifId) &&
+                         isValidInboxNotification(incoming()) &&
+                         incoming().id == notifId &&
+                         incoming().senderUid == request.auth.uid &&
+                         incoming().isRead == false &&
+                         incoming().senderId != incoming().recipientId &&
+                         ownsCustomId(appId, incoming().senderId) &&
+                         exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().recipientId)) &&
+                         (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().recipientId)).data.authUid == incoming().recipientUid ||
+                          ('authUids' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().recipientId)).data &&
+                           incoming().recipientUid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().recipientId)).data.authUids));
+        allow update: if isSignedIn() &&
+                         isValidId(notifId) &&
+                         isValidInboxNotification(incoming()) &&
+                         incoming().id == existing().id &&
+                         incoming().recipientId == existing().recipientId &&
+                         incoming().recipientUid == existing().recipientUid &&
+                         incoming().senderId == existing().senderId &&
+                         incoming().senderUid == existing().senderUid &&
+                         incoming().type == existing().type &&
+                         incoming().sourceId == existing().sourceId &&
+                         incoming().createdAt == existing().createdAt &&
+                         existing().recipientUid == request.auth.uid &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
+        allow delete: if isSignedIn() && isValidId(notifId) && (existing().recipientUid == request.auth.uid || ownsCustomId(appId, existing().recipientId));
       }
 
       // -- DYNAMIC COLLECTIONS --

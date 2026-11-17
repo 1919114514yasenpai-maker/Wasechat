@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, Suspense } from 'react';
+import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
 import { fb } from './firebase';
 import Icon from './components/Icon';
 import { safeStorage } from './lib/storage';
@@ -54,6 +54,20 @@ import {
   type BookmarkTargetType,
   type ShareTargetRoomOption,
 } from './components/BookmarkModals';
+import {
+  MentionSuggestOverlay,
+  NotificationInboxModal,
+  extractMentionUserIds,
+  textMentionsUser,
+  getActiveMentionQuery,
+  insertMentionToken,
+  computeDeterministicNotifId,
+  MAX_INBOX_NOTIFICATIONS,
+  type InboxNotificationItem,
+  type InboxNotificationType,
+  type MentionCandidate,
+} from './components/MentionsInboxModals';
+import OfficialBadge, { isOfficialUserVerified } from './components/OfficialBadge';
 
 const ADMIN_USERS = ["Mutsu_0120", "Mutsu_0120sub", "wasechat_develop",];
 const appId = 'c_68da442d1d346823_migration_html-842';
@@ -293,11 +307,15 @@ const UserLabel = ({ userId, textClassName = "font-bold text-sm" }: {userId:stri
     customRoles = [];
   }
 
+  const isOfficial = Boolean(!isAnon && uData?.isOfficial);
+  const isOfficialVerified = isOfficial ? isOfficialUserVerified(uData) : false;
+
   return (
-    <span className="inline-flex items-center gap-1.5 min-w-0 flex-wrap">
+    <span className="inline-flex items-center gap-1 min-w-0 flex-wrap">
       <span className={`${textClassName} truncate`}>
         @{userId}
       </span>
+      {isOfficial && <OfficialBadge verified={isOfficialVerified} size={14} />}
       {customRoles.map((r: any, idx: number) => (
         <span 
           key={idx}
@@ -883,7 +901,9 @@ export default function App() {
   const fileInputRef = useRef<any>(null);
   const storyFileInputRef = useRef<any>(null);
   const chatFileInputRef = useRef<any>(null);
+  const chatMessageInputRef = useRef<HTMLInputElement | null>(null);
   const tweetTextAreaRef = useRef<any>(null);
+  const replyInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const timelineScrollContainerRef = useRef<any>(null);
   const profileAvatarInputRef = useRef<any>(null);
 
@@ -919,10 +939,18 @@ export default function App() {
     } catch(e) { return []; }
   });
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [inboxNotifications, setInboxNotifications] = useState<InboxNotificationItem[]>([]);
+  const [focusedTweetId, setFocusedTweetId] = useState<string | null>(null);
+  const [mentionContext, setMentionContext] = useState<{
+    target: 'tweet' | 'chat' | string;
+    query: string | null;
+    caret: number | null;
+  } | null>(null);
   const [isRightSidebarOpen, setIsRightSidebarOpen] = useState(false);
 
   const prevTweetsRef = useRef<any[]>([]);
   const prevMessagesRef = useRef<any[]>([]);
+  const prevInboxIdsRef = useRef<Set<string> | null>(null);
   const appStartTimeRef = useRef(Date.now());
   const markedReadRef = useRef<Set<string>>(new Set());
 
@@ -1723,6 +1751,80 @@ export default function App() {
       unsubLists();
     };
   }, [isDbReady, currentUser?.uid, loginUser?.id]);
+
+  // Real-time subscription for recipient-isolated Dedicated Notification Inbox (@mentions, replies, likes)
+  useEffect(() => {
+    const uid = fb.auth.currentUser?.uid || currentUser?.uid;
+    if (!isDbReady || !currentUser || !loginUser?.id || !uid) {
+      setInboxNotifications([]);
+      prevInboxIdsRef.current = null;
+      return;
+    }
+
+    const cacheKey = `wase_inbox_notifications_${loginUser.id}`;
+    try {
+      const cached = safeStorage.getItem(cacheKey);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed)) setInboxNotifications(parsed);
+      }
+    } catch {}
+
+    const unsubInbox = fb.onSnap(
+      fb.query(
+        getColRef('inbox_notifications'),
+        fb.where('recipientUid', '==', uid),
+        fb.limit(MAX_INBOX_NOTIFICATIONS)
+      ),
+      (snap: any) => {
+        const list: InboxNotificationItem[] = [];
+        snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() } as InboxNotificationItem));
+        list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+        if (prevInboxIdsRef.current !== null) {
+          const newestUnread = list.find(
+            (n) =>
+              !n.isRead &&
+              !prevInboxIdsRef.current!.has(n.id) &&
+              (n.createdAt || 0) > appStartTimeRef.current - 5000
+          );
+          if (newestUnread) {
+            const who = newestUnread.isAnonymous ? '匿名ユーザー' : `@${newestUnread.senderId}`;
+            const actionText =
+              newestUnread.type === 'mention_tweet' || newestUnread.type === 'mention_reply' || newestUnread.type === 'mention_message'
+                ? 'あなたをメンションしました'
+                : newestUnread.type === 'reply_tweet'
+                ? 'あなたの投稿に返信しました'
+                : 'あなたの投稿にいいねしました';
+            showToast(`🔔 ${who} が${actionText}`);
+          }
+        }
+        prevInboxIdsRef.current = new Set(list.map((n) => n.id));
+        setInboxNotifications(list);
+        safeStorage.setItem(cacheKey, JSON.stringify(list));
+      },
+      (err: any) => console.warn('Inbox notifications sub warning:', err)
+    );
+
+    return () => unsubInbox();
+  }, [isDbReady, currentUser?.uid, loginUser?.id]);
+
+  useEffect(() => {
+    if (!focusedTweetId || room !== 'timeline') return;
+    const scrollTimer = setTimeout(() => {
+      const el = document.getElementById(`tweet_card_${focusedTweetId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 80);
+    const clearTimer = setTimeout(() => {
+      setFocusedTweetId((cur) => (cur === focusedTweetId ? null : cur));
+    }, 4000);
+    return () => {
+      clearTimeout(scrollTimer);
+      clearTimeout(clearTimer);
+    };
+  }, [focusedTweetId, room]);
 
   // On-demand fetch for embedded pollId / giftId referenced in loaded DM/Private chat messages
   useEffect(() => {
@@ -3599,6 +3701,10 @@ export default function App() {
     setBookmarkPickerTarget(null);
     setIsRoomBookmarksOpen(false);
     setRecentSavedBookmark(null);
+    setInboxNotifications([]);
+    setFocusedTweetId(null);
+    setMentionContext(null);
+    prevInboxIdsRef.current = null;
     showToast("ログアウトしました");
     try {
       await fb.signAnon(fb.auth);
@@ -3992,6 +4098,34 @@ export default function App() {
     try { 
       await fb.setDoc(getDocRef('messages', msgDoc.id), msgDoc); 
       triggerPushForMessage(msgDoc);
+      const mentionedIds = extractMentionUserIds(textToSave);
+      if (mentionedIds.length > 0) {
+        const allowedRecipients = mentionedIds.filter((targetId) => {
+          if (room.startsWith('dm_')) {
+            const participants =
+              'participants' in dmMeta && Array.isArray(dmMeta.participants) ? dmMeta.participants : [];
+            return participants.includes(targetId);
+          }
+          if (room.startsWith('pri_')) {
+            const priRoom = allRoomsList.find((r) => r.id === room);
+            if (priRoom && Array.isArray(priRoom.members) && priRoom.members.length > 0) {
+              return priRoom.members.includes(targetId);
+            }
+          }
+          return true;
+        });
+        if (allowedRecipients.length > 0) {
+          dispatchInboxNotifications({
+            recipientIds: allowedRecipients,
+            type: 'mention_message',
+            sourceId: msgDoc.id,
+            roomId: room,
+            roomName: resolveRoomDisplayName(room),
+            excerpt: textToSave,
+            isAnonymous: isAnonymousPost,
+          });
+        }
+      }
     } catch (e) { 
       console.warn("Firestore error on message send: using local state fallback", e);
     }
@@ -4429,6 +4563,207 @@ export default function App() {
     }
   };
 
+  // --- @メンション & 専用通知ボックス操作 (コイン消費なし・全ユーザー無料) ---
+  const mentionCandidates = useMemo<MentionCandidate[]>(() => {
+    if (!dbUsers || !loginUser?.id) return [];
+    const friendSet = new Set<string>(
+      Array.isArray(dbUsers[loginUser.id]?.friends) ? dbUsers[loginUser.id].friends : []
+    );
+    allFriends.forEach((f: any) => {
+      if (f?.user === loginUser.id && f?.friend) friendSet.add(f.friend);
+      if (f?.friend === loginUser.id && f?.user) friendSet.add(f.user);
+    });
+
+    const isInChatRoom =
+      room !== 'public_rooms' &&
+      room !== 'thread_rooms' &&
+      room !== 'private_rooms' &&
+      (room === 'public' ||
+        room === 'public_24h' ||
+        room.startsWith('room_') ||
+        room.startsWith('pri_') ||
+        room.startsWith('dm_') ||
+        Boolean(publicRooms[room]) ||
+        Boolean(threadRooms[room]));
+
+    const roomMemberSet = new Set<string>();
+    if (isInChatRoom) {
+      if (room.startsWith('dm_')) {
+        const peer = room.slice(3).split('_').find((part) => part !== loginUser.id);
+        if (peer) roomMemberSet.add(peer);
+      } else if (room.startsWith('pri_')) {
+        const priRoom = allRoomsList.find((r) => r.id === room);
+        if (Array.isArray(priRoom?.members)) {
+          priRoom.members.forEach((m: string) => roomMemberSet.add(m));
+        }
+      }
+      allMessages.forEach((m: any) => {
+        if (m?.roomId === room && m?.u && !m?.isAnonymous) {
+          roomMemberSet.add(m.u);
+        }
+      });
+    }
+
+    return Object.keys(dbUsers)
+      .filter((uid) => uid && uid !== loginUser.id && /^[a-zA-Z0-9_\-]{1,48}$/.test(uid))
+      .map((uid) => {
+        const uDoc = dbUsers[uid];
+        return {
+          id: uid,
+          name: typeof uDoc?.name === 'string' ? uDoc.name : undefined,
+          avatarUrl: typeof uDoc?.avatarUrl === 'string' ? uDoc.avatarUrl : undefined,
+          isOfficial: Boolean(uDoc?.isOfficial),
+          isVerified: isOfficialUserVerified(uDoc),
+          isFriend: friendSet.has(uid),
+          isRoomMember: roomMemberSet.has(uid),
+        };
+      });
+  }, [dbUsers, loginUser?.id, allFriends, allMessages, allRoomsList, room, publicRooms, threadRooms]);
+
+  const dispatchInboxNotifications = async (params: {
+    recipientIds: string[];
+    type: InboxNotificationType;
+    sourceId: string;
+    parentId?: string;
+    roomId?: string;
+    roomName?: string;
+    excerpt: string;
+    isAnonymous?: boolean;
+    deterministicKeyParts?: string[];
+  }) => {
+    const senderUid = fb.auth.currentUser?.uid || currentUser?.uid || '';
+    if (!loginUser?.id || !senderUid || !hasActiveFirebaseOwnership) return;
+
+    const uniqueRecipients = Array.from(new Set(params.recipientIds)).filter(
+      (rid) => rid && rid !== loginUser.id && /^[a-zA-Z0-9_\-]{1,48}$/.test(rid)
+    );
+    if (uniqueRecipients.length === 0) return;
+
+    const cleanExcerpt = sanitizeMessageText(String(params.excerpt || '')).trim().slice(0, 120) || '投稿';
+    const createdAt = Date.now();
+
+    await Promise.all(
+      uniqueRecipients.map(async (recipientId) => {
+        try {
+          const targetDoc = dbUsers?.[recipientId];
+          const recipientUid =
+            (typeof targetDoc?.authUid === 'string' && targetDoc.authUid) ||
+            (Array.isArray(targetDoc?.authUids) && typeof targetDoc.authUids[0] === 'string'
+              ? targetDoc.authUids[0]
+              : '');
+          if (!recipientUid) return;
+
+          const notifId = params.deterministicKeyParts
+            ? computeDeterministicNotifId([...params.deterministicKeyParts, recipientId])
+            : generateSecureId('notif');
+
+          const payload: InboxNotificationItem = {
+            id: notifId,
+            recipientId,
+            recipientUid,
+            senderId: loginUser.id,
+            senderUid,
+            type: params.type,
+            sourceId: String(params.sourceId).slice(0, 128),
+            ...(params.parentId ? { parentId: String(params.parentId).slice(0, 128) } : {}),
+            ...(params.roomId ? { roomId: String(params.roomId).slice(0, 128) } : {}),
+            ...(params.roomName ? { roomName: String(params.roomName).slice(0, 64) } : {}),
+            excerpt: cleanExcerpt,
+            ...(typeof params.isAnonymous === 'boolean' ? { isAnonymous: params.isAnonymous } : {}),
+            isRead: false,
+            createdAt,
+          };
+
+          await fb.setDoc(getDocRef('inbox_notifications', notifId), payload);
+        } catch (err) {
+          console.warn('Inbox notification dispatch skipped:', err);
+        }
+      })
+    );
+  };
+
+  const handleMarkInboxNotificationRead = async (notifId: string) => {
+    if (!loginUser?.id) return;
+    const prevList = inboxNotifications;
+    const nextList = inboxNotifications.map((n) => (n.id === notifId ? { ...n, isRead: true } : n));
+    setInboxNotifications(nextList);
+    safeStorage.setItem(`wase_inbox_notifications_${loginUser.id}`, JSON.stringify(nextList));
+    try {
+      await fb.upd(getDocRef('inbox_notifications', notifId), { isRead: true });
+    } catch (err) {
+      console.warn('Mark inbox read warning:', err);
+      setInboxNotifications(prevList);
+      safeStorage.setItem(`wase_inbox_notifications_${loginUser.id}`, JSON.stringify(prevList));
+    }
+  };
+
+  const handleMarkAllInboxNotificationsRead = async () => {
+    if (!loginUser?.id) return;
+    const unreadItems = inboxNotifications.filter((n) => !n.isRead);
+    const prevList = inboxNotifications;
+    const nextList = inboxNotifications.map((n) => ({ ...n, isRead: true }));
+    setInboxNotifications(nextList);
+    safeStorage.setItem(`wase_inbox_notifications_${loginUser.id}`, JSON.stringify(nextList));
+    setNotifications([]);
+    safeStorage.removeItem('wasechat_notifications');
+
+    if (unreadItems.length > 0) {
+      try {
+        await Promise.all(
+          unreadItems.map((n) => fb.upd(getDocRef('inbox_notifications', n.id), { isRead: true }))
+        );
+      } catch (err) {
+        console.warn('Mark all inbox read warning:', err);
+        setInboxNotifications(prevList);
+        safeStorage.setItem(`wase_inbox_notifications_${loginUser.id}`, JSON.stringify(prevList));
+      }
+    }
+    showToast('すべての通知を既読にしました');
+  };
+
+  const handleClearAllInboxNotifications = async () => {
+    if (!loginUser?.id) return;
+    const prevList = inboxNotifications;
+    setInboxNotifications([]);
+    safeStorage.removeItem(`wase_inbox_notifications_${loginUser.id}`);
+    setNotifications([]);
+    safeStorage.removeItem('wasechat_notifications');
+
+    if (prevList.length > 0) {
+      try {
+        await Promise.all(prevList.map((n) => fb.del(getDocRef('inbox_notifications', n.id)).catch(() => {})));
+      } catch (err) {
+        console.warn('Clear all inbox notifications warning:', err);
+      }
+    }
+    showToast('通知ボックスをクリアしました');
+  };
+
+  const handleNavigateInboxItem = (item: InboxNotificationItem) => {
+    setNotificationsOpen(false);
+    setSelectedBlog(null);
+    if (item.type === 'mention_message' && item.roomId) {
+      setRoom(item.roomId);
+      return;
+    }
+    setRoom('timeline');
+    setTimelineTab('all');
+    const targetTweetId = item.parentId || item.sourceId;
+    if (targetTweetId) {
+      if (item.type === 'reply_tweet' || item.type === 'mention_reply') {
+        setExpandedReplies((prev: any) => ({ ...prev, [targetTweetId]: true }));
+      }
+      setFocusedTweetId(targetTweetId);
+    }
+  };
+
+  const unreadInboxCount =
+    inboxNotifications.filter((n) => !n.isRead).length +
+    notifications.filter((s) => {
+      const rawSource = String(s?.id || '').replace(/^(msg_|tweet_)/, '');
+      return !inboxNotifications.some((n) => n.sourceId === rawSource);
+    }).length;
+
   const handleDeleteTweet = async (tweet: any) => {
     if (!tweet) return;
     if (!isAdmin && tweet.u !== loginUser?.id) {
@@ -4577,6 +4912,18 @@ export default function App() {
 
     try { 
       await fb.setDoc(getDocRef('timeline', newTweet.id), newTweet); 
+      if (!isRT) {
+        const mentionedIds = extractMentionUserIds(textToPost);
+        if (mentionedIds.length > 0) {
+          dispatchInboxNotifications({
+            recipientIds: mentionedIds,
+            type: 'mention_tweet',
+            sourceId: newTweet.id,
+            excerpt: textToPost,
+            isAnonymous: isAnonymousPost,
+          });
+        }
+      }
     } catch(e: any) { 
       console.warn("Firestore error on tweet post: using local state fallback", e);
     } finally { 
@@ -5368,6 +5715,62 @@ export default function App() {
     }
   };
 
+  const handleAdminSetOfficialStatus = async (targetUser: any, nextOfficial: boolean) => {
+    const targetId = typeof targetUser === 'string' ? targetUser : targetUser?.id;
+    if (!targetId || !isAdmin) return;
+    if (!ensureUidOwnershipForWrite('公式アカウント設定')) return;
+    setIsPending(true);
+    const patch = nextOfficial
+      ? { isOfficial: true, isOfficialVerified: false }
+      : { isOfficial: false, isOfficialVerified: false };
+    try {
+      await fb.upd(getDocRef('users', targetId), patch);
+      setDbUsers((prev: any) => {
+        const next = { ...prev, [targetId]: { ...(prev[targetId] || (typeof targetUser === 'object' ? targetUser : { id: targetId })), ...patch } };
+        const safeDict: any = {};
+        Object.keys(next).forEach((k) => { safeDict[k] = sanitizePublicUserRecord(next[k]); });
+        if (typeof window !== 'undefined') (window as any).wase_db_users = safeDict;
+        safeStorage.setItem('wase_db_users', JSON.stringify(safeDict));
+        return next;
+      });
+      if (loginUser?.id === targetId) {
+        setLoginUser((prev: any) => (prev ? { ...prev, ...patch } : prev));
+      }
+      showToast(nextOfficial ? `@${targetId} を公式アカウント（未認証）に設定しました！` : `@${targetId} の公式アカウント設定を解除しました！`);
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, '公式アカウント設定の更新に失敗しました。'));
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  const handleAdminSetOfficialVerified = async (targetUser: any, nextVerified: boolean) => {
+    const targetId = typeof targetUser === 'string' ? targetUser : targetUser?.id;
+    if (!targetId || !isAdmin) return;
+    if (!ensureUidOwnershipForWrite('公式アカウント認証')) return;
+    setIsPending(true);
+    const patch = { isOfficialVerified: nextVerified };
+    try {
+      await fb.upd(getDocRef('users', targetId), patch);
+      setDbUsers((prev: any) => {
+        const next = { ...prev, [targetId]: { ...(prev[targetId] || (typeof targetUser === 'object' ? targetUser : { id: targetId })), ...patch } };
+        const safeDict: any = {};
+        Object.keys(next).forEach((k) => { safeDict[k] = sanitizePublicUserRecord(next[k]); });
+        if (typeof window !== 'undefined') (window as any).wase_db_users = safeDict;
+        safeStorage.setItem('wase_db_users', JSON.stringify(safeDict));
+        return next;
+      });
+      if (loginUser?.id === targetId) {
+        setLoginUser((prev: any) => (prev ? { ...prev, ...patch } : prev));
+      }
+      showToast(nextVerified ? `@${targetId} の公式マークを認証済み（青色）にしました！` : `@${targetId} の公式マークを未認証（灰色）にしました！`);
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, '公式アカウント認証の更新に失敗しました。'));
+    } finally {
+      setIsPending(false);
+    }
+  };
+
   const handleAdminResetAvatar = async () => {
     if (!avatarResetTarget || !loginUser?.id) return;
     if (!ensureUidOwnershipForWrite('プロフィール画像の初期化')) return;
@@ -5497,24 +5900,56 @@ export default function App() {
     return true;
   });
 
-  const renderTextWithLinksAndTags = (text: string) => {
+  const renderTextWithLinksAndTags = (text: string, inverse: boolean = false) => {
     if (!text) return "";
     const sanitizedText = sanitizeMessageText(text);
     
     // Convert markdown [text](url) first, strictly validating http/https protocols
-    const parts = sanitizedText.split(/(\[[^\]]+\]\(https?:\/\/[^\s]+\)|https?:\/\/[^\s]+|#[\w\u3040-\u309f\u30a0-\u30ff\uff00-\uff9f\u4e00-\u9faf]+)/g);
+    const parts = sanitizedText.split(/(\[[^\]]+\]\(https?:\/\/[^\s]+\)|https?:\/\/[^\s]+|#[\w\u3040-\u309f\u30a0-\u30ff\uff00-\uff9f\u4e00-\u9faf]+|@[a-zA-Z0-9_\-]{1,48})/g);
     
     return parts.map((part, i) => {
       if (part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s]+)\)/)) {
         const match = part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s]+)\)/);
         const safeUrl = match ? sanitizeSafeUrl(match[2]) : null;
-        if(match && safeUrl) return <a key={i} href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline break-all font-semibold" style={getCustomInlineStyle('primaryText')}>{match[1]}</a>;
+        if(match && safeUrl) return <a key={i} href={safeUrl} target="_blank" rel="noopener noreferrer" className={inverse ? "text-white underline break-all font-semibold" : "text-blue-500 hover:underline break-all font-semibold"} style={inverse ? undefined : getCustomInlineStyle('primaryText')}>{match[1]}</a>;
       }
       if (part.match(/^https?:\/\/[^\s]+/)) {
         const safeUrl = sanitizeSafeUrl(part);
-        if (safeUrl) return <a key={i} href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline break-all font-semibold" style={getCustomInlineStyle('primaryText')}>{part}</a>;
+        if (safeUrl) return <a key={i} href={safeUrl} target="_blank" rel="noopener noreferrer" className={inverse ? "text-white underline break-all font-semibold" : "text-blue-500 hover:underline break-all font-semibold"} style={inverse ? undefined : getCustomInlineStyle('primaryText')}>{part}</a>;
       }
-      if (part.match(/^#/)) return <button key={i} onClick={(e)=>{e.stopPropagation(); setSelectedHashTag(part); showToast(`タグ「${part}」で絞り込みました`);}} className="hover:underline cursor-pointer bg-transparent border-0 p-0 inline-block text-cyan-600 font-bold" style={getCustomInlineStyle('primaryText')||{}}>{part}</button>;
+      if (part.match(/^#/)) return <button key={i} type="button" onClick={(e)=>{e.stopPropagation(); setSelectedHashTag(part); showToast(`タグ「${part}」で絞り込みました`);}} className={`hover:underline cursor-pointer bg-transparent border-0 p-0 inline-block font-bold ${inverse ? 'text-white/95 underline' : 'text-cyan-600'}`} style={inverse ? undefined : (getCustomInlineStyle('primaryText')||{})}>{part}</button>;
+      if (part.match(/^@[a-zA-Z0-9_\-]{1,48}$/)) {
+        const prevPart = i > 0 ? parts[i - 1] : '';
+        const atBoundary = i === 0 || /[\s\n(（、「。!！?？]$/.test(prevPart);
+        const uid = part.slice(1);
+        if (atBoundary && (dbUsers?.[uid] || uid === loginUser?.id)) {
+          const isSelfMention = uid === loginUser?.id;
+          return (
+            <button
+              key={i}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setProfileTarget(uid);
+              }}
+              className={`cursor-pointer border-0 px-1 py-0.5 mx-0.5 rounded font-black inline-flex items-center gap-0.5 align-baseline transition-opacity hover:opacity-80 ${
+                inverse
+                  ? isSelfMention
+                    ? 'bg-white/25 text-white'
+                    : 'bg-white/15 text-white'
+                  : isSelfMention
+                  ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300'
+                  : 'bg-transparent text-purple-600 dark:text-purple-400 hover:underline px-0'
+              }`}
+            >
+              <span>{part}</span>
+              {dbUsers?.[uid]?.isOfficial && (
+                <OfficialBadge verified={isOfficialUserVerified(dbUsers[uid])} size={12} />
+              )}
+            </button>
+          );
+        }
+      }
       return <span key={i}>{part}</span>;
     });
   };
@@ -5530,9 +5965,27 @@ export default function App() {
     const isReplyExpanded = !!expandedReplies[t.id];
     const likes = t.likes ? Object.keys(t.likes) : []; const isLiked = likes.includes(loginUser?.id);
     const isAnon = !!t.isAnonymous; const isMe = t.u === loginUser?.id;
+    const isFocused = focusedTweetId === t.id;
+    const isMentioningMe = textMentionsUser(t.t, loginUser?.id);
 
     return (
-      <div key={t.id} className={`${styles.bgCard} border ${isPinned ? 'border-2 border-purple-500/80 shadow-lg bg-purple-500/5' : ''} transition-all duration-300 rounded-2xl p-5 flex flex-col justify-between w-full relative animate-fadeIn mb-3.5`} style={getCustomInlineStyle('card')}>
+      <div
+        id={`tweet_card_${t.id}`}
+        key={t.id}
+        className={`${styles.bgCard} border ${
+          isFocused
+            ? 'border-2 border-purple-500 ring-2 ring-purple-500/40 shadow-xl'
+            : isPinned
+            ? 'border-2 border-purple-500/80 shadow-lg bg-purple-500/5'
+            : ''
+        } transition-all duration-300 rounded-2xl p-5 flex flex-col justify-between w-full relative animate-fadeIn mb-3.5`}
+        style={getCustomInlineStyle('card')}
+      >
+        {isMentioningMe && (
+          <div className="mb-2 flex items-center gap-1 text-[11px] font-black text-purple-600 dark:text-purple-300">
+            <Icon name="AtSign" size={12} /> あなた宛のメンション
+          </div>
+        )}
         {isPinned && <div className="absolute top-4 right-14 flex items-center gap-1 bg-purple-500/20 text-purple-600 px-2.5 py-1 rounded-full text-[10px] font-black select-none tracking-wide" style={getCustomInlineStyle('primaryText')}><Icon name="Pin" size={10} className="fill-current" /> 固定</div>}
         <div className="absolute top-4 right-4 flex gap-2 z-40">
           {!isAnon && (
@@ -5628,7 +6081,7 @@ export default function App() {
 
         <div className={`flex items-center justify-between gap-2 ${styles.textMuted} pt-3.5 border-t ${styles.borderMain} mt-1 text-xs font-semibold`}>
           <div className="flex items-center gap-4 sm:gap-6 flex-wrap">
-            <button onClick={async()=>{ const itemRef = getDocRef('timeline', t.id); const snap = await fb.getDoc(itemRef); if(snap.exists()) { const d:any = snap.data(); const ls = d.likes||{}; if(ls[loginUser.id]) delete ls[loginUser.id]; else ls[loginUser.id]=Date.now(); await fb.upd(itemRef, {likes:ls}); } }} className={`flex items-center gap-1.5 transition-colors hover:text-pink-400 bg-transparent py-1 ${isLiked?'text-pink-500':''}`}><Icon name="Heart" size={15} className={isLiked?"fill-current":""} /> いいね <span className={`${theme==='dark'?'bg-[#1e293b] text-[#38bdf8]':'bg-slate-100 text-purple-700'} text-[10px] px-2 py-0.5 rounded-full min-w-[18px]`}>{likes.length}</span></button>
+            <button onClick={async()=>{ const itemRef = getDocRef('timeline', t.id); const snap = await fb.getDoc(itemRef); if(snap.exists()) { const d:any = snap.data(); const ls = d.likes||{}; const wasLiked = Boolean(ls[loginUser.id]); if(wasLiked) delete ls[loginUser.id]; else ls[loginUser.id]=Date.now(); await fb.upd(itemRef, {likes:ls}); if(!wasLiked && t.u && t.u !== loginUser.id) { dispatchInboxNotifications({ recipientIds: [t.u], type: 'like_tweet', sourceId: t.id, excerpt: t.t || (t.isSticker ? 'スタンプ' : '画像投稿'), isAnonymous: false, deterministicKeyParts: ['like', t.id, loginUser.id] }); } } }} className={`flex items-center gap-1.5 transition-colors hover:text-pink-400 bg-transparent py-1 ${isLiked?'text-pink-500':''}`}><Icon name="Heart" size={15} className={isLiked?"fill-current":""} /> いいね <span className={`${theme==='dark'?'bg-[#1e293b] text-[#38bdf8]':'bg-slate-100 text-purple-700'} text-[10px] px-2 py-0.5 rounded-full min-w-[18px]`}>{likes.length}</span></button>
             <button onClick={() => setExpandedReplies((p:any) => ({ ...p, [t.id]: !p[t.id] }))} className={`flex items-center gap-1.5 transition-colors hover:text-purple-400 bg-transparent py-1 ${isReplyExpanded ? 'text-purple-500' : ''}`}><Icon name="MessageSquare" size={15} /> 返信 <span className={`${theme==='dark'?'bg-[#1e293b] text-[#38bdf8]':'bg-slate-100 text-purple-700'} text-[10px] px-2 py-0.5 rounded-full min-w-[18px]`}>{replyList.length}</span></button>
             <button onClick={()=>handlePostTweet(isAnon ? `♻️ 匿名の投稿をリツイート:\n${t.t}` : `♻️ @${t.u} の投稿をリツイート:\n${t.t}`, true, t.img || null)} className="flex items-center gap-1.5 transition-colors hover:text-emerald-500 bg-transparent py-1"><Icon name="Repeat" size={15} /> リツイート</button>
           </div>
@@ -5691,8 +6144,96 @@ export default function App() {
                 </div>
               </div>
             ))}
-            <div className="flex gap-2">
-              <input className={`flex-1 ${styles.bgInput} rounded-xl p-2.5 text-xs outline-none border focus:border-purple-500`} value={replyInputs[t.id] || ''} onChange={e => setReplyInputs((p:any) => ({ ...p, [t.id]: e.target.value }))} onKeyDown={async e => { if(e.key==='Enter'){e.preventDefault(); const tr = sanitizeMessageText(replyInputs[t.id]?.trim() || ''); if(tr){ const replyDoc = { id: generateSecureId('reply'), tweetId:t.id, u:loginUser.id, t:tr, time:Date.now() }; try { await fb.setDoc(getDocRef('replies', replyDoc.id), replyDoc); } catch(err) { console.warn("Firestore error on reply send: using local state fallback", err); const updatedReplies = [replyDoc, ...allReplies]; setAllReplies(updatedReplies); safeStorage.setItem('wase_all_replies', JSON.stringify(updatedReplies)); } setReplyInputs((p:any)=>({...p,[t.id]:''})); } } }} placeholder="返信を入力..." />
+            <div className="relative flex gap-2">
+              {mentionContext?.target === t.id && (
+                <MentionSuggestOverlay
+                  query={mentionContext.query}
+                  candidates={mentionCandidates}
+                  placement="top"
+                  renderAvatar={(uid, sizeClass) => renderAvatarBox(uid, false, sizeClass)}
+                  styles={styles}
+                  onSelect={(selectedUid) => {
+                    const currentVal = replyInputs[t.id] || '';
+                    const { nextText, nextCaret } = insertMentionToken(currentVal, selectedUid, mentionContext.caret);
+                    setReplyInputs((p: any) => ({ ...p, [t.id]: nextText }));
+                    setMentionContext(null);
+                    requestAnimationFrame(() => {
+                      const el = replyInputRefs.current[t.id];
+                      if (el) {
+                        el.focus();
+                        el.setSelectionRange(nextCaret, nextCaret);
+                      }
+                    });
+                  }}
+                />
+              )}
+              <input
+                ref={(el) => { replyInputRefs.current[t.id] = el; }}
+                className={`flex-1 ${styles.bgInput} rounded-xl p-2.5 text-xs outline-none border focus:border-purple-500`}
+                value={replyInputs[t.id] || ''}
+                onChange={e => {
+                  const val = e.target.value;
+                  const caret = e.target.selectionStart;
+                  setReplyInputs((p: any) => ({ ...p, [t.id]: val }));
+                  const active = getActiveMentionQuery(val, caret);
+                  setMentionContext(active ? { target: t.id, query: active.query, caret } : null);
+                }}
+                onClick={e => {
+                  const el = e.currentTarget;
+                  const active = getActiveMentionQuery(el.value, el.selectionStart);
+                  setMentionContext(active ? { target: t.id, query: active.query, caret: el.selectionStart } : null);
+                }}
+                onBlur={() => {
+                  setTimeout(() => {
+                    setMentionContext((cur) => (cur?.target === t.id ? null : cur));
+                  }, 150);
+                }}
+                onKeyDown={async e => {
+                  if (e.key === 'Escape' && mentionContext?.target === t.id) {
+                    setMentionContext(null);
+                    return;
+                  }
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    const tr = sanitizeMessageText(replyInputs[t.id]?.trim() || '');
+                    if (tr) {
+                      const replyDoc = { id: generateSecureId('reply'), tweetId: t.id, u: loginUser.id, t: tr, time: Date.now() };
+                      try {
+                        await fb.setDoc(getDocRef('replies', replyDoc.id), replyDoc);
+                        const mentionedIds = extractMentionUserIds(tr);
+                        if (mentionedIds.length > 0) {
+                          dispatchInboxNotifications({
+                            recipientIds: mentionedIds,
+                            type: 'mention_reply',
+                            sourceId: replyDoc.id,
+                            parentId: t.id,
+                            excerpt: tr,
+                            isAnonymous: false,
+                          });
+                        }
+                        if (t.u && t.u !== loginUser.id && !mentionedIds.includes(t.u)) {
+                          dispatchInboxNotifications({
+                            recipientIds: [t.u],
+                            type: 'reply_tweet',
+                            sourceId: replyDoc.id,
+                            parentId: t.id,
+                            excerpt: tr,
+                            isAnonymous: false,
+                          });
+                        }
+                      } catch (err) {
+                        console.warn("Firestore error on reply send: using local state fallback", err);
+                        const updatedReplies = [replyDoc, ...allReplies];
+                        setAllReplies(updatedReplies);
+                        safeStorage.setItem('wase_all_replies', JSON.stringify(updatedReplies));
+                      }
+                      setReplyInputs((p: any) => ({ ...p, [t.id]: '' }));
+                      setMentionContext((cur) => (cur?.target === t.id ? null : cur));
+                    }
+                  }
+                }}
+                placeholder="返信を入力... (@ID でメンション)"
+              />
             </div>
           </div>
         )}
@@ -6212,7 +6753,15 @@ export default function App() {
           <button onClick={() => setIsCookieModalOpen(true)} className="w-full p-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded-xl text-[10px] font-black transition flex items-center justify-center gap-1.5 border border-amber-500/20 cursor-pointer mb-1"><span className="text-xs">🍪</span> Cookie設定・状態</button>
           <div onClick={()=>setProfileTarget(loginUser.id)} className={`flex items-center gap-3 p-2 rounded-2xl border ${borderOutline} ${footerBg} shadow-sm cursor-pointer`}>
             <div className="shrink-0">{renderAvatarBox(loginUser.id, false, "w-10 h-10")}</div>
-            <div className="flex-1 min-w-0"><div className={`truncate font-bold text-xs ${isDark ? 'text-white' : 'text-slate-800'}`}>@{loginUser.id}</div><div className="text-[10px] text-amber-500 font-extrabold">🪙 {loginUser.coins||0}</div></div>
+            <div className="flex-1 min-w-0">
+              <div className={`flex items-center gap-1 font-bold text-xs min-w-0 ${isDark ? 'text-white' : 'text-slate-800'}`}>
+                <span className="truncate">@{loginUser.id}</span>
+                {activeUserAuthRecord?.isOfficial && (
+                  <OfficialBadge verified={isOfficialUserVerified(activeUserAuthRecord)} size={13} />
+                )}
+              </div>
+              <div className="text-[10px] text-amber-500 font-extrabold">🪙 {loginUser.coins||0}</div>
+            </div>
             <button onClick={(e)=>{e.stopPropagation();handleLogout();}} className={`p-2 transition ${isDark ? 'text-white/75 hover:text-red-500' : 'text-slate-500 hover:text-red-550'}`} title="ログアウト"><Icon name="LogOut" size={16}/></button>
           </div>
         </div>
@@ -6290,9 +6839,19 @@ export default function App() {
                   })()}
                 </button>
               )}
-              <button onClick={() => setNotificationsOpen(true)} className="p-2 relative bg-transparent border-0 cursor-pointer text-slate-500 hover:text-purple-500 transition">
+              <button
+                type="button"
+                onClick={() => setNotificationsOpen(true)}
+                className="p-2 relative bg-transparent border-0 cursor-pointer text-slate-500 hover:text-purple-500 transition"
+                aria-label="通知ボックスを開く"
+                title="通知ボックス"
+              >
                 <Icon name="Bell" size={20} />
-                {notifications.length > 0 && <div className="absolute top-1.5 right-1.5 w-2.5 h-2.5 bg-red-500 rounded-full border border-white dark:border-slate-900 animate-pulse" />}
+                {unreadInboxCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-black flex items-center justify-center tabular-nums">
+                    {unreadInboxCount > 99 ? '99+' : unreadInboxCount}
+                  </span>
+                )}
               </button>
               <button onClick={()=>setIsTweetFormOpen(true)} className="py-2 px-3.5 bg-[#7c3aed] text-white rounded-full text-xs font-extrabold flex items-center gap-1 shadow-sm" style={getCustomInlineStyle('primary')}><Icon name="Plus" size={16}/><span className="hidden sm:inline">投稿する</span></button>
               <div onClick={()=>setProfileTarget(loginUser.id)} className="cursor-pointer">{renderAvatarBox(loginUser.id, false, "w-8 h-8 font-black text-[10px]")}</div>
@@ -6770,7 +7329,12 @@ export default function App() {
                                     {renderAvatarBox(sUid, false, "w-full h-full text-xs")}
                                   </div>
                                 </div>
-                                <span className="text-[10px] font-bold mt-1 max-w-[64px] truncate text-slate-500 dark:text-slate-400">@{sUid}</span>
+                                <span className="text-[10px] font-bold mt-1 max-w-[74px] flex items-center gap-0.5 text-slate-500 dark:text-slate-400">
+                                  <span className="truncate">@{sUid}</span>
+                                  {dbUsers?.[sUid]?.isOfficial && (
+                                    <OfficialBadge verified={isOfficialUserVerified(dbUsers[sUid])} size={11} />
+                                  )}
+                                </span>
                               </div>
                             );
                           });
@@ -6845,7 +7409,12 @@ export default function App() {
                               <div className="flex items-center gap-2">
                                 {renderAvatarBox(t.u, !!t.isAnonymous, "w-10 h-10 text-xs ring-2 ring-white/20")}
                                 <div className="leading-tight text-white shadow-black drop-shadow-md">
-                                  <div className="font-extrabold text-sm truncate">@{t.isAnonymous ? '匿名' : t.u}</div>
+                                  <div className="font-extrabold text-sm truncate flex items-center gap-1">
+                                    <span>@{t.isAnonymous ? '匿名' : t.u}</span>
+                                    {!t.isAnonymous && dbUsers?.[t.u]?.isOfficial && (
+                                      <OfficialBadge verified={isOfficialUserVerified(dbUsers[t.u])} size={14} />
+                                    )}
+                                  </div>
                                   <div className="text-[10px] font-mono opacity-80">{new Date(t.time).toLocaleString('ja-JP')}</div>
                                 </div>
                               </div>
@@ -7048,7 +7617,14 @@ export default function App() {
                                       </div>
                                     )}
                                     {m.t && (
-                                      <p className="whitespace-pre-wrap leading-relaxed">{renderTextWithLinksAndTags(m.t)}</p>
+                                      <div className="space-y-1">
+                                        {textMentionsUser(m.t, loginUser?.id) && (
+                                          <div className={`text-[10px] font-black flex items-center gap-1 ${isMe ? 'text-white/90' : 'text-purple-600 dark:text-purple-300'}`}>
+                                            <Icon name="AtSign" size={10} /> あなた宛
+                                          </div>
+                                        )}
+                                        <p className="whitespace-pre-wrap leading-relaxed">{renderTextWithLinksAndTags(m.t, isMe)}</p>
+                                      </div>
                                     )}
                                   </div>
                                 )}
@@ -7185,7 +7761,61 @@ export default function App() {
                     </>
                   )}
 
-                  <input className={`flex-1 p-2.5 sm:p-3 ${styles.bgInput} rounded-2xl text-[16px] sm:text-xs outline-none border focus:ring-1 focus:ring-purple-500 min-w-0`} placeholder="メッセージを入力..." value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')handleSendMessage();}} />
+                  {mentionContext?.target === 'chat' && (
+                    <MentionSuggestOverlay
+                      query={mentionContext.query}
+                      candidates={mentionCandidates}
+                      placement="top"
+                      renderAvatar={(uid, sizeClass) => renderAvatarBox(uid, false, sizeClass)}
+                      styles={styles}
+                      onSelect={(selectedUid) => {
+                        const { nextText, nextCaret } = insertMentionToken(input, selectedUid, mentionContext.caret);
+                        setInput(nextText);
+                        setMentionContext(null);
+                        requestAnimationFrame(() => {
+                          const el = chatMessageInputRef.current;
+                          if (el) {
+                            el.focus();
+                            el.setSelectionRange(nextCaret, nextCaret);
+                          }
+                        });
+                      }}
+                    />
+                  )}
+
+                  <input
+                    ref={chatMessageInputRef}
+                    className={`flex-1 p-2.5 sm:p-3 ${styles.bgInput} rounded-2xl text-[16px] sm:text-xs outline-none border focus:ring-1 focus:ring-purple-500 min-w-0`}
+                    placeholder="メッセージを入力... (@ID でメンション)"
+                    value={input}
+                    onChange={e => {
+                      const val = e.target.value;
+                      const caret = e.target.selectionStart;
+                      setInput(val);
+                      const active = getActiveMentionQuery(val, caret);
+                      setMentionContext(active ? { target: 'chat', query: active.query, caret } : null);
+                    }}
+                    onClick={e => {
+                      const el = e.currentTarget;
+                      const active = getActiveMentionQuery(el.value, el.selectionStart);
+                      setMentionContext(active ? { target: 'chat', query: active.query, caret: el.selectionStart } : null);
+                    }}
+                    onBlur={() => {
+                      setTimeout(() => {
+                        setMentionContext((cur) => (cur?.target === 'chat' ? null : cur));
+                      }, 150);
+                    }}
+                    onKeyDown={e => {
+                      if (e.key === 'Escape' && mentionContext?.target === 'chat') {
+                        setMentionContext(null);
+                        return;
+                      }
+                      if (e.key === 'Enter') {
+                        setMentionContext((cur) => (cur?.target === 'chat' ? null : cur));
+                        handleSendMessage();
+                      }
+                    }}
+                  />
                   <button onClick={()=>setIsAnonymousPost(!isAnonymousPost)} className={`p-2 sm:p-2.5 rounded-xl transition ${isAnonymousPost?'bg-purple-600 text-white shadow-sm':'text-slate-400 bg-black/5 dark:bg-white/5'} border-0 cursor-pointer shrink-0`} title="匿名切替"><Icon name="EyeOff" size={16}/></button>
                   <button onClick={handleSendMessage} className="p-2.5 sm:p-3 bg-blue-500 hover:bg-blue-600 text-white rounded-2xl shadow transition border-0 cursor-pointer shrink-0 flex items-center justify-center" style={getCustomInlineStyle('primary')} aria-label="送信"><Icon name="Send" size={16}/></button>
                 </div>
@@ -8157,7 +8787,12 @@ export default function App() {
                                   <div className="flex items-center gap-1.5 min-w-0">
                                     {renderAvatarBox(u.id, false, "w-6 h-6 text-[8px]")}
                                     <div className="truncate text-left min-w-0 flex-1">
-                                      <div className="font-extrabold text-[11px] truncate">@{u.id}</div>
+                                      <div className="font-extrabold text-[11px] flex items-center gap-1 min-w-0">
+                                        <span className="truncate">@{u.id}</span>
+                                        {u.isOfficial && (
+                                          <OfficialBadge verified={isOfficialUserVerified(u)} size={12} />
+                                        )}
+                                      </div>
                                       <div className="text-[9px] opacity-70 truncate">{u.name || 'ユーザー'}</div>
                                     </div>
                                   </div>
@@ -9086,10 +9721,19 @@ export default function App() {
                                 <td className="p-3 font-bold flex items-center gap-2">
                                   {renderAvatarBox(u.id, false, "w-6 h-6 text-[8px]")}
                                   <div className="flex flex-col">
-                                    <span className="font-bold">@{u.id}</span>
+                                    <span className="font-bold inline-flex items-center gap-1">
+                                      <span>@{u.id}</span>
+                                      {isOfficial && (
+                                        <OfficialBadge verified={isOfficialUserVerified(u)} size={13} />
+                                      )}
+                                    </span>
                                     {isSuper && <span className="text-[8px] text-amber-500 font-black">所有者</span>}
                                     {!isSuper && isDynAdmin && <span className="text-[8px] text-purple-500 font-black">管理者</span>}
-                                    {isOfficial && <span className="text-[8px] text-blue-500 font-black">公式</span>}
+                                    {isOfficial && (
+                                      <span className={`text-[8px] font-black ${isOfficialUserVerified(u) ? 'text-sky-500' : 'text-slate-400'}`}>
+                                        {isOfficialUserVerified(u) ? '公式（認証済み）' : '公式（未認証）'}
+                                      </span>
+                                    )}
                                   </div>
                                 </td>
                                 <td className="p-3 text-[10px] font-black">
@@ -9218,32 +9862,25 @@ export default function App() {
                                       )
                                     ) : null}
                                     <button
-                                      onClick={async () => {
-                                        if (!ensureUidOwnershipForWrite('公式アカウント設定')) return;
-                                        const newStatus = !isOfficial;
-                                        setIsPending(true);
-                                        try {
-                                          await fb.upd(getDocRef('users', u.id), { isOfficial: newStatus });
-                                          setDbUsers((prev: any) => {
-                                            const next = { ...prev, [u.id]: { ...(prev[u.id] || u), isOfficial: newStatus } };
-                                            safeStorage.setItem('wase_db_users', JSON.stringify(next));
-                                            return next;
-                                          });
-                                          if (loginUser?.id === u.id) {
-                                            setLoginUser((prev: any) => (prev ? { ...prev, isOfficial: newStatus } : prev));
-                                          }
-                                          showToast(`@${u.id} を公式アカウントに${newStatus ? '設定しました' : '解除しました'}！`);
-                                        } catch (err: any) {
-                                          showToast(formatFirestoreWriteError(err, '公式アカウント設定の更新に失敗しました。'));
-                                        } finally {
-                                          setIsPending(false);
-                                        }
-                                      }}
+                                      onClick={() => handleAdminSetOfficialStatus(u, !isOfficial)}
                                       disabled={isPending}
                                       className={`px-2 py-1 rounded text-[10px] font-black transition border-0 cursor-pointer shadow-sm ${isOfficial ? 'bg-blue-600 hover:bg-blue-700 text-white' : 'bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-300'}`}
                                     >
                                       {isOfficial ? '公式解除' : '公式にする'}
                                     </button>
+                                    {isOfficial && (
+                                      <button
+                                        onClick={() => handleAdminSetOfficialVerified(u, !isOfficialUserVerified(u))}
+                                        disabled={isPending}
+                                        className={`px-2 py-1 rounded text-[10px] font-black transition border-0 cursor-pointer shadow-sm ${
+                                          isOfficialUserVerified(u)
+                                            ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 hover:bg-amber-500 hover:text-white'
+                                            : 'bg-sky-500 hover:bg-sky-600 text-white'
+                                        }`}
+                                      >
+                                        {isOfficialUserVerified(u) ? '認証解除' : '公式認証する'}
+                                      </button>
+                                    )}
                                   </div>
                                 </td>
                                 <td className="p-3 text-right">
@@ -9436,8 +10073,53 @@ export default function App() {
             <button onClick={() => setIsTweetFormOpen(false)} className="absolute top-4 right-4 text-slate-400 hover:text-red-500"><Icon name="X" size={18} /></button>
             <div className="flex gap-4 items-start mt-2">
               <div className="shrink-0">{renderAvatarBox(loginUser.id, false, "w-12 h-12 text-sm")}</div>
-              <div className="flex-1">
-                <textarea ref={tweetTextAreaRef} value={tweetInput} onChange={e=>setTweetInput(e.target.value)} placeholder="今なにしてる？ (140文字以内)" className={`w-full text-sm md:text-base text-slate-800 dark:text-slate-100 bg-transparent placeholder-slate-500 outline-none resize-none min-h-[90px] border-0 pt-1`} maxLength={140} />
+              <div className="flex-1 relative">
+                <textarea
+                  ref={tweetTextAreaRef}
+                  value={tweetInput}
+                  onChange={e => {
+                    const val = e.target.value;
+                    const caret = e.target.selectionStart;
+                    setTweetInput(val);
+                    const active = getActiveMentionQuery(val, caret);
+                    setMentionContext(active ? { target: 'tweet', query: active.query, caret } : null);
+                  }}
+                  onClick={e => {
+                    const el = e.currentTarget;
+                    const active = getActiveMentionQuery(el.value, el.selectionStart);
+                    setMentionContext(active ? { target: 'tweet', query: active.query, caret: el.selectionStart } : null);
+                  }}
+                  onBlur={() => {
+                    setTimeout(() => {
+                      setMentionContext((cur) => (cur?.target === 'tweet' ? null : cur));
+                    }, 150);
+                  }}
+                  placeholder="今なにしてる？ (140文字以内・@ID でメンション)"
+                  className={`w-full text-sm md:text-base text-slate-800 dark:text-slate-100 bg-transparent placeholder-slate-500 outline-none resize-none min-h-[90px] border-0 pt-1`}
+                  maxLength={140}
+                />
+                {mentionContext?.target === 'tweet' && (
+                  <MentionSuggestOverlay
+                    query={mentionContext.query}
+                    candidates={mentionCandidates}
+                    placement="bottom"
+                    renderAvatar={(uid, sizeClass) => renderAvatarBox(uid, false, sizeClass)}
+                    styles={styles}
+                    onSelect={(selectedUid) => {
+                      const { nextText, nextCaret } = insertMentionToken(tweetInput, selectedUid, mentionContext.caret);
+                      setTweetInput(nextText.slice(0, 140));
+                      setMentionContext(null);
+                      requestAnimationFrame(() => {
+                        const el = tweetTextAreaRef.current;
+                        if (el) {
+                          el.focus();
+                          const clamped = Math.min(nextCaret, 140);
+                          el.setSelectionRange(clamped, clamped);
+                        }
+                      });
+                    }}
+                  />
+                )}
                 <div className="flex flex-col gap-2 mt-2 border-t border-purple-500/20 pt-2">
                   {tweetHashtags.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 mb-1">
@@ -10072,7 +10754,12 @@ export default function App() {
               <div className="absolute top-7 inset-x-4 flex items-center justify-between z-30">
                 <div onClick={() => { setActiveStoryUser(null); setProfileTarget(activeStoryUser); }} className="flex items-center gap-2.5 cursor-pointer bg-black/20 p-1.5 rounded-full pr-4 text-xs font-extrabold shadow-sm hover:bg-black/40 transition">
                   {renderAvatarBox(activeStoryUser, false, "w-8 h-8")}
-                  <span>@{activeStoryUser}</span>
+                  <span className="inline-flex items-center gap-1">
+                    @{activeStoryUser}
+                    {activeStoryUser && dbUsers?.[activeStoryUser]?.isOfficial && (
+                      <OfficialBadge verified={isOfficialUserVerified(dbUsers[activeStoryUser])} size={13} />
+                    )}
+                  </span>
                   <span className="text-[10px] opacity-60 font-normal">{new Date(currentStory.time).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</span>
                 </div>
               </div>
@@ -10154,7 +10841,36 @@ export default function App() {
               <div className="flex-1 overflow-y-auto w-full p-6 space-y-6">
                 <div className="flex flex-col items-center">
                   {renderAvatarBox(pUser.id, false, "w-24 h-24 text-4xl")}
-                  <h2 className="mt-3 font-black text-xl">@{pUser.id}</h2>
+                  <h2 className="mt-3 font-black text-xl flex items-center justify-center gap-1.5 flex-wrap">
+                    <span>@{pUser.id}</span>
+                    {pUser.isOfficial && (
+                      <OfficialBadge verified={isOfficialUserVerified(pUser)} size={18} />
+                    )}
+                  </h2>
+                  {pUser.isOfficial && (
+                    <div className="mt-1.5 flex flex-col items-center gap-1.5">
+                      <OfficialBadge verified={isOfficialUserVerified(pUser)} size={13} showText />
+                      {isMe && !isOfficialUserVerified(pUser) && !isAdmin && (
+                        <span className="text-[10px] font-bold text-slate-400 text-center">
+                          管理者による公式認証が完了すると青色の公式マークになります
+                        </span>
+                      )}
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => handleAdminSetOfficialVerified(pUser, !isOfficialUserVerified(pUser))}
+                          disabled={isPending}
+                          className={`px-3 py-1 rounded-full text-[10px] font-black border cursor-pointer transition ${
+                            isOfficialUserVerified(pUser)
+                              ? 'bg-slate-500/10 border-slate-400/30 text-slate-500 hover:bg-slate-500 hover:text-white'
+                              : 'bg-sky-500 border-sky-500 text-white hover:bg-sky-600'
+                          }`}
+                        >
+                          {isOfficialUserVerified(pUser) ? '公式認証を解除（灰色にする）' : '管理者として公式認証する（青色にする）'}
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {isMe ? (
                     isEditingProfile ? (
                        <div className="w-full mt-4 space-y-2">
@@ -10385,45 +11101,35 @@ export default function App() {
         </div>
       )}
 
-      {notificationsOpen && (
-        <div className="fixed inset-0 bg-black/85 flex flex-col items-center justify-center z-[250] p-4 animate-fadeIn">
-          <div className={`p-6 rounded-3xl w-full max-w-md shadow-2xl flex flex-col max-h-[90dvh] border ${styles.bgCard} ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
-            <div className={`flex justify-between items-center border-b pb-3 mb-4 shrink-0 ${styles.borderMain}`}>
-              <h3 className="font-extrabold text-base flex items-center gap-2 text-purple-500"><Icon name="Bell" /> お知らせ・通知</h3>
-              <div className="flex items-center gap-2">
-                <button onClick={() => { setNotifications([]); safeStorage.removeItem('wasechat_notifications'); }} className="text-xs text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 bg-transparent border-0 cursor-pointer">すべて削除</button>
-                <button onClick={() => setNotificationsOpen(false)} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"><Icon name="X" /></button>
-              </div>
-            </div>
-            
-            <div className="flex-1 overflow-y-auto space-y-3 pr-2 min-h-0">
-              {notifications.length === 0 ? (
-                <div className="text-center py-10 text-slate-400 text-xs font-bold w-full">新しい通知はありません</div>
-              ) : (
-                notifications.map((n, i) => (
-                  <div key={`${n.id}_${i}`} className={`p-3 rounded-2xl flex items-center gap-3 transition cursor-pointer border ${styles.borderMain} hover:border-purple-300 ${styles.bgCardInner}`} onClick={() => {
-                    setNotificationsOpen(false);
-                    if (n.room && n.room !== 'timeline') {
-                      setRoom(n.room);
-                    } else if (n.room === 'timeline' || n.type === 'tweet') {
-                      setRoom('timeline');
-                    }
-                  }}>
-                    <div className="shrink-0">{renderAvatarBox(n.u, false, "w-10 h-10 text-[12px]")}</div>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-xs">
-                        <span className="font-black text-purple-600 dark:text-purple-400">@{n.u}</span>
-                        {n.type === 'tweet' ? ' が新しく投稿しました。' : ` から${n.label}が届きました。`}
-                      </div>
-                      {n.t && <div className={`text-[11px] truncate ${styles.textMuted} mt-1 font-bold`}>{n.t}</div>}
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <NotificationInboxModal
+        isOpen={notificationsOpen}
+        inboxItems={inboxNotifications}
+        sessionItems={notifications}
+        onClose={() => setNotificationsOpen(false)}
+        onMarkOneRead={handleMarkInboxNotificationRead}
+        onMarkAllRead={handleMarkAllInboxNotificationsRead}
+        onClearAll={handleClearAllInboxNotifications}
+        onNavigateInboxItem={handleNavigateInboxItem}
+        onNavigateSessionItem={(s) => {
+          setNotificationsOpen(false);
+          if (s.room && s.room !== 'timeline') {
+            setRoom(s.room);
+          } else {
+            setRoom('timeline');
+            setTimelineTab('all');
+            const rawTweetId = String(s.id || '').replace(/^tweet_/, '');
+            if (rawTweetId) setFocusedTweetId(rawTweetId);
+          }
+        }}
+        renderUserAvatar={(uid, isAnon, sizeClass) => renderAvatarBox(uid, isAnon, sizeClass)}
+        renderUserBadge={(uid) =>
+          dbUsers?.[uid]?.isOfficial ? (
+            <OfficialBadge verified={isOfficialUserVerified(dbUsers[uid])} size={13} />
+          ) : null
+        }
+        styles={styles}
+        primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+      />
 
       {isKeepModalOpen && (
         <div className="fixed inset-0 bg-black/85 flex flex-col items-center justify-center z-[250] p-4 animate-fadeIn">
@@ -11096,7 +11802,7 @@ export default function App() {
                 {m.img && (
                   <img src={m.img} className="max-w-full max-h-40 object-contain rounded-xl mb-2" referrerPolicy="no-referrer" />
                 )}
-                {m.t && <p className="whitespace-pre-wrap leading-relaxed">{renderTextWithLinksAndTags(m.t)}</p>}
+                {m.t && <p className="whitespace-pre-wrap leading-relaxed">{renderTextWithLinksAndTags(m.t, isMe)}</p>}
               </div>
 
               {/* Action Menu Options Grid */}
