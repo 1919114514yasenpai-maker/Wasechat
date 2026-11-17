@@ -68,6 +68,19 @@ import {
   type MentionCandidate,
 } from './components/MentionsInboxModals';
 import OfficialBadge, { isOfficialUserVerified } from './components/OfficialBadge';
+import TimelinePrivacyModal, {
+  TimelineLockBadge,
+  TIMELINE_VISIBILITY_OPTIONS,
+  canViewTweet,
+  canViewUserTimeline,
+  getFollowerIds,
+  getFollowingIds,
+  getMutualFollowIds,
+  getTimelineVisibilityMeta,
+  getUserTimelineVisibility,
+  isLockedAccount,
+  type TimelineVisibility,
+} from './components/TimelinePrivacyModal';
 
 const ADMIN_USERS = ["Mutsu_0120", "Mutsu_0120sub", "wasechat_develop",];
 const appId = 'c_68da442d1d346823_migration_html-842';
@@ -309,6 +322,7 @@ const UserLabel = ({ userId, textClassName = "font-bold text-sm" }: {userId:stri
 
   const isOfficial = Boolean(!isAnon && uData?.isOfficial);
   const isOfficialVerified = isOfficial ? isOfficialUserVerified(uData) : false;
+  const userTimelineVis = !isAnon ? getUserTimelineVisibility(uData) : 'public';
 
   return (
     <span className="inline-flex items-center gap-1 min-w-0 flex-wrap">
@@ -316,6 +330,9 @@ const UserLabel = ({ userId, textClassName = "font-bold text-sm" }: {userId:stri
         @{userId}
       </span>
       {isOfficial && <OfficialBadge verified={isOfficialVerified} size={14} />}
+      {!isAnon && userTimelineVis !== 'public' && (
+        <TimelineLockBadge visibility={userTimelineVis} size={11} />
+      )}
       {customRoles.map((r: any, idx: number) => (
         <span 
           key={idx}
@@ -947,6 +964,8 @@ export default function App() {
     caret: number | null;
   } | null>(null);
   const [isRightSidebarOpen, setIsRightSidebarOpen] = useState(false);
+  const [isPrivacyModalOpen, setIsPrivacyModalOpen] = useState(false);
+  const [profileFollowTab, setProfileFollowTab] = useState<'none' | 'following' | 'followers' | 'mutual'>('none');
 
   const prevTweetsRef = useRef<any[]>([]);
   const prevMessagesRef = useRef<any[]>([]);
@@ -1212,7 +1231,7 @@ export default function App() {
     const myFollowing = dbUsers[loginUser.id]?.following ? Object.keys(dbUsers[loginUser.id].following) : [];
     tweets.forEach(t => {
       if (!prevTweetsRef.current.find(pt => pt.id === t.id)) {
-        if (myFollowing.includes(t.u) && t.u !== loginUser.id) {
+        if (myFollowing.includes(t.u) && t.u !== loginUser.id && canViewTweet(t, loginUser.id, dbUsers)) {
           setNotifications(prev => {
             const updated = [{ id: 'tweet_' + t.id, type: 'tweet', u: t.u, t: t.t, time: Date.now(), room: 'timeline' }, ...prev.slice(0, 19)];
             safeStorage.setItem('wasechat_notifications', JSON.stringify(updated));
@@ -1226,6 +1245,10 @@ export default function App() {
     });
     prevTweetsRef.current = tweets;
   }, [tweets, dbUsers, loginUser]);
+
+  useEffect(() => {
+    setProfileFollowTab('none');
+  }, [profileTarget]);
 
   useEffect(() => {
     if (!loginUser) return;
@@ -4746,9 +4769,20 @@ export default function App() {
       setRoom(item.roomId);
       return;
     }
+    const targetTweetId = item.parentId || item.sourceId;
+    if (targetTweetId) {
+      const targetTweet = tweets.find((t) => t.id === targetTweetId);
+      if (targetTweet && !canViewTweet(targetTweet, loginUser?.id, dbUsers)) {
+        showToast('🔒 この投稿は鍵垢の公開範囲外のため閲覧できません');
+        return;
+      }
+      if (!targetTweet && item.senderId && !canViewUserTimeline(item.senderId, loginUser?.id, dbUsers)) {
+        showToast('🔒 この投稿は鍵垢の公開範囲外のため閲覧できません');
+        return;
+      }
+    }
     setRoom('timeline');
     setTimelineTab('all');
-    const targetTweetId = item.parentId || item.sourceId;
     if (targetTweetId) {
       if (item.type === 'reply_tweet' || item.type === 'mention_reply') {
         setExpandedReplies((prev: any) => ({ ...prev, [targetTweetId]: true }));
@@ -5771,6 +5805,71 @@ export default function App() {
     }
   };
 
+  const handleUpdateTimelineVisibility = async (nextVis: TimelineVisibility) => {
+    if (!loginUser?.id) return;
+    if (!ensureUidOwnershipForWrite('鍵垢・公開範囲設定')) return;
+    setIsPending(true);
+    try {
+      await fb.upd(getDocRef('users', loginUser.id), { timelineVisibility: nextVis });
+      setDbUsers((prev: any) => {
+        const next = {
+          ...prev,
+          [loginUser.id]: { ...(prev[loginUser.id] || loginUser), timelineVisibility: nextVis },
+        };
+        const safeDict: any = {};
+        Object.keys(next).forEach((k) => { safeDict[k] = sanitizePublicUserRecord(next[k]); });
+        if (typeof window !== 'undefined') (window as any).wase_db_users = safeDict;
+        safeStorage.setItem('wase_db_users', JSON.stringify(safeDict));
+        return next;
+      });
+      setLoginUser((prev: any) => (prev ? { ...prev, timelineVisibility: nextVis } : prev));
+      const meta = getTimelineVisibilityMeta(nextVis);
+      showToast(
+        meta.isLocked
+          ? `🔒 鍵垢設定を「${meta.shortLabel}」に変更しました`
+          : '🌐 タイムラインを全体公開にしました'
+      );
+      setIsPrivacyModalOpen(false);
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, '公開範囲の設定更新に失敗しました。'));
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  const handleToggleFollow = async (targetId: string) => {
+    if (!loginUser?.id || !targetId || targetId === loginUser.id) return;
+    if (!ensureUidOwnershipForWrite('フォロー操作')) return;
+    const currentFollowing = { ...(dbUsers?.[loginUser.id]?.following || {}) };
+    const isCurrentlyFollowing = Boolean(currentFollowing[targetId]);
+    if (isCurrentlyFollowing) {
+      delete currentFollowing[targetId];
+    } else {
+      currentFollowing[targetId] = Date.now();
+    }
+    setIsPending(true);
+    try {
+      await fb.upd(getDocRef('users', loginUser.id), { following: currentFollowing });
+      setDbUsers((prev: any) => {
+        const next = {
+          ...prev,
+          [loginUser.id]: { ...(prev[loginUser.id] || loginUser), following: currentFollowing },
+        };
+        const safeDict: any = {};
+        Object.keys(next).forEach((k) => { safeDict[k] = sanitizePublicUserRecord(next[k]); });
+        if (typeof window !== 'undefined') (window as any).wase_db_users = safeDict;
+        safeStorage.setItem('wase_db_users', JSON.stringify(safeDict));
+        return next;
+      });
+      setLoginUser((prev: any) => (prev ? { ...prev, following: currentFollowing } : prev));
+      showToast(isCurrentlyFollowing ? `@${targetId} のフォローを解除しました` : `@${targetId} をフォローしました！`);
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, 'フォローの更新に失敗しました。'));
+    } finally {
+      setIsPending(false);
+    }
+  };
+
   const handleAdminResetAvatar = async () => {
     if (!avatarResetTarget || !loginUser?.id) return;
     if (!ensureUidOwnershipForWrite('プロフィール画像の初期化')) return;
@@ -5885,6 +5984,7 @@ export default function App() {
   const filteredTweets = sortedDbTweets.filter(t => {
     if (!t) return false;
     if (deletedDocIds.includes(t.id)) return false;
+    if (!canViewTweet(t, loginUser?.id, dbUsers)) return false;
     let passBase = true;
     if (timelineTab === 'following') passBase = (t.u === loginUser?.id || myFollowingList.includes(t.u));
     if (timelineTab === 'recommended') passBase = (t.likes && Object.keys(t.likes).length > 0);
@@ -6960,25 +7060,33 @@ export default function App() {
                 </div>
               </div>
 
-              {/* 検索フォーム */}
+              {/* 検索フォーム + 鍵垢公開範囲 */}
               <div className={`p-3 border-b shrink-0 z-10 ${styles.headerClass} bg-slate-50/50 dark:bg-slate-905_opacity/10`} style={getCustomInlineStyle('card')}>
-                <div className="max-w-xl mx-auto relative flex items-center">
-                  <span className="absolute left-3 text-slate-400"><Icon name="Search" size={14} /></span>
-                  <input
-                    value={timelineSearchQuery}
-                    onChange={(e) => setTimelineSearchQuery(e.target.value)}
-                    placeholder={timelineTab === 'bookmarks' ? "保存した投稿・トーク・メモを検索..." : "キーワード、タグ、または @ユーザーID で検索..."}
-                    className={`w-full pl-9 pr-8 py-2 text-xs font-bold rounded-xl outline-none border transition-all ${styles.bgInput} focus:border-purple-500`}
+                <div className="max-w-xl mx-auto flex items-center gap-2">
+                  <div className="relative flex-1 flex items-center min-w-0">
+                    <span className="absolute left-3 text-slate-400"><Icon name="Search" size={14} /></span>
+                    <input
+                      value={timelineSearchQuery}
+                      onChange={(e) => setTimelineSearchQuery(e.target.value)}
+                      placeholder={timelineTab === 'bookmarks' ? "保存した投稿・トーク・メモを検索..." : "キーワード、タグ、または @ユーザーID で検索..."}
+                      className={`w-full pl-9 pr-8 py-2 text-xs font-bold rounded-xl outline-none border transition-all ${styles.bgInput} focus:border-purple-500`}
+                    />
+                    {timelineSearchQuery && (
+                      <button
+                        onClick={() => setTimelineSearchQuery("")}
+                        className="absolute right-2.5 text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer p-1"
+                        title="クリア"
+                      >
+                        <Icon name="X" size={12} />
+                      </button>
+                    )}
+                  </div>
+                  <TimelineLockBadge
+                    visibility={getUserTimelineVisibility(activeUserAuthRecord)}
+                    size={12}
+                    showLabel
+                    onClick={() => setIsPrivacyModalOpen(true)}
                   />
-                  {timelineSearchQuery && (
-                    <button
-                      onClick={() => setTimelineSearchQuery("")}
-                      className="absolute right-2.5 text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer p-1"
-                      title="クリア"
-                    >
-                      <Icon name="X" size={12} />
-                    </button>
-                  )}
                 </div>
               </div>
               <div id="timeline-container" className="flex-1 overflow-y-auto min-h-0 p-4 pb-0 md:pb-0 space-y-4 relative ">
@@ -7343,7 +7451,7 @@ export default function App() {
 
                       {pinnedTweetId && (() => {
                         const t = tweets.find(x => x.id === pinnedTweetId);
-                        if(!t || (timelineTab==='following' && !(t.u===loginUser.id || myFollowingList.includes(t.u)))) return null;
+                        if(!t || !canViewTweet(t, loginUser?.id, dbUsers) || (timelineTab==='following' && !(t.u===loginUser.id || myFollowingList.includes(t.u)))) return null;
                         if(selectedHashTag && !(t.t && t.t.includes(selectedHashTag))) return null;
                         return <div className="border-b pb-1 border-slate-200 dark:border-slate-800/60">{renderTweetCard(t, true)}</div>;
                       })()}
@@ -7385,15 +7493,20 @@ export default function App() {
 
                 {/* リール縦スクロール */}
                 <div className="flex-1 relative min-h-0 w-full">
-                  {tweets.filter(t => t.img).length === 0 ? (
-                    <div className="text-center py-24 text-slate-400 text-xs italic space-y-2">
-                      <div className="text-4xl text-slate-500 font-normal">📸</div>
-                      <p>まだ画像リールへの投稿がありません。</p>
-                      <button onClick={()=>setIsTweetFormOpen(true)} className="mt-3 text-purple-500 hover:underline text-xs font-black bg-transparent border-0 cursor-pointer">最初の写真をアップロード</button>
-                    </div>
-                  ) : (
-                    <div className="snap-container pb-4 space-y-6">
-                      {tweets.filter(t => t.img).map(t => {
+                  {(() => {
+                    const visibleReels = tweets.filter(t => t.img && !deletedDocIds.includes(t.id) && canViewTweet(t, loginUser?.id, dbUsers));
+                    if (visibleReels.length === 0) {
+                      return (
+                        <div className="text-center py-24 text-slate-400 text-xs italic space-y-2">
+                          <div className="text-4xl text-slate-500 font-normal">📸</div>
+                          <p>まだ画像リールへの投稿がありません。</p>
+                          <button onClick={()=>setIsTweetFormOpen(true)} className="mt-3 text-purple-500 hover:underline text-xs font-black bg-transparent border-0 cursor-pointer">最初の写真をアップロード</button>
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="snap-container pb-4 space-y-6">
+                        {visibleReels.map(t => {
                         return (
                           <div 
                             key={t.id} 
@@ -7409,22 +7522,26 @@ export default function App() {
                               <div className="flex items-center gap-2">
                                 {renderAvatarBox(t.u, !!t.isAnonymous, "w-10 h-10 text-xs ring-2 ring-white/20")}
                                 <div className="leading-tight text-white shadow-black drop-shadow-md">
-                                  <div className="font-extrabold text-sm truncate flex items-center gap-1">
-                                    <span>@{t.isAnonymous ? '匿名' : t.u}</span>
-                                    {!t.isAnonymous && dbUsers?.[t.u]?.isOfficial && (
-                                      <OfficialBadge verified={isOfficialUserVerified(dbUsers[t.u])} size={14} />
-                                    )}
+                                    <div className="font-extrabold text-sm truncate flex items-center gap-1">
+                                      <span>@{t.isAnonymous ? '匿名' : t.u}</span>
+                                      {!t.isAnonymous && dbUsers?.[t.u]?.isOfficial && (
+                                        <OfficialBadge verified={isOfficialUserVerified(dbUsers[t.u])} size={14} />
+                                      )}
+                                      {!t.isAnonymous && isLockedAccount(dbUsers?.[t.u]) && (
+                                        <TimelineLockBadge visibility={getUserTimelineVisibility(dbUsers?.[t.u])} size={11} />
+                                      )}
+                                    </div>
+                                    <div className="text-[10px] font-mono opacity-80">{new Date(t.time).toLocaleString('ja-JP')}</div>
                                   </div>
-                                  <div className="text-[10px] font-mono opacity-80">{new Date(t.time).toLocaleString('ja-JP')}</div>
                                 </div>
+                                <p className="text-white text-sm font-bold truncate drop-shadow-md">{t.t || '画像のみ'}</p>
                               </div>
-                              <p className="text-white text-sm font-bold truncate drop-shadow-md">{t.t || '画像のみ'}</p>
                             </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             </div>
@@ -10171,6 +10288,14 @@ export default function App() {
                 <button onClick={()=>setIsTweetStickerMenuOpen(!isTweetStickerMenuOpen)} className={`p-2.5 ${theme==='dark'?'text-slate-300 hover:bg-white/5':'text-slate-605 hover:bg-slate-100'} rounded-xl text-amber-500`}><Icon name="Smile" size={18}/></button>
                 <button onClick={()=>fileInputRef.current?.click()} className={`p-2.5 ${theme==='dark'?'text-slate-300 hover:bg-white/5':'text-slate-605 hover:bg-slate-100'} rounded-xl`}><Icon name="Image" size={18}/><input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={(e:any)=>{ const file = e.target.files[0]; if(file) { const reader = new FileReader(); reader.onload=async (ev:any)=>{ const comp = await compressImage(ev.target.result); setSelectedImage(comp); }; reader.readAsDataURL(file); } }}/></button>
                 <button onClick={()=>setIsAnonymousPost(!isAnonymousPost)} className={`flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-bold whitespace-nowrap ${isAnonymousPost?'bg-purple-600 text-white shadow-sm':(theme==='dark'?'bg-[#1a2333] text-slate-400 hover:bg-[#232f44]':'bg-slate-100 text-slate-600 hover:bg-slate-200')}`} style={isAnonymousPost?getCustomInlineStyle('primary'):{}}><Icon name="EyeOff" size={13}/> 匿名にする</button>
+                {!isAnonymousPost && (
+                  <TimelineLockBadge
+                    visibility={getUserTimelineVisibility(activeUserAuthRecord)}
+                    size={12}
+                    showLabel
+                    onClick={() => setIsPrivacyModalOpen(true)}
+                  />
+                )}
               </div>
               <button onClick={()=>handlePostTweet()} disabled={isPending || (!tweetInput.trim() && !selectedImage)} className="px-6 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-full text-xs font-black shadow-lg whitespace-nowrap" style={getCustomInlineStyle('primary')}>{isPending?"投稿中...":"つぶやく"}</button>
             </div>
@@ -10846,7 +10971,125 @@ export default function App() {
                     {pUser.isOfficial && (
                       <OfficialBadge verified={isOfficialUserVerified(pUser)} size={18} />
                     )}
+                    {isLockedAccount(pUser) && (
+                      <TimelineLockBadge visibility={getUserTimelineVisibility(pUser)} size={16} />
+                    )}
                   </h2>
+                  {(() => {
+                    const targetFollowing = getFollowingIds(pUser.id, dbUsers);
+                    const targetFollowers = getFollowerIds(pUser.id, dbUsers);
+                    const targetMutuals = getMutualFollowIds(pUser.id, dbUsers);
+                    const targetVis = getUserTimelineVisibility(pUser);
+                    const targetVisMeta = getTimelineVisibilityMeta(targetVis);
+                    const viewerFollowsTarget = Boolean(loginUser?.id && dbUsers?.[loginUser.id]?.following?.[pUser.id]);
+                    const targetFollowsViewer = Boolean(loginUser?.id && pUser?.following?.[loginUser.id]);
+                    const isMutualWithViewer = viewerFollowsTarget && targetFollowsViewer;
+                    const activeFollowList =
+                      profileFollowTab === 'following'
+                        ? targetFollowing
+                        : profileFollowTab === 'followers'
+                        ? targetFollowers
+                        : profileFollowTab === 'mutual'
+                        ? targetMutuals
+                        : [];
+
+                    return (
+                      <div className="mt-2 w-full flex flex-col items-center gap-2">
+                        <div className="flex flex-wrap items-center justify-center gap-1.5">
+                          <TimelineLockBadge
+                            visibility={targetVis}
+                            size={12}
+                            showLabel
+                            onClick={isMe ? () => setIsPrivacyModalOpen(true) : undefined}
+                          />
+                          {!isMe && isMutualWithViewer && (
+                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400">
+                              相互フォロー
+                            </span>
+                          )}
+                          {!isMe && !isMutualWithViewer && targetFollowsViewer && (
+                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-slate-500/10 border border-slate-400/30 text-slate-500 dark:text-slate-300">
+                              フォローされています
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center justify-center gap-3 text-[11px] font-black">
+                          <button
+                            type="button"
+                            onClick={() => setProfileFollowTab((cur) => (cur === 'following' ? 'none' : 'following'))}
+                            className={`px-2 py-1 rounded-lg bg-transparent border-0 cursor-pointer transition ${
+                              profileFollowTab === 'following' ? 'text-purple-500 bg-purple-500/10' : 'text-slate-600 dark:text-slate-300 hover:text-purple-500'
+                            }`}
+                          >
+                            {targetFollowing.length} <span className="font-bold opacity-70">フォロー中</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setProfileFollowTab((cur) => (cur === 'followers' ? 'none' : 'followers'))}
+                            className={`px-2 py-1 rounded-lg bg-transparent border-0 cursor-pointer transition ${
+                              profileFollowTab === 'followers' ? 'text-purple-500 bg-purple-500/10' : 'text-slate-600 dark:text-slate-300 hover:text-purple-500'
+                            }`}
+                          >
+                            {targetFollowers.length} <span className="font-bold opacity-70">フォロワー</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setProfileFollowTab((cur) => (cur === 'mutual' ? 'none' : 'mutual'))}
+                            className={`px-2 py-1 rounded-lg bg-transparent border-0 cursor-pointer transition ${
+                              profileFollowTab === 'mutual' ? 'text-purple-500 bg-purple-500/10' : 'text-slate-600 dark:text-slate-300 hover:text-purple-500'
+                            }`}
+                          >
+                            {targetMutuals.length} <span className="font-bold opacity-70">相互</span>
+                          </button>
+                        </div>
+
+                        {profileFollowTab !== 'none' && (
+                          <div className={`w-full p-3 rounded-2xl border ${styles.borderMain} ${styles.bgCardInner} max-h-40 overflow-y-auto space-y-1.5`}>
+                            <div className="flex items-center justify-between text-[10px] font-black text-slate-400 px-1">
+                              <span>
+                                {profileFollowTab === 'following'
+                                  ? 'フォロー中一覧'
+                                  : profileFollowTab === 'followers'
+                                  ? 'フォロワー一覧'
+                                  : '相互フォロー一覧'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setProfileFollowTab('none')}
+                                className="text-slate-400 hover:text-rose-500 bg-transparent border-0 cursor-pointer p-0.5"
+                              >
+                                <Icon name="X" size={12} />
+                              </button>
+                            </div>
+                            {activeFollowList.length === 0 ? (
+                              <div className="text-center py-2 text-[10px] text-slate-400 font-bold">
+                                該当するユーザーはいません
+                              </div>
+                            ) : (
+                              activeFollowList.map((uid) => (
+                                <button
+                                  key={uid}
+                                  type="button"
+                                  onClick={() => setProfileTarget(uid)}
+                                  className="w-full flex items-center gap-2 p-1.5 rounded-xl hover:bg-purple-500/10 bg-transparent border-0 cursor-pointer text-left"
+                                >
+                                  {renderAvatarBox(uid, false, 'w-6 h-6 text-[8px]')}
+                                  <UserLabel userId={uid} textClassName="text-xs font-bold" />
+                                </button>
+                              ))
+                            )}
+                          </div>
+                        )}
+
+                        {isMe && targetVisMeta.isLocked && (
+                          <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 text-center">
+                            {targetVisMeta.description}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                   {pUser.isOfficial && (
                     <div className="mt-1.5 flex flex-col items-center gap-1.5">
                       <OfficialBadge verified={isOfficialUserVerified(pUser)} size={13} showText />
@@ -10946,6 +11189,7 @@ export default function App() {
                         <p className="mt-2 text-xs text-slate-500 font-bold whitespace-pre-wrap text-center">{pUser.statusMsg || 'ステータスメッセージがありません'}</p>
                         <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
                           <button onClick={()=>{setIsEditingProfile(true); setProfileStatusMsgInput(pUser.statusMsg||''); setProfileAvatarUrlInput(pUser.avatarUrl||''); setProfilePasswordInput('');}} className="px-4 py-1.5 rounded-full text-[10px] font-black border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 bg-transparent cursor-pointer"><Icon name="Edit3" size={12} className="inline mr-1" /> 編集する</button>
+                          <button onClick={() => setIsPrivacyModalOpen(true)} className="px-4 py-1.5 rounded-full text-[10px] font-black bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 cursor-pointer flex items-center gap-1"><Icon name="Lock" size={12} /> 鍵垢・公開範囲</button>
                           <button onClick={() => openFriendQrModal('my_qr')} className="px-4 py-1.5 rounded-full text-[10px] font-black bg-purple-600/10 hover:bg-purple-600/20 text-purple-600 dark:text-purple-300 border border-purple-500/30 cursor-pointer flex items-center gap-1"><Icon name="QrCode" size={12} /> マイQR</button>
                           <button onClick={() => openFriendQrModal('scan')} className="px-4 py-1.5 rounded-full text-[10px] font-black bg-indigo-600/10 hover:bg-indigo-600/20 text-indigo-600 dark:text-indigo-300 border border-indigo-500/30 cursor-pointer flex items-center gap-1"><Icon name="ScanLine" size={12} /> QR読取</button>
                         </div>
@@ -10956,6 +11200,24 @@ export default function App() {
                       <p className="mt-2 text-xs text-slate-500 font-bold whitespace-pre-wrap text-center">{pUser.statusMsg || ''}</p>
                       {loginUser && (
                         <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                          {(() => {
+                            const isFollowingTarget = Boolean(dbUsers?.[loginUser.id]?.following?.[pUser.id]);
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleFollow(pUser.id)}
+                                disabled={isPending}
+                                className={`px-4 py-1.5 rounded-full text-[10px] font-black border cursor-pointer flex items-center gap-1 transition shadow-sm ${
+                                  isFollowingTarget
+                                    ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-rose-400 hover:text-rose-500'
+                                    : 'bg-sky-500 hover:bg-sky-600 border-sky-500 text-white'
+                                }`}
+                              >
+                                <Icon name={isFollowingTarget ? 'UserCheck' : 'UserPlus'} size={12} />
+                                {isFollowingTarget ? 'フォロー中' : 'フォローする'}
+                              </button>
+                            );
+                          })()}
                           {(() => {
                             const isFriendWithTarget = allFriends.some(
                               f => (f.user === loginUser.id && f.friend === pUser.id) || (f.friend === loginUser.id && f.user === pUser.id)
@@ -11017,24 +11279,57 @@ export default function App() {
                 
                 <div className="space-y-4">
                   <h3 className="font-extrabold text-sm border-b pb-2 border-slate-200 dark:border-slate-800 border-dashed text-purple-600 dark:text-purple-400">最近の投稿</h3>
-                  <div className="space-y-4">
-                    {pUser.pinnedTweet && tweets.find(t=>t.id===pUser.pinnedTweet) && (
-                      <div className="bg-amber-500/5 border border-amber-500/20 p-3 rounded-2xl relative shadow-sm">
-                        <span className="text-[10px] font-black text-amber-500 flex items-center gap-1 mb-2 uppercase tracking-wider"><Icon name="Pin" size={10}/> 固定された投稿</span>
-                        {renderTweetCard(tweets.find(t=>t.id===pUser.pinnedTweet), true)}
-                        {isMe && <button onClick={() => handleToggleTweetPin(null)} className="absolute top-3 right-3 text-amber-500/50 hover:text-amber-500 bg-transparent border-0 cursor-pointer p-1" title="固定解除"><Icon name="X" size={12} /></button>}
-                      </div>
-                    )}
-                    {myTweets.filter(t=>t.id !== pUser.pinnedTweet).slice(0, 10).map(t => (
-                      <div key={t.id} className="relative group">
-                        {renderTweetCard(t, false)}
-                        {isMe && !pUser.pinnedTweet && (
-                           <button onClick={() => handleToggleTweetPin(t.id)} className="absolute top-2 right-2 text-slate-400 opacity-0 group-hover:opacity-100 hover:text-amber-500 hover:bg-amber-500/10 p-1.5 rounded-full transition bg-transparent border-0 cursor-pointer" title="この投稿を固定"><Icon name="Pin" size={14} /></button>
-                        )}
-                      </div>
-                    ))}
-                    {myTweets.length === 0 && <p className="text-[10px] text-slate-400 text-center italic py-4">投稿はありません</p>}
-                  </div>
+                  {!canViewUserTimeline(pUser.id, loginUser?.id, dbUsers) ? (
+                    (() => {
+                      const vis = getUserTimelineVisibility(pUser);
+                      const isViewerFollowing = Boolean(loginUser?.id && dbUsers?.[loginUser.id]?.following?.[pUser.id]);
+                      const canUnlockByFollowing = (vis === 'followers' || vis === 'mutual') && !isViewerFollowing;
+                      return (
+                        <div className={`p-5 rounded-2xl border border-amber-500/30 bg-amber-500/5 text-center space-y-2.5`}>
+                          <div className="w-10 h-10 rounded-full bg-amber-500/15 text-amber-500 flex items-center justify-center mx-auto">
+                            <Icon name="Lock" size={18} />
+                          </div>
+                          <div className="font-black text-xs">このアカウントのタイムライン投稿は非公開です</div>
+                          <p className={`text-[11px] font-bold ${styles.textMuted} leading-relaxed`}>
+                            {vis === 'mutual'
+                              ? '「相互フォローのみ」閲覧できます。お互いがフォロー状態になると投稿が表示されます。'
+                              : vis === 'followers'
+                              ? '「フォロワーのみ」閲覧できます。フォローすると投稿が表示されます。'
+                              : '「このユーザーがフォロー中の相手のみ」閲覧できます。'}
+                          </p>
+                          {loginUser && canUnlockByFollowing && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleFollow(pUser.id)}
+                              disabled={isPending}
+                              className="px-4 py-1.5 rounded-full text-[11px] font-black bg-sky-500 hover:bg-sky-600 text-white border-0 cursor-pointer inline-flex items-center gap-1 shadow-sm"
+                            >
+                              <Icon name="UserPlus" size={12} /> フォローする
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()
+                  ) : (
+                    <div className="space-y-4">
+                      {pUser.pinnedTweet && tweets.find(t=>t.id===pUser.pinnedTweet) && (
+                        <div className="bg-amber-500/5 border border-amber-500/20 p-3 rounded-2xl relative shadow-sm">
+                          <span className="text-[10px] font-black text-amber-500 flex items-center gap-1 mb-2 uppercase tracking-wider"><Icon name="Pin" size={10}/> 固定された投稿</span>
+                          {renderTweetCard(tweets.find(t=>t.id===pUser.pinnedTweet), true)}
+                          {isMe && <button onClick={() => handleToggleTweetPin(null)} className="absolute top-3 right-3 text-amber-500/50 hover:text-amber-500 bg-transparent border-0 cursor-pointer p-1" title="固定解除"><Icon name="X" size={12} /></button>}
+                        </div>
+                      )}
+                      {myTweets.filter(t=>t.id !== pUser.pinnedTweet).slice(0, 10).map(t => (
+                        <div key={t.id} className="relative group">
+                          {renderTweetCard(t, false)}
+                          {isMe && !pUser.pinnedTweet && (
+                             <button onClick={() => handleToggleTweetPin(t.id)} className="absolute top-2 right-2 text-slate-400 opacity-0 group-hover:opacity-100 hover:text-amber-500 hover:bg-amber-500/10 p-1.5 rounded-full transition bg-transparent border-0 cursor-pointer" title="この投稿を固定"><Icon name="Pin" size={14} /></button>
+                          )}
+                        </div>
+                      ))}
+                      {myTweets.length === 0 && <p className="text-[10px] text-slate-400 text-center italic py-4">投稿はありません</p>}
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-4">
@@ -11115,9 +11410,16 @@ export default function App() {
           if (s.room && s.room !== 'timeline') {
             setRoom(s.room);
           } else {
+            const rawTweetId = String(s.id || '').replace(/^tweet_/, '');
+            if (rawTweetId) {
+              const targetTweet = tweets.find((t) => t.id === rawTweetId);
+              if (targetTweet && !canViewTweet(targetTweet, loginUser?.id, dbUsers)) {
+                showToast('🔒 この投稿は鍵垢の公開範囲外のため閲覧できません');
+                return;
+              }
+            }
             setRoom('timeline');
             setTimelineTab('all');
-            const rawTweetId = String(s.id || '').replace(/^tweet_/, '');
             if (rawTweetId) setFocusedTweetId(rawTweetId);
           }
         }}
@@ -11130,6 +11432,21 @@ export default function App() {
         styles={styles}
         primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
       />
+
+      {loginUser && (
+        <TimelinePrivacyModal
+          isOpen={isPrivacyModalOpen}
+          currentVisibility={getUserTimelineVisibility(activeUserAuthRecord)}
+          followingCount={getFollowingIds(loginUser.id, dbUsers).length}
+          followersCount={getFollowerIds(loginUser.id, dbUsers).length}
+          mutualCount={getMutualFollowIds(loginUser.id, dbUsers).length}
+          isBusy={isPending}
+          onSelectVisibility={handleUpdateTimelineVisibility}
+          onClose={() => setIsPrivacyModalOpen(false)}
+          styles={styles}
+          primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+        />
+      )}
 
       {isKeepModalOpen && (
         <div className="fixed inset-0 bg-black/85 flex flex-col items-center justify-center z-[250] p-4 animate-fadeIn">
@@ -11229,6 +11546,51 @@ export default function App() {
                     <option value={10000}>10秒 (とても長い)</option>
                   </select>
                 </div>
+
+                {/* 鍵垢・タイムライン公開範囲設定 */}
+                {loginUser && (
+                  <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <span className="flex items-center gap-2 text-amber-500">
+                        <Icon name="Lock" size={16} /> 鍵垢・タイムライン公開範囲
+                      </span>
+                      <TimelineLockBadge visibility={getUserTimelineVisibility(activeUserAuthRecord)} size={11} showLabel />
+                    </div>
+                    <div className="text-xs text-slate-400 font-bold mb-3 leading-normal">
+                      タイムライン投稿や画像リールを見られる相手を選べます。
+                    </div>
+                    <div className="grid grid-cols-1 gap-2">
+                      {TIMELINE_VISIBILITY_OPTIONS.map((opt) => {
+                        const currentVis = getUserTimelineVisibility(activeUserAuthRecord);
+                        const isSelected = currentVis === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            disabled={isPending}
+                            onClick={() => handleUpdateTimelineVisibility(opt.id)}
+                            className={`w-full text-left p-2.5 rounded-xl border transition cursor-pointer flex items-center justify-between gap-2 ${
+                              isSelected
+                                ? opt.isLocked
+                                  ? 'bg-amber-500/15 border-amber-500 text-amber-600 dark:text-amber-300'
+                                  : 'bg-purple-500/15 border-purple-500 text-purple-600 dark:text-purple-300'
+                                : `${styles.bgInput} ${styles.borderMain} hover:border-purple-400`
+                            } disabled:opacity-50`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Icon name={opt.icon} size={14} />
+                              <div className="min-w-0">
+                                <div className="text-xs font-black truncate">{opt.label}</div>
+                                <div className="text-[10px] font-medium opacity-75 truncate">{opt.description}</div>
+                              </div>
+                            </div>
+                            {isSelected && <Icon name="Check" size={14} />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {/* メールアドレス追加・アカウント認証連携カード */}
                 {(() => {

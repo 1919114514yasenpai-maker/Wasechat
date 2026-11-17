@@ -76,7 +76,7 @@ service cloud.firestore {
                'roleName', 'roleColor', 'roles', 'subIntro', 'ownsCustomId',
                'email', 'authProvider', 'isMigrated', 'disabledLegacyLogin', 'lastGiftTxId',
                'isOfficial', 'isOfficialVerified', 'avatarResetReason', 'avatarResetAt', 'avatarResetBy', 'avatarResetAckAt',
-               'following', 'followers',
+               'following', 'followers', 'timelineVisibility',
                'pass', 'secretQuestion', 'secretAnswer', 'masterKey'
              ]) &&
              data.id is string && data.id.size() <= 48 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
@@ -106,7 +106,10 @@ service cloud.firestore {
              (!('authProvider' in data) || (data.authProvider in ['google', 'password', 'anonymous', 'legacy'])) &&
              (!('isMigrated' in data) || data.isMigrated is bool) &&
              (!('disabledLegacyLogin' in data) || data.disabledLegacyLogin is bool) &&
-             (!('authUids' in data) || (data.authUids is list && data.authUids.size() <= 10));
+             (!('authUids' in data) || (data.authUids is list && data.authUids.size() <= 10)) &&
+             (!('following' in data) || (data.following is map && data.following.size() <= 1000)) &&
+             (!('followers' in data) || (data.followers is map && data.followers.size() <= 1000)) &&
+             (!('timelineVisibility' in data) || (data.timelineVisibility in ['public', 'mutual', 'followers', 'following']));
     }
 
     function isValidAdminUserUpdate(data) {
@@ -488,7 +491,8 @@ service cloud.firestore {
              'name', 'status', 'statusMsg', 'avatar', 'avatarUrl', 'avatarResetAckAt', 'currentTheme', 'pinnedTweet',
              'pushSubscription', 'lastReadTimes', 'lastActive', 'lastNewsBonusTime', 'lastGiftTxId', 'passkeys', 'roleName',
              'roleColor', 'roles', 'subIntro', 'authUid', 'authUids', 'email', 'authProvider',
-             'isMigrated', 'disabledLegacyLogin', 'coins', 'unlockedStickers', 'unlockedThemes', 'unlockedTemplates'
+             'isMigrated', 'disabledLegacyLogin', 'coins', 'unlockedStickers', 'unlockedThemes', 'unlockedTemplates',
+             'following', 'timelineVisibility'
            ])) ||
           // Legacy account migration ONLY: blocks hijacking already-migrated, root-admin, or anonymous-only linking
           (request.auth.token.firebase.sign_in_provider != 'anonymous' &&

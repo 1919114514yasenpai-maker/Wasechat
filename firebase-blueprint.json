@@ -37,7 +37,8 @@
         "avatarResetAckAt": { "type": "number" },
         "following": { "type": "object" },
         "followers": { "type": "object" },
-        "roles": { "type": "array", "maxItems": 20 }
+        "roles": { "type": "array", "maxItems": 20 },
+        "timelineVisibility": { "type": "string", "enum": ["public", "mutual", "followers", "following"] }
       },
       "required": ["id", "time"]
     },

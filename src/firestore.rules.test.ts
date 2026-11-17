@@ -856,6 +856,43 @@ describe('Wasechat Security Fortress Rules', () => {
       isOfficialVerified: false
     }));
   });
+
+  // [26] Private/Locked Account Timeline Visibility & Follow Enforcement
+  it('Payload [26] - Should allow users to update own timelineVisibility and following while denying cross-user tampering and invalid visibility values', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', time: 0 });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', time: 0 });
+    });
+
+    const aliceCtx = testEnv.authenticatedContext('alice_uid');
+    const bobCtx = testEnv.authenticatedContext('bob_uid');
+
+    // Owner can set valid timelineVisibility options and update following map
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/users/alice`).update({
+      timelineVisibility: 'mutual',
+      following: { bob: Date.now() }
+    }));
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/users/alice`).update({
+      timelineVisibility: 'followers'
+    }));
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/users/alice`).update({
+      timelineVisibility: 'following'
+    }));
+
+    // Invalid timelineVisibility fails
+    await assertFails(aliceCtx.firestore().doc(`${rootPath}/users/alice`).update({
+      timelineVisibility: 'invalid_scope'
+    }));
+
+    // Bob cannot tamper with Alice's timelineVisibility or following
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/users/alice`).update({
+      timelineVisibility: 'public'
+    }));
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/users/alice`).update({
+      following: { bob: 1 }
+    }));
+  });
 });
 
 
