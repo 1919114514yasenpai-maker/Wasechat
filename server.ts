@@ -170,18 +170,22 @@ app.post("/api/send-push", async (req: any, res: any) => {
     return res.status(503).json({ error: "Web Pushサーバーキー(VAPID_PRIVATE_KEY)が未設定です" });
   }
 
-  const { subscription, title, body, delay } = req.body || {};
+  const { subscription, title, body, delay, tag, url } = req.body || {};
   if (!subscription || typeof subscription !== "object" || !isSafePushEndpoint(subscription.endpoint)) {
     return res.status(400).json({ error: "許可されていない、または不正なPushサブスクリプションエンドポイントです" });
   }
 
   const safeTitle = stripControlChars(title || "Wasechat", 100) || "Wasechat";
   const safeBody = stripControlChars(body || "新着メッセージがあります", 500) || "新着メッセージがあります";
+  const safeTag = typeof tag === "string" ? stripControlChars(tag, 120) : "";
+  const safeUrl = typeof url === "string" && url.startsWith("/") && !url.startsWith("//") ? stripControlChars(url, 200) : "";
   const boundedDelay = typeof delay === "number" && Number.isFinite(delay) && delay > 0 ? Math.min(delay, 15000) : 0;
 
   const payload = JSON.stringify({
     title: safeTitle,
-    body: safeBody
+    body: safeBody,
+    ...(safeTag ? { tag: safeTag } : {}),
+    ...(safeUrl ? { url: safeUrl } : {})
   });
 
   // Configure explicit APNs headers for immediate high-priority delivery on iOS/iPadOS PWA Web Push.

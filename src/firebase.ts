@@ -15,7 +15,7 @@ import {
   linkWithPopup,
   linkWithCredential
 } from "firebase/auth";
-import { initializeFirestore, collection, doc, setDoc, addDoc, getDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, limit, getDocFromServer, increment, where, getDocs, deleteField, arrayUnion, runTransaction } from "firebase/firestore";
+import { initializeFirestore, collection, doc, setDoc, addDoc, getDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, limit, limitToLast, documentId, getDocFromServer, increment, where, getDocs, deleteField, arrayUnion, runTransaction } from "firebase/firestore";
 
 const firebaseConfig = {
   apiKey: "AIzaSyCK8yqjpDPz1J-yRusOWTNOy9Ve9NFj8uI",
@@ -208,6 +208,8 @@ export const fb = {
   query,
   orderBy,
   limit,
+  limitToLast,
+  documentId,
   increment,
   where,
   getDocs: async (q: any): Promise<any> => {

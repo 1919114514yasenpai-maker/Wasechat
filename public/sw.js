@@ -18,10 +18,12 @@ self.addEventListener('push', (event) => {
   }
 
   const iconUrl = self.location.origin + '/pwa_icon_512.jpg';
+  const uniqueTag = data.tag || ('wasechat-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7));
   const options = {
     body: data.body,
     icon: iconUrl,
-    tag: data.tag || 'wasechat-notification',
+    tag: uniqueTag,
+    renotify: true,
     data: {
       dateOfArrival: Date.now(),
       url: data.url || '/'

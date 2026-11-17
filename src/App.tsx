@@ -818,6 +818,7 @@ export default function App() {
   
   const [privatePass, setPrivatePass] = useState('');
   const [joinedPrivateRooms, setJoinedPrivateRooms] = useState<string[]>(() => { try { const s = safeStorage.getItem('wasechat_private_rooms'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
+  const [leftPrivateRooms, setLeftPrivateRooms] = useState<string[]>(() => { try { const s = safeStorage.getItem('wasechat_left_private_rooms'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
   
   const [isPrivateMode, setIsPrivateMode] = useState(false);
   const [isPublicRoomModalOpen, setIsPublicRoomModalOpen] = useState(false);
@@ -968,6 +969,7 @@ export default function App() {
 
   const prevTweetsRef = useRef<any[]>([]);
   const prevMessagesRef = useRef<any[]>([]);
+  const seenMessageIdsRef = useRef<Set<string> | null>(null);
   const prevInboxIdsRef = useRef<Set<string> | null>(null);
   const appStartTimeRef = useRef(Date.now());
   const markedReadRef = useRef<Set<string>>(new Set());
@@ -1249,62 +1251,199 @@ export default function App() {
     setProfileFollowTab('none');
   }, [profileTarget]);
 
-  useEffect(() => {
-    if (!loginUser) return;
-    if (prevMessagesRef.current.length === 0) {
-      prevMessagesRef.current = allMessages;
-      return;
+  const resolveDmPeerId = (roomId?: string, myId?: string, participants?: string[]): string => {
+    if (!roomId || !roomId.startsWith('dm_') || !myId) return '';
+    if (Array.isArray(participants)) {
+      const fromPart = participants.find((p) => typeof p === 'string' && p.length > 0 && p !== myId);
+      if (fromPart) return fromPart;
     }
-    allMessages.forEach(m => {
-      if (!prevMessagesRef.current.find(pm => pm.id === m.id)) {
-        if (m.u !== loginUser.id) {
-          const isDM = m.roomId.startsWith('dm_') && m.roomId.includes(loginUser.id);
-          const isMentioned = m.t && m.t.includes('@' + loginUser.id);
-          const isPrivateJoined = m.roomId.startsWith('pri_') && joinedPrivateRooms.includes(m.roomId);
-          
-          if (isDM || isMentioned || isPrivateJoined) {
-            setNotifications(prev => {
-              const label = isDM ? 'DM' : isMentioned ? 'メンション' : 'プライベート';
-              const updated = [{ id: 'msg_' + m.id, type: 'message', u: m.u, t: m.t, time: Date.now(), room: m.roomId, label }, ...prev.slice(0, 19)];
-              safeStorage.setItem('wasechat_notifications', JSON.stringify(updated));
-              return updated;
-            });
-            if (m.time > appStartTimeRef.current - 5000) {
-              showToast(`💬 @${m.u} から新着メッセージ (${isDM ? 'DM' : isMentioned ? 'メンション' : 'プライベート'})`);
+    if (dbUsers) {
+      const fromUsers = Object.keys(dbUsers).find(
+        (uid) => uid && uid !== myId && 'dm_' + [myId, uid].sort().join('_') === roomId
+      );
+      if (fromUsers) return fromUsers;
+    }
+    if (Array.isArray(allFriends)) {
+      for (const f of allFriends) {
+        const fId = f?.user === myId ? f?.friend : f?.friend === myId ? f?.user : '';
+        if (fId && 'dm_' + [myId, fId].sort().join('_') === roomId) return fId;
+      }
+    }
+    const body = roomId.slice(3);
+    if (body.startsWith(myId + '_')) return body.slice(myId.length + 1);
+    if (body.endsWith('_' + myId)) return body.slice(0, -(myId.length + 1));
+    return '';
+  };
 
-              // Send native push notification for iPad/iOS PWA background support
-            if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-              const title = `💬 @${m.u} からの新着${isDM ? 'DM' : isMentioned ? 'メンション' : 'メッセージ'}`;
-              const body = m.t || '新しいメッセージが届きました';
-              const tag = 'msg_' + m.id;
-              
-              if (navigator.serviceWorker && navigator.serviceWorker.ready) {
-                navigator.serviceWorker.ready.then(reg => {
-                  reg.showNotification(title, {
-                    body: body,
-                    icon: '/pwa_icon_512.jpg',
-                    badge: '/pwa_icon_512.jpg',
-                    tag: tag,
-                    renotify: true,
-                    vibrate: [100, 50, 100],
-                    data: { roomId: m.roomId }
-                  } as any);
-                });
-              } else {
-                new Notification(title, {
-                  body: body,
-                  icon: '/pwa_icon_512.jpg',
-                  tag: tag
-                });
-              }
-            }
-            }
+  const requestNotificationPermissionSafely = async (): Promise<NotificationPermission> => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return 'denied';
+    if (Notification.permission !== 'default') return Notification.permission;
+    return await new Promise<NotificationPermission>((resolve) => {
+      const timeoutId = setTimeout(() => {
+        resolve(Notification.permission);
+      }, 15000);
+      try {
+        const p = Notification.requestPermission((res) => {
+          clearTimeout(timeoutId);
+          resolve(res);
+        });
+        if (p && typeof p.then === 'function') {
+          p.then((res) => {
+            clearTimeout(timeoutId);
+            resolve(res);
+          }).catch(() => {
+            clearTimeout(timeoutId);
+            resolve(Notification.permission);
+          });
+        }
+      } catch {
+        clearTimeout(timeoutId);
+        resolve(Notification.permission);
+      }
+    });
+  };
+
+  const showOsNotificationSafely = async (
+    title: string,
+    body: string,
+    tag?: string,
+    extraData?: Record<string, any>
+  ) => {
+    if (typeof window === 'undefined' || !('Notification' in window) || Notification.permission !== 'granted') return;
+    const iconUrl = window.location.origin + '/pwa_icon_512.jpg';
+    const notifTag = tag || ('wasechat_' + Date.now());
+    try {
+      if (navigator.serviceWorker) {
+        let reg: ServiceWorkerRegistration | undefined;
+        try {
+          reg = await navigator.serviceWorker.getRegistration('/sw.js') || await navigator.serviceWorker.getRegistration();
+          if (!reg) {
+            reg = await Promise.race([
+              navigator.serviceWorker.ready,
+              new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 1200))
+            ]);
+          }
+        } catch {}
+        if (reg && typeof reg.showNotification === 'function') {
+          try {
+            await reg.showNotification(title, {
+              body,
+              icon: iconUrl,
+              tag: notifTag,
+              renotify: true,
+              data: { url: '/', ...(extraData || {}) }
+            } as any);
+            return;
+          } catch {
+            try {
+              await reg.showNotification(title, { body, icon: iconUrl });
+              return;
+            } catch {}
           }
         }
       }
+      new Notification(title, {
+        body,
+        icon: iconUrl,
+        tag: notifTag
+      });
+    } catch (err) {
+      console.warn('OS notification fallback error:', err);
+    }
+  };
+
+  // 参加中プライベートルームをFirestoreのroomsと同期（PWA/別端末対策）
+  useEffect(() => {
+    if (!loginUser?.id || !Array.isArray(allRoomsList) || allRoomsList.length === 0) return;
+    const myUid = fb.auth.currentUser?.uid || currentUser?.uid || '';
+    const discoveredIds = allRoomsList
+      .filter((r) => {
+        if (!r || !r.isPrivate || !r.id || !String(r.id).startsWith('pri_')) return false;
+        if (leftPrivateRooms.includes(r.id)) return false;
+        const inMembers = Array.isArray(r.members) && r.members.includes(loginUser.id);
+        const inUids = myUid && Array.isArray(r.memberUids) && r.memberUids.includes(myUid);
+        const isCreator = r.creator === loginUser.id;
+        return inMembers || inUids || isCreator;
+      })
+      .map((r) => r.id);
+
+    if (discoveredIds.length === 0) return;
+    setJoinedPrivateRooms((prev) => {
+      const missing = discoveredIds.filter((id) => !prev.includes(id));
+      if (missing.length === 0) return prev;
+      const next = [...prev, ...missing];
+      safeStorage.setItem('wasechat_private_rooms', JSON.stringify(next));
+      return next;
     });
+  }, [allRoomsList, loginUser?.id, currentUser?.uid, leftPrivateRooms]);
+
+  useEffect(() => {
+    if (!loginUser?.id) {
+      seenMessageIdsRef.current = null;
+      return;
+    }
+    if (seenMessageIdsRef.current === null) {
+      seenMessageIdsRef.current = new Set(allMessages.map((m) => m?.id).filter(Boolean));
+      prevMessagesRef.current = allMessages;
+      return;
+    }
+
+    const newlyArrived = allMessages.filter((m) => m && m.id && !seenMessageIdsRef.current!.has(m.id));
+    if (newlyArrived.length === 0) {
+      prevMessagesRef.current = allMessages;
+      return;
+    }
+
+    newlyArrived.forEach((m) => {
+      seenMessageIdsRef.current!.add(m.id);
+      if (m.u === loginUser.id) return;
+      const isFreshMessage = typeof m.time === 'number' && m.time > appStartTimeRef.current - 5000;
+      if (!isFreshMessage) return;
+
+      const isDM =
+        typeof m.roomId === 'string' &&
+        m.roomId.startsWith('dm_') &&
+        Boolean(resolveDmPeerId(m.roomId, loginUser.id, m.participants));
+      const isPrivateJoined =
+        typeof m.roomId === 'string' &&
+        m.roomId.startsWith('pri_') &&
+        joinedPrivateRooms.includes(m.roomId);
+      const isMentioned = Boolean(m.t && m.t.includes('@' + loginUser.id));
+
+      if (isDM || isPrivateJoined || isMentioned) {
+        const priRoom = isPrivateJoined ? allRoomsList.find((r) => r.id === m.roomId) : null;
+        const label = isDM ? 'DM' : isPrivateJoined ? (priRoom?.name || 'プライベート') : 'メンション';
+        const senderDisplay = m.isAnonymous ? '匿名' : `@${m.u}`;
+        const bodyText = m.isSticker ? 'スタンプを送信しました 🎨' : (m.t || '画像を送信しました 📷');
+
+        setNotifications((prev) => {
+          const updated = [
+            { id: 'msg_' + m.id, type: 'message', u: m.u, t: bodyText, time: Date.now(), room: m.roomId, label },
+            ...prev.filter((x) => x.id !== 'msg_' + m.id).slice(0, 19)
+          ];
+          safeStorage.setItem('wasechat_notifications', JSON.stringify(updated));
+          return updated;
+        });
+
+        showToast(
+          isDM
+            ? `💬 ${senderDisplay} から新着DM`
+            : isPrivateJoined
+            ? `🔒 ${label}: ${senderDisplay} からメッセージ`
+            : `🔔 ${senderDisplay} からメンション`
+        );
+
+        const osTitle = isDM
+          ? `💬 ${senderDisplay} (DM)`
+          : isPrivateJoined
+          ? `🔒 ${label} (${senderDisplay})`
+          : `🔔 ${senderDisplay} からのメンション`;
+        showOsNotificationSafely(osTitle, bodyText, 'msg_' + m.id, { roomId: m.roomId });
+      }
+    });
+
     prevMessagesRef.current = allMessages;
-  }, [allMessages, loginUser, joinedPrivateRooms]);
+  }, [allMessages, loginUser?.id, joinedPrivateRooms, allRoomsList, dbUsers, allFriends]);
 
   // 現在の部屋を閲覧したときに未読状態をクリア（既読タイムスタンプ更新）
   useEffect(() => {
@@ -1457,7 +1596,7 @@ export default function App() {
     
     const tQ = fb.query(getColRef('timeline'), fb.orderBy('time', 'desc'), fb.limit(50));
     const bQ = fb.query(getColRef('blogs'), fb.orderBy('time', 'desc'), fb.limit(30));
-    const mQ = fb.query(getColRef('messages'), fb.where('roomId', '==', 'public'), fb.limit(80));
+    const mQ = fb.query(getColRef('messages'), fb.where('roomId', '==', 'public'), fb.orderBy(fb.documentId()), fb.limitToLast(80));
     const rQ = fb.query(getColRef('replies'), fb.orderBy('time', 'desc'), fb.limit(60));
     const sQ = fb.query(getColRef('stories'), fb.orderBy('time', 'desc'), fb.limit(30));
 
@@ -1474,8 +1613,12 @@ export default function App() {
       safeStorage.setItem('wase_blogs', JSON.stringify(list));
     }, 'blogs');
     const u2 = oQ(mQ, list => {
-      setAllMessages(list);
-      safeStorage.setItem('wase_all_messages', JSON.stringify(list));
+      setAllMessages(prev => {
+        const merged = [...list, ...prev.filter(m => m.roomId !== 'public')];
+        const unique = Array.from(new Map(merged.map(item => [item.id, item])).values());
+        safeStorage.setItem('wase_all_messages', JSON.stringify(unique));
+        return unique;
+      });
     }, 'public_messages');
     const u3 = oQ(rQ, list => {
       setAllReplies(list);
@@ -1893,12 +2036,13 @@ export default function App() {
   // Dynamic subscription for active room messages
   useEffect(() => {
     if (!isDbReady || !currentUser || !loginUser) return;
-    if (['timeline', 'reels', 'news', 'shop', 'admin_settings', 'public'].includes(room)) return;
+    if (['timeline', 'reels', 'news', 'shop', 'admin_settings', 'public', 'blog_view', 'notification_test', 'messages', 'public_rooms', 'thread_rooms', 'private_rooms', 'bookmarks'].includes(room)) return;
 
     const q = fb.query(
       getColRef('messages'),
       fb.where('roomId', '==', room),
-      fb.limit(100)
+      fb.orderBy(fb.documentId()),
+      fb.limitToLast(100)
     );
 
     const unsub = fb.onSnap(q, (snap: any) => {
@@ -1917,16 +2061,47 @@ export default function App() {
     });
 
     return () => unsub();
-  }, [isDbReady, currentUser, loginUser, room]);
+  }, [isDbReady, currentUser, loginUser?.id, room]);
 
   // Dynamic subscription for DM notifications for offline/background conversations
   useEffect(() => {
-    if (!isDbReady || !currentUser || !loginUser || !allFriends) return;
+    if (!isDbReady || !currentUser || !loginUser) return;
 
     const unsubs: (() => void)[] = [];
+    const uid = fb.auth.currentUser?.uid || currentUser?.uid || '';
 
-    allFriends.forEach(f => {
+    // 1. Participant-scoped DM listener (also catches non-friend/follower DMs)
+    if (uid) {
+      try {
+        const dmPartQ = fb.query(
+          getColRef('messages'),
+          fb.where('participantUids', 'array-contains', uid),
+          fb.orderBy(fb.documentId()),
+          fb.limitToLast(80)
+        );
+        const unsubPart = fb.onSnap(dmPartQ, (snap: any) => {
+          const list: any[] = [];
+          snap.forEach((doc: any) => {
+            list.push({ id: doc.id, ...doc.data() });
+          });
+          if (list.length === 0) return;
+          setAllMessages(prev => {
+            const merged = [...prev, ...list];
+            const unique = Array.from(new Map(merged.map(item => [item.id, item])).values());
+            safeStorage.setItem('wase_all_messages', JSON.stringify(unique));
+            return unique;
+          });
+        }, (err: any) => {
+          console.warn("DM participantUids sub error:", err);
+        });
+        unsubs.push(unsubPart);
+      } catch {}
+    }
+
+    // 2. Per-friend DM room listeners (covers legacy messages without participantUids)
+    (allFriends || []).forEach(f => {
       const fId = f.user === loginUser.id ? f.friend : f.user;
+      if (!fId || fId === loginUser.id) return;
       const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
       
       if (room === dmRoomId) return;
@@ -1934,7 +2109,8 @@ export default function App() {
       const q = fb.query(
         getColRef('messages'),
         fb.where('roomId', '==', dmRoomId),
-        fb.limit(50)
+        fb.orderBy(fb.documentId()),
+        fb.limitToLast(50)
       );
 
       const unsub = fb.onSnap(q, (snap: any) => {
@@ -1958,7 +2134,45 @@ export default function App() {
     return () => {
       unsubs.forEach(fn => fn());
     };
-  }, [isDbReady, currentUser, loginUser, allFriends, room]);
+  }, [isDbReady, currentUser?.uid, loginUser?.id, allFriends, room]);
+
+  // Dynamic background subscription for joined Private Rooms (pri_...)
+  useEffect(() => {
+    if (!isDbReady || !currentUser || !loginUser || !Array.isArray(joinedPrivateRooms) || joinedPrivateRooms.length === 0) return;
+
+    const unsubs: (() => void)[] = [];
+    Array.from(new Set(joinedPrivateRooms)).forEach(priRoomId => {
+      if (!priRoomId || !priRoomId.startsWith('pri_') || priRoomId === 'private_rooms' || room === priRoomId) return;
+
+      const q = fb.query(
+        getColRef('messages'),
+        fb.where('roomId', '==', priRoomId),
+        fb.orderBy(fb.documentId()),
+        fb.limitToLast(50)
+      );
+
+      const unsub = fb.onSnap(q, (snap: any) => {
+        const list: any[] = [];
+        snap.forEach((doc: any) => {
+          list.push({ id: doc.id, ...doc.data() });
+        });
+        setAllMessages(prev => {
+          const merged = [...list, ...prev.filter(m => m.roomId !== priRoomId)];
+          const unique = Array.from(new Map(merged.map(item => [item.id, item])).values());
+          safeStorage.setItem('wase_all_messages', JSON.stringify(unique));
+          return unique;
+        });
+      }, (err: any) => {
+        console.warn("Private room background sub error:", priRoomId, err);
+      });
+
+      unsubs.push(unsub);
+    });
+
+    return () => {
+      unsubs.forEach(fn => fn());
+    };
+  }, [isDbReady, currentUser?.uid, loginUser?.id, joinedPrivateRooms, room]);
 
   useEffect(() => {
     const isSuperAdmin = loginUser && ['Mutsu_0120', 'Mutsu_0120sub', 'wasechat_develop'].includes(loginUser.id);
@@ -3686,42 +3900,101 @@ export default function App() {
     return CLOUDFLARE_PUSH_API;
   };
 
+  const extractValidPushSubscriptions = (pushSubData: any): { endpoint: string; keys: { p256dh: string; auth: string } }[] => {
+    if (!pushSubData || typeof pushSubData !== 'object') return [];
+    const rawList: any[] = [];
+    if (pushSubData.endpoint && pushSubData.keys?.p256dh && pushSubData.keys?.auth) {
+      rawList.push(pushSubData);
+    }
+    if (Array.isArray(pushSubData.devices)) {
+      rawList.push(...pushSubData.devices);
+    }
+    const seen = new Set<string>();
+    const out: { endpoint: string; keys: { p256dh: string; auth: string } }[] = [];
+    rawList.forEach((item) => {
+      if (
+        item &&
+        typeof item.endpoint === 'string' &&
+        item.endpoint.startsWith('https://') &&
+        item.keys &&
+        typeof item.keys.p256dh === 'string' &&
+        item.keys.p256dh.length > 0 &&
+        typeof item.keys.auth === 'string' &&
+        item.keys.auth.length > 0 &&
+        !seen.has(item.endpoint)
+      ) {
+        seen.add(item.endpoint);
+        out.push({
+          endpoint: item.endpoint,
+          keys: {
+            p256dh: item.keys.p256dh,
+            auth: item.keys.auth,
+          },
+        });
+      }
+    });
+    return out;
+  };
+
+  const mergeDevicePushSubscription = (
+    existingData: any,
+    newSub: { endpoint: string; keys: { p256dh: string; auth: string } }
+  ) => {
+    const prevList = extractValidPushSubscriptions(existingData).filter(
+      (s) => s.endpoint !== newSub.endpoint
+    );
+    const devices = [newSub, ...prevList].slice(0, 5);
+    return {
+      endpoint: newSub.endpoint,
+      keys: newSub.keys,
+      devices,
+      updatedAt: Date.now(),
+    };
+  };
+
+  const removeExpiredEndpointsFromPushSub = (existingData: any, expiredEndpoints: Set<string>) => {
+    const remaining = extractValidPushSubscriptions(existingData).filter(
+      (s) => !expiredEndpoints.has(s.endpoint)
+    );
+    if (remaining.length === 0) return null;
+    return {
+      endpoint: remaining[0].endpoint,
+      keys: remaining[0].keys,
+      devices: remaining,
+      updatedAt: Date.now(),
+    };
+  };
+
+  const extractCleanSubFromBrowser = (subscription: PushSubscription) => {
+    const subJson = subscription.toJSON();
+    let p256dh = subJson.keys?.p256dh || '';
+    let auth = subJson.keys?.auth || '';
+    if (!p256dh && subscription.getKey) {
+      const keyBuffer = subscription.getKey('p256dh');
+      if (keyBuffer) p256dh = arrayBufferToBase64Url(keyBuffer);
+    }
+    if (!auth && subscription.getKey) {
+      const authBuffer = subscription.getKey('auth');
+      if (authBuffer) auth = arrayBufferToBase64Url(authBuffer);
+    }
+    const endpoint = subscription.endpoint || subJson.endpoint || '';
+    if (!endpoint || !p256dh || !auth) return null;
+    return {
+      endpoint,
+      keys: { p256dh, auth },
+    };
+  };
+
+  const VAPID_PUBLIC_KEY = "BOi7de_aQMsZZHYMcE3igrejg7T7xovJsaTb7W22KbaqNxp8gpGkni5EeVVHRfAwCdoeAHGSux8wXjmydAkOo6k";
+
   // Subscribe to real background push notifications (VAPID)
   const subscribeToWebPush = async () => {
     if (typeof window === 'undefined' || !('Notification' in window) || !loginUser) return;
     try {
-      // Avoid hanging promise in iOS Safari PWA by using hybrid callback/promise approach with 15s timeout
-      let permission: NotificationPermission = Notification.permission;
-      if (permission === 'default') {
-        permission = await new Promise<NotificationPermission>((resolve) => {
-          const timeoutId = setTimeout(() => {
-            resolve(Notification.permission);
-          }, 15000);
-
-          try {
-            const p = Notification.requestPermission((res) => {
-              clearTimeout(timeoutId);
-              resolve(res);
-            });
-            if (p && typeof p.then === 'function') {
-              p.then((res) => {
-                clearTimeout(timeoutId);
-                resolve(res);
-              }).catch(() => {
-                clearTimeout(timeoutId);
-                resolve(Notification.permission);
-              });
-            }
-          } catch (e) {
-            clearTimeout(timeoutId);
-            resolve(Notification.permission);
-          }
-        });
-      }
-
+      const permission = await requestNotificationPermissionSafely();
       setNotifPermission(permission);
       if (permission !== 'granted') {
-        showToast("💡 通知権限が拒否されています。iPadの設定で「Wasechat」の通知を許可してください。それでも通知ダイアログが出ない場合は、一度ホーム画面のWasechatアプリアイコンを長押しして削除し、Safariからもう一度「ホーム画面に追加」し直してお試しください！ ⚠️");
+        showToast("通知権限が許可されていません。端末またはブラウザの通知設定をご確認ください。");
         return;
       }
       if (!navigator.serviceWorker) {
@@ -3735,7 +4008,6 @@ export default function App() {
         reg = await navigator.serviceWorker.register('/sw.js');
         await reg.update().catch(() => {});
         
-        // Wait for service worker to become active/installed before subscription attempt
         const activeSW = reg.installing || reg.waiting || reg.active;
         if (activeSW && activeSW.state !== 'activated') {
           await new Promise<void>((resolve) => {
@@ -3746,7 +4018,6 @@ export default function App() {
               }
             };
             activeSW.addEventListener('statechange', stateListener);
-            // Fallback timeout
             setTimeout(resolve, 5000);
           });
         }
@@ -3756,15 +4027,13 @@ export default function App() {
       }
 
       if (!reg.pushManager) {
-        showToast("💡 iPadの通常のSafariブラウザでは通知機能が使えません。画面下部の共有ボタンから「ホーム画面に追加」し、追加されたホーム画面のアプリアイコンから起動して再度タップしてください！");
+        showToast("Web Pushが利用できません（Safariの場合は「ホーム画面に追加」から起動してください）");
         return;
       }
-      const vapidPublicKey = "BOi7de_aQMsZZHYMcE3igrejg7T7xovJsaTb7W22KbaqNxp8gpGkni5EeVVHRfAwCdoeAHGSux8wXjmydAkOo6k";
-      const convertedKey = urlBase64ToUint8Array(vapidPublicKey);
+      const convertedKey = urlBase64ToUint8Array(VAPID_PUBLIC_KEY);
       
       let subscription;
       try {
-        // First try to subscribe directly. Standard browsers prefer overriding/refreshing the active subscription
         subscription = await reg.pushManager.subscribe({
           userVisibleOnly: true,
           applicationServerKey: convertedKey
@@ -3774,117 +4043,161 @@ export default function App() {
         try {
           const existingSub = await reg.pushManager.getSubscription();
           if (existingSub) {
-            await existingSub.unsubscribe().catch(unsubErr => {
-              console.error("Failed to unsubscribe existing subscription:", unsubErr);
-            });
+            await existingSub.unsubscribe().catch(() => {});
           }
-        } catch (e) {
-          console.warn("Error checking/clearing existing subscription:", e);
-        }
-        
-        // Retry subscription after cleaning up
+        } catch {}
         subscription = await reg.pushManager.subscribe({
           userVisibleOnly: true,
           applicationServerKey: convertedKey
         });
       }
 
-      // Crucial: subscription.toJSON() contains endpoint and keys (p256dh, auth).
-      // JSON.stringify(subscription) directly can return {} (empty) on certain versions of iOS/Safari.
-      const subJson = subscription.toJSON();
-      let p256dh = subJson.keys?.p256dh || '';
-      let auth = subJson.keys?.auth || '';
-      
-      if (!p256dh && subscription.getKey) {
-        const keyBuffer = subscription.getKey('p256dh');
-        if (keyBuffer) {
-          p256dh = arrayBufferToBase64Url(keyBuffer);
-        }
-      }
-      if (!auth && subscription.getKey) {
-        const authBuffer = subscription.getKey('auth');
-        if (authBuffer) {
-          auth = arrayBufferToBase64Url(authBuffer);
-        }
+      const cleanSubscription = extractCleanSubFromBrowser(subscription);
+      if (!cleanSubscription) {
+        showToast("Push購読鍵の取得に失敗しました。再試行してください。");
+        return;
       }
 
-      const cleanSubscription = {
-        endpoint: subscription.endpoint || subJson.endpoint,
-        keys: {
-          p256dh: p256dh,
-          auth: auth
-        }
-      };
-
-      // Save push subscription to Firestore under current user
+      const currentUserDoc = dbUsers?.[loginUser.id] || loginUser;
+      const mergedPushSub = mergeDevicePushSubscription(currentUserDoc?.pushSubscription, cleanSubscription);
       await fb.upd(getDocRef('users', loginUser.id), {
-        pushSubscription: cleanSubscription
+        pushSubscription: mergedPushSub
       });
-      showToast("🎉 バックグラウンド（PWA閉状態）でのDMプッシュ通知を購読しました！");
+      showToast("🎉 バックグラウンドプッシュ通知を購読しました！");
     } catch (err: any) {
       console.error("Push subscription error:", err);
       showToast(`購読エラー: ${err.message || err}`);
     }
   };
 
-  // 24/7 Serverless Web Push Sender with automatic failover
-  const sendPushNotificationToUser = async (targetUserId: string, title: string, body: string) => {
-    try {
-      const targetUserSnap = await fb.getDoc(getDocRef('users', targetUserId));
-      if (targetUserSnap.exists()) {
-        const targetUserData: any = targetUserSnap.data();
-        const subscription = targetUserData.pushSubscription;
-        if (subscription) {
-          const payload = JSON.stringify({ subscription, title, body });
-          const idToken = await fb.auth.currentUser?.getIdToken().catch(() => '');
-          const pushHeaders: Record<string, string> = {
-            'Content-Type': 'application/json',
-            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {})
-          };
-          let res: any;
-          try {
-            // 1. Primary: 24/7 Cloudflare Worker (always awake, 0 latency, free)
-            res = await fetch(CLOUDFLARE_PUSH_API, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: payload
-            });
-            if (!res.ok) {
-              throw new Error(`Cloudflare status ${res.status}`);
-            }
-          } catch (cfErr) {
-            console.warn("Cloudflare Worker push fallback to local/dev:", cfErr);
-            // 2. Secondary fallback
-            try {
-              res = await fetch('/api/send-push', {
-                method: 'POST',
-                headers: pushHeaders,
-                body: payload
-              });
-              if (!res.ok && res.status === 404) {
-                res = await fetch('https://ais-dev-6ojzjvjuc57edlq5kzxhjo-554926909913.asia-northeast1.run.app/api/send-push', {
-                  method: 'POST',
-                  headers: pushHeaders,
-                  body: payload
-                });
-              }
-            } catch {
-              res = await fetch('https://ais-dev-6ojzjvjuc57edlq5kzxhjo-554926909913.asia-northeast1.run.app/api/send-push', {
-                method: 'POST',
-                headers: pushHeaders,
-                body: payload
-              }).catch(() => null);
-            }
-          }
-          if (res && res.ok) {
-            const data = await res.json().catch(() => ({}));
-            if (data.gone) {
-              await fb.upd(getDocRef('users', targetUserId), {
-                pushSubscription: null
-              });
-            }
-          }
+  // 端末のWeb Push購読状態をFirestoreへ自動同期（再起動・別端末ログイン対策）
+  const pushAutoSyncedUidRef = useRef<string>('');
+  useEffect(() => {
+    if (!isDbReady || !loginUser?.id || !hasActiveFirebaseOwnership) return;
+    if (typeof window === 'undefined' || !('Notification' in window) || Notification.permission !== 'granted') return;
+    if (!navigator.serviceWorker) return;
+    const syncKey = `${loginUser.id}:${currentFbUid}`;
+    if (pushAutoSyncedUidRef.current === syncKey) return;
+    pushAutoSyncedUidRef.current = syncKey;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        let reg = await navigator.serviceWorker.getRegistration('/sw.js');
+        if (!reg) {
+          reg = await navigator.serviceWorker.register('/sw.js').catch(() => undefined);
         }
+        if (!reg || !reg.pushManager || cancelled) return;
+
+        let browserSub = await reg.pushManager.getSubscription().catch(() => null);
+        if (!browserSub) {
+          browserSub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
+          }).catch(() => null);
+        }
+        if (!browserSub || cancelled) return;
+
+        const cleanSub = extractCleanSubFromBrowser(browserSub);
+        if (!cleanSub) return;
+
+        const existingData = (dbUsers?.[loginUser.id] || loginUser)?.pushSubscription;
+        const existingSubs = extractValidPushSubscriptions(existingData);
+        const alreadySynced = existingSubs.some(
+          (s) =>
+            s.endpoint === cleanSub.endpoint &&
+            s.keys.p256dh === cleanSub.keys.p256dh &&
+            s.keys.auth === cleanSub.keys.auth
+        );
+        if (!alreadySynced) {
+          const mergedPushSub = mergeDevicePushSubscription(existingData, cleanSub);
+          await fb.upd(getDocRef('users', loginUser.id), {
+            pushSubscription: mergedPushSub,
+          }).catch(() => {});
+        }
+      } catch {}
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isDbReady, loginUser?.id, hasActiveFirebaseOwnership, currentFbUid, notifPermission]);
+
+  const postPushPayloadWithFailover = async (payload: string, keepalive = false) => {
+    const idToken = await fb.auth.currentUser?.getIdToken().catch(() => '');
+    const pushHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {})
+    };
+    try {
+      const r = await fetch(CLOUDFLARE_PUSH_API, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        ...(keepalive ? { keepalive: true } : {}),
+        body: payload
+      });
+      if (r.ok || r.status === 410 || r.status === 404) return r;
+    } catch {}
+    try {
+      const r = await fetch('/api/send-push', {
+        method: 'POST',
+        headers: pushHeaders,
+        ...(keepalive ? { keepalive: true } : {}),
+        body: payload
+      });
+      if (r.ok || r.status !== 404) return r;
+    } catch {}
+    return fetch('https://ais-dev-6ojzjvjuc57edlq5kzxhjo-554926909913.asia-northeast1.run.app/api/send-push', {
+      method: 'POST',
+      headers: pushHeaders,
+      ...(keepalive ? { keepalive: true } : {}),
+      body: payload
+    }).catch(() => null);
+  };
+
+  // 24/7 Serverless Web Push Sender with multi-device & automatic failover
+  const sendPushNotificationToUser = async (targetUserId: string, title: string, body: string, pushTag?: string) => {
+    try {
+      if (!targetUserId) return;
+      let targetPushData = dbUsers?.[targetUserId]?.pushSubscription;
+      if (!targetPushData) {
+        const targetUserSnap = await fb.getDoc(getDocRef('users', targetUserId));
+        if (targetUserSnap.exists()) {
+          targetPushData = targetUserSnap.data()?.pushSubscription;
+        }
+      }
+      const subscriptions = extractValidPushSubscriptions(targetPushData);
+      if (subscriptions.length === 0) return;
+
+      const expiredEndpoints = new Set<string>();
+      await Promise.allSettled(
+        subscriptions.map(async (subscription) => {
+          const payload = JSON.stringify({
+            subscription,
+            title,
+            body,
+            ...(pushTag ? { tag: pushTag } : {}),
+            url: '/'
+          });
+          const res = await postPushPayloadWithFailover(payload, true);
+          if (res) {
+            if (res.status === 410) {
+              expiredEndpoints.add(subscription.endpoint);
+            } else if (res.ok) {
+              const data = await res.json().catch(() => ({}));
+              if (data?.gone) {
+                expiredEndpoints.add(subscription.endpoint);
+              }
+            }
+          }
+        })
+      );
+
+      if (expiredEndpoints.size > 0 && (targetUserId === loginUser?.id || isAdmin)) {
+        const nextPushSub = removeExpiredEndpointsFromPushSub(targetPushData, expiredEndpoints);
+        await fb.upd(getDocRef('users', targetUserId), {
+          pushSubscription: nextPushSub
+        }).catch(() => {});
       }
     } catch (error) {
       console.error("Failed to send push notification to user:", targetUserId, error);
@@ -3892,33 +4205,79 @@ export default function App() {
   };
 
   const triggerPushForMessage = async (msgDoc: any) => {
-    if (!loginUser) return;
-    if (msgDoc.roomId && msgDoc.roomId.startsWith('dm_')) {
-      const parts = msgDoc.roomId.replace('dm_', '').split('_');
-      const targetUserId = parts.find((p: string) => p !== loginUser.id);
-      if (targetUserId) {
-        const displayText = msgDoc.isSticker ? "スタンプを送信しました 🎨" : (msgDoc.t || "画像を送信しました 📷");
+    if (!loginUser || !msgDoc?.roomId) return;
+    const displayText = msgDoc.isSticker ? "スタンプを送信しました 🎨" : (msgDoc.t || "画像を送信しました 📷");
+    const pushTag = msgDoc.id ? `msg_${msgDoc.id}` : `msg_${Date.now()}`;
+    const pushedUserIds = new Set<string>();
+    const senderLabel = msgDoc.isAnonymous ? '匿名' : `@${loginUser.id}`;
+
+    // 1. DM push (handles IDs containing '_' cleanly)
+    let dmTargetUserId = '';
+    if (msgDoc.roomId.startsWith('dm_')) {
+      dmTargetUserId = resolveDmPeerId(msgDoc.roomId, loginUser.id, msgDoc.participants);
+      if (dmTargetUserId && dmTargetUserId !== loginUser.id) {
+        pushedUserIds.add(dmTargetUserId);
         sendPushNotificationToUser(
-          targetUserId,
-          `💬 @${loginUser.id} (DM)`,
-          displayText
+          dmTargetUserId,
+          `💬 ${senderLabel} (DM)`,
+          displayText,
+          pushTag
         );
       }
     }
-    if (msgDoc.t) {
-      const mentions = msgDoc.t.match(/@([a-zA-Z0-9_]+)/g);
-      if (mentions) {
-        mentions.forEach((m: string) => {
-          const targetId = m.replace('@', '');
-          if (targetId !== loginUser.id) {
-            sendPushNotificationToUser(
-              targetId,
-              `🔔 @${loginUser.id} からのメンション`,
-              msgDoc.t
-            );
-          }
-        });
+
+    // 2. Private Room push (notify all members in the private room except sender)
+    let priRoomMembers: string[] | null = null;
+    let priRoomName = 'プライベートルーム';
+    if (msgDoc.roomId.startsWith('pri_') && msgDoc.roomId !== 'private_rooms') {
+      let priRoom = allRoomsList.find((r) => r.id === msgDoc.roomId);
+      if (!priRoom) {
+        try {
+          const roomSnap = await fb.getDoc(getDocRef('rooms', msgDoc.roomId));
+          if (roomSnap.exists()) priRoom = { id: roomSnap.id, ...roomSnap.data() };
+        } catch {}
       }
+      if (priRoom) {
+        priRoomName = priRoom.name || 'プライベートルーム';
+        const memberSet = new Set<string>([
+          ...(Array.isArray(priRoom.members) ? priRoom.members : []),
+          ...(priRoom.creator ? [priRoom.creator] : [])
+        ]);
+        priRoomMembers = Array.from(memberSet).filter(
+          (uid) => uid && uid !== loginUser.id && /^[a-zA-Z0-9_\-]{1,48}$/.test(uid)
+        );
+      }
+    }
+
+    // 3. @mentions push (scoped to room members for DM/Private rooms)
+    if (msgDoc.t) {
+      const mentions = extractMentionUserIds(msgDoc.t);
+      mentions.forEach((targetId) => {
+        if (!targetId || targetId === loginUser.id || pushedUserIds.has(targetId)) return;
+        if (msgDoc.roomId.startsWith('dm_') && targetId !== dmTargetUserId) return;
+        if (msgDoc.roomId.startsWith('pri_') && (!priRoomMembers || !priRoomMembers.includes(targetId))) return;
+        pushedUserIds.add(targetId);
+        sendPushNotificationToUser(
+          targetId,
+          `🔔 ${senderLabel} からのメンション`,
+          displayText,
+          pushTag
+        );
+      });
+    }
+
+    // Send private room push to remaining members
+    if (priRoomMembers && priRoomMembers.length > 0) {
+      priRoomMembers.forEach((memberId) => {
+        if (pushedUserIds.has(memberId)) return;
+        pushedUserIds.add(memberId);
+        sendPushNotificationToUser(
+          memberId,
+          `🔒 ${priRoomName}`,
+          `${senderLabel}: ${displayText}`,
+          pushTag
+        );
+      });
     }
   };
 
@@ -4041,7 +4400,7 @@ export default function App() {
     if (checkNeedsLinkGuard()) return;
     if (!loginUser) return;
     setIsStickerMenuOpen(false);
-    const msgId = generateSecureId('msg_stk');
+    const msgId = generateSecureId('msg');
     const dmMeta = resolveDmParticipants(room);
     const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: sticker, isSticker: true, time: Date.now(), isAnonymous: isAnonymousPost, ...dmMeta };
     
@@ -4102,10 +4461,7 @@ export default function App() {
     if (publicRooms[rId]) return publicRooms[rId];
     if (threadRooms[rId]) return threadRooms[rId];
     if (rId.startsWith('dm_') && loginUser?.id) {
-      const peer = rId
-        .slice(3)
-        .split('_')
-        .find((part) => part !== loginUser.id);
+      const peer = resolveDmPeerId(rId, loginUser.id);
       return peer ? `@${peer} とのDM` : 'DM';
     }
     const pri = allRoomsList.find((r) => r.id === rId);
@@ -4495,7 +4851,7 @@ export default function App() {
     const roomMemberSet = new Set<string>();
     if (isInChatRoom) {
       if (room.startsWith('dm_')) {
-        const peer = room.slice(3).split('_').find((part) => part !== loginUser.id);
+        const peer = resolveDmPeerId(room, loginUser.id);
         if (peer) roomMemberSet.add(peer);
       } else if (room.startsWith('pri_')) {
         const priRoom = allRoomsList.find((r) => r.id === room);
@@ -5457,9 +5813,14 @@ export default function App() {
         ...(trimmedPass ? { passHash: pqHashSecret(trimmedPass, 'wasechat_room_v1') } : {})
       };
       await fb.setDoc(getDocRef('rooms', newId), roomPayload);
-      const updatedRooms = [...joinedPrivateRooms, newId];
+      const updatedRooms = Array.from(new Set([...joinedPrivateRooms, newId]));
       setJoinedPrivateRooms(updatedRooms);
       safeStorage.setItem('wasechat_private_rooms', JSON.stringify(updatedRooms));
+      setLeftPrivateRooms(prev => {
+        const next = prev.filter(id => id !== newId);
+        safeStorage.setItem('wasechat_left_private_rooms', JSON.stringify(next));
+        return next;
+      });
       setRoom(newId);
       setNewPrivateName('');
       setNewPrivatePass('');
@@ -5524,6 +5885,11 @@ export default function App() {
         console.warn("Could not append member to room (possibly local fallback)", err);
       }
       
+      setLeftPrivateRooms(prev => {
+        const next = prev.filter(id => id !== finalRoomId);
+        safeStorage.setItem('wasechat_left_private_rooms', JSON.stringify(next));
+        return next;
+      });
       if (!joinedPrivateRooms.includes(finalRoomId)) {
         const updatedRooms = [...joinedPrivateRooms, finalRoomId];
         setJoinedPrivateRooms(updatedRooms);
@@ -5545,6 +5911,11 @@ export default function App() {
     const updatedRooms = joinedPrivateRooms.filter(id => id !== roomId);
     setJoinedPrivateRooms(updatedRooms);
     safeStorage.setItem('wasechat_private_rooms', JSON.stringify(updatedRooms));
+    setLeftPrivateRooms(prev => {
+      const next = prev.includes(roomId) ? prev : [...prev, roomId];
+      safeStorage.setItem('wasechat_left_private_rooms', JSON.stringify(next));
+      return next;
+    });
     if (room === roomId) setRoom('timeline');
     showToast("プライベートルームの登録を解除しました");
   };
@@ -6454,8 +6825,16 @@ export default function App() {
     const unreadPublic = Object.keys(publicRooms).reduce((acc, rId) => acc + getUnreadCount(rId), 0);
     const unreadThread = Object.keys(threadRooms).reduce((acc, rId) => acc + getUnreadCount(rId), 0);
     const unreadPrivate = joinedPrivateRooms.reduce((acc, rId) => acc + getUnreadCount(rId), 0);
-    const myFriendsList = (dbUsers[loginUser?.id || '']?.friends || []) as string[];
-    const unreadDMs = myFriendsList.reduce((acc, fId) => acc + getUnreadCount('dm_' + [loginUser?.id || '', fId].sort().join('_')), 0);
+    const myFriendSet = new Set<string>(
+      Array.isArray(dbUsers[loginUser?.id || '']?.friends) ? dbUsers[loginUser?.id || ''].friends : []
+    );
+    if (loginUser?.id && Array.isArray(allFriends)) {
+      allFriends.forEach((f: any) => {
+        if (f?.user === loginUser.id && f?.friend) myFriendSet.add(f.friend);
+        if (f?.friend === loginUser.id && f?.user) myFriendSet.add(f.user);
+      });
+    }
+    const unreadDMs = Array.from(myFriendSet).reduce((acc, fId) => acc + getUnreadCount('dm_' + [loginUser?.id || '', fId].sort().join('_')), 0);
 
     if (isDesktopSidebarCollapsed) {
       return (
@@ -8286,14 +8665,14 @@ export default function App() {
                           <button
                             onClick={async () => {
                               try {
-                                const res = await Notification.requestPermission();
+                                const res = await requestNotificationPermissionSafely();
                                 setNotifPermission(res);
                                 showToast(`通知権限を「${res}」に設定しました`);
                                 if (res === 'granted') {
                                   showToast("続いて自動的に24時間バックグラウンド通知の購読処理を開始します... 🚀");
                                   setTimeout(() => {
                                     subscribeToWebPush();
-                                  }, 1000);
+                                  }, 800);
                                 }
                               } catch (e: any) {
                                 showToast(`エラー: ${e.message}`);
@@ -8323,7 +8702,7 @@ export default function App() {
                     
                     {/* Instant Test Button */}
                     <button
-                      onClick={() => {
+                      onClick={async () => {
                         if (!('Notification' in window)) {
                           showToast("通知がサポートされていません");
                           return;
@@ -8334,22 +8713,7 @@ export default function App() {
                         }
                         const t = '💬 @Mutsu_0120 (DM)';
                         const b = '新着DM: 「こんにちは！通知センターのテスト送信です」';
-                        
-                        if (navigator.serviceWorker && navigator.serviceWorker.ready) {
-                          navigator.serviceWorker.ready.then(reg => {
-                            reg.showNotification(t, {
-                              body: b,
-                              icon: '/pwa_icon_512.jpg',
-                              badge: '/pwa_icon_512.jpg',
-                              vibrate: [100, 50, 100],
-                            } as any);
-                          });
-                        } else {
-                          new Notification(t, {
-                            body: b,
-                            icon: '/pwa_icon_512.jpg',
-                          });
-                        }
+                        await showOsNotificationSafely(t, b, 'test_instant_' + Date.now(), { url: '/' });
                         showToast("DMの即時テスト通知を送信しました！");
                       }}
                       className={`p-5 ${styles.bgInput} hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-800 dark:text-white rounded-2xl border ${styles.borderMain} transition flex flex-col items-center justify-center text-center gap-2 cursor-pointer`}
@@ -8372,35 +8736,21 @@ export default function App() {
                           return;
                         }
 
-                        let sub = null;
+                        let sub: { endpoint: string; keys: { p256dh: string; auth: string } } | null = null;
                         
                         // 1. Try to fetch direct active local subscription from the Service Worker for 100% freshness
                         try {
                           if (navigator.serviceWorker) {
-                            const reg = await navigator.serviceWorker.ready;
-                            const localSub = await reg.pushManager.getSubscription();
+                            let reg = await navigator.serviceWorker.getRegistration('/sw.js') || await navigator.serviceWorker.getRegistration();
+                            if (!reg) {
+                              reg = await Promise.race([
+                                navigator.serviceWorker.ready,
+                                new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 1500))
+                              ]);
+                            }
+                            const localSub = reg?.pushManager ? await reg.pushManager.getSubscription() : null;
                             if (localSub) {
-                              const subJson = localSub.toJSON();
-                              let p256dh = subJson.keys?.p256dh || '';
-                              let auth = subJson.keys?.auth || '';
-                              
-                              if (!p256dh && localSub.getKey) {
-                                const keyBuffer = localSub.getKey('p256dh');
-                                if (keyBuffer) p256dh = arrayBufferToBase64Url(keyBuffer);
-                              }
-                              if (!auth && localSub.getKey) {
-                                const authBuffer = localSub.getKey('auth');
-                                if (authBuffer) auth = arrayBufferToBase64Url(authBuffer);
-                              }
-                              
-                              sub = {
-                                endpoint: localSub.endpoint || subJson.endpoint,
-                                keys: {
-                                  p256dh: p256dh,
-                                  auth: auth
-                                }
-                              };
-                              console.log("Resolved direct local subscription for testing:", sub);
+                              sub = extractCleanSubFromBrowser(localSub);
                             }
                           }
                         } catch (e) {
@@ -8412,7 +8762,8 @@ export default function App() {
                           const userSnap = await fb.getDoc(getDocRef('users', loginUser.id));
                           if (userSnap.exists()) {
                             const userData: any = userSnap.data();
-                            sub = userData.pushSubscription;
+                            const savedSubs = extractValidPushSubscriptions(userData?.pushSubscription);
+                            if (savedSubs.length > 0) sub = savedSubs[0];
                           }
                         }
 
@@ -8422,46 +8773,21 @@ export default function App() {
                         }
 
                         try {
-                          showToast("🚨 5秒後にサーバーから本物のWeb Pushを送信します。すぐにiPadをホーム画面に戻してください！（※タスクキル・スワイプ終了はしないでください）");
+                          showToast("🚨 5秒後にサーバーから本物のWeb Pushを送信します。すぐにホーム画面に戻してください！（※タスクキルはしないでください）");
                           const testPayload = JSON.stringify({
                             subscription: sub,
                             title: '💬 @Mutsu_0120 (DM)',
                             body: '新着DM: 「24時間いつでも届く本物のバックグラウンドプッシュ通知のテスト成功です！🎉」',
+                            tag: 'test_push_' + Date.now(),
+                            url: '/',
                             delay: 5000
                           });
-                          const runTestPush = async () => {
-                            const idToken = await fb.auth.currentUser?.getIdToken().catch(() => '');
-                            const pushHeaders: Record<string, string> = {
-                              'Content-Type': 'application/json',
-                              ...(idToken ? { Authorization: `Bearer ${idToken}` } : {})
-                            };
-                            try {
-                              const r = await fetch(CLOUDFLARE_PUSH_API, {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                keepalive: true,
-                                body: testPayload
-                              });
-                              if (r.ok) return r;
-                            } catch {}
-                            try {
-                              const r = await fetch('/api/send-push', {
-                                method: 'POST',
-                                headers: pushHeaders,
-                                keepalive: true,
-                                body: testPayload
-                              });
-                              if (r.ok || r.status !== 404) return r;
-                            } catch {}
-                            return fetch('https://ais-dev-6ojzjvjuc57edlq5kzxhjo-554926909913.asia-northeast1.run.app/api/send-push', {
-                              method: 'POST',
-                              headers: pushHeaders,
-                              keepalive: true,
-                              body: testPayload
-                            });
-                          };
-                          runTestPush()
+                          postPushPayloadWithFailover(testPayload, true)
                           .then(async (res) => {
+                            if (!res) {
+                              showToast("❌ プッシュサーバーへ接続できませんでした");
+                              return;
+                            }
                             if (!res.ok) {
                               let errorMsg = "";
                               try {
@@ -10063,12 +10389,19 @@ export default function App() {
                   try {
                     for (const followerId of followers) {
                       const dmRoomId = 'dm_' + [loginUser.id, followerId].sort().join('_');
-                      await fb.addDoc(getColRef('messages'), {
+                      const msgId = generateSecureId('msg');
+                      const dmMeta = resolveDmParticipants(dmRoomId);
+                      const msgDoc: any = {
+                        id: msgId,
                         roomId: dmRoomId,
                         u: loginUser.id,
-                        t: text,
-                        time: Date.now()
-                      });
+                        t: sanitizeMessageText(text),
+                        time: Date.now(),
+                        isAnonymous: false,
+                        ...dmMeta
+                      };
+                      await fb.setDoc(getDocRef('messages', msgId), msgDoc);
+                      triggerPushForMessage(msgDoc);
                       count++;
                     }
                     showToast(`${count}人にDMを一斉送信しました！`);
@@ -10114,12 +10447,19 @@ export default function App() {
                         try {
                           const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
                           const roomName = allRoomsList.find(r => r.id === room)?.name || room;
-                          await fb.addDoc(getColRef('messages'), {
+                          const msgId = generateSecureId('msg');
+                          const dmMeta = resolveDmParticipants(dmRoomId);
+                          const msgDoc: any = {
+                            id: msgId,
                             roomId: dmRoomId,
                             u: loginUser.id,
                             t: `※ プライベートルーム「${roomName}」に招待されました！ 部屋の名前「${roomName}」を入力して入室してください。`,
-                            time: Date.now()
-                          });
+                            time: Date.now(),
+                            isAnonymous: false,
+                            ...dmMeta
+                          };
+                          await fb.setDoc(getDocRef('messages', msgId), msgDoc);
+                          triggerPushForMessage(msgDoc);
                           showToast(`${fId}さんに招待DMを送信しました！`);
                           setIsInviteModalOpen(false);
                         } catch (e) {
