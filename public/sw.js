@@ -6,6 +6,16 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+// Deterministic short hash for deduplicating identical pushes when tag is absent
+function hashPushKey(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
 // Background Push Notification handling
 self.addEventListener('push', (event) => {
   let data = { title: 'Wasechat', body: '新着通知があります！', url: '/' };
@@ -18,12 +28,17 @@ self.addEventListener('push', (event) => {
   }
 
   const iconUrl = self.location.origin + '/pwa_icon_512.jpg';
-  const uniqueTag = data.tag || ('wasechat-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7));
+  const timeBucket = Math.floor(Date.now() / 20000);
+  const stableTag =
+    (typeof data.tag === 'string' && data.tag.trim())
+      ? data.tag.trim()
+      : 'wasechat-' + hashPushKey(String(data.title || '') + '|' + String(data.body || '')) + '-' + timeBucket;
+
   const options = {
     body: data.body,
     icon: iconUrl,
-    tag: uniqueTag,
-    renotify: true,
+    tag: stableTag,
+    renotify: false,
     data: {
       dateOfArrival: Date.now(),
       url: data.url || '/'
@@ -34,10 +49,10 @@ self.addEventListener('push', (event) => {
     self.registration.showNotification(data.title, options)
       .catch(err => {
         console.error("Safely caught showNotification error, retrying with minimalist configuration:", err);
-        // Fallback for iOS/Safari versions that crash or throw errors on any metadata properties
         return self.registration.showNotification(data.title, {
           body: data.body,
-          icon: iconUrl
+          icon: iconUrl,
+          tag: stableTag
         });
       })
   );

@@ -1313,6 +1313,17 @@ export default function App() {
     });
   };
 
+  const hasActiveWebPushSubRef = useRef<boolean>(false);
+  const notifiedMessageIdsRef = useRef<Set<string>>((() => {
+    try {
+      const saved = safeStorage.getItem('wase_notified_msg_ids');
+      const arr = saved ? JSON.parse(saved) : [];
+      return new Set<string>(Array.isArray(arr) ? arr.filter((x) => typeof x === 'string') : []);
+    } catch {
+      return new Set<string>();
+    }
+  })());
+
   const showOsNotificationSafely = async (
     title: string,
     body: string,
@@ -1340,13 +1351,13 @@ export default function App() {
               body,
               icon: iconUrl,
               tag: notifTag,
-              renotify: true,
+              renotify: false,
               data: { url: '/', ...(extraData || {}) }
             } as any);
             return;
           } catch {
             try {
-              await reg.showNotification(title, { body, icon: iconUrl });
+              await reg.showNotification(title, { body, icon: iconUrl, tag: notifTag });
               return;
             } catch {}
           }
@@ -1504,6 +1515,7 @@ export default function App() {
     newlyArrived.forEach((m) => {
       seenMessageIdsRef.current!.add(m.id);
       if (m.u === loginUser.id) return;
+      if (notifiedMessageIdsRef.current.has(m.id)) return;
       const isFreshMessage = typeof m.time === 'number' && m.time > appStartTimeRef.current - 5000;
       if (!isFreshMessage) return;
 
@@ -1521,6 +1533,13 @@ export default function App() {
       const isMentioned = Boolean(m.t && m.t.includes('@' + loginUser.id));
 
       if (isDM || isPrivateJoined || isMentioned) {
+        notifiedMessageIdsRef.current.add(m.id);
+        try {
+          const recentIds = Array.from(notifiedMessageIdsRef.current).slice(-80);
+          notifiedMessageIdsRef.current = new Set(recentIds);
+          safeStorage.setItem('wase_notified_msg_ids', JSON.stringify(recentIds));
+        } catch {}
+
         const priRoom = isPrivateJoined ? allRoomsList.find((r) => r.id === m.roomId) : null;
         const label = isDM ? 'DM' : isPrivateJoined ? (priRoom?.name || 'プライベート') : 'メンション';
         const senderDisplay = m.isAnonymous ? '匿名' : `@${m.u}`;
@@ -1535,25 +1554,35 @@ export default function App() {
           return updated;
         });
 
-        showToast(
-          isDM
-            ? `💬 ${senderDisplay} から新着DM`
-            : isPrivateJoined
-            ? `🔒 ${label}: ${senderDisplay} からメッセージ`
-            : `🔔 ${senderDisplay} からメンション`
-        );
+        const isViewingSameRoom =
+          typeof document !== 'undefined' &&
+          document.visibilityState === 'visible' &&
+          room === m.roomId;
 
-        const osTitle = isDM
-          ? `💬 ${senderDisplay} (DM)`
-          : isPrivateJoined
-          ? `🔒 ${label} (${senderDisplay})`
-          : `🔔 ${senderDisplay} からのメンション`;
-        showOsNotificationSafely(osTitle, bodyText, 'msg_' + m.id, { roomId: m.roomId });
+        if (!isViewingSameRoom) {
+          showToast(
+            isDM
+              ? `💬 ${senderDisplay} から新着DM`
+              : isPrivateJoined
+              ? `🔒 ${label}: ${senderDisplay} からメッセージ`
+              : `🔔 ${senderDisplay} からメンション`
+          );
+        }
+
+        // Web Push購読済みの端末ではService Worker側がOS通知を表示するため二重発火を防ぐ
+        if (!hasActiveWebPushSubRef.current && !isViewingSameRoom) {
+          const osTitle = isDM
+            ? `💬 ${senderDisplay} (DM)`
+            : isPrivateJoined
+            ? `🔒 ${label} (${senderDisplay})`
+            : `🔔 ${senderDisplay} からのメンション`;
+          showOsNotificationSafely(osTitle, bodyText, 'msg_' + m.id, { roomId: m.roomId });
+        }
       }
     });
 
     prevMessagesRef.current = allMessages;
-  }, [allMessages, loginUser?.id, joinedPrivateRooms, allRoomsList, dbUsers, allFriends, effectiveMutedRooms]);
+  }, [allMessages, loginUser?.id, joinedPrivateRooms, allRoomsList, dbUsers, allFriends, effectiveMutedRooms, room]);
 
   // 現在の部屋を閲覧したときに未読状態をクリア（既読タイムスタンプ更新）
   useEffect(() => {
@@ -4010,8 +4039,16 @@ export default function App() {
     return CLOUDFLARE_PUSH_API;
   };
 
-  const extractValidPushSubscriptions = (pushSubData: any): { endpoint: string; keys: { p256dh: string; auth: string } }[] => {
+  const extractValidPushSubscriptions = (pushSubData: any): { endpoint: string; keys: { p256dh: string; auth: string }; deviceId?: string }[] => {
     if (!pushSubData || typeof pushSubData !== 'object') return [];
+    const getEndpointHost = (endpoint: string) => {
+      try {
+        return new URL(endpoint).host;
+      } catch {
+        return '';
+      }
+    };
+
     const rawList: any[] = [];
     if (pushSubData.endpoint && pushSubData.keys?.p256dh && pushSubData.keys?.auth) {
       rawList.push(pushSubData);
@@ -4019,8 +4056,11 @@ export default function App() {
     if (Array.isArray(pushSubData.devices)) {
       rawList.push(...pushSubData.devices);
     }
-    const seen = new Set<string>();
-    const out: { endpoint: string; keys: { p256dh: string; auth: string } }[] = [];
+    const seenEndpoints = new Set<string>();
+    const seenKeys = new Set<string>();
+    const seenDeviceIds = new Set<string>();
+    const seenLegacyHosts = new Set<string>();
+    const out: { endpoint: string; keys: { p256dh: string; auth: string }; deviceId?: string }[] = [];
     rawList.forEach((item) => {
       if (
         item &&
@@ -4031,32 +4071,77 @@ export default function App() {
         item.keys.p256dh.length > 0 &&
         typeof item.keys.auth === 'string' &&
         item.keys.auth.length > 0 &&
-        !seen.has(item.endpoint)
+        !seenEndpoints.has(item.endpoint) &&
+        !seenKeys.has(item.keys.p256dh)
       ) {
-        seen.add(item.endpoint);
+        const devId = typeof item.deviceId === 'string' && item.deviceId.trim() ? item.deviceId.trim() : '';
+        const host = getEndpointHost(item.endpoint);
+        if (devId) {
+          if (seenDeviceIds.has(devId)) return;
+          seenDeviceIds.add(devId);
+        } else if (host) {
+          // 同一プッシュ基盤（例: web.push.apple.com）の旧重複購読は最新1件のみ採用
+          if (seenLegacyHosts.has(host)) return;
+          seenLegacyHosts.add(host);
+        }
+        seenEndpoints.add(item.endpoint);
+        seenKeys.add(item.keys.p256dh);
         out.push({
           endpoint: item.endpoint,
           keys: {
             p256dh: item.keys.p256dh,
             auth: item.keys.auth,
           },
+          ...(devId ? { deviceId: devId } : {}),
         });
       }
     });
     return out;
   };
 
+  const getOrCreatePushDeviceId = () => {
+    try {
+      const existing = safeStorage.getItem('wase_push_device_id');
+      if (existing && existing.length >= 8 && existing.length <= 64) return existing;
+      const created = 'dev_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+      safeStorage.setItem('wase_push_device_id', created);
+      return created;
+    } catch {
+      return 'dev_fallback';
+    }
+  };
+
   const mergeDevicePushSubscription = (
     existingData: any,
-    newSub: { endpoint: string; keys: { p256dh: string; auth: string } }
+    newSub: { endpoint: string; keys: { p256dh: string; auth: string }; deviceId?: string }
   ) => {
-    const prevList = extractValidPushSubscriptions(existingData).filter(
-      (s) => s.endpoint !== newSub.endpoint
-    );
-    const devices = [newSub, ...prevList].slice(0, 5);
-    return {
+    const deviceId = newSub.deviceId || getOrCreatePushDeviceId();
+    const taggedNewSub = {
       endpoint: newSub.endpoint,
       keys: newSub.keys,
+      deviceId,
+    };
+    let newHost = '';
+    try {
+      newHost = new URL(newSub.endpoint).host;
+    } catch {}
+    const prevList = extractValidPushSubscriptions(existingData).filter((s) => {
+      if (s.endpoint === newSub.endpoint) return false;
+      if (s.keys.p256dh === newSub.keys.p256dh) return false;
+      if (s.deviceId && s.deviceId === deviceId) return false;
+      // deviceId未付与の旧エントリで同一プッシュホスト（例: 同じiPadの再購読）は置き換える
+      if (!s.deviceId && newHost) {
+        try {
+          if (new URL(s.endpoint).host === newHost) return false;
+        } catch {}
+      }
+      return true;
+    });
+    const devices = [taggedNewSub, ...prevList].slice(0, 3);
+    return {
+      endpoint: taggedNewSub.endpoint,
+      keys: taggedNewSub.keys,
+      deviceId,
       devices,
       updatedAt: Date.now(),
     };
@@ -4070,6 +4155,7 @@ export default function App() {
     return {
       endpoint: remaining[0].endpoint,
       keys: remaining[0].keys,
+      ...(remaining[0].deviceId ? { deviceId: remaining[0].deviceId } : {}),
       devices: remaining,
       updatedAt: Date.now(),
     };
@@ -4092,6 +4178,7 @@ export default function App() {
     return {
       endpoint,
       keys: { p256dh, auth },
+      deviceId: getOrCreatePushDeviceId(),
     };
   };
 
@@ -4173,6 +4260,7 @@ export default function App() {
       await fb.upd(getDocRef('users', loginUser.id), {
         pushSubscription: mergedPushSub
       });
+      hasActiveWebPushSubRef.current = true;
       showToast("🎉 バックグラウンドプッシュ通知を購読しました！");
     } catch (err: any) {
       console.error("Push subscription error:", err);
@@ -4180,11 +4268,14 @@ export default function App() {
     }
   };
 
-  // 端末のWeb Push購読状態をFirestoreへ自動同期（再起動・別端末ログイン対策）
+  // 端末のWeb Push購読状態をFirestoreへ自動同期（再起動・別端末ログイン・旧重複購読整理）
   const pushAutoSyncedUidRef = useRef<string>('');
   useEffect(() => {
     if (!isDbReady || !loginUser?.id || !hasActiveFirebaseOwnership) return;
-    if (typeof window === 'undefined' || !('Notification' in window) || Notification.permission !== 'granted') return;
+    if (typeof window === 'undefined' || !('Notification' in window) || Notification.permission !== 'granted') {
+      hasActiveWebPushSubRef.current = false;
+      return;
+    }
     if (!navigator.serviceWorker) return;
     const syncKey = `${loginUser.id}:${currentFbUid}`;
     if (pushAutoSyncedUidRef.current === syncKey) return;
@@ -4211,14 +4302,24 @@ export default function App() {
         const cleanSub = extractCleanSubFromBrowser(browserSub);
         if (!cleanSub) return;
 
+        hasActiveWebPushSubRef.current = true;
+
         const existingData = (dbUsers?.[loginUser.id] || loginUser)?.pushSubscription;
+        const rawDeviceCount = Array.isArray(existingData?.devices) ? existingData.devices.length : 0;
+        const hasUntaggedLegacyDevices =
+          Array.isArray(existingData?.devices) &&
+          existingData.devices.some((d: any) => d && !d.deviceId);
         const existingSubs = extractValidPushSubscriptions(existingData);
-        const alreadySynced = existingSubs.some(
-          (s) =>
-            s.endpoint === cleanSub.endpoint &&
-            s.keys.p256dh === cleanSub.keys.p256dh &&
-            s.keys.auth === cleanSub.keys.auth
-        );
+        const alreadySynced =
+          !hasUntaggedLegacyDevices &&
+          rawDeviceCount <= existingSubs.length &&
+          existingSubs.some(
+            (s) =>
+              s.endpoint === cleanSub.endpoint &&
+              s.keys.p256dh === cleanSub.keys.p256dh &&
+              s.keys.auth === cleanSub.keys.auth &&
+              s.deviceId === cleanSub.deviceId
+          );
         if (!alreadySynced) {
           const mergedPushSub = mergeDevicePushSubscription(existingData, cleanSub);
           await fb.upd(getDocRef('users', loginUser.id), {
