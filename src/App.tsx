@@ -89,6 +89,7 @@ import RoomSettingsModal, {
   formatMuteRemainingLabel,
   type MutedRoomsMap,
 } from './components/RoomSettingsModal';
+import RoomMembersModal from './components/RoomMembersModal';
 
 const ADMIN_USERS = ["Mutsu_0120", "Mutsu_0120sub", "wasechat_develop",];
 const appId = 'c_68da442d1d346823_migration_html-842';
@@ -117,7 +118,51 @@ const GoogleIcon = ({ size = 18 }: { size?: number }) => (
   </svg>
 );
 
-const compressImage = (base64Str: string): Promise<string> => {
+const detectInitialLowDataMode = (): boolean => {
+  try {
+    const saved = typeof window !== 'undefined' ? window.localStorage.getItem('wase_low_data_mode') : null;
+    if (saved === 'true') return true;
+    if (saved === 'false') return false;
+    const conn = (navigator as any)?.connection || (navigator as any)?.mozConnection || (navigator as any)?.webkitConnection;
+    if (conn) {
+      if (conn.saveData === true) return true;
+      if (conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g') return true;
+    }
+  } catch {}
+  return false;
+};
+
+const stripHeavyInlineImages = <T extends Record<string, any>>(items: T[], maxCount: number): T[] => {
+  if (!Array.isArray(items)) return [];
+  return items.slice(-maxCount).map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    let cloned: any = item;
+    if (typeof item.img === 'string' && item.img.startsWith('data:') && item.img.length > 2048) {
+      cloned = { ...cloned, img: '' };
+    }
+    if (typeof item.t === 'string' && item.t.startsWith('data:') && item.t.length > 2048) {
+      cloned = { ...cloned, t: '' };
+    }
+    return cloned;
+  });
+};
+
+const persistMessagesLight = (messages: any[], storage: { setItem: (k: string, v: string) => void }) => {
+  try {
+    const sorted = [...messages].sort((a, b) => (a?.time || 0) - (b?.time || 0));
+    const trimmed = stripHeavyInlineImages(sorted, 120);
+    storage.setItem('wase_all_messages', JSON.stringify(trimmed));
+  } catch {}
+};
+
+const persistListLight = (key: string, items: any[], maxCount: number, storage: { setItem: (k: string, v: string) => void }) => {
+  try {
+    const trimmed = stripHeavyInlineImages(items.slice(0, maxCount), maxCount);
+    storage.setItem(key, JSON.stringify(trimmed));
+  } catch {}
+};
+
+const compressImage = (base64Str: string, isLowData = false): Promise<string> => {
   return new Promise((resolve) => {
     const img = new Image();
     img.src = base64Str;
@@ -125,8 +170,8 @@ const compressImage = (base64Str: string): Promise<string> => {
       const canvas = document.createElement("canvas");
       let width = img.width;
       let height = img.height;
-      const MAX_WIDTH = 900;
-      const MAX_HEIGHT = 900;
+      const MAX_WIDTH = isLowData ? 520 : 720;
+      const MAX_HEIGHT = isLowData ? 520 : 720;
 
       if (width > height) {
         if (width > MAX_WIDTH) {
@@ -144,7 +189,7 @@ const compressImage = (base64Str: string): Promise<string> => {
       canvas.height = height;
       const ctx = canvas.getContext("2d");
       ctx?.drawImage(img, 0, 0, width, height);
-      resolve(canvas.toDataURL("image/jpeg", 0.75));
+      resolve(canvas.toDataURL("image/jpeg", isLowData ? 0.5 : 0.62));
     };
     img.onerror = () => {
       resolve(base64Str);
@@ -687,6 +732,11 @@ export default function App() {
   ];
 
   const [allMessages, setAllMessages] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_all_messages'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
+  const [lowDataMode, setLowDataMode] = useState<boolean>(() => detectInitialLowDataMode());
+  const [revealedImageIds, setRevealedImageIds] = useState<Record<string, boolean>>({});
+  const [chatSearchQuery, setChatSearchQuery] = useState<string>('');
+  const [isSearchingOlderMessages, setIsSearchingOlderMessages] = useState<boolean>(false);
+  const [loadedOlderRoomIds, setLoadedOlderRoomIds] = useState<Record<string, boolean>>({});
   const [tweets, setTweets] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_tweets'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
   const [blogs, setBlogs] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_blogs'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
   const [allReplies, setAllReplies] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_all_replies'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
@@ -861,6 +911,8 @@ export default function App() {
   const [editingBookmarkList, setEditingBookmarkList] = useState<BookmarkListItem | null>(null);
   const [isRoomBookmarksOpen, setIsRoomBookmarksOpen] = useState(false);
   const [isRoomSettingsOpen, setIsRoomSettingsOpen] = useState(false);
+  const [isRoomMembersOpen, setIsRoomMembersOpen] = useState(false);
+  const [presenceTick, setPresenceTick] = useState(() => Date.now());
   const [isMuteSaving, setIsMuteSaving] = useState(false);
   const [muteClockTick, setMuteClockTick] = useState(() => Date.now());
   const [localMutedRooms, setLocalMutedRooms] = useState<MutedRoomsMap>({});
@@ -1223,19 +1275,96 @@ export default function App() {
     }
   }, [loginUser?.id, hasActiveFirebaseOwnership]);
 
+  const dbUsersRef = useRef<any>(dbUsers);
   useEffect(() => {
-    if (!loginUser || !hasActiveFirebaseOwnership || !room || ['timeline', 'reels', 'news', 'shop', 'admin_settings'].includes(room)) return;
-    const updateLastRead = async () => {
-      const currentLast = loginUser.lastReadTimes?.[room] || 0;
-      if (Date.now() - currentLast > 15 * 1000) { // 最低15秒は間隔をあける
-        const updatedTimes = { ...(loginUser.lastReadTimes || {}), [room]: Date.now() };
-        fb.upd(getDocRef('users', loginUser.id), { lastReadTimes: updatedTimes }).catch(() => {});
+    dbUsersRef.current = dbUsers;
+  }, [dbUsers]);
+
+  useEffect(() => {
+    if (!loginUser || !hasActiveFirebaseOwnership || !room || ['timeline', 'reels', 'news', 'shop', 'admin_settings', 'messages', 'public_rooms', 'thread_rooms', 'private_rooms', 'blog_view', 'sticker_maker', 'notification_test'].includes(room)) return;
+    const updateLastRead = async (force = false) => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      const latestMap = dbUsersRef.current?.[loginUser.id]?.lastReadTimes || loginUser.lastReadTimes || {};
+      const currentLast = typeof latestMap?.[room] === 'number' ? latestMap[room] : 0;
+      if (force || now - currentLast > 18 * 1000) {
+        const updatedTimes = { ...latestMap, [room]: now };
+        fb.upd(getDocRef('users', loginUser.id), {
+          lastActive: now,
+          lastReadTimes: updatedTimes
+        }).catch(() => {});
       }
     };
-    updateLastRead();
-    const interval = setInterval(updateLastRead, 15 * 1000);
-    return () => clearInterval(interval);
+    updateLastRead(true);
+    const interval = setInterval(() => updateLastRead(false), 20 * 1000);
+    const onVisChange = () => {
+      if (document.visibilityState === 'visible') updateLastRead(true);
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
   }, [room, loginUser?.id, hasActiveFirebaseOwnership]);
+
+  useEffect(() => {
+    if (!loginUser?.id) return;
+    setPresenceTick(Date.now());
+    const timer = window.setInterval(() => {
+      setPresenceTick(Date.now());
+    }, 20000);
+    return () => window.clearInterval(timer);
+  }, [loginUser?.id, room, isRoomMembersOpen]);
+
+  const currentRoomMembersInfo = useMemo(() => {
+    const isPrivate = room.startsWith('pri_') && room !== 'private_rooms';
+    const ONLINE_WINDOW_MS = 90 * 1000;
+    const now = presenceTick;
+
+    let privateRoomDoc: any = null;
+    const privateMemberSet = new Set<string>();
+    if (isPrivate) {
+      privateRoomDoc = allRoomsList.find((r) => r.id === room) || null;
+      if (privateRoomDoc) {
+        if (Array.isArray(privateRoomDoc.members)) {
+          privateRoomDoc.members.forEach((uid: string) => {
+            if (uid && typeof uid === 'string') privateMemberSet.add(uid);
+          });
+        }
+        if (privateRoomDoc.creator && typeof privateRoomDoc.creator === 'string') {
+          privateMemberSet.add(privateRoomDoc.creator);
+        }
+      }
+      if (loginUser?.id) privateMemberSet.add(loginUser.id);
+    }
+
+    const connectedSet = new Set<string>();
+    if (loginUser?.id) connectedSet.add(loginUser.id);
+
+    Object.entries(dbUsers || {}).forEach(([uId, uData]: [string, any]) => {
+      if (!uId || !uData) return;
+      const roomTs = uData?.lastReadTimes?.[room];
+      if (typeof roomTs === 'number' && now - roomTs <= ONLINE_WINDOW_MS) {
+        if (!isPrivate || privateMemberSet.size === 0 || privateMemberSet.has(uId)) {
+          connectedSet.add(uId);
+        }
+      }
+    });
+
+    if (isPrivate) {
+      connectedSet.forEach((uid) => privateMemberSet.add(uid));
+    }
+
+    const connectedUserIds = Array.from(connectedSet);
+    const allMemberIds = isPrivate ? Array.from(privateMemberSet) : connectedUserIds;
+
+    return {
+      isPrivate,
+      creatorId: privateRoomDoc?.creator as string | undefined,
+      connectedUserIds,
+      allMemberIds,
+    };
+  }, [room, allRoomsList, dbUsers, loginUser?.id, presenceTick]);
 
   useEffect(() => {
     if (!loginUser) return;
@@ -1788,35 +1917,35 @@ export default function App() {
       console.warn("oQ Warning/Fallback:", qName, err);
     });
     
-    const tQ = fb.query(getColRef('timeline'), fb.orderBy('time', 'desc'), fb.limit(50));
-    const bQ = fb.query(getColRef('blogs'), fb.orderBy('time', 'desc'), fb.limit(30));
-    const mQ = fb.query(getColRef('messages'), fb.where('roomId', '==', 'public'), fb.orderBy(fb.documentId()), fb.limitToLast(80));
-    const rQ = fb.query(getColRef('replies'), fb.orderBy('time', 'desc'), fb.limit(60));
-    const sQ = fb.query(getColRef('stories'), fb.orderBy('time', 'desc'), fb.limit(30));
+    const tQ = fb.query(getColRef('timeline'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 20 : 30));
+    const bQ = fb.query(getColRef('blogs'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 10 : 15));
+    const mQ = fb.query(getColRef('messages'), fb.where('roomId', '==', 'public'), fb.orderBy(fb.documentId()), fb.limitToLast(lowDataMode ? 30 : 50));
+    const rQ = fb.query(getColRef('replies'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 25 : 35));
+    const sQ = fb.query(getColRef('stories'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 10 : 15));
 
     const u1 = oQ(tQ, (list) => { 
       setTweets(list); 
-      safeStorage.setItem('wase_tweets', JSON.stringify(list));
+      persistListLight('wase_tweets', list, 30, safeStorage);
     }, 'timeline');
     const u1_s = oQ(sQ, (list) => {
       setStories(list);
-      safeStorage.setItem('wase_stories', JSON.stringify(list));
+      persistListLight('wase_stories', list, 15, safeStorage);
     }, 'stories');
     const ub = oQ(bQ, (list) => {
       setBlogs(list);
-      safeStorage.setItem('wase_blogs', JSON.stringify(list));
+      persistListLight('wase_blogs', list, 15, safeStorage);
     }, 'blogs');
     const u2 = oQ(mQ, list => {
       setAllMessages(prev => {
         const merged = [...list, ...prev.filter(m => m.roomId !== 'public')];
         const unique = Array.from(new Map(merged.map(item => [item.id, item])).values());
-        safeStorage.setItem('wase_all_messages', JSON.stringify(unique));
+        persistMessagesLight(unique, safeStorage);
         return unique;
       });
     }, 'public_messages');
     const u3 = oQ(rQ, list => {
       setAllReplies(list);
-      safeStorage.setItem('wase_all_replies', JSON.stringify(list));
+      persistListLight('wase_all_replies', list, 35, safeStorage);
     }, 'replies');
     
     const u4 = oS('users', (list, dict) => {
@@ -2236,7 +2365,7 @@ export default function App() {
       getColRef('messages'),
       fb.where('roomId', '==', room),
       fb.orderBy(fb.documentId()),
-      fb.limitToLast(100)
+      fb.limitToLast(lowDataMode ? 40 : 65)
     );
 
     const unsub = fb.onSnap(q, (snap: any) => {
@@ -2247,7 +2376,7 @@ export default function App() {
       setAllMessages(prev => {
         const merged = [...list, ...prev.filter(m => m.roomId !== room)];
         const unique = Array.from(new Map(merged.map(item => [item.id, item])).values());
-        safeStorage.setItem('wase_all_messages', JSON.stringify(unique));
+        persistMessagesLight(unique, safeStorage);
         return unique;
       });
     }, (err: any) => {
@@ -2255,7 +2384,7 @@ export default function App() {
     });
 
     return () => unsub();
-  }, [isDbReady, currentUser, loginUser?.id, room]);
+  }, [isDbReady, currentUser, loginUser?.id, room, lowDataMode]);
 
   // Dynamic subscription for DM notifications for offline/background conversations
   useEffect(() => {
@@ -2271,7 +2400,7 @@ export default function App() {
           getColRef('messages'),
           fb.where('participantUids', 'array-contains', uid),
           fb.orderBy(fb.documentId()),
-          fb.limitToLast(80)
+          fb.limitToLast(lowDataMode ? 20 : 35)
         );
         const unsubPart = fb.onSnap(dmPartQ, (snap: any) => {
           const list: any[] = [];
@@ -2282,7 +2411,7 @@ export default function App() {
           setAllMessages(prev => {
             const merged = [...prev, ...list];
             const unique = Array.from(new Map(merged.map(item => [item.id, item])).values());
-            safeStorage.setItem('wase_all_messages', JSON.stringify(unique));
+            persistMessagesLight(unique, safeStorage);
             return unique;
           });
         }, (err: any) => {
@@ -2304,7 +2433,7 @@ export default function App() {
         getColRef('messages'),
         fb.where('roomId', '==', dmRoomId),
         fb.orderBy(fb.documentId()),
-        fb.limitToLast(50)
+        fb.limitToLast(lowDataMode ? 8 : 15)
       );
 
       const unsub = fb.onSnap(q, (snap: any) => {
@@ -2315,7 +2444,7 @@ export default function App() {
         setAllMessages(prev => {
           const merged = [...list, ...prev.filter(m => m.roomId !== dmRoomId)];
           const unique = Array.from(new Map(merged.map(item => [item.id, item])).values());
-          safeStorage.setItem('wase_all_messages', JSON.stringify(unique));
+          persistMessagesLight(unique, safeStorage);
           return unique;
         });
       }, (err: any) => {
@@ -2328,7 +2457,7 @@ export default function App() {
     return () => {
       unsubs.forEach(fn => fn());
     };
-  }, [isDbReady, currentUser?.uid, loginUser?.id, allFriends, room]);
+  }, [isDbReady, currentUser?.uid, loginUser?.id, allFriends, room, lowDataMode]);
 
   // Dynamic background subscription for joined Private Rooms (pri_...)
   useEffect(() => {
@@ -2342,7 +2471,7 @@ export default function App() {
         getColRef('messages'),
         fb.where('roomId', '==', priRoomId),
         fb.orderBy(fb.documentId()),
-        fb.limitToLast(50)
+        fb.limitToLast(lowDataMode ? 8 : 15)
       );
 
       const unsub = fb.onSnap(q, (snap: any) => {
@@ -2353,7 +2482,7 @@ export default function App() {
         setAllMessages(prev => {
           const merged = [...list, ...prev.filter(m => m.roomId !== priRoomId)];
           const unique = Array.from(new Map(merged.map(item => [item.id, item])).values());
-          safeStorage.setItem('wase_all_messages', JSON.stringify(unique));
+          persistMessagesLight(unique, safeStorage);
           return unique;
         });
       }, (err: any) => {
@@ -2366,7 +2495,7 @@ export default function App() {
     return () => {
       unsubs.forEach(fn => fn());
     };
-  }, [isDbReady, currentUser?.uid, loginUser?.id, joinedPrivateRooms, room]);
+  }, [isDbReady, currentUser?.uid, loginUser?.id, joinedPrivateRooms, room, lowDataMode]);
 
   useEffect(() => {
     const isSuperAdmin = loginUser && ['Mutsu_0120', 'Mutsu_0120sub', 'wasechat_develop'].includes(loginUser.id);
@@ -2591,6 +2720,48 @@ export default function App() {
   };
 
   const toggleTheme = () => { const next = theme === 'dark' ? 'light' : 'dark'; setTheme(next); safeStorage.setItem('wasechat_theme', next); };
+
+  const toggleLowDataMode = () => {
+    const next = !lowDataMode;
+    setLowDataMode(next);
+    safeStorage.setItem('wase_low_data_mode', String(next));
+    showToast(next ? '⚡ 通信節約（軽量）モードをONにしました' : '通信節約モードをOFFにしました');
+  };
+
+  useEffect(() => {
+    setChatSearchQuery('');
+  }, [room]);
+
+  const handleLoadOlderRoomMessages = async () => {
+    if (!isDbReady || !currentUser || !room || isSearchingOlderMessages) return;
+    setIsSearchingOlderMessages(true);
+    try {
+      const q = fb.query(
+        getColRef('messages'),
+        fb.where('roomId', '==', room),
+        fb.orderBy(fb.documentId()),
+        fb.limitToLast(250)
+      );
+      const snap = await fb.getDocs(q);
+      const list: any[] = [];
+      snap.forEach((d: any) => list.push({ id: d.id, ...d.data() }));
+      if (list.length > 0) {
+        setAllMessages((prev) => {
+          const merged = [...prev, ...list];
+          const unique = Array.from(new Map(merged.map((item) => [item.id, item])).values());
+          persistMessagesLight(unique, safeStorage);
+          return unique;
+        });
+      }
+      setLoadedOlderRoomIds((prev) => ({ ...prev, [room]: true }));
+      showToast(`過去ログを読み込みました（${list.length}件）`);
+    } catch (e) {
+      console.warn('Load older room messages error:', e);
+      showToast('⚠️ 過去メッセージの読み込みに失敗しました');
+    } finally {
+      setIsSearchingOlderMessages(false);
+    }
+  };
   
   const runSpeedTest = async () => {
     setSpeedStatus('testing'); setUiError(''); const startTime = Date.now();
@@ -7361,7 +7532,10 @@ export default function App() {
           </div>
         </div>
         <div className={`pt-4 px-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] border-t ${borderTheme} mt-auto space-y-2.5 shrink-0`}>
-          <button onClick={toggleTheme} className={`w-full p-2.5 rounded-xl flex justify-between text-xs font-black border transition ${hoverBg} ${borderOutline} ${isDark ? 'text-white' : 'text-slate-800'} shadow-sm`}><span className="flex gap-2"><Icon name={theme==="dark"?"Sun":"Moon"} size={14} />{theme==='dark'?'ライトへ':'ダークへ'}</span></button>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button onClick={toggleTheme} className={`w-full p-2 rounded-xl flex items-center justify-center gap-1.5 text-[11px] font-black border transition ${hoverBg} ${borderOutline} ${isDark ? 'text-white' : 'text-slate-800'} shadow-sm cursor-pointer`}><Icon name={theme==="dark"?"Sun":"Moon"} size={13} />{theme==='dark'?'ライト':'ダーク'}</button>
+            <button onClick={toggleLowDataMode} className={`w-full p-2 rounded-xl flex items-center justify-center gap-1.5 text-[11px] font-black border transition shadow-sm cursor-pointer ${lowDataMode ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-500 dark:text-emerald-300' : `${hoverBg} ${borderOutline} ${isDark ? 'text-white' : 'text-slate-800'}`}`} title="通信制限時に画像を遅延読込・通信量を削減します"><Icon name="Zap" size={13} />{lowDataMode ? '軽量ON' : '軽量OFF'}</button>
+          </div>
           {activeCustomTheme && <button onClick={()=>{setActiveCustomTheme(null); safeStorage.removeItem('wasechat_custom_theme');}} className="w-full p-2 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 rounded-xl text-[10px] font-black transition flex items-center justify-center gap-1 mb-1"><Icon name="Palette" size={12}/>着せ替え解除</button>}
           <button onClick={() => setIsCookieModalOpen(true)} className="w-full p-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded-xl text-[10px] font-black transition flex items-center justify-center gap-1.5 border border-amber-500/20 cursor-pointer mb-1"><span className="text-xs">🍪</span> Cookie設定・状態</button>
           <div onClick={()=>setProfileTarget(loginUser.id)} className={`flex items-center gap-3 p-2 rounded-2xl border ${borderOutline} ${footerBg} shadow-sm cursor-pointer`}>
@@ -7396,9 +7570,9 @@ export default function App() {
       <div className={`hidden md:flex flex-col ${isDesktopSidebarCollapsed ? 'w-16' : 'w-64'} border-r ${styles.sidebarClass} shrink-0 h-full overflow-hidden transition-all duration-300`} style={getCustomInlineStyle('card')}>{renderSideBar()}</div>
 
       <div className="flex-1 flex flex-col h-full min-h-0 overflow-hidden relative">
-        <div className={`border-b ${styles.headerClass} px-4 py-1 flex items-center justify-between shadow-sm shrink-0 z-30`} style={getCustomInlineStyle('card')}>
-          <div className="min-h-[3.25rem] flex items-center justify-between w-full">
-            <div className="flex items-center gap-2">
+        <div className={`border-b ${styles.headerClass} px-2 sm:px-4 py-1 flex items-center justify-between shadow-sm shrink-0 z-30`} style={getCustomInlineStyle('card')}>
+          <div className="min-h-[3rem] sm:min-h-[3.25rem] flex items-center justify-between gap-1.5 sm:gap-2 w-full min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
               <button 
                 onClick={() => { const next = !isDesktopSidebarCollapsed; setIsDesktopSidebarCollapsed(next); safeStorage.setItem('wase_sidebar_collapsed', String(next)); }} 
                 className="hidden md:flex p-2 rounded-xl border border-purple-500/30 hover:bg-purple-600/10 text-purple-600 dark:text-purple-300 transition items-center justify-center font-bold shrink-0 cursor-pointer"
@@ -7410,15 +7584,15 @@ export default function App() {
               {isChatRoom && (
                 <button 
                   onClick={() => setRoom('messages')} 
-                  className="p-2 rounded-xl border border-purple-500/40 bg-purple-600/15 hover:bg-purple-600/25 text-purple-600 dark:text-purple-300 transition flex items-center justify-center font-bold shrink-0 cursor-pointer"
+                  className="p-1.5 sm:p-2 rounded-xl border border-purple-500/40 bg-purple-600/15 hover:bg-purple-600/25 text-purple-600 dark:text-purple-300 transition flex items-center justify-center font-bold shrink-0 cursor-pointer"
                   aria-label="トーク一覧に戻る"
                   title="トーク一覧に戻る"
                 >
-                  <Icon name="ArrowLeft" size={18} />
+                  <Icon name="ArrowLeft" size={17} />
                 </button>
               )}
-              <button onClick={()=>setIsMobileSidebarOpen(true)} className="md:hidden p-2 rounded-xl border border-purple-500 bg-[#7c3aed] hover:bg-purple-700 text-white transition shadow-md flex items-center justify-center font-bold" style={getCustomInlineStyle('primary')} aria-label="メニュー"><Icon name="Menu" size={18}/></button>
-              <div className="font-black text-[16px] tracking-wide truncate max-w-[150px] sm:max-w-none">
+              <button onClick={()=>setIsMobileSidebarOpen(true)} className="md:hidden p-1.5 sm:p-2 rounded-xl border border-purple-500 bg-[#7c3aed] hover:bg-purple-700 text-white transition shadow-md flex items-center justify-center font-bold shrink-0" style={getCustomInlineStyle('primary')} aria-label="メニュー"><Icon name="Menu" size={17}/></button>
+              <div className="font-black text-sm sm:text-[16px] tracking-wide truncate min-w-0">
                 {room==='timeline'?'タイムライン'
                 :room==='messages'?'トーク'
                 :room==='public_rooms'?'公開チャットを探す'
@@ -7431,13 +7605,34 @@ export default function App() {
                 :publicRooms[room]||threadRooms[room]||'トークルーム'}
               </div>
             </div>
-            <div className="flex items-center gap-2 md:gap-4">
+            <div className="flex items-center gap-0.5 sm:gap-2 md:gap-3 shrink-0">
               {isChatRoom && (
                 <>
+                  {!room.startsWith('dm_') && (
+                    <button
+                      type="button"
+                      onClick={() => setIsRoomMembersOpen(true)}
+                      className="px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 cursor-pointer transition flex items-center gap-1 sm:gap-1.5 shrink-0"
+                      title={
+                        currentRoomMembersInfo.isPrivate
+                          ? `メンバー (${currentRoomMembersInfo.allMemberIds.length}人 / 接続中 ${currentRoomMembersInfo.connectedUserIds.length}人)`
+                          : `現在接続中 (${currentRoomMembersInfo.connectedUserIds.length}人)`
+                      }
+                      aria-label="メンバー一覧を開く"
+                    >
+                      <span className="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                      <Icon name="Users" size={14} />
+                      <span className="text-[11px] font-black tabular-nums">
+                        {currentRoomMembersInfo.isPrivate
+                          ? currentRoomMembersInfo.allMemberIds.length
+                          : currentRoomMembersInfo.connectedUserIds.length}
+                      </span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setIsRoomSettingsOpen(true)}
-                    className={`p-2 relative bg-transparent border-0 cursor-pointer transition ${
+                    className={`p-1.5 sm:p-2 relative bg-transparent border-0 cursor-pointer transition shrink-0 ${
                       isRoomMutedForUser(effectiveMutedRooms, room, muteClockTick)
                         ? 'text-rose-500 hover:text-rose-600'
                         : 'text-slate-500 hover:text-purple-500'
@@ -7451,22 +7646,22 @@ export default function App() {
                   >
                     <Icon
                       name={isRoomMutedForUser(effectiveMutedRooms, room, muteClockTick) ? 'BellOff' : 'Settings'}
-                      size={19}
+                      size={18}
                     />
                   </button>
                   <button
                     type="button"
                     onClick={() => setIsRoomBookmarksOpen(true)}
-                    className="p-2 relative bg-transparent border-0 cursor-pointer text-slate-500 hover:text-amber-500 transition"
+                    className="p-1.5 sm:p-2 relative bg-transparent border-0 cursor-pointer text-slate-500 hover:text-amber-500 transition shrink-0"
                     title="このトークの保存済み・まとめ"
                     aria-label="このトークの保存済み・まとめ"
                   >
-                    <Icon name="Bookmark" size={19} />
+                    <Icon name="Bookmark" size={18} />
                     {(() => {
                       const roomBmCount = bookmarks.filter((b) => b.roomId === room).length;
                       if (roomBmCount === 0) return null;
                       return (
-                        <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[9px] font-black flex items-center justify-center tabular-nums">
+                        <span className="absolute -top-0.5 -right-0.5 min-w-[15px] h-4 px-1 rounded-full bg-amber-500 text-white text-[9px] font-black flex items-center justify-center tabular-nums">
                           {roomBmCount > 99 ? '99+' : roomBmCount}
                         </span>
                       );
@@ -7477,19 +7672,19 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setNotificationsOpen(true)}
-                className="p-2 relative bg-transparent border-0 cursor-pointer text-slate-500 hover:text-purple-500 transition"
+                className="p-1.5 sm:p-2 relative bg-transparent border-0 cursor-pointer text-slate-500 hover:text-purple-500 transition shrink-0"
                 aria-label="通知ボックスを開く"
                 title="通知ボックス"
               >
-                <Icon name="Bell" size={20} />
+                <Icon name="Bell" size={19} />
                 {unreadInboxCount > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-black flex items-center justify-center tabular-nums">
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[15px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-black flex items-center justify-center tabular-nums">
                     {unreadInboxCount > 99 ? '99+' : unreadInboxCount}
                   </span>
                 )}
               </button>
-              <button onClick={()=>setIsTweetFormOpen(true)} className="py-2 px-3.5 bg-[#7c3aed] text-white rounded-full text-xs font-extrabold flex items-center gap-1 shadow-sm" style={getCustomInlineStyle('primary')}><Icon name="Plus" size={16}/><span className="hidden sm:inline">投稿する</span></button>
-              <div onClick={()=>setProfileTarget(loginUser.id)} className="cursor-pointer">{renderAvatarBox(loginUser.id, false, "w-8 h-8 font-black text-[10px]")}</div>
+              <button onClick={()=>setIsTweetFormOpen(true)} className={`${isChatRoom ? 'hidden sm:flex' : 'flex'} py-1.5 px-2.5 sm:py-2 sm:px-3.5 bg-[#7c3aed] text-white rounded-full text-xs font-extrabold items-center gap-1 shadow-sm shrink-0`} style={getCustomInlineStyle('primary')}><Icon name="Plus" size={15}/><span className="hidden sm:inline">投稿する</span></button>
+              <div onClick={()=>setProfileTarget(loginUser.id)} className={`${isChatRoom ? 'hidden sm:block' : 'block'} cursor-pointer shrink-0`}>{renderAvatarBox(loginUser.id, false, "w-8 h-8 font-black text-[10px]")}</div>
             </div>
           </div>
         </div>
@@ -8109,20 +8304,30 @@ export default function App() {
           {isChatRoom && (
             <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn w-full relative min-h-0">
               {room.startsWith('pri_') && (
-                <div className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 py-3 flex items-center justify-between shrink-0 z-20">
-                  <div className="flex items-center gap-2">
-                    <Icon name="Lock" size={16} className="text-slate-400" />
-                    <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                <div className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-2.5 sm:px-4 py-2 sm:py-2.5 flex items-center justify-between gap-2 shrink-0 z-20">
+                  <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+                    <Icon name="Lock" size={14} className="text-slate-400 shrink-0" />
+                    <span className="text-xs font-bold text-slate-600 dark:text-slate-300 truncate">
                       {allRoomsList.find(r => r.id === room)?.name || room}
                     </span>
                   </div>
-                  <button onClick={() => {
-                    if (confirm('友達にこの部屋の招待メッセージ（DM）を送信しますか？')) {
-                      setIsInviteModalOpen(true);
-                    }
-                  }} className="px-3 py-1.5 bg-purple-100 hover:bg-purple-200 text-purple-600 dark:bg-purple-900/30 dark:hover:bg-purple-900/50 dark:text-purple-400 rounded-lg text-xs font-black transition-colors">
-                    <Icon name="UserPlus" size={12} className="inline mr-1" /> 招待
-                  </button>
+                  <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setIsRoomMembersOpen(true)}
+                      className="px-2 py-1 sm:px-3 sm:py-1.5 bg-slate-200/80 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 rounded-lg text-[11px] sm:text-xs font-black border-0 cursor-pointer transition-colors flex items-center gap-1 shrink-0"
+                    >
+                      <Icon name="Users" size={12} />
+                      <span>メンバー ({currentRoomMembersInfo.allMemberIds.length})</span>
+                    </button>
+                    <button onClick={() => {
+                      if (confirm('友達にこの部屋の招待メッセージ（DM）を送信しますか？')) {
+                        setIsInviteModalOpen(true);
+                      }
+                    }} className="px-2 py-1 sm:px-3 sm:py-1.5 bg-purple-100 hover:bg-purple-200 text-purple-600 dark:bg-purple-900/30 dark:hover:bg-purple-900/50 dark:text-purple-400 rounded-lg text-[11px] sm:text-xs font-black transition-colors border-0 cursor-pointer shrink-0">
+                      <Icon name="UserPlus" size={12} className="inline mr-1" />招待
+                    </button>
+                  </div>
                 </div>
               )}
               {isRoomMutedForUser(effectiveMutedRooms, room, muteClockTick) && (
@@ -8192,260 +8397,358 @@ export default function App() {
                 );
               })()}
 
-              <div ref={scrollRef} className="flex-1 overflow-y-auto min-h-0 p-4 space-y-4 pb-6">
-                {allMessages.filter(m => {
-                  if (deletedDocIds.includes(m.id) || m.roomId !== room) return false;
-                  if (threadRooms[m.roomId] && Date.now() - (m.time || 0) >= 24 * 60 * 60 * 1000) return false;
-                  return true;
-                }).sort((a,b)=>a.time-b.time).map((m, mIndex, mArr) => {
-                  const isMe = m.u === loginUser.id; const isAnon = !!m.isAnonymous;
-                  if(selectedHashTag && !(m.t && m.t.includes(selectedHashTag))) return null;
+              {/* ルーム内メッセージ検索バー */}
+              {(() => {
+                const normalizedChatSearch = chatSearchQuery.trim().toLowerCase();
+                const roomAllMsgs = allMessages
+                  .filter((m) => {
+                    if (deletedDocIds.includes(m.id) || m.roomId !== room) return false;
+                    if (threadRooms[m.roomId] && Date.now() - (m.time || 0) >= 24 * 60 * 60 * 1000) return false;
+                    if (selectedHashTag && !(m.t && m.t.includes(selectedHashTag))) return false;
+                    return true;
+                  })
+                  .sort((a, b) => (a.time || 0) - (b.time || 0));
 
-                  // Dynamic Date Divider: if date differs from previous message, show a beautifully styled divider
-                  const showDateDivider = mIndex === 0 || (() => {
-                    const prevM = mArr[mIndex - 1];
-                    const prevDate = new Date(prevM.time).toDateString();
-                    const currDate = new Date(m.time).toDateString();
-                    return prevDate !== currDate;
-                  })();
+                const visibleRoomMsgs = normalizedChatSearch
+                  ? roomAllMsgs.filter((m) => {
+                      const text = String(m.t || '').toLowerCase();
+                      const sender = String(m.isAnonymous ? '匿名' : m.u || '').toLowerCase();
+                      return text.includes(normalizedChatSearch) || sender.includes(normalizedChatSearch);
+                    })
+                  : roomAllMsgs;
 
-                  const timeStr = new Date(m.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-                  return (
-                    <div key={m.id} className="w-full flex flex-col">
-                      {showDateDivider && (
-                        <div className="w-full flex justify-center my-4 animate-fadeIn select-none">
-                          <span className="text-[10px] font-black tracking-wider px-3.5 py-1 rounded-full bg-slate-500/10 text-slate-500 dark:text-slate-400">
-                            {new Date(m.time).toLocaleDateString('ja-JP', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' })}
-                          </span>
-                        </div>
+                return (
+                  <>
+                    <div className={`border-b ${styles.borderMain} ${styles.bgCard} px-2.5 sm:px-4 py-1.5 sm:py-2 flex items-center gap-1.5 sm:gap-2 shrink-0 z-20`} style={getCustomInlineStyle('card')}>
+                      <div className={`flex-1 min-w-0 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border ${styles.bgInput}`}>
+                        <Icon name="Search" size={14} className="text-slate-400 shrink-0" />
+                        <input
+                          type="search"
+                          value={chatSearchQuery}
+                          onChange={(e) => setChatSearchQuery(e.target.value)}
+                          placeholder="過去のメッセージを検索..."
+                          className="w-full min-w-0 bg-transparent outline-none text-[16px] sm:text-xs font-medium"
+                          aria-label="ルーム内メッセージを検索"
+                        />
+                        {chatSearchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setChatSearchQuery('')}
+                            className="p-0.5 rounded-full text-slate-400 hover:text-slate-600 dark:hover:text-white bg-transparent border-0 cursor-pointer shrink-0"
+                            aria-label="検索をクリア"
+                          >
+                            <Icon name="X" size={13} />
+                          </button>
+                        )}
+                      </div>
+                      {normalizedChatSearch && (
+                        <span className="text-[11px] font-black text-purple-600 dark:text-purple-400 tabular-nums shrink-0 px-1.5 py-1 rounded-lg bg-purple-500/10">
+                          {visibleRoomMsgs.length}件
+                        </span>
                       )}
+                      {normalizedChatSearch && !loadedOlderRoomIds[room] && (
+                        <button
+                          type="button"
+                          disabled={isSearchingOlderMessages}
+                          onClick={handleLoadOlderRoomMessages}
+                          className="px-2 py-1 rounded-lg bg-slate-500/10 hover:bg-slate-500/20 text-[10px] font-black text-slate-600 dark:text-slate-300 border-0 cursor-pointer shrink-0 transition"
+                        >
+                          {isSearchingOlderMessages ? '読込中...' : 'さらに過去'}
+                        </button>
+                      )}
+                    </div>
 
-                      <div className={`flex gap-3 max-w-[85%] ${isMe ? 'ml-auto flex-row-reverse' : 'mr-auto'} mb-3`}>
-                        {/* Avatar */}
-                        {!isMe && renderAvatarBox(m.u, isAnon, "w-10 h-10 text-[10px] shrink-0 rounded-full shadow-sm hover:scale-105 transition-transform duration-200 cursor-pointer")}
-
-                        <div className="flex flex-col gap-1">
-                          {/* Sender Name */}
-                          {!isMe && (
-                            <div className="text-[11px] font-extrabold px-1 text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
-                              <UserLabel userId={isAnon ? '匿名' : m.u} textClassName="text-[11px] font-extrabold" />
-                              {!isAnon && <span className="font-mono text-[9px] opacity-60">[{getAnonId(m.u)}]</span>}
-                            </div>
+                    <div ref={scrollRef} className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 p-2.5 sm:p-4 space-y-3 sm:space-y-4 pb-6">
+                      {normalizedChatSearch && visibleRoomMsgs.length === 0 ? (
+                        <div className="py-14 text-center space-y-2.5">
+                          <div className="inline-flex p-3 rounded-2xl bg-slate-500/10 text-slate-400">
+                            <Icon name="Search" size={22} />
+                          </div>
+                          <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                            「{chatSearchQuery.trim()}」に一致するメッセージは見つかりませんでした
+                          </p>
+                          {!loadedOlderRoomIds[room] && (
+                            <button
+                              type="button"
+                              disabled={isSearchingOlderMessages}
+                              onClick={handleLoadOlderRoomMessages}
+                              className="px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-black border-0 cursor-pointer transition"
+                            >
+                              {isSearchingOlderMessages ? '過去ログを取得中...' : 'さらに過去のメッセージから探す'}
+                            </button>
                           )}
+                        </div>
+                      ) : (
+                        visibleRoomMsgs.map((m, mIndex, mArr) => {
+                          const isMe = m.u === loginUser.id; const isAnon = !!m.isAnonymous;
+                          const showDateDivider = mIndex === 0 || (() => {
+                            const prevM = mArr[mIndex - 1];
+                            const prevDate = new Date(prevM.time).toDateString();
+                            const currDate = new Date(m.time).toDateString();
+                            return prevDate !== currDate;
+                          })();
 
-                          {/* Message Bubble + Status Container */}
-                          <div className={`flex items-end gap-2 ${isMe ? 'flex-row-reverse' : ''}`}>
-                            
-                            {/* Message Bubble or Interactive Embed Card (DM / Private Rooms Only) */}
-                            {isPollGiftRoom && (m.pollId || m.giftId) ? (
-                              <div className="w-[290px] sm:w-[340px] max-w-full space-y-1.5">
-                                {m.pollId && (() => {
-                                  const linkedPoll = polls.find((p) => p.id === m.pollId);
-                                  if (!linkedPoll) {
-                                    return (
-                                      <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-3 text-xs font-semibold ${styles.textMuted}`}>
-                                        {m.t || '投票データを読み込み中...'}
+                          const timeStr = new Date(m.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                          const imgSrc = sanitizeImageSrc(m.img);
+                          const isImageRevealed = !lowDataMode || !!revealedImageIds[m.id];
+
+                          return (
+                            <div key={m.id} className="w-full flex flex-col [content-visibility:auto] [contain-intrinsic-size:auto_72px]">
+                              {showDateDivider && (
+                                <div className="w-full flex justify-center my-3 sm:my-4 select-none">
+                                  <span className="text-[10px] font-black tracking-wider px-3 py-1 rounded-full bg-slate-500/10 text-slate-500 dark:text-slate-400">
+                                    {new Date(m.time).toLocaleDateString('ja-JP', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' })}
+                                  </span>
+                                </div>
+                              )}
+
+                              <div className={`flex gap-2 sm:gap-3 max-w-[92%] sm:max-w-[82%] ${isMe ? 'ml-auto flex-row-reverse' : 'mr-auto'} mb-2.5 sm:mb-3`}>
+                                {/* Avatar */}
+                                {!isMe && renderAvatarBox(m.u, isAnon, "w-8 h-8 sm:w-10 sm:h-10 text-[10px] shrink-0 rounded-full shadow-sm cursor-pointer")}
+
+                                <div className="flex flex-col gap-1 min-w-0 flex-1">
+                                  {/* Sender Name */}
+                                  {!isMe && (
+                                    <div className="text-[11px] font-extrabold px-1 text-slate-600 dark:text-slate-400 flex items-center gap-1.5 min-w-0">
+                                      <UserLabel userId={isAnon ? '匿名' : m.u} textClassName="text-[11px] font-extrabold truncate" />
+                                      {!isAnon && <span className="font-mono text-[9px] opacity-60 shrink-0">[{getAnonId(m.u)}]</span>}
+                                    </div>
+                                  )}
+
+                                  {/* Message Bubble + Status Container */}
+                                  <div className={`flex items-end gap-1.5 sm:gap-2 min-w-0 ${isMe ? 'flex-row-reverse' : ''}`}>
+                                    
+                                    {/* Message Bubble or Interactive Embed Card (DM / Private Rooms Only) */}
+                                    {isPollGiftRoom && (m.pollId || m.giftId) ? (
+                                      <div className="w-full max-w-[260px] sm:w-[340px] sm:max-w-[340px] space-y-1.5 min-w-0">
+                                        {m.pollId && (() => {
+                                          const linkedPoll = polls.find((p) => p.id === m.pollId);
+                                          if (!linkedPoll) {
+                                            return (
+                                              <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-3 text-xs font-semibold ${styles.textMuted}`}>
+                                                {m.t || '投票データを読み込み中...'}
+                                              </div>
+                                            );
+                                          }
+                                          return (
+                                            <PollEmbedCard
+                                              poll={linkedPoll}
+                                              currentUid={fb.auth.currentUser?.uid || currentUser?.uid}
+                                              currentUserId={loginUser?.id}
+                                              isAdmin={isAdmin}
+                                              onVote={handleVotePoll}
+                                              onClosePoll={handleClosePoll}
+                                              onOpenUserProfile={(uidTarget) => setProfileTarget(uidTarget)}
+                                              isBusy={isPollGiftBusy}
+                                              styles={styles}
+                                              primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+                                            />
+                                          );
+                                        })()}
+                                        {m.giftId && (() => {
+                                          const linkedGift = coinGifts.find((g) => g.id === m.giftId);
+                                          if (!linkedGift) {
+                                            return (
+                                              <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-3 text-xs font-semibold ${styles.textMuted}`}>
+                                                {m.t || 'ギフトデータを読み込み中...'}
+                                              </div>
+                                            );
+                                          }
+                                          return (
+                                            <GiftEmbedCard
+                                              gift={linkedGift}
+                                              currentUserId={loginUser?.id}
+                                              onClaim={handleClaimCoinGift}
+                                              onCancel={handleCancelCoinGift}
+                                              onOpenUserProfile={(uidTarget) => setProfileTarget(uidTarget)}
+                                              isBusy={isPollGiftBusy}
+                                              styles={styles}
+                                            />
+                                          );
+                                        })()}
                                       </div>
-                                    );
-                                  }
-                                  return (
-                                    <PollEmbedCard
-                                      poll={linkedPoll}
-                                      currentUid={fb.auth.currentUser?.uid || currentUser?.uid}
-                                      currentUserId={loginUser?.id}
-                                      isAdmin={isAdmin}
-                                      onVote={handleVotePoll}
-                                      onClosePoll={handleClosePoll}
-                                      onOpenUserProfile={(uidTarget) => setProfileTarget(uidTarget)}
-                                      isBusy={isPollGiftBusy}
-                                      styles={styles}
-                                      primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
-                                    />
-                                  );
-                                })()}
-                                {m.giftId && (() => {
-                                  const linkedGift = coinGifts.find((g) => g.id === m.giftId);
-                                  if (!linkedGift) {
-                                    return (
-                                      <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-3 text-xs font-semibold ${styles.textMuted}`}>
-                                        {m.t || 'ギフトデータを読み込み中...'}
-                                      </div>
-                                    );
-                                  }
-                                  return (
-                                    <GiftEmbedCard
-                                      gift={linkedGift}
-                                      currentUserId={loginUser?.id}
-                                      onClaim={handleClaimCoinGift}
-                                      onCancel={handleCancelCoinGift}
-                                      onOpenUserProfile={(uidTarget) => setProfileTarget(uidTarget)}
-                                      isBusy={isPollGiftBusy}
-                                      styles={styles}
-                                    />
-                                  );
-                                })()}
-                              </div>
-                            ) : (
-                              <div 
-                                onClick={() => setLineContextMenuMsg(m)}
-                                className={`relative group/bubble cursor-pointer transition-transform duration-150 active:scale-[0.98] ${
-                                  m.isSticker 
-                                    ? 'bg-transparent shadow-none p-1.5' 
-                                    : (isMe 
-                                        ? 'bg-purple-600 text-white rounded-[18px] rounded-tr-[4px] px-3.5 py-2.5 shadow-sm border border-purple-550/10' 
-                                        : `${styles.bgCard} border ${styles.borderMain} text-slate-800 dark:text-slate-200 rounded-[18px] rounded-tl-[4px] px-3.5 py-2.5 shadow-sm`)
-                                } text-sm max-w-sm break-all`}
-                                style={!m.isSticker && isMe ? getCustomInlineStyle('primary') : (!m.isSticker ? getCustomInlineStyle('card') : {})}
-                              >
-                                {m.isSticker ? (
-                                  m.t.startsWith('data:') ? (
-                                    sanitizeImageSrc(m.t) ? <img src={sanitizeImageSrc(m.t)!} className="max-w-[120px] rounded-lg animate-fadeIn" referrerPolicy="no-referrer" /> : null
-                                  ) : (
-                                    <span className={`${isSingleEmoji(m.t) ? 'sticker-text text-5xl' : 'text-sm font-black bg-purple-100/40 dark:bg-purple-950/20 text-purple-600 dark:text-purple-400 px-3 py-2 rounded-xl border border-purple-200/30 dark:border-purple-800/20'} select-none inline-block animate-fadeIn`}>
-                                      {m.t}
-                                    </span>
-                                  )
-                                ) : (
-                                  <div className="space-y-1.5">
-                                    {sanitizeImageSrc(m.img) && (
+                                    ) : (
                                       <div 
-                                        onClick={(e) => { 
-                                          e.stopPropagation(); 
-                                          setZoomedImage(sanitizeImageSrc(m.img)); 
-                                        }} 
-                                        className="relative inline-block cursor-zoom-in overflow-hidden rounded-xl"
+                                        onClick={() => setLineContextMenuMsg(m)}
+                                        className={`relative group/bubble cursor-pointer transition-transform duration-150 active:scale-[0.98] min-w-0 ${
+                                          m.isSticker 
+                                            ? 'bg-transparent shadow-none p-1.5' 
+                                            : (isMe 
+                                                ? 'bg-purple-600 text-white rounded-[18px] rounded-tr-[4px] px-3 py-2 sm:px-3.5 sm:py-2.5 shadow-sm border border-purple-550/10' 
+                                                : `${styles.bgCard} border ${styles.borderMain} text-slate-800 dark:text-slate-200 rounded-[18px] rounded-tl-[4px] px-3 py-2 sm:px-3.5 sm:py-2.5 shadow-sm`)
+                                        } ${normalizedChatSearch ? 'ring-2 ring-amber-400/70' : ''} text-sm max-w-full sm:max-w-sm break-words [overflow-wrap:anywhere]`}
+                                        style={!m.isSticker && isMe ? getCustomInlineStyle('primary') : (!m.isSticker ? getCustomInlineStyle('card') : {})}
                                       >
-                                        <img src={sanitizeImageSrc(m.img)!} loading="lazy" decoding="async" className="max-w-full max-h-48 object-contain select-none transition duration-200 hover:opacity-95" referrerPolicy="no-referrer" />
+                                        {m.isSticker ? (
+                                          m.t.startsWith('data:') ? (
+                                            sanitizeImageSrc(m.t) ? <img src={sanitizeImageSrc(m.t)!} loading="lazy" decoding="async" className="max-w-[110px] sm:max-w-[120px] rounded-lg" referrerPolicy="no-referrer" /> : null
+                                          ) : (
+                                            <span className={`${isSingleEmoji(m.t) ? 'sticker-text text-5xl' : 'text-sm font-black bg-purple-100/40 dark:bg-purple-950/20 text-purple-600 dark:text-purple-400 px-3 py-2 rounded-xl border border-purple-200/30 dark:border-purple-800/20'} select-none inline-block`}>
+                                              {m.t}
+                                            </span>
+                                          )
+                                        ) : (
+                                          <div className="space-y-1.5 min-w-0">
+                                            {imgSrc && (
+                                              isImageRevealed ? (
+                                                <div 
+                                                  onClick={(e) => { 
+                                                    e.stopPropagation(); 
+                                                    setZoomedImage(imgSrc); 
+                                                  }} 
+                                                  className="relative inline-block cursor-zoom-in overflow-hidden rounded-xl max-w-full"
+                                                >
+                                                  <img src={imgSrc} loading="lazy" decoding="async" className="max-w-full max-h-48 object-contain select-none transition duration-200 hover:opacity-95" referrerPolicy="no-referrer" />
+                                                </div>
+                                              ) : (
+                                                <button
+                                                  type="button"
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    setRevealedImageIds((prev) => ({ ...prev, [m.id]: true }));
+                                                  }}
+                                                  className={`px-3 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 border cursor-pointer transition ${
+                                                    isMe
+                                                      ? 'bg-black/20 border-white/30 text-white hover:bg-black/30'
+                                                      : 'bg-slate-500/10 border-slate-500/20 text-slate-600 dark:text-slate-300 hover:bg-slate-500/20'
+                                                  }`}
+                                                >
+                                                  <Icon name="Image" size={14} />
+                                                  <span>画像を表示（通信節約中）</span>
+                                                </button>
+                                              )
+                                            )}
+                                            {m.t && (() => {
+                                              const parsedReply = parseQuotedReplyMessage(m.t);
+                                              if (parsedReply) {
+                                                return (
+                                                  <div className="space-y-1.5 min-w-0">
+                                                    <div
+                                                      className={`rounded-r-xl rounded-l-[3px] border-l-[3.5px] px-2.5 sm:px-3 py-1.5 sm:py-2 min-w-0 ${
+                                                        isMe
+                                                          ? 'bg-black/20 border-white/80'
+                                                          : theme === 'dark'
+                                                          ? 'bg-slate-950/75 border-purple-500'
+                                                          : 'bg-slate-100/90 border-purple-500'
+                                                      }`}
+                                                    >
+                                                      <div
+                                                        className={`text-[11px] font-black leading-tight truncate ${
+                                                          isMe ? 'text-white/95' : 'text-purple-600 dark:text-purple-400'
+                                                        }`}
+                                                      >
+                                                        @{parsedReply.targetUser} に返信
+                                                      </div>
+                                                      <div
+                                                        className={`text-[11px] font-medium mt-0.5 truncate max-w-full ${
+                                                          isMe ? 'text-white/75' : 'text-slate-500 dark:text-slate-300'
+                                                        }`}
+                                                      >
+                                                        {parsedReply.quotedPreview}
+                                                      </div>
+                                                    </div>
+                                                    {parsedReply.bodyText && (
+                                                      <p className="whitespace-pre-wrap leading-relaxed">
+                                                        {renderTextWithLinksAndTags(parsedReply.bodyText, isMe)}
+                                                      </p>
+                                                    )}
+                                                  </div>
+                                                );
+                                              }
+                                              return (
+                                                <div className="space-y-1 min-w-0">
+                                                  {textMentionsUser(m.t, loginUser?.id) && (
+                                                    <div className={`text-[10px] font-black flex items-center gap-1 ${isMe ? 'text-white/90' : 'text-purple-600 dark:text-purple-300'}`}>
+                                                      <Icon name="AtSign" size={10} /> あなた宛
+                                                    </div>
+                                                  )}
+                                                  <p className="whitespace-pre-wrap leading-relaxed">{renderTextWithLinksAndTags(m.t, isMe)}</p>
+                                                </div>
+                                              );
+                                            })()}
+                                          </div>
+                                        )}
                                       </div>
                                     )}
-                                    {m.t && (() => {
-                                      const parsedReply = parseQuotedReplyMessage(m.t);
-                                      if (parsedReply) {
+
+                                    {/* Status & Timestamp */}
+                                    <div className={`flex flex-col text-[10px] text-slate-400 dark:text-slate-500 shrink-0 font-medium leading-none mb-1 select-none ${isMe ? 'items-end' : 'items-start'}`}>
+                                      {(() => {
+                                        if (!isMe) return null;
+                                        const dbReadByCount = (m.readBy || []).filter((uId: string) => uId !== loginUser.id).length;
+                                        const currentReadCount = getReadCount(m);
+                                        const finalReadCount = Math.max(dbReadByCount, currentReadCount);
+                                        
+                                        if (finalReadCount > 0) {
+                                          return (
+                                            <span className="text-[#85E249] dark:text-[#a0e75a] font-extrabold text-[9px] mb-0.5 tracking-wider">
+                                              既読{room.startsWith('dm_') ? '' : ` ${finalReadCount}`}
+                                            </span>
+                                          );
+                                        }
+                                        return null;
+                                      })()}
+                                      <span className="opacity-85">{timeStr}</span>
+                                    </div>
+
+                                  </div>
+
+                                  {/* Emoji Reactions display pill */}
+                                  {m.reactions && Object.keys(m.reactions).some(k => (m.reactions[k] || []).length > 0) && (
+                                    <div className={`flex flex-wrap gap-1 mt-1 ${isMe ? 'justify-end' : 'justify-start'}`}>
+                                      {Object.keys(m.reactions).map(emoji => {
+                                        const users = m.reactions[emoji] || [];
+                                        if (users.length === 0) return null;
+                                        const hasReacted = users.includes(loginUser?.id);
                                         return (
-                                          <div className="space-y-1.5">
-                                            <div
-                                              className={`rounded-r-xl rounded-l-[3px] border-l-[3.5px] px-3 py-2 ${
-                                                isMe
-                                                  ? 'bg-black/20 border-white/80'
-                                                  : theme === 'dark'
-                                                  ? 'bg-slate-950/75 border-purple-500'
-                                                  : 'bg-slate-100/90 border-purple-500'
-                                              }`}
-                                            >
-                                              <div
-                                                className={`text-[11px] font-black leading-tight ${
-                                                  isMe ? 'text-white/95' : 'text-purple-600 dark:text-purple-400'
-                                                }`}
-                                              >
-                                                @{parsedReply.targetUser} に返信
-                                              </div>
-                                              <div
-                                                className={`text-[11px] font-medium mt-0.5 truncate max-w-[240px] ${
-                                                  isMe ? 'text-white/75' : 'text-slate-500 dark:text-slate-300'
-                                                }`}
-                                              >
-                                                {parsedReply.quotedPreview}
-                                              </div>
-                                            </div>
-                                            {parsedReply.bodyText && (
-                                              <p className="whitespace-pre-wrap leading-relaxed">
-                                                {renderTextWithLinksAndTags(parsedReply.bodyText, isMe)}
-                                              </p>
-                                            )}
+                                          <div
+                                            key={emoji}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              handleToggleReaction(m, emoji);
+                                            }}
+                                            className={`flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold border transition-all cursor-pointer shadow-sm ${
+                                              hasReacted
+                                                ? 'bg-purple-100 dark:bg-purple-950/20 text-purple-600 dark:text-purple-400 border-purple-300 dark:border-purple-800'
+                                                : 'bg-white dark:bg-slate-850 text-slate-600 dark:text-slate-400 border-slate-100 dark:border-slate-800 hover:bg-slate-50'
+                                            }`}
+                                          >
+                                            <span>{emoji}</span>
+                                            <span className="text-[9px] opacity-75">{users.length}</span>
                                           </div>
                                         );
-                                      }
-                                      return (
-                                        <div className="space-y-1">
-                                          {textMentionsUser(m.t, loginUser?.id) && (
-                                            <div className={`text-[10px] font-black flex items-center gap-1 ${isMe ? 'text-white/90' : 'text-purple-600 dark:text-purple-300'}`}>
-                                              <Icon name="AtSign" size={10} /> あなた宛
-                                            </div>
-                                          )}
-                                          <p className="whitespace-pre-wrap leading-relaxed">{renderTextWithLinksAndTags(m.t, isMe)}</p>
-                                        </div>
-                                      );
-                                    })()}
-                                  </div>
-                                )}
+                                      })}
+                                    </div>
+                                  )}
+
+                                </div>
                               </div>
-                            )}
-
-                            {/* Status & Timestamp */}
-                            <div className={`flex flex-col text-[10px] text-slate-400 dark:text-slate-500 shrink-0 font-medium leading-none mb-1 select-none ${isMe ? 'items-end' : 'items-start'}`}>
-                              {(() => {
-                                if (!isMe) return null;
-                                const dbReadByCount = (m.readBy || []).filter((uId: string) => uId !== loginUser.id).length;
-                                const currentReadCount = getReadCount(m);
-                                const finalReadCount = Math.max(dbReadByCount, currentReadCount);
-                                
-                                if (finalReadCount > 0) {
-                                  return (
-                                    <span className="text-[#85E249] dark:text-[#a0e75a] font-extrabold text-[9px] mb-0.5 tracking-wider animate-fadeIn">
-                                      既読{room.startsWith('dm_') ? '' : ` ${finalReadCount}`}
-                                    </span>
-                                  );
-                                }
-                                return null;
-                              })()}
-                              <span className="opacity-85">{timeStr}</span>
                             </div>
-
-                          </div>
-
-                          {/* Emoji Reactions display pill */}
-                          {m.reactions && Object.keys(m.reactions).some(k => (m.reactions[k] || []).length > 0) && (
-                            <div className={`flex flex-wrap gap-1 mt-1 ${isMe ? 'justify-end' : 'justify-start'} animate-fadeIn`}>
-                              {Object.keys(m.reactions).map(emoji => {
-                                const users = m.reactions[emoji] || [];
-                                if (users.length === 0) return null;
-                                const hasReacted = users.includes(loginUser?.id);
-                                return (
-                                  <div
-                                    key={emoji}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleToggleReaction(m, emoji);
-                                    }}
-                                    className={`flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold border transition-all cursor-pointer shadow-sm ${
-                                      hasReacted
-                                        ? 'bg-purple-100 dark:bg-purple-950/20 text-purple-600 dark:text-purple-400 border-purple-300 dark:border-purple-800'
-                                        : 'bg-white dark:bg-slate-850 text-slate-600 dark:text-slate-400 border-slate-100 dark:border-slate-800 hover:bg-slate-50'
-                                    }`}
-                                  >
-                                    <span>{emoji}</span>
-                                    <span className="text-[9px] opacity-75">{users.length}</span>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-
-                        </div>
-                      </div>
+                          );
+                        })
+                      )}
                     </div>
-                  );
-                })}
-              </div>
-              <div className={`p-2.5 sm:p-4 pb-[calc(0.625rem+env(safe-area-inset-bottom,0px))] sm:pb-[calc(1rem+env(safe-area-inset-bottom,0px))] border-t ${styles.bgCard} border-slate-200 dark:border-slate-800 z-30 shrink-0`} style={getCustomInlineStyle('card')}>
-                <div className="flex gap-2 items-center relative">
+                  </>
+                );
+              })()}
+              <div className={`p-2 sm:p-4 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] sm:pb-[calc(1rem+env(safe-area-inset-bottom,0px))] border-t ${styles.bgCard} border-slate-200 dark:border-slate-800 z-30 shrink-0`} style={getCustomInlineStyle('card')}>
+                <div className="flex gap-1 sm:gap-2 items-center relative min-w-0">
                   {isStickerMenuOpen && (
-                    <div className={`absolute bottom-full mb-3 left-0 w-72 h-80 ${styles.bgCardInner} border ${styles.borderMain} rounded-2xl shadow-xl flex flex-col overflow-hidden z-50`}>
+                    <div className={`absolute bottom-full mb-3 left-0 w-[min(18rem,calc(100vw-1.5rem))] h-72 sm:h-80 ${styles.bgCardInner} border ${styles.borderMain} rounded-2xl shadow-xl flex flex-col overflow-hidden z-50`}>
                       <div className={`flex border-b overflow-x-auto no-scrollbar`}>
                         {[{id:'basic_emoji',icon:'😀',price:0,items:['😀','😂','😎','😍','😭','😡','👍','🙏','🎉','💡','🔥','👀']}, ...shopStickerPacks.map(p=>({id:p.id,...p,price:0}))].map(pack => {
                           if (pack.price > 0 && !loginUser?.unlockedStickers?.[pack.id]) return null;
-                          return <button key={pack.id} onClick={()=>setActiveStickerTab(pack.id)} className={`p-3 shrink-0 ${activeStickerTab===pack.id?'bg-purple-600/20 border-b-2 border-purple-500':'opacity-50 hover:opacity-100'}`}><span className="text-2xl">{pack.icon}</span></button>;
+                          return <button key={pack.id} onClick={()=>setActiveStickerTab(pack.id)} className={`p-2.5 sm:p-3 shrink-0 ${activeStickerTab===pack.id?'bg-purple-600/20 border-b-2 border-purple-500':'opacity-50 hover:opacity-100'}`}><span className="text-xl sm:text-2xl">{pack.icon}</span></button>;
                         })}
                       </div>
-                      <div className="flex-1 overflow-y-auto p-3 grid grid-cols-4 gap-2">
-                         {([{id:'basic_emoji',icon:'😀',price:0,items:['😀','😂','😎','😍','😭','😡','👍','🙏','🎉','💡','🔥','👀']}, ...shopStickerPacks].find(p=>p.id===activeStickerTab)?.items || []).map((item:string,i:number) => <button key={i} onClick={()=>handleSendStickerMessage(item)} className="aspect-square flex items-center justify-center hover:bg-black/10 rounded-xl text-2xl">{item.startsWith('data:')?<img src={item} className="max-h-[60px] object-contain rounded-lg"/>:item}</button>)}
+                      <div className="flex-1 overflow-y-auto p-2.5 sm:p-3 grid grid-cols-4 gap-2">
+                         {([{id:'basic_emoji',icon:'😀',price:0,items:['😀','😂','😎','😍','😭','😡','👍','🙏','🎉','💡','🔥','👀']}, ...shopStickerPacks].find(p=>p.id===activeStickerTab)?.items || []).map((item:string,i:number) => <button key={i} onClick={()=>handleSendStickerMessage(item)} className="aspect-square flex items-center justify-center hover:bg-black/10 rounded-xl text-2xl">{item.startsWith('data:')?<img src={item} loading="lazy" decoding="async" className="max-h-[60px] object-contain rounded-lg"/>:item}</button>)}
                       </div>
                     </div>
                   )}
                   {replyingToMsg && replyingToMsg.roomId === room && (
                     <div
-                      className={`absolute bottom-full mb-2 left-3 right-3 px-3 py-2 rounded-2xl border shadow-lg flex items-center justify-between gap-2 z-[44] animate-fadeIn ${
+                      className={`absolute bottom-full mb-2 left-1 right-1 sm:left-3 sm:right-3 px-3 py-2 rounded-2xl border shadow-lg flex items-center justify-between gap-2 z-[44] ${
                         theme === 'dark'
                           ? 'bg-slate-900/95 border-slate-700 text-white'
                           : 'bg-white/95 border-slate-200 text-slate-800'
@@ -8470,22 +8773,22 @@ export default function App() {
                     </div>
                   )}
                   {chatSelectedImage && (
-                    <div className="absolute bottom-full mb-3 left-4 p-2.5 rounded-2xl bg-black/80 flex items-center gap-2 z-[45] shadow-lg">
+                    <div className="absolute bottom-full mb-3 left-2 sm:left-4 p-2 rounded-2xl bg-black/80 flex items-center gap-2 z-[45] shadow-lg">
                       <img src={chatSelectedImage} className="max-h-16 rounded-lg pointer-events-none" />
                       <button onClick={()=>setChatSelectedImage(null)} className="p-1 bg-rose-500 text-white rounded-full hover:bg-rose-600 border-0 cursor-pointer flex"><Icon name="X" size={10} /></button>
                     </div>
                   )}
 
-                  <button onClick={()=>setIsStickerMenuOpen(!isStickerMenuOpen)} className="p-2 sm:p-2.5 text-slate-500 hover:text-amber-500 bg-transparent border-0 cursor-pointer shrink-0" aria-label="スタンプ"><Icon name="Smile" size={20}/></button>
+                  <button onClick={()=>setIsStickerMenuOpen(!isStickerMenuOpen)} className="p-1.5 sm:p-2.5 text-slate-500 hover:text-amber-500 bg-transparent border-0 cursor-pointer shrink-0" aria-label="スタンプ"><Icon name="Smile" size={18}/></button>
                   
-                  <button onClick={()=>chatFileInputRef.current?.click()} className="p-2 sm:p-2.5 text-slate-500 hover:text-purple-500 bg-transparent border-0 cursor-pointer shrink-0" aria-label="画像送信">
-                    <Icon name="Image" size={18}/>
+                  <button onClick={()=>chatFileInputRef.current?.click()} className="p-1.5 sm:p-2.5 text-slate-500 hover:text-purple-500 bg-transparent border-0 cursor-pointer shrink-0" aria-label="画像送信">
+                    <Icon name="Image" size={17}/>
                     <input ref={chatFileInputRef} type="file" accept="image/*" className="hidden" onChange={(e:any)=>{
                       const file = e.target.files[0];
                       if(file) {
                         const reader = new FileReader();
                         reader.onload=async (ev:any)=>{
-                          const comp = await compressImage(ev.target.result);
+                          const comp = await compressImage(ev.target.result, lowDataMode);
                           setChatSelectedImage(comp);
                         };
                         reader.readAsDataURL(file);
@@ -8498,28 +8801,28 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setIsQuickPollModalOpen(true)}
-                        className="p-2 sm:p-2.5 text-slate-500 hover:text-purple-500 bg-transparent border-0 cursor-pointer shrink-0"
+                        className="p-1.5 sm:p-2.5 text-slate-500 hover:text-purple-500 bg-transparent border-0 cursor-pointer shrink-0"
                         title="投票を作成"
                         aria-label="投票を作成"
                       >
-                        <Icon name="BarChart3" size={18} />
+                        <Icon name="BarChart3" size={17} />
                       </button>
 
                       <button
                         type="button"
                         onClick={() => setIsQuickGiftModalOpen(true)}
-                        className="relative p-2 sm:p-2.5 text-slate-500 hover:text-amber-500 bg-transparent border-0 cursor-pointer shrink-0"
+                        className="relative p-1.5 sm:p-2.5 text-slate-500 hover:text-amber-500 bg-transparent border-0 cursor-pointer shrink-0"
                         title="コインギフト"
                         aria-label="コインギフト"
                       >
-                        <Icon name="Gift" size={18} />
+                        <Icon name="Gift" size={17} />
                         {(() => {
                           const pendingInRoom = coinGifts.filter(
                             (g) => g.roomId === room && g.toUser === loginUser.id && g.status === 'pending'
                           ).length;
                           if (pendingInRoom === 0) return null;
                           return (
-                            <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-black flex items-center justify-center tabular-nums">
+                            <span className="absolute top-0.5 right-0.5 min-w-[15px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-black flex items-center justify-center tabular-nums">
                               {pendingInRoom}
                             </span>
                           );
@@ -8552,8 +8855,8 @@ export default function App() {
 
                   <input
                     ref={chatMessageInputRef}
-                    className={`flex-1 p-2.5 sm:p-3 ${styles.bgInput} rounded-2xl text-[16px] sm:text-xs outline-none border focus:ring-1 focus:ring-purple-500 min-w-0`}
-                    placeholder="メッセージを入力... (@ID でメンション)"
+                    className={`flex-1 px-3 py-2 sm:p-3 ${styles.bgInput} rounded-2xl text-[16px] sm:text-xs outline-none border focus:ring-1 focus:ring-purple-500 min-w-0`}
+                    placeholder="メッセージを入力..."
                     value={input}
                     onChange={e => {
                       const val = e.target.value;
@@ -8583,8 +8886,8 @@ export default function App() {
                       }
                     }}
                   />
-                  <button onClick={()=>setIsAnonymousPost(!isAnonymousPost)} className={`p-2 sm:p-2.5 rounded-xl transition ${isAnonymousPost?'bg-purple-600 text-white shadow-sm':'text-slate-400 bg-black/5 dark:bg-white/5'} border-0 cursor-pointer shrink-0`} title="匿名切替"><Icon name="EyeOff" size={16}/></button>
-                  <button onClick={handleSendMessage} className="p-2.5 sm:p-3 bg-blue-500 hover:bg-blue-600 text-white rounded-2xl shadow transition border-0 cursor-pointer shrink-0 flex items-center justify-center" style={getCustomInlineStyle('primary')} aria-label="送信"><Icon name="Send" size={16}/></button>
+                  <button onClick={()=>setIsAnonymousPost(!isAnonymousPost)} className={`p-1.5 sm:p-2.5 rounded-xl transition ${isAnonymousPost?'bg-purple-600 text-white shadow-sm':'text-slate-400 bg-black/5 dark:bg-white/5'} border-0 cursor-pointer shrink-0`} title="匿名切替"><Icon name="EyeOff" size={16}/></button>
+                  <button onClick={handleSendMessage} className="p-2 sm:p-3 bg-blue-500 hover:bg-blue-600 text-white rounded-2xl shadow transition border-0 cursor-pointer shrink-0 flex items-center justify-center" style={getCustomInlineStyle('primary')} aria-label="送信"><Icon name="Send" size={16}/></button>
                 </div>
               </div>
             </div>
@@ -12375,6 +12678,13 @@ export default function App() {
                   </span>
                   <span className="text-xs text-slate-400">{theme==='dark'?'ダークモード':'ライトモード'}</span>
                 </button>
+
+                <button onClick={toggleLowDataMode} className={`w-full p-3.5 rounded-2xl flex justify-between items-center text-sm font-black border transition ${lowDataMode ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-300' : theme==='dark' ? 'bg-slate-800 border-slate-700 text-white hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200'} cursor-pointer`}>
+                  <span className="flex items-center gap-2">
+                    <Icon name="Zap" size={16} /> 軽量・通信節約モード
+                  </span>
+                  <span className={`text-xs font-black ${lowDataMode ? 'text-emerald-500' : 'text-slate-400'}`}>{lowDataMode ? 'ON（通信量削減中）' : 'OFF'}</span>
+                </button>
                 
                 <button onClick={() => { setIsSettingsOpen(false); setProfileTarget(loginUser?.id); }} className={`w-full p-3.5 rounded-2xl flex justify-between items-center text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-white hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200'} cursor-pointer`}>
                   <span className="flex items-center gap-2">
@@ -12991,6 +13301,30 @@ export default function App() {
           room.startsWith('pri_') && room !== 'private_rooms'
             ? () => handleLeavePrivateRoom(room)
             : undefined
+        }
+      />
+
+      <RoomMembersModal
+        isOpen={isRoomMembersOpen && isChatRoom && !room.startsWith('dm_')}
+        onClose={() => setIsRoomMembersOpen(false)}
+        roomId={room}
+        roomName={resolveRoomDisplayName(room)}
+        isPrivateRoom={currentRoomMembersInfo.isPrivate}
+        creatorId={currentRoomMembersInfo.creatorId}
+        connectedUserIds={currentRoomMembersInfo.connectedUserIds}
+        allMemberIds={currentRoomMembersInfo.allMemberIds}
+        currentUserId={loginUser?.id || ''}
+        dbUsers={dbUsers}
+        isDark={theme === 'dark'}
+        renderAvatar={(uid, sizeClass) => renderAvatarBox(uid, false, sizeClass)}
+        renderOfficialBadge={(uid) =>
+          dbUsers?.[uid]?.isOfficial ? (
+            <OfficialBadge verified={isOfficialUserVerified(dbUsers[uid])} size={13} />
+          ) : null
+        }
+        onOpenProfile={(uid) => setProfileTarget(uid)}
+        onInviteFriend={
+          currentRoomMembersInfo.isPrivate ? () => setIsInviteModalOpen(true) : undefined
         }
       />
 
