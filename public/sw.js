@@ -40,6 +40,11 @@ self.addEventListener('push', (event) => {
       ? data.url.trim()
       : (rawRoomId ? '/?room=' + encodeURIComponent(rawRoomId) : '/');
 
+  const isTestPush =
+    Boolean(data.isTest) ||
+    stableTag.toLowerCase().includes('test') ||
+    String(data.title || '').includes('テスト');
+
   const options = {
     body: data.body,
     icon: iconUrl,
@@ -53,10 +58,32 @@ self.addEventListener('push', (event) => {
   };
 
   event.waitUntil(
-    self.registration.showNotification(data.title, options)
-      .catch(err => {
+    (async () => {
+      if (!isTestPush) {
+        try {
+          const clientList = await self.clients.matchAll({
+            type: 'window',
+            includeUncontrolled: true
+          });
+          const hasVisibleClient = clientList.some((client) => {
+            try {
+              if (new URL(client.url).origin !== self.location.origin) return false;
+              return client.visibilityState === 'visible' || client.focused === true;
+            } catch {
+              return false;
+            }
+          });
+          if (hasVisibleClient) {
+            return;
+          }
+        } catch {}
+      }
+
+      try {
+        await self.registration.showNotification(data.title, options);
+      } catch (err) {
         console.error("Safely caught showNotification error, retrying with minimalist configuration:", err);
-        return self.registration.showNotification(data.title, {
+        await self.registration.showNotification(data.title, {
           body: data.body,
           icon: iconUrl,
           tag: stableTag,
@@ -65,7 +92,8 @@ self.addEventListener('push', (event) => {
             roomId: rawRoomId
           }
         });
-      })
+      }
+    })()
   );
 });
 

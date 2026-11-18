@@ -1737,24 +1737,12 @@ export default function App() {
           return updated;
         });
 
-        const isViewingSameRoom =
+        const isAppVisible =
           typeof document !== 'undefined' &&
-          document.visibilityState === 'visible' &&
-          room === m.roomId;
+          document.visibilityState === 'visible';
 
-        if (!isViewingSameRoom) {
-          showToast(
-            isDM
-              ? `💬 ${senderDisplay} から新着DM`
-              : isPrivateJoined
-              ? `🔒 ${label}: ${senderDisplay} からメッセージ`
-              : `🔔 ${senderDisplay} からメンション`,
-            m.roomId
-          );
-        }
-
-        // Web Push購読済みの端末ではService Worker側がOS通知を表示するため二重発火を防ぐ
-        if (!hasActiveWebPushSubRef.current && !isViewingSameRoom) {
+        // アプリを開いている間（フォアグラウンド表示中）は通知バナー・OS通知を出さない
+        if (!isAppVisible && !hasActiveWebPushSubRef.current) {
           const osTitle = isDM
             ? `💬 ${senderDisplay} (DM)`
             : isPrivateJoined
