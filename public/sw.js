@@ -34,6 +34,12 @@ self.addEventListener('push', (event) => {
       ? data.tag.trim()
       : 'wasechat-' + hashPushKey(String(data.title || '') + '|' + String(data.body || '')) + '-' + timeBucket;
 
+  const rawRoomId = typeof data.roomId === 'string' && data.roomId.trim() ? data.roomId.trim() : '';
+  const targetUrl =
+    (typeof data.url === 'string' && data.url.trim())
+      ? data.url.trim()
+      : (rawRoomId ? '/?room=' + encodeURIComponent(rawRoomId) : '/');
+
   const options = {
     body: data.body,
     icon: iconUrl,
@@ -41,7 +47,8 @@ self.addEventListener('push', (event) => {
     renotify: false,
     data: {
       dateOfArrival: Date.now(),
-      url: data.url || '/'
+      url: targetUrl,
+      roomId: rawRoomId
     }
   };
 
@@ -52,7 +59,11 @@ self.addEventListener('push', (event) => {
         return self.registration.showNotification(data.title, {
           body: data.body,
           icon: iconUrl,
-          tag: stableTag
+          tag: stableTag,
+          data: {
+            url: targetUrl,
+            roomId: rawRoomId
+          }
         });
       })
   );
@@ -61,20 +72,39 @@ self.addEventListener('push', (event) => {
 // Click action on the notification
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  
-  const targetUrl = event.notification.data && event.notification.data.url ? event.notification.data.url : '/';
+
+  const notifData = (event.notification && event.notification.data) || {};
+  let roomId = typeof notifData.roomId === 'string' ? notifData.roomId.trim() : '';
+  let targetUrl = typeof notifData.url === 'string' && notifData.url.trim() ? notifData.url.trim() : '/';
+
+  if (!roomId && targetUrl) {
+    try {
+      const parsed = new URL(targetUrl, self.location.origin);
+      const qRoom = parsed.searchParams.get('room');
+      if (qRoom) roomId = qRoom.trim();
+    } catch {}
+  }
+  if (roomId && targetUrl === '/') {
+    targetUrl = '/?room=' + encodeURIComponent(roomId);
+  }
+  const absoluteTargetUrl = new URL(targetUrl, self.location.origin).href;
 
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
-      // Check if there is already a window/tab open with the target URL
       for (const client of clientList) {
-        if (client.url === targetUrl && 'focus' in client) {
-          return client.focus();
-        }
+        try {
+          if (new URL(client.url).origin === self.location.origin) {
+            if (roomId && typeof client.postMessage === 'function') {
+              client.postMessage({ type: 'OPEN_ROOM', roomId, url: targetUrl });
+            }
+            if ('focus' in client) {
+              return client.focus();
+            }
+          }
+        } catch {}
       }
-      // If no window/tab is open, open a new one
       if (clients.openWindow) {
-        return clients.openWindow(targetUrl);
+        return clients.openWindow(absoluteTargetUrl);
       }
     })
   );

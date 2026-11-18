@@ -939,6 +939,8 @@ export default function App() {
   const [confirmReplyDeleteTarget, setConfirmReplyDeleteTarget] = useState<any>(null); 
   const [confirmNewsDeleteTarget, setConfirmNewsDeleteTarget] = useState<any>(null);
   const [customNotification, setCustomNotification] = useState<any>(null); 
+  const [customNotificationRoom, setCustomNotificationRoom] = useState<string | null>(null);
+  const [replyingToMsg, setReplyingToMsg] = useState<{ u: string; preview: string; roomId: string } | null>(null);
   const [notificationDuration, setNotificationDuration] = useState<number>(() => {
     try {
       const s = safeStorage.getItem('wase_toast_duration');
@@ -1196,11 +1198,13 @@ export default function App() {
 
   const toastTimerRef = useRef<any>(null);
   const newsBonusClaimedRef = useRef<string>('');
-  const showToast = (msg: string) => { 
+  const showToast = (msg: string, targetRoomId?: string) => { 
     setCustomNotification(msg);
+    setCustomNotificationRoom(targetRoomId || null);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => {
       setCustomNotification(null);
+      setCustomNotificationRoom(null);
     // @ts-ignore
     }, window._wase_toast_duration || 3000); 
   };
@@ -1346,32 +1350,82 @@ export default function App() {
           }
         } catch {}
         if (reg && typeof reg.showNotification === 'function') {
+          const targetUrl = extraData?.roomId
+            ? `/?room=${encodeURIComponent(extraData.roomId)}`
+            : (extraData?.url || '/');
           try {
             await reg.showNotification(title, {
               body,
               icon: iconUrl,
               tag: notifTag,
               renotify: false,
-              data: { url: '/', ...(extraData || {}) }
+              data: { url: targetUrl, ...(extraData || {}) }
             } as any);
             return;
           } catch {
             try {
-              await reg.showNotification(title, { body, icon: iconUrl, tag: notifTag });
+              await reg.showNotification(title, {
+                body,
+                icon: iconUrl,
+                tag: notifTag,
+                data: { url: targetUrl, ...(extraData || {}) }
+              } as any);
               return;
             } catch {}
           }
         }
       }
-      new Notification(title, {
+      const n = new Notification(title, {
         body,
         icon: iconUrl,
         tag: notifTag
       });
+      n.onclick = () => {
+        try { window.focus(); } catch {}
+        if (extraData?.roomId) {
+          setRoom(extraData.roomId);
+          setIsMobileSidebarOpen(false);
+        }
+        try { n.close(); } catch {}
+      };
     } catch (err) {
       console.warn('OS notification fallback error:', err);
     }
   };
+
+  // 通知タップ時（Service Worker経由・URLクエリ ?room=...）に対象チャットへ直接移動
+  useEffect(() => {
+    if (!loginUser?.id || typeof window === 'undefined') return;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const targetRoom = (params.get('room') || '').trim();
+      if (targetRoom && /^[a-zA-Z0-9_\-]{1,128}$/.test(targetRoom)) {
+        setRoom(targetRoom);
+        setIsMobileSidebarOpen(false);
+        params.delete('room');
+        const nextSearch = params.toString();
+        const nextUrl = window.location.pathname + (nextSearch ? `?${nextSearch}` : '') + window.location.hash;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    } catch {}
+  }, [loginUser?.id]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !navigator.serviceWorker) return;
+    const handleSwMessage = (event: MessageEvent) => {
+      const payload = event.data;
+      if (payload && payload.type === 'OPEN_ROOM' && typeof payload.roomId === 'string') {
+        const targetRoom = payload.roomId.trim();
+        if (targetRoom && /^[a-zA-Z0-9_\-]{1,128}$/.test(targetRoom)) {
+          setRoom(targetRoom);
+          setIsMobileSidebarOpen(false);
+          setNotificationsOpen(false);
+        }
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+  }, []);
 
   // 参加中プライベートルームをFirestoreのroomsと同期（PWA/別端末対策）
   useEffect(() => {
@@ -1565,7 +1619,8 @@ export default function App() {
               ? `💬 ${senderDisplay} から新着DM`
               : isPrivateJoined
               ? `🔒 ${label}: ${senderDisplay} からメッセージ`
-              : `🔔 ${senderDisplay} からメンション`
+              : `🔔 ${senderDisplay} からメンション`,
+            m.roomId
           );
         }
 
@@ -2431,14 +2486,19 @@ export default function App() {
 
   useEffect(() => {
     if (!activeStoryUser) return;
-    const userStories = stories.filter(s=>s.u===activeStoryUser);
+    const userStories = stories.filter(
+      (s: any) =>
+        s.u === activeStoryUser &&
+        !deletedDocIds.includes(s.id) &&
+        Date.now() - (s.time || 0) < 24 * 60 * 60 * 1000
+    );
     if (userStories.length === 0) return;
     const timer = setTimeout(() => { if (currentStoryIndex < userStories.length - 1) setCurrentStoryIndex(prev => prev + 1); else setActiveStoryUser(null); }, 5000);
     return () => clearTimeout(timer);
-  }, [activeStoryUser, currentStoryIndex, stories]);
+  }, [activeStoryUser, currentStoryIndex, stories, deletedDocIds]);
 
   useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [allMessages, room]);
-  useEffect(() => { setSelectedHashTag(''); }, [room]);
+  useEffect(() => { setSelectedHashTag(''); setReplyingToMsg(null); }, [room]);
 
   // 24時間経過したスレッドメッセージとストーリーの自動削除
   useEffect(() => {
@@ -4399,7 +4459,8 @@ export default function App() {
             title,
             body,
             ...(pushTag ? { tag: pushTag } : {}),
-            url: '/'
+            ...(roomId ? { roomId } : {}),
+            url: roomId ? `/?room=${encodeURIComponent(roomId)}` : '/'
           });
           const res = await postPushPayloadWithFailover(payload, true);
           if (res) {
@@ -4568,13 +4629,35 @@ export default function App() {
     };
   };
 
+  const parseQuotedReplyMessage = (rawText: string | undefined | null) => {
+    if (!rawText || typeof rawText !== 'string') return null;
+    const match = rawText.match(/^>>\s*@([^\s「」\r\n]+)\s*「([^」]*)」(?:\r?\n|\s+)?([\s\S]*)$/);
+    if (!match) return null;
+    const targetUser = match[1];
+    const rawExcerpt = (match[2] || '').trim();
+    const quotedPreview =
+      rawExcerpt === '画像' || rawExcerpt === '[画像]'
+        ? '[メディアファイル]'
+        : rawExcerpt === 'スタンプ'
+        ? '[スタンプ]'
+        : rawExcerpt || '[メディアファイル]';
+    const bodyText = (match[3] || '').trimStart();
+    return { targetUser, quotedPreview, bodyText };
+  };
+
   const handleSendMessage = async () => {
     if (checkNeedsLinkGuard()) return;
     if ((!input.trim() && !chatSelectedImage) || !loginUser) return;
-    const textToSave = sanitizeMessageText(input.trim());
+    const rawBody = sanitizeMessageText(input.trim());
+    const activeReply = replyingToMsg && replyingToMsg.roomId === room ? replyingToMsg : null;
+    const replyPrefix = activeReply
+      ? `>> @${activeReply.u}「${activeReply.preview.replace(/[「」\r\n]/g, ' ').slice(0, 40)}」\n`
+      : '';
+    const textToSave = (replyPrefix + rawBody).slice(0, 1000);
     const imageToSave = chatSelectedImage ? (sanitizeImageSrc(chatSelectedImage) || null) : null;
     setInput('');
     setChatSelectedImage(null);
+    setReplyingToMsg(null);
     const msgId = generateSecureId('msg');
     const dmMeta = resolveDmParticipants(room);
     const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: textToSave, time: Date.now(), isAnonymous: isAnonymousPost, ...dmMeta };
@@ -7860,26 +7943,54 @@ export default function App() {
                   ) : (
                     <>
                       {/* ストーリー横スクロールリスト */}
-                      <div className={`flex gap-3.5 overflow-x-auto no-scrollbar pb-3.5 border-b ${styles.borderMain} mb-4`}>
-                        {/* 自分自身のストーリー追加 */}
-                        <div className="flex flex-col items-center shrink-0 cursor-pointer" onClick={() => setIsStoryFormOpen(true)}>
-                          <div className="relative w-14 h-14 rounded-full p-0.5 bg-gradient-to-tr from-pink-500 to-purple-650 flex items-center justify-center shadow-md">
-                            <div className="w-full h-full rounded-full bg-slate-900 border-2 border-slate-900 overflow-hidden flex items-center justify-center">
-                              {renderAvatarBox(loginUser.id, false, "w-full h-full text-xs")}
+                      {(() => {
+                        const activeStories = stories.filter((s: any) => !deletedDocIds.includes(s.id) && Date.now() - (s.time || 0) < 24 * 60 * 60 * 1000);
+                        const myActiveStories = activeStories.filter((s: any) => s.u === loginUser.id);
+                        const hasMyStory = myActiveStories.length > 0;
+                        const otherUids = Array.from(new Set(activeStories.map((s: any) => s.u))).filter((uid: any) => uid !== loginUser.id);
+                        return (
+                          <div className={`flex gap-3.5 overflow-x-auto no-scrollbar pb-3.5 border-b ${styles.borderMain} mb-4`}>
+                            {/* 自分自身のストーリー（投稿済みなら閲覧、＋ボタンで追加） */}
+                            <div
+                              className="flex flex-col items-center shrink-0 cursor-pointer"
+                              onClick={() => {
+                                if (hasMyStory) {
+                                  setActiveStoryUser(loginUser.id);
+                                  setCurrentStoryIndex(0);
+                                } else {
+                                  setIsStoryFormOpen(true);
+                                }
+                              }}
+                            >
+                              <div
+                                className={`relative w-14 h-14 rounded-full flex items-center justify-center shadow-md ${
+                                  hasMyStory
+                                    ? 'p-[3px] bg-gradient-to-tr from-purple-650 via-pink-500 to-amber-400'
+                                    : 'p-0.5 bg-gradient-to-tr from-pink-500 to-purple-650'
+                                }`}
+                              >
+                                <div className="w-full h-full rounded-full bg-slate-900 border-2 border-white dark:border-slate-900 overflow-hidden flex items-center justify-center">
+                                  {renderAvatarBox(loginUser.id, false, "w-full h-full text-xs")}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setIsStoryFormOpen(true);
+                                  }}
+                                  className="absolute bottom-0 right-0 bg-purple-600 hover:bg-purple-700 text-white rounded-full p-0.5 border border-white text-[9px] font-bold shadow-sm cursor-pointer"
+                                  title="ストーリーを追加"
+                                  aria-label="ストーリーを追加"
+                                >
+                                  <Icon name="Plus" size={10} />
+                                </button>
+                              </div>
+                              <span className="text-[10px] font-bold mt-1 text-slate-500 dark:text-slate-400">
+                                {hasMyStory ? 'マイストーリー' : 'ストーリー'}
+                              </span>
                             </div>
-                            <div className="absolute bottom-0 right-0 bg-purple-600 text-white rounded-full p-0.5 border border-white text-[9px] font-bold shadow-sm">
-                              <Icon name="Plus" size={10} />
-                            </div>
-                          </div>
-                          <span className="text-[10px] font-bold mt-1 text-slate-500 dark:text-slate-400">ストーリー</span>
-                        </div>
 
-                        {(() => {
-                          const activeStories = stories.filter((s: any) => !deletedDocIds.includes(s.id) && Date.now() - (s.time || 0) < 24 * 60 * 60 * 1000);
-                          const uids = Array.from(new Set(activeStories.map((s: any) => s.u)));
-                          return uids.map((sUid: any) => {
-                            if (sUid === loginUser.id) return null;
-                            return (
+                            {otherUids.map((sUid: any) => (
                               <div key={sUid} className="flex flex-col items-center shrink-0 cursor-pointer" onClick={() => { setActiveStoryUser(sUid); setCurrentStoryIndex(0); }}>
                                 <div className="w-14 h-14 rounded-full p-[3px] bg-gradient-to-tr from-purple-650 via-pink-500 to-amber-400 flex items-center justify-center">
                                   <div className="w-full h-full rounded-full bg-slate-100 dark:bg-slate-900 border-2 border-white dark:border-slate-900 overflow-hidden">
@@ -7893,10 +8004,10 @@ export default function App() {
                                   )}
                                 </span>
                               </div>
-                            );
-                          });
-                        })()}
-                      </div>
+                            ))}
+                          </div>
+                        );
+                      })()}
 
                       {pinnedTweetId && (() => {
                         const t = tweets.find(x => x.id === pinnedTweetId);
@@ -8208,16 +8319,54 @@ export default function App() {
                                         <img src={sanitizeImageSrc(m.img)!} loading="lazy" decoding="async" className="max-w-full max-h-48 object-contain select-none transition duration-200 hover:opacity-95" referrerPolicy="no-referrer" />
                                       </div>
                                     )}
-                                    {m.t && (
-                                      <div className="space-y-1">
-                                        {textMentionsUser(m.t, loginUser?.id) && (
-                                          <div className={`text-[10px] font-black flex items-center gap-1 ${isMe ? 'text-white/90' : 'text-purple-600 dark:text-purple-300'}`}>
-                                            <Icon name="AtSign" size={10} /> あなた宛
+                                    {m.t && (() => {
+                                      const parsedReply = parseQuotedReplyMessage(m.t);
+                                      if (parsedReply) {
+                                        return (
+                                          <div className="space-y-1.5">
+                                            <div
+                                              className={`rounded-r-xl rounded-l-[3px] border-l-[3.5px] px-3 py-2 ${
+                                                isMe
+                                                  ? 'bg-black/20 border-white/80'
+                                                  : theme === 'dark'
+                                                  ? 'bg-slate-950/75 border-purple-500'
+                                                  : 'bg-slate-100/90 border-purple-500'
+                                              }`}
+                                            >
+                                              <div
+                                                className={`text-[11px] font-black leading-tight ${
+                                                  isMe ? 'text-white/95' : 'text-purple-600 dark:text-purple-400'
+                                                }`}
+                                              >
+                                                @{parsedReply.targetUser} に返信
+                                              </div>
+                                              <div
+                                                className={`text-[11px] font-medium mt-0.5 truncate max-w-[240px] ${
+                                                  isMe ? 'text-white/75' : 'text-slate-500 dark:text-slate-300'
+                                                }`}
+                                              >
+                                                {parsedReply.quotedPreview}
+                                              </div>
+                                            </div>
+                                            {parsedReply.bodyText && (
+                                              <p className="whitespace-pre-wrap leading-relaxed">
+                                                {renderTextWithLinksAndTags(parsedReply.bodyText, isMe)}
+                                              </p>
+                                            )}
                                           </div>
-                                        )}
-                                        <p className="whitespace-pre-wrap leading-relaxed">{renderTextWithLinksAndTags(m.t, isMe)}</p>
-                                      </div>
-                                    )}
+                                        );
+                                      }
+                                      return (
+                                        <div className="space-y-1">
+                                          {textMentionsUser(m.t, loginUser?.id) && (
+                                            <div className={`text-[10px] font-black flex items-center gap-1 ${isMe ? 'text-white/90' : 'text-purple-600 dark:text-purple-300'}`}>
+                                              <Icon name="AtSign" size={10} /> あなた宛
+                                            </div>
+                                          )}
+                                          <p className="whitespace-pre-wrap leading-relaxed">{renderTextWithLinksAndTags(m.t, isMe)}</p>
+                                        </div>
+                                      );
+                                    })()}
                                   </div>
                                 )}
                               </div>
@@ -8292,6 +8441,32 @@ export default function App() {
                       <div className="flex-1 overflow-y-auto p-3 grid grid-cols-4 gap-2">
                          {([{id:'basic_emoji',icon:'😀',price:0,items:['😀','😂','😎','😍','😭','😡','👍','🙏','🎉','💡','🔥','👀']}, ...shopStickerPacks].find(p=>p.id===activeStickerTab)?.items || []).map((item:string,i:number) => <button key={i} onClick={()=>handleSendStickerMessage(item)} className="aspect-square flex items-center justify-center hover:bg-black/10 rounded-xl text-2xl">{item.startsWith('data:')?<img src={item} className="max-h-[60px] object-contain rounded-lg"/>:item}</button>)}
                       </div>
+                    </div>
+                  )}
+                  {replyingToMsg && replyingToMsg.roomId === room && (
+                    <div
+                      className={`absolute bottom-full mb-2 left-3 right-3 px-3 py-2 rounded-2xl border shadow-lg flex items-center justify-between gap-2 z-[44] animate-fadeIn ${
+                        theme === 'dark'
+                          ? 'bg-slate-900/95 border-slate-700 text-white'
+                          : 'bg-white/95 border-slate-200 text-slate-800'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 border-l-[3.5px] border-purple-500 pl-2.5">
+                        <div className="text-[11px] font-black text-purple-600 dark:text-purple-400 truncate">
+                          @{replyingToMsg.u} に返信
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-300 truncate">
+                          {replyingToMsg.preview}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setReplyingToMsg(null)}
+                        className="p-1.5 rounded-full text-slate-400 hover:text-slate-600 dark:hover:text-white bg-transparent border-0 cursor-pointer shrink-0"
+                        aria-label="リプライをキャンセル"
+                      >
+                        <Icon name="X" size={14} />
+                      </button>
                     </div>
                   )}
                   {chatSelectedImage && (
@@ -11063,7 +11238,21 @@ export default function App() {
       )}
 
       {customNotification && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[11000] bg-[#4f46e5] border border-[#818cf8] px-6 py-3.5 rounded-2xl shadow-2xl flex items-center gap-2 animate-bounce text-white font-bold text-sm" style={getCustomInlineStyle('primary')}><Icon name="Info" size={18}/> {customNotification}</div>
+        <div
+          onClick={() => {
+            if (customNotificationRoom) {
+              setRoom(customNotificationRoom);
+              setIsMobileSidebarOpen(false);
+              setCustomNotification(null);
+              setCustomNotificationRoom(null);
+            }
+          }}
+          className={`fixed bottom-4 left-1/2 -translate-x-1/2 z-[11000] bg-[#4f46e5] border border-[#818cf8] px-6 py-3.5 rounded-2xl shadow-2xl flex items-center gap-2 animate-bounce text-white font-bold text-sm ${customNotificationRoom ? 'cursor-pointer hover:brightness-110 transition' : ''}`}
+          style={getCustomInlineStyle('primary')}
+        >
+          <Icon name="Info" size={18} /> {customNotification}
+          {customNotificationRoom && <Icon name="ChevronRight" size={15} className="opacity-80" />}
+        </div>
       )}
 
       {isPrivateMode && (
@@ -11131,7 +11320,10 @@ export default function App() {
       {activeStoryUser && (() => {
         const userStories = stories.filter(s => s.u === activeStoryUser && !deletedDocIds.includes(s.id) && Date.now() - (s.time || 0) < 24 * 60 * 60 * 1000).sort((a,b)=>a.time - b.time);
         if (userStories.length === 0) return null;
-        const currentStory = userStories[currentStoryIndex];
+        const safeIdx = Math.min(currentStoryIndex, userStories.length - 1);
+        const currentStory = userStories[safeIdx];
+        if (!currentStory) return null;
+        const isMyStory = activeStoryUser === loginUser?.id;
         return (
           <div className="fixed inset-0 bg-slate-950/95 flex items-center justify-center z-[250] animate-fadeIn text-white">
             <button onClick={() => setActiveStoryUser(null)} className="absolute top-4 right-4 text-slate-300 hover:text-white bg-black/40 hover:bg-black/60 p-2.5 rounded-full z-50 transition border-0 cursor-pointer"><Icon name="X" size={20} /></button>
@@ -11142,25 +11334,65 @@ export default function App() {
                 {userStories.map((_, i) => (
                   <div key={i} className="flex-1 h-1 bg-white/20 rounded-full overflow-hidden">
                     <div 
-                      className={`h-full bg-white rounded-full ${i === currentStoryIndex ? 'animate-storyProgress' : i < currentStoryIndex ? 'w-full' : 'w-0'}`}
-                      style={i === currentStoryIndex ? { animationDuration: '5s', animationTimingFunction: 'linear', animationFillMode: 'forwards' } : {}}
+                      className={`h-full bg-white rounded-full ${i === safeIdx ? 'animate-storyProgress' : i < safeIdx ? 'w-full' : 'w-0'}`}
+                      style={i === safeIdx ? { animationDuration: '5s', animationTimingFunction: 'linear', animationFillMode: 'forwards' } : {}}
                     />
                   </div>
                 ))}
               </div>
 
               {/* 投稿者情報 */}
-              <div className="absolute top-7 inset-x-4 flex items-center justify-between z-30">
-                <div onClick={() => { setActiveStoryUser(null); setProfileTarget(activeStoryUser); }} className="flex items-center gap-2.5 cursor-pointer bg-black/20 p-1.5 rounded-full pr-4 text-xs font-extrabold shadow-sm hover:bg-black/40 transition">
+              <div className="absolute top-7 inset-x-4 flex items-center justify-between gap-2 z-30">
+                <div onClick={() => { setActiveStoryUser(null); setProfileTarget(activeStoryUser); }} className="flex items-center gap-2.5 cursor-pointer bg-black/20 p-1.5 rounded-full pr-4 text-xs font-extrabold shadow-sm hover:bg-black/40 transition min-w-0">
                   {renderAvatarBox(activeStoryUser, false, "w-8 h-8")}
-                  <span className="inline-flex items-center gap-1">
+                  <span className="inline-flex items-center gap-1 truncate">
                     @{activeStoryUser}
                     {activeStoryUser && dbUsers?.[activeStoryUser]?.isOfficial && (
                       <OfficialBadge verified={isOfficialUserVerified(dbUsers[activeStoryUser])} size={13} />
                     )}
                   </span>
-                  <span className="text-[10px] opacity-60 font-normal">{new Date(currentStory.time).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</span>
+                  <span className="text-[10px] opacity-60 font-normal shrink-0">{new Date(currentStory.time).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</span>
                 </div>
+                {isMyStory && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setActiveStoryUser(null);
+                        setIsStoryFormOpen(true);
+                      }}
+                      className="px-2.5 py-1.5 rounded-full bg-purple-600/80 hover:bg-purple-600 text-white text-[11px] font-black border-0 cursor-pointer flex items-center gap-1 transition"
+                      title="ストーリーを追加"
+                    >
+                      <Icon name="Plus" size={12} /> 追加
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        const targetId = currentStory.id;
+                        if (!targetId) return;
+                        try {
+                          await fb.del(getDocRef('stories', targetId));
+                        } catch {}
+                        setStories((prev: any[]) => prev.filter((s) => s.id !== targetId));
+                        setDeletedDocIds((prev: string[]) => (prev.includes(targetId) ? prev : [...prev, targetId]));
+                        if (userStories.length <= 1) {
+                          setActiveStoryUser(null);
+                        } else if (safeIdx >= userStories.length - 1) {
+                          setCurrentStoryIndex(Math.max(0, safeIdx - 1));
+                        }
+                        showToast('ストーリーを削除しました');
+                      }}
+                      className="p-2 rounded-full bg-black/40 hover:bg-rose-600 text-white border-0 cursor-pointer transition"
+                      title="このストーリーを削除"
+                      aria-label="このストーリーを削除"
+                    >
+                      <Icon name="Trash2" size={14} />
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* 左右ナビゲーションタップエリア */}
@@ -12485,9 +12717,22 @@ export default function App() {
 
                 <button
                   onClick={() => {
-                    setInput(`>> @${m.u}「${m.t ? (m.t.length > 20 ? m.t.substring(0, 20) + '...' : m.t) : '画像'}」\n`);
-                    showToast(`@${m.u} への返信を用意しました 💬`);
+                    const parsedExisting = parseQuotedReplyMessage(m.t);
+                    const cleanSourceText = parsedExisting ? parsedExisting.bodyText : (m.t || '');
+                    const preview = m.isSticker
+                      ? '[スタンプ]'
+                      : cleanSourceText
+                      ? (cleanSourceText.length > 32 ? cleanSourceText.substring(0, 32) + '...' : cleanSourceText)
+                      : m.img
+                      ? '[メディアファイル]'
+                      : 'メッセージ';
+                    setReplyingToMsg({
+                      u: m.isAnonymous ? '匿名' : m.u,
+                      preview,
+                      roomId: m.roomId || room,
+                    });
                     setLineContextMenuMsg(null);
+                    requestAnimationFrame(() => chatMessageInputRef.current?.focus());
                   }}
                   className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-zinc-200 hover:text-white flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
                 >
