@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
-import { fb } from './firebase';
-import Icon from './components/Icon';
-import { safeStorage } from './lib/storage';
-import { safeCookie } from './lib/cookie';
+import { fb } from './firebase/firebase';
+import Icon from './components/common/Icon';
+import { safeStorage } from './lib/storage/storage';
+import { safeCookie } from './lib/storage/cookie';
 import { 
   isPasskeySupported, 
   registerPasskey, 
@@ -12,7 +12,7 @@ import {
   removeLocalPasskey, 
   type PasskeyInfo,
   type PasskeyAttachmentMode
-} from './lib/passkey';
+} from './lib/security/passkey';
 import {
   generateSecureId,
   pqHashSecret,
@@ -27,7 +27,7 @@ import {
   getOrCreateHybridKemKeypair,
   hasLocalPqPasskeyIdentity,
   randomBytes
-} from './lib/quantumCrypto';
+} from './lib/security/quantumCrypto';
 import {
   isE2eeSupported,
   isE2eeText,
@@ -57,10 +57,21 @@ import {
   decryptKeyVaultFromCloud,
   type StoredE2eeKeyPair,
   type E2eeKeyVaultRecord,
-} from './lib/e2ee';
+} from './lib/security/e2ee';
+import {
+  isRoomMutedForUser,
+  pruneExpiredMutedRooms,
+  formatMuteRemainingLabel,
+  getGroupRoleBadgeClass,
+  type MutedRoomsMap,
+  type GroupRoleColor,
+  type GroupRolesMap,
+} from './lib/chat/roomHelpers';
 
-const WaseStickerMaker = React.lazy(() => import('./components/WaseStickerMaker'));
-const FriendQrModal = React.lazy(() => import('./components/FriendQrModal'));
+const WaseStickerMaker = React.lazy(() => import('./components/studio/WaseStickerMaker'));
+const FriendQrModal = React.lazy(() => import('./components/social/FriendQrModal'));
+const RoomSettingsModal = React.lazy(() => import('./components/chat/RoomSettingsModal'));
+const RoomMembersModal = React.lazy(() => import('./components/chat/RoomMembersModal'));
 import {
   PollEmbedCard,
   GiftEmbedCard,
@@ -70,7 +81,7 @@ import {
   type CoinGiftItem,
   type CreatePollInput,
   type SendGiftInput,
-} from './components/PollsGiftsModals';
+} from './components/chat/PollsGiftsModals';
 import {
   BookmarkPickerModal,
   BookmarkListEditModal,
@@ -85,7 +96,7 @@ import {
   type BookmarkListItem,
   type BookmarkTargetType,
   type ShareTargetRoomOption,
-} from './components/BookmarkModals';
+} from './components/social/BookmarkModals';
 import {
   MentionSuggestOverlay,
   NotificationInboxModal,
@@ -98,8 +109,8 @@ import {
   type InboxNotificationItem,
   type InboxNotificationType,
   type MentionCandidate,
-} from './components/MentionsInboxModals';
-import OfficialBadge, { isOfficialUserVerified } from './components/OfficialBadge';
+} from './components/chat/MentionsInboxModals';
+import OfficialBadge, { isOfficialUserVerified } from './components/common/OfficialBadge';
 import TimelinePrivacyModal, {
   TimelineLockBadge,
   TIMELINE_VISIBILITY_OPTIONS,
@@ -112,14 +123,7 @@ import TimelinePrivacyModal, {
   getUserTimelineVisibility,
   isLockedAccount,
   type TimelineVisibility,
-} from './components/TimelinePrivacyModal';
-import RoomSettingsModal, {
-  isRoomMutedForUser,
-  pruneExpiredMutedRooms,
-  formatMuteRemainingLabel,
-  type MutedRoomsMap,
-} from './components/RoomSettingsModal';
-import RoomMembersModal from './components/RoomMembersModal';
+} from './components/social/TimelinePrivacyModal';
 
 const ADMIN_USERS = ["Mutsu_0120", "Mutsu_0120sub", "wasechat_develop",];
 const appId = 'c_68da442d1d346823_migration_html-842';
@@ -809,7 +813,14 @@ export default function App() {
   
   const [policyTerms, setPolicyTerms] = useState<string>(() => safeStorage.getItem('wase_policy_terms') || DEFAULT_TERMS);
   const [policyPrivacy, setPolicyPrivacy] = useState<string>(() => safeStorage.getItem('wase_policy_privacy') || DEFAULT_PRIVACY);
-  const [activePolicyDoc, setActivePolicyDoc] = useState<'privacy' | 'terms' | null>(null);
+  const [activePolicyDoc, setActivePolicyDoc] = useState<'privacy' | 'terms' | null>(() => {
+    try {
+      const p = window.location.pathname.replace(/\/+$/, '');
+      if (p === '/terms') return 'terms';
+      if (p === '/privacy') return 'privacy';
+    } catch {}
+    return null;
+  });
   const [adminTermsInput, setAdminTermsInput] = useState<string>('');
   const [adminPrivacyInput, setAdminPrivacyInput] = useState<string>('');
   
@@ -957,6 +968,26 @@ export default function App() {
   const [isMuteSaving, setIsMuteSaving] = useState(false);
   const [muteClockTick, setMuteClockTick] = useState(() => Date.now());
   const [localMutedRooms, setLocalMutedRooms] = useState<MutedRoomsMap>({});
+  const [hiddenRooms, setHiddenRooms] = useState<Record<string, number>>({});
+  const [clearedRooms, setClearedRooms] = useState<Record<string, number>>({});
+  const [showHiddenDms, setShowHiddenDms] = useState(false);
+  const [showHiddenPrivateRooms, setShowHiddenPrivateRooms] = useState(false);
+  const [chatActionSheetTarget, setChatActionSheetTarget] = useState<{
+    roomId: string;
+    name: string;
+    isPrivate?: boolean;
+    isPrivateAdmin?: boolean;
+    isHidden: boolean;
+  } | null>(null);
+  const [chatDeleteConfirmTarget, setChatDeleteConfirmTarget] = useState<{
+    roomId: string;
+    name: string;
+  } | null>(null);
+  const [isDeletingPrivateRoom, setIsDeletingPrivateRoom] = useState(false);
+  const [privateRoomDeleteConfirmTarget, setPrivateRoomDeleteConfirmTarget] = useState<{
+    roomId: string;
+    name: string;
+  } | null>(null);
   const [sharingBookmarkList, setSharingBookmarkList] = useState<BookmarkListItem | null>(null);
   const [isBookmarkBusy, setIsBookmarkBusy] = useState(false);
   const [recentSavedBookmark, setRecentSavedBookmark] = useState<BookmarkItem | null>(null);
@@ -1046,6 +1077,14 @@ export default function App() {
 
   const [isAnonymousPost, setIsAnonymousPost] = useState(false);
   const [isStickerMenuOpen, setIsStickerMenuOpen] = useState(false);
+  const [myCustomStickers, setMyCustomStickers] = useState<any[]>(() => {
+    try {
+      const saved = safeStorage.getItem('wase_sticker_maker_my_stickers');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
   const [activeStickerTab, setActiveStickerTab] = useState('basic_emoji');
 
   const [newPrivateName, setNewPrivateName] = useState('');
@@ -1082,6 +1121,8 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [threadRooms, setThreadRooms] = useState<any>({});
   const [lineContextMenuMsg, setLineContextMenuMsg] = useState<any | null>(null);
+  const [showAllReactionEmojis, setShowAllReactionEmojis] = useState<boolean>(false);
+  const [customReactionEmoji, setCustomReactionEmoji] = useState<string>('');
   const [keeps, setKeeps] = useState<any[]>(() => {
     try {
       const saved = safeStorage.getItem('wase_keeps');
@@ -1727,6 +1768,91 @@ export default function App() {
     } finally {
       setIsMuteSaving(false);
     }
+  };
+
+  // LINE風：チャットの非表示・削除（自分側のみ・相手に一切影響なし）のローカル永続化
+  useEffect(() => {
+    if (!loginUser?.id) {
+      setHiddenRooms({});
+      setClearedRooms({});
+      return;
+    }
+    try {
+      const savedHidden = safeStorage.getItem('wase_hidden_rooms_' + loginUser.id);
+      setHiddenRooms(savedHidden ? JSON.parse(savedHidden) : {});
+    } catch {
+      setHiddenRooms({});
+    }
+    try {
+      const savedCleared = safeStorage.getItem('wase_cleared_rooms_' + loginUser.id);
+      setClearedRooms(savedCleared ? JSON.parse(savedCleared) : {});
+    } catch {
+      setClearedRooms({});
+    }
+  }, [loginUser?.id]);
+
+  const persistHiddenRooms = (next: Record<string, number>) => {
+    setHiddenRooms(next);
+    if (loginUser?.id) {
+      try { safeStorage.setItem('wase_hidden_rooms_' + loginUser.id, JSON.stringify(next)); } catch {}
+    }
+  };
+
+  const persistClearedRooms = (next: Record<string, number>) => {
+    setClearedRooms(next);
+    if (loginUser?.id) {
+      try { safeStorage.setItem('wase_cleared_rooms_' + loginUser.id, JSON.stringify(next)); } catch {}
+    }
+  };
+
+  // 非表示後に新着メッセージが届けばLINE同様に自動で一覧に再表示する
+  const isRoomHiddenInList = (targetRoomId: string): boolean => {
+    const hiddenAt = hiddenRooms[targetRoomId];
+    if (!hiddenAt) return false;
+    const hasNewerMsg = allMessages.some(
+      (m) => m && m.roomId === targetRoomId && !deletedDocIds.includes(m.id) && (m.time || 0) > hiddenAt
+    );
+    return !hasNewerMsg;
+  };
+
+  const handleHideRoom = (targetRoomId: string, displayName?: string) => {
+    if (!loginUser?.id || !targetRoomId) return;
+    const now = Date.now();
+    const next = { ...hiddenRooms, [targetRoomId]: now };
+    persistHiddenRooms(next);
+    if (room === targetRoomId) {
+      setRoom(targetRoomId.startsWith('pri_') ? 'private_rooms' : targetRoomId.startsWith('dm_') ? 'messages' : 'timeline');
+    }
+    const label = displayName || resolveRoomDisplayName(targetRoomId);
+    showToast(`🙈 「${label}」を非表示にしました（履歴は残ります）`);
+  };
+
+  const handleUnhideRoom = (targetRoomId: string, displayName?: string) => {
+    if (!loginUser?.id || !targetRoomId) return;
+    const next = { ...hiddenRooms };
+    delete next[targetRoomId];
+    persistHiddenRooms(next);
+    const label = displayName || resolveRoomDisplayName(targetRoomId);
+    showToast(`👁️ 「${label}」を再表示しました`);
+  };
+
+  const handleDeleteChatLocal = (targetRoomId: string, displayName?: string) => {
+    if (!loginUser?.id || !targetRoomId) return;
+    const now = Date.now();
+    const nextCleared = { ...clearedRooms, [targetRoomId]: now };
+    const nextHidden = { ...hiddenRooms, [targetRoomId]: now };
+    persistClearedRooms(nextCleared);
+    persistHiddenRooms(nextHidden);
+    setRoomLastRead((prev) => {
+      const updated = { ...prev, [targetRoomId]: now };
+      try { safeStorage.setItem('wase_last_read_' + loginUser.id, JSON.stringify(updated)); } catch {}
+      return updated;
+    });
+    if (room === targetRoomId) {
+      setRoom(targetRoomId.startsWith('pri_') ? 'private_rooms' : targetRoomId.startsWith('dm_') ? 'messages' : 'timeline');
+    }
+    const label = displayName || resolveRoomDisplayName(targetRoomId);
+    showToast(`🗑️ 「${label}」のトークを自分側から削除しました（相手側には残ります）`);
   };
 
   useEffect(() => {
@@ -2837,6 +2963,32 @@ export default function App() {
     };
   }, [loginUser?.id]);
 
+  // WaseStickerMakerで作った自作絵文字・マイスタンプをチャットでもリアルタイム同期
+  useEffect(() => {
+    const uid = fb.auth.currentUser?.uid || currentUser?.uid;
+    if (!isDbReady || !loginUser?.id || !uid) return;
+    try {
+      const colRef = fb.col(fb.db, 'artifacts', appId, 'public', 'data', `my_stickers_${uid}`);
+      const unsub = fb.onSnap(
+        colRef,
+        (snap: any) => {
+          const remoteList: any[] = [];
+          snap.forEach((d: any) => remoteList.push({ id: d.id, ...d.data() }));
+          setMyCustomStickers((prev) => {
+            const merged = new Map<string, any>();
+            prev.forEach((s) => { if (s?.id) merged.set(s.id, s); });
+            remoteList.forEach((s) => { if (s?.id) merged.set(s.id, s); });
+            const sorted = Array.from(merged.values()).sort((a, b) => (b.time || 0) - (a.time || 0));
+            try { safeStorage.setItem('wase_sticker_maker_my_stickers', JSON.stringify(sorted)); } catch {}
+            return sorted;
+          });
+        },
+        () => {}
+      );
+      return () => unsub();
+    } catch {}
+  }, [isDbReady, loginUser?.id, currentUser?.uid]);
+
   // ログイン時に本人限定DBの暗号化秘密鍵ボールトを自動確認・自動復元・自動保存（パスフレーズ入力不要）
   const e2eeAutoSyncedUserRef = useRef<string>('');
   useEffect(() => {
@@ -3410,24 +3562,43 @@ export default function App() {
     }
   };
 
+  const closePolicyModal = () => {
+    setActivePolicyDoc(null);
+    try {
+      const p = window.location.pathname.replace(/\/+$/, '');
+      if (p === '/terms' || p === '/privacy') {
+        window.history.replaceState({}, '', '/');
+      }
+    } catch {}
+  };
+
   const renderPolicyModal = () => {
     if (!activePolicyDoc) return null;
+    const standaloneHref = activePolicyDoc === 'terms' ? '/terms.html' : '/privacy.html';
     return (
-      <div className="fixed inset-0 bg-black/85 flex items-center justify-center z-[300] p-4 animate-fadeIn">
-        <div className={`p-6 rounded-3xl w-full max-w-2xl max-h-[80dvh] flex flex-col shadow-2xl border ${styles.bgCard} ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
+      <div className="fixed inset-0 bg-black/85 flex items-center justify-center z-[300] p-4 animate-fadeIn" onClick={closePolicyModal}>
+        <div className={`p-6 rounded-3xl w-full max-w-2xl max-h-[82dvh] flex flex-col shadow-2xl border ${styles.bgCard} ${styles.borderMain}`} style={getCustomInlineStyle('card')} onClick={(e) => e.stopPropagation()}>
           <div className={`flex justify-between items-center border-b pb-3 shrink-0 ${styles.borderMain}`}>
             <h3 className="font-extrabold text-base flex items-center gap-2">
               <Icon name="FileText" size={18} /> {activePolicyDoc === 'terms' ? '利用規約' : 'プライバシーポリシー'}
             </h3>
-            <button onClick={() => setActivePolicyDoc(null)} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"><Icon name="X" /></button>
+            <button onClick={closePolicyModal} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"><Icon name="X" /></button>
           </div>
           
           <div className="flex-1 overflow-y-auto py-4 space-y-2.5 pr-1 text-left select-text">
             {renderPolicyText(activePolicyDoc === 'terms' ? (policyTerms || DEFAULT_TERMS) : (policyPrivacy || DEFAULT_PRIVACY))}
           </div>
           
-          <div className={`flex justify-end pt-3 border-t shrink-0 ${styles.borderMain}`}>
-            <button onClick={() => setActivePolicyDoc(null)} className="px-5 py-2 bg-[#7c3aed] hover:bg-purple-700 text-white rounded-xl text-xs font-black shadow transition cursor-pointer border-0">
+          <div className={`flex items-center justify-between gap-2 pt-3 border-t shrink-0 ${styles.borderMain}`}>
+            <a
+              href={standaloneHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[11px] font-bold text-purple-600 dark:text-purple-400 hover:underline"
+            >
+              別ページで開く
+            </a>
+            <button onClick={closePolicyModal} className="px-5 py-2 bg-[#7c3aed] hover:bg-purple-700 text-white rounded-xl text-xs font-black shadow transition cursor-pointer border-0">
               閉じる
             </button>
           </div>
@@ -3901,7 +4072,8 @@ export default function App() {
   const getUnreadCount = (targetRoomId: string): number => {
     if (!loginUser || !targetRoomId) return 0;
     if (room === targetRoomId) return 0; // 現在閲覧中の部屋は未読ゼロ
-    const lastRead = roomLastRead[targetRoomId] || 0;
+    if (isRoomHiddenInList(targetRoomId)) return 0; // 非表示中のトークは未読に含めない（新着時は自動で再表示）
+    const lastRead = Math.max(roomLastRead[targetRoomId] || 0, clearedRooms[targetRoomId] || 0);
     return allMessages.filter(m => {
       if (!m || m.roomId !== targetRoomId) return false;
       if (m.u === loginUser.id) return false; // 自分の送信は未読にしない
@@ -5382,21 +5554,40 @@ export default function App() {
     }
   };
 
-  const handleToggleReaction = async (msg: any, emoji: string) => {
+  const extractSingleReactionEmoji = (raw: string): string => {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return '';
+    try {
+      if (typeof Intl !== 'undefined' && (Intl as any).Segmenter) {
+        const seg = new (Intl as any).Segmenter('ja', { granularity: 'grapheme' });
+        for (const item of seg.segment(trimmed)) {
+          if (item.segment && item.segment.trim()) return item.segment.trim().slice(0, 16);
+        }
+      }
+    } catch {}
+    const chars = Array.from(trimmed);
+    return (chars[0] || '').slice(0, 16);
+  };
+
+  const handleToggleReaction = async (msg: any, rawEmoji: string) => {
     if (!loginUser) return;
-    const currentReactions = msg.reactions || {};
-    const currentUsers = currentReactions[emoji] || [];
-    let newUsers;
+    const emoji = extractSingleReactionEmoji(rawEmoji);
+    if (!emoji) return;
+    const currentReactions = { ...(msg.reactions || {}) };
+    const currentUsers: string[] = Array.isArray(currentReactions[emoji]) ? currentReactions[emoji] : [];
+    let newUsers: string[];
     if (currentUsers.includes(loginUser.id)) {
       newUsers = currentUsers.filter((u: string) => u !== loginUser.id);
     } else {
       newUsers = [...currentUsers, loginUser.id];
     }
-    
-    const updatedReactions = {
-      ...currentReactions,
-      [emoji]: newUsers
-    };
+
+    const updatedReactions: Record<string, string[]> = { ...currentReactions };
+    if (newUsers.length === 0) {
+      delete updatedReactions[emoji];
+    } else {
+      updatedReactions[emoji] = newUsers;
+    }
     
     try {
       await fb.upd(getDocRef('messages', msg.id), { reactions: updatedReactions });
@@ -5574,7 +5765,10 @@ export default function App() {
     }
   };
 
-  const handleSendStickerMessage = async (sticker: string) => {
+  const handleSendStickerMessage = async (
+    sticker: string,
+    opts?: { isCustomEmoji?: boolean; label?: string }
+  ) => {
     if (checkNeedsLinkGuard()) return;
     if (!loginUser) return;
     setIsStickerMenuOpen(false);
@@ -5584,13 +5778,54 @@ export default function App() {
       room,
       Array.isArray((dmMeta as any)?.participants) ? ((dmMeta as any).participants as string[]) : undefined
     );
-    const encSticker = await encryptTextWithinLimit(aesKey, sticker, room, 1000);
-    const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: encSticker.value, isSticker: true, time: Date.now(), isAnonymous: isAnonymousPost, ...dmMeta };
-    
-    if (encSticker.encrypted) {
+
+    const isImageData = typeof sticker === 'string' && sticker.startsWith('data:image/');
+    let msgDoc: any;
+    let decryptedEntry: { t?: string; img?: string; failed: boolean } | null = null;
+
+    if (isImageData) {
+      const markerText = opts?.isCustomEmoji
+        ? `__custom_emoji__:${opts.label || 'emoji'}`
+        : '__custom_sticker__';
+      const [encMarker, encImg] = await Promise.all([
+        encryptTextWithinLimit(aesKey, markerText, room, 1000),
+        encryptImageWithinLimit(aesKey, sticker, room, 100000),
+      ]);
+      msgDoc = {
+        id: msgId,
+        roomId: room,
+        u: loginUser.id,
+        t: encMarker.value,
+        ...(encImg.value ? { img: encImg.value } : {}),
+        isSticker: true,
+        time: Date.now(),
+        isAnonymous: isAnonymousPost,
+        ...dmMeta,
+      };
+      if (encMarker.encrypted || encImg.encrypted) {
+        decryptedEntry = { t: markerText, img: sticker, failed: false };
+      }
+    } else {
+      const encSticker = await encryptTextWithinLimit(aesKey, sticker, room, 1000);
+      msgDoc = {
+        id: msgId,
+        roomId: room,
+        u: loginUser.id,
+        t: encSticker.value,
+        isSticker: true,
+        time: Date.now(),
+        isAnonymous: isAnonymousPost,
+        ...dmMeta,
+      };
+      if (encSticker.encrypted) {
+        decryptedEntry = { t: sticker, failed: false };
+      }
+    }
+
+    if (decryptedEntry) {
       setDecryptedMessages((prev) => ({
         ...prev,
-        [msgId]: { t: sticker, failed: false },
+        [msgId]: decryptedEntry!,
       }));
     }
 
@@ -5601,7 +5836,7 @@ export default function App() {
 
     try { 
       await fb.setDoc(getDocRef('messages', msgDoc.id), msgDoc); 
-      triggerPushForMessage(msgDoc, 'スタンプを送信しました 🎨');
+      triggerPushForMessage(msgDoc, opts?.isCustomEmoji ? 'カスタム絵文字を送信しました ✨' : 'スタンプを送信しました 🎨');
     } catch (e) { 
       console.warn("Firestore error on sticker send: using local state fallback", e);
     }
@@ -7192,7 +7427,11 @@ export default function App() {
     handleJoinPrivateRoomByInvite(inviteRoomId);
   }, [isDbReady, loginUser?.id, currentUser?.uid]);
 
-  const handleLeavePrivateRoom = (roomId: string) => {
+  const handleLeavePrivateRoom = async (roomId: string) => {
+    const localRoomData = allRoomsList.find((r) => r && r.id === roomId);
+    const rName = localRoomData?.name || roomId;
+
+    // 1) ローカルの参加済みリストから先に外す
     const updatedRooms = joinedPrivateRooms.filter(id => id !== roomId);
     setJoinedPrivateRooms(updatedRooms);
     safeStorage.setItem('wasechat_private_rooms', JSON.stringify(updatedRooms));
@@ -7201,9 +7440,222 @@ export default function App() {
       safeStorage.setItem('wasechat_left_private_rooms', JSON.stringify(next));
       return next;
     });
-    if (room === roomId) setRoom('timeline');
-    showToast("プライベートルームの登録を解除しました");
+    if (room === roomId) setRoom('private_rooms');
+
+    // 2) Firestoreの members / memberUids から自分を削除し、0人になったらルーム＆メッセージを自動完全削除
+    if (isDbReady && loginUser?.id && currentUser?.uid && roomId.startsWith('pri_')) {
+      try {
+        const roomSnap = await fb.getDoc(getDocRef('rooms', roomId));
+        if (roomSnap.exists()) {
+          const rData: any = roomSnap.data() || {};
+          const curMembers: string[] = Array.isArray(rData.members) ? rData.members : [];
+          const curMemberUids: string[] = Array.isArray(rData.memberUids) ? rData.memberUids : [];
+          const nextMembers = curMembers.filter((m) => m !== loginUser.id);
+          const nextMemberUids = curMemberUids.filter((uid) => uid !== currentUser.uid);
+
+          if (nextMemberUids.length === 0 || nextMembers.length === 0) {
+            // 最後の1人が退出 → メッセージを先に削除してからルーム本体をFirestoreから自動完全削除
+            let safetyRounds = 0;
+            while (safetyRounds < 20) {
+              safetyRounds += 1;
+              const msgQ = fb.query(
+                getColRef('messages'),
+                fb.where('roomId', '==', roomId),
+                fb.limit(100)
+              );
+              const msgSnaps = await fb.getDocs(msgQ);
+              if (msgSnaps.empty) break;
+              const docsArr = msgSnaps.docs;
+              for (let i = 0; i < docsArr.length; i += 20) {
+                const chunk = docsArr.slice(i, i + 20);
+                await Promise.all(
+                  chunk.map((d: any) => fb.del(getDocRef('messages', d.id)))
+                );
+              }
+              if (docsArr.length < 100) break;
+            }
+            await fb.del(getDocRef('rooms', roomId));
+            setAllRoomsList((prev) => prev.filter((r) => r?.id !== roomId));
+            setAllMessages((prev) => prev.filter((m) => m?.roomId !== roomId));
+            if (hiddenRooms[roomId]) {
+              const nextHidden = { ...hiddenRooms };
+              delete nextHidden[roomId];
+              persistHiddenRooms(nextHidden);
+            }
+            if (clearedRooms[roomId]) {
+              const nextCleared = { ...clearedRooms };
+              delete nextCleared[roomId];
+              persistClearedRooms(nextCleared);
+            }
+            if (privateRoomE2eeKeys[roomId]) {
+              handleSavePrivateRoomE2eeKey(roomId, null);
+            }
+            showToast(`🗑️ 参加者が0人になったため「${rName}」を自動削除しました`);
+            return;
+          } else {
+            await fb.upd(getDocRef('rooms', roomId), {
+              members: nextMembers,
+              memberUids: nextMemberUids,
+            });
+          }
+        }
+      } catch (e) {
+        console.warn('Private room leave / auto-delete Firestore sync error:', e);
+      }
+    }
+
+    showToast(`「${rName}」から退出しました`);
   };
+
+  const isUserPrivateRoomAdmin = (targetRoomId: string): boolean => {
+    if (!loginUser?.id || !targetRoomId || !targetRoomId.startsWith('pri_') || targetRoomId === 'private_rooms') {
+      return false;
+    }
+    const roomData = allRoomsList.find((r) => r && r.id === targetRoomId);
+    if (!roomData) return false;
+    return roomData.creator === loginUser.id || isAdmin;
+  };
+
+  // グループロール（プライベートルーム内だけで表示されるカスタムロール）
+  const getRoomGroupRoles = (targetRoomId: string): GroupRolesMap => {
+    if (!targetRoomId || !targetRoomId.startsWith('pri_') || targetRoomId === 'private_rooms') return {};
+    const roomData = allRoomsList.find((r) => r && r.id === targetRoomId);
+    if (!roomData || !roomData.groupRoles || typeof roomData.groupRoles !== 'object') return {};
+    return roomData.groupRoles as GroupRolesMap;
+  };
+
+  const handleSaveGroupRole = async (
+    targetRoomId: string,
+    memberId: string,
+    label: string,
+    color: GroupRoleColor
+  ) => {
+    if (!loginUser?.id || !isUserPrivateRoomAdmin(targetRoomId) || !memberId) return;
+    const cleanLabel = sanitizeMessageText(label).trim().slice(0, 16);
+    if (!cleanLabel) return;
+    const currentRoles = { ...getRoomGroupRoles(targetRoomId) };
+    currentRoles[memberId] = { label: cleanLabel, color };
+    try {
+      await fb.upd(getDocRef('rooms', targetRoomId), { groupRoles: currentRoles });
+      setAllRoomsList((prev) =>
+        prev.map((r) => (r?.id === targetRoomId ? { ...r, groupRoles: currentRoles } : r))
+      );
+      showToast(`🏷️ @${memberId} にグループロール「${cleanLabel}」を設定しました`);
+    } catch (e) {
+      console.error('Failed to save group role:', e);
+      showToast('⚠️ グループロールの保存に失敗しました');
+    }
+  };
+
+  const handleRemoveGroupRole = async (targetRoomId: string, memberId: string) => {
+    if (!loginUser?.id || !isUserPrivateRoomAdmin(targetRoomId) || !memberId) return;
+    const currentRoles = { ...getRoomGroupRoles(targetRoomId) };
+    delete currentRoles[memberId];
+    try {
+      await fb.upd(getDocRef('rooms', targetRoomId), { groupRoles: currentRoles });
+      setAllRoomsList((prev) =>
+        prev.map((r) => (r?.id === targetRoomId ? { ...r, groupRoles: currentRoles } : r))
+      );
+      showToast(`🏷️ @${memberId} のグループロールを解除しました`);
+    } catch (e) {
+      console.error('Failed to remove group role:', e);
+      showToast('⚠️ グループロールの解除に失敗しました');
+    }
+  };
+
+  // グループ管理者（作成者）によるプライベートルーム完全削除（Firestoreのメッセージ＆ルーム本体を削除）
+  const handleDeletePrivateRoomPermanently = async (targetRoomId: string) => {
+    if (!loginUser?.id || !targetRoomId || !targetRoomId.startsWith('pri_') || isDeletingPrivateRoom) return;
+    const roomData = allRoomsList.find((r) => r && r.id === targetRoomId);
+    const rName = roomData?.name || targetRoomId;
+    if (roomData && roomData.creator !== loginUser.id && !isAdmin) {
+      showToast('⚠️ グループ管理者（作成者）のみ完全削除できます');
+      return;
+    }
+    setIsDeletingPrivateRoom(true);
+    try {
+      // 1) ルーム内のメッセージをFirestoreから先に削除（roomsドキュメント存在チェックを満たすため）
+      let safetyRounds = 0;
+      while (safetyRounds < 20) {
+        safetyRounds += 1;
+        const msgQ = fb.query(
+          getColRef('messages'),
+          fb.where('roomId', '==', targetRoomId),
+          fb.limit(100)
+        );
+        const msgSnaps = await fb.getDocs(msgQ);
+        if (msgSnaps.empty) break;
+        const docsArr = msgSnaps.docs;
+        for (let i = 0; i < docsArr.length; i += 20) {
+          const chunk = docsArr.slice(i, i + 20);
+          await Promise.all(
+            chunk.map((d: any) => fb.del(getDocRef('messages', d.id)))
+          );
+        }
+        if (docsArr.length < 100) break;
+      }
+
+      // 2) ルーム本体ドキュメントをFirestoreから完全削除
+      await fb.del(getDocRef('rooms', targetRoomId));
+
+      // 3) ローカル状態・キャッシュをクリーンアップ
+      setAllRoomsList((prev) => prev.filter((r) => r?.id !== targetRoomId));
+      setAllMessages((prev) => prev.filter((m) => m?.roomId !== targetRoomId));
+      const updatedJoined = joinedPrivateRooms.filter((id) => id !== targetRoomId);
+      setJoinedPrivateRooms(updatedJoined);
+      safeStorage.setItem('wasechat_private_rooms', JSON.stringify(updatedJoined));
+      if (hiddenRooms[targetRoomId]) {
+        const nextHidden = { ...hiddenRooms };
+        delete nextHidden[targetRoomId];
+        persistHiddenRooms(nextHidden);
+      }
+      if (clearedRooms[targetRoomId]) {
+        const nextCleared = { ...clearedRooms };
+        delete nextCleared[targetRoomId];
+        persistClearedRooms(nextCleared);
+      }
+      if (privateRoomE2eeKeys[targetRoomId]) {
+        handleSavePrivateRoomE2eeKey(targetRoomId, null);
+      }
+      if (room === targetRoomId) {
+        setRoom('private_rooms');
+      }
+      showToast(`🗑️ プライベートルーム「${rName}」をFirestoreから完全削除しました`);
+    } catch (e: any) {
+      console.error('Permanent private room delete error:', e);
+      const code = String(e?.code || e?.message || '');
+      if (code.includes('permission-denied')) {
+        showToast('⚠️ 権限エラー: Firestoreルールをデプロイ後に再度お試しください');
+      } else {
+        showToast('⚠️ グループの完全削除に失敗しました');
+      }
+    } finally {
+      setIsDeletingPrivateRoom(false);
+    }
+  };
+
+  // 閲覧中のプライベートルームが管理者によってFirestoreから完全削除された場合、自動で一覧に戻す
+  const prevExistingPriRoomsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const currentPriIds = new Set(
+      allRoomsList
+        .filter((r) => r && r.id && String(r.id).startsWith('pri_'))
+        .map((r) => String(r.id))
+    );
+    if (
+      room.startsWith('pri_') &&
+      room !== 'private_rooms' &&
+      prevExistingPriRoomsRef.current.has(room) &&
+      !currentPriIds.has(room)
+    ) {
+      const updatedJoined = joinedPrivateRooms.filter((id) => id !== room);
+      setJoinedPrivateRooms(updatedJoined);
+      safeStorage.setItem('wasechat_private_rooms', JSON.stringify(updatedJoined));
+      setRoom('private_rooms');
+      showToast('このプライベートルームはグループ管理者によって削除されました');
+    }
+    prevExistingPriRoomsRef.current = currentPriIds;
+  }, [allRoomsList, room]);
 
   const handlePostStory = async () => {
     if (!storyInput.trim() && !storyImage) {
@@ -8083,9 +8535,21 @@ export default function App() {
 
           <div className="text-[10.5px] text-slate-550 dark:text-slate-400 mt-4 leading-normal text-center font-bold">
             続行することで、
-            <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-[#7c3aed] dark:text-purple-400 hover:underline font-black mx-0.5">利用規約</a>
+            <a
+              href="/terms.html"
+              onClick={(e) => { e.preventDefault(); setActivePolicyDoc('terms'); }}
+              className="text-[#7c3aed] dark:text-purple-400 hover:underline font-black mx-0.5 cursor-pointer"
+            >
+              利用規約
+            </a>
             および
-            <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-[#7c3aed] dark:text-purple-400 hover:underline font-black mx-0.5">プライバシーポリシー</a>
+            <a
+              href="/privacy.html"
+              onClick={(e) => { e.preventDefault(); setActivePolicyDoc('privacy'); }}
+              className="text-[#7c3aed] dark:text-purple-400 hover:underline font-black mx-0.5 cursor-pointer"
+            >
+              プライバシーポリシー
+            </a>
             に同意したとみなされます。
           </div>
         </div>
@@ -8294,38 +8758,42 @@ export default function App() {
                       {renderUnreadBadge(unreadPrivate)}
                     </button>
                     
-                    {joinedPrivateRooms.length > 0 && (
-                      <div className="pl-3 pr-1 py-1 space-y-1 mb-2 border-l-2 border-purple-500/20 max-h-32 overflow-y-auto no-scrollbar">
-                        {joinedPrivateRooms.map(priId => {
-                          const roomData = allRoomsList.find(r => r.id === priId);
-                          const name = roomData?.name || priId;
-                          const isCurrentActive = room === priId;
-                          const priUnread = getUnreadCount(priId);
-                          return (
-                            <div key={priId} className="group flex items-center justify-between w-full">
-                              <button 
-                                onClick={() => { setRoom(priId); setIsMobileSidebarOpen(false); }} 
-                                className={`flex-1 p-2 rounded-xl flex gap-2 transition text-left text-xs font-extrabold items-center truncate ${isCurrentActive ? activeBg : linkTextTheme + ' ' + hoverBg}`}
-                              >
-                                <Icon name="Lock" size={11} className={isCurrentActive ? "text-purple-500 shrink-0" : "text-slate-400 shrink-0"} />
-                                <span className="truncate flex-1">{name}</span>
-                                {isRoomMutedForUser(effectiveMutedRooms, priId, muteClockTick) && (
-                                  <Icon name="BellOff" size={11} className="text-rose-400 shrink-0" />
-                                )}
-                                {renderUnreadBadge(priUnread)}
-                              </button>
-                              <button 
-                                onClick={() => handleLeavePrivateRoom(priId)} 
-                                className="opacity-0 group-hover:opacity-100 p-1 text-rose-500 hover:text-rose-700 transition"
-                                title="非表示"
-                              >
-                                <Icon name="X" size={11} />
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                    {(() => {
+                      const visibleSidebarPrivateRooms = joinedPrivateRooms.filter((priId) => !isRoomHiddenInList(priId));
+                      if (visibleSidebarPrivateRooms.length === 0) return null;
+                      return (
+                        <div className="pl-3 pr-1 py-1 space-y-1 mb-2 border-l-2 border-purple-500/20 max-h-32 overflow-y-auto no-scrollbar">
+                          {visibleSidebarPrivateRooms.map(priId => {
+                            const roomData = allRoomsList.find(r => r.id === priId);
+                            const name = roomData?.name || priId;
+                            const isCurrentActive = room === priId;
+                            const priUnread = getUnreadCount(priId);
+                            return (
+                              <div key={priId} className="group flex items-center justify-between w-full">
+                                <button 
+                                  onClick={() => { setRoom(priId); setIsMobileSidebarOpen(false); }} 
+                                  className={`flex-1 p-2 rounded-xl flex gap-2 transition text-left text-xs font-extrabold items-center truncate ${isCurrentActive ? activeBg : linkTextTheme + ' ' + hoverBg}`}
+                                >
+                                  <Icon name="Lock" size={11} className={isCurrentActive ? "text-purple-500 shrink-0" : "text-slate-400 shrink-0"} />
+                                  <span className="truncate flex-1">{name}</span>
+                                  {isRoomMutedForUser(effectiveMutedRooms, priId, muteClockTick) && (
+                                    <Icon name="BellOff" size={11} className="text-rose-400 shrink-0" />
+                                  )}
+                                  {renderUnreadBadge(priUnread)}
+                                </button>
+                                <button 
+                                  onClick={() => handleHideRoom(priId, name)} 
+                                  className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-purple-500 transition bg-transparent border-0 cursor-pointer"
+                                  title="非表示にする"
+                                >
+                                  <Icon name="EyeOff" size={11} />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
                   </>
                 )}
 
@@ -9176,6 +9644,7 @@ export default function App() {
                 const pinnedRoomMsg = allMessages
                   .filter(m => {
                     if (!m || m.roomId !== room || !m.isPinned || deletedDocIds.includes(m.id)) return false;
+                    if (clearedRooms[room] && (m.time || 0) <= clearedRooms[room]) return false;
                     if (threadRooms[m.roomId] && Date.now() - (m.time || 0) >= 24 * 60 * 60 * 1000) return false;
                     return true;
                   })
@@ -9243,9 +9712,11 @@ export default function App() {
               {/* ルーム内メッセージ検索バー */}
               {(() => {
                 const normalizedChatSearch = chatSearchQuery.trim().toLowerCase();
+                const roomClearedAt = clearedRooms[room] || 0;
                 const roomAllMsgs = allMessages
                   .filter((m) => {
                     if (deletedDocIds.includes(m.id) || m.roomId !== room) return false;
+                    if (roomClearedAt > 0 && (m.time || 0) <= roomClearedAt) return false;
                     if (threadRooms[m.roomId] && Date.now() - (m.time || 0) >= 24 * 60 * 60 * 1000) return false;
                     const displayT = getDisplayMessageText(m);
                     if (selectedHashTag && !(displayT && displayT.includes(selectedHashTag))) return false;
@@ -9353,13 +9824,44 @@ export default function App() {
                                 {!isMe && renderAvatarBox(m.u, isAnon, "w-8 h-8 sm:w-10 sm:h-10 text-[10px] shrink-0 rounded-full shadow-sm cursor-pointer")}
 
                                 <div className="flex flex-col gap-1 min-w-0 flex-1">
-                                  {/* Sender Name */}
-                                  {!isMe && (
-                                    <div className="text-[11px] font-extrabold px-1 text-slate-600 dark:text-slate-400 flex items-center gap-1.5 min-w-0">
-                                      <UserLabel userId={isAnon ? '匿名' : m.u} textClassName="text-[11px] font-extrabold truncate" />
-                                      {!isAnon && <span className="font-mono text-[9px] opacity-60 shrink-0">[{getAnonId(m.u)}]</span>}
-                                    </div>
-                                  )}
+                                  {/* Sender Name & Private-Room-Only Group Role */}
+                                  {(() => {
+                                    const senderGroupRole =
+                                      !isAnon && room.startsWith('pri_') && room !== 'private_rooms'
+                                        ? getRoomGroupRoles(room)?.[m.u]
+                                        : undefined;
+                                    if (!isMe) {
+                                      return (
+                                        <div className="text-[11px] font-extrabold px-1 text-slate-600 dark:text-slate-400 flex items-center gap-1.5 min-w-0 flex-wrap">
+                                          <UserLabel userId={isAnon ? '匿名' : m.u} textClassName="text-[11px] font-extrabold truncate" />
+                                          {senderGroupRole?.label && (
+                                            <span
+                                              className={`px-1.5 py-0.5 rounded-md border text-[9px] font-black leading-none shrink-0 ${getGroupRoleBadgeClass(
+                                                senderGroupRole.color
+                                              )}`}
+                                            >
+                                              {senderGroupRole.label}
+                                            </span>
+                                          )}
+                                          {!isAnon && <span className="font-mono text-[9px] opacity-60 shrink-0">[{getAnonId(m.u)}]</span>}
+                                        </div>
+                                      );
+                                    }
+                                    if (senderGroupRole?.label) {
+                                      return (
+                                        <div className="flex justify-end px-1">
+                                          <span
+                                            className={`px-1.5 py-0.5 rounded-md border text-[9px] font-black leading-none ${getGroupRoleBadgeClass(
+                                              senderGroupRole.color
+                                            )}`}
+                                          >
+                                            {senderGroupRole.label}
+                                          </span>
+                                        </div>
+                                      );
+                                    }
+                                    return null;
+                                  })()}
 
                                   {/* Message Bubble + Status Container */}
                                   <div className={`flex items-end gap-1.5 sm:gap-2 min-w-0 ${isMe ? 'flex-row-reverse' : ''}`}>
@@ -9426,7 +9928,19 @@ export default function App() {
                                         style={!m.isSticker && isMe ? getCustomInlineStyle('primary') : (!m.isSticker ? getCustomInlineStyle('card') : {})}
                                       >
                                         {m.isSticker ? (
-                                          displayMsgText.startsWith('data:') ? (
+                                          imgSrc ? (
+                                            <img
+                                              src={imgSrc}
+                                              loading="lazy"
+                                              decoding="async"
+                                              className={
+                                                displayMsgText.startsWith('__custom_emoji__')
+                                                  ? 'w-12 h-12 sm:w-14 sm:h-14 object-contain rounded-lg select-none'
+                                                  : 'max-w-[110px] sm:max-w-[120px] rounded-lg select-none'
+                                              }
+                                              referrerPolicy="no-referrer"
+                                            />
+                                          ) : displayMsgText.startsWith('data:') ? (
                                             sanitizeImageSrc(displayMsgText) ? <img src={sanitizeImageSrc(displayMsgText)!} loading="lazy" decoding="async" className="max-w-[110px] sm:max-w-[120px] rounded-lg" referrerPolicy="no-referrer" /> : null
                                           ) : (
                                             <span className={`${isSingleEmoji(displayMsgText) ? 'sticker-text text-5xl' : 'text-sm font-black bg-purple-100/40 dark:bg-purple-950/20 text-purple-600 dark:text-purple-400 px-3 py-2 rounded-xl border border-purple-200/30 dark:border-purple-800/20'} select-none inline-block`}>
@@ -9617,19 +10131,96 @@ export default function App() {
               })()}
               <div className={`p-2 sm:p-4 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] sm:pb-[calc(1rem+env(safe-area-inset-bottom,0px))] border-t ${styles.bgCard} border-slate-200 dark:border-slate-800 z-30 shrink-0`} style={getCustomInlineStyle('card')}>
                 <div className="flex gap-1 sm:gap-2 items-center relative min-w-0">
-                  {isStickerMenuOpen && (
-                    <div className={`absolute bottom-full mb-3 left-0 w-[min(18rem,calc(100vw-1.5rem))] h-72 sm:h-80 ${styles.bgCardInner} border ${styles.borderMain} rounded-2xl shadow-xl flex flex-col overflow-hidden z-50`}>
-                      <div className={`flex border-b overflow-x-auto no-scrollbar`}>
-                        {[{id:'basic_emoji',icon:'😀',price:0,items:['😀','😂','😎','😍','😭','😡','👍','🙏','🎉','💡','🔥','👀']}, ...shopStickerPacks.map(p=>({id:p.id,...p,price:0}))].map(pack => {
-                          if (pack.price > 0 && !loginUser?.unlockedStickers?.[pack.id]) return null;
-                          return <button key={pack.id} onClick={()=>setActiveStickerTab(pack.id)} className={`p-2.5 sm:p-3 shrink-0 ${activeStickerTab===pack.id?'bg-purple-600/20 border-b-2 border-purple-500':'opacity-50 hover:opacity-100'}`}><span className="text-xl sm:text-2xl">{pack.icon}</span></button>;
-                        })}
+                  {isStickerMenuOpen && (() => {
+                    const customEmojisList = myCustomStickers.filter((s) => s?.isCustomEmoji && s?.imageUrl);
+                    const customStickersList = myCustomStickers.filter((s) => !s?.isCustomEmoji && s?.imageUrl);
+                    const baseTabs: any[] = [
+                      { id: 'basic_emoji', icon: '😀', label: '基本', price: 0, items: ['😀','😂','🥹','😍','😭','😡','👍','🙏','🎉','💡','🔥','👀','🫶','🫡','✨','💯'] },
+                      { id: 'my_custom_emojis', icon: '✨', label: '自作絵文字', price: 0, customItems: customEmojisList, isCustomEmojiTab: true },
+                      ...(customStickersList.length > 0 ? [{ id: 'my_custom_stickers', icon: '🎨', label: 'マイスタンプ', price: 0, customItems: customStickersList }] : []),
+                      ...shopStickerPacks.map(p => ({ id: p.id, ...p, price: 0 }))
+                    ];
+                    const activePack = baseTabs.find(p => p.id === activeStickerTab) || baseTabs[0];
+                    return (
+                      <div className={`absolute bottom-full mb-3 left-0 w-[min(19rem,calc(100vw-1.5rem))] h-72 sm:h-80 ${styles.bgCardInner} border ${styles.borderMain} rounded-2xl shadow-xl flex flex-col overflow-hidden z-50`}>
+                        <div className={`flex border-b overflow-x-auto no-scrollbar`}>
+                          {baseTabs.map(pack => {
+                            if (pack.price > 0 && !loginUser?.unlockedStickers?.[pack.id]) return null;
+                            return (
+                              <button
+                                key={pack.id}
+                                onClick={() => setActiveStickerTab(pack.id)}
+                                title={pack.label || pack.name || ''}
+                                className={`p-2.5 sm:p-3 shrink-0 flex items-center gap-1 ${activePack.id === pack.id ? 'bg-purple-600/20 border-b-2 border-purple-500' : 'opacity-60 hover:opacity-100'}`}
+                              >
+                                <span className="text-lg sm:text-xl">{pack.icon}</span>
+                                {pack.isCustomEmojiTab && <span className="text-[10px] font-black">自作</span>}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="flex-1 overflow-y-auto p-2.5 sm:p-3">
+                          {activePack.isCustomEmojiTab ? (
+                            customEmojisList.length === 0 ? (
+                              <div className="h-full flex flex-col items-center justify-center text-center gap-2 p-3 text-slate-400">
+                                <span className="text-2xl">✨</span>
+                                <p className="text-[11px] font-bold leading-relaxed">まだオリジナル絵文字がありません。スタンプメーカーから作れます！</p>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setIsStickerMenuOpen(false);
+                                    setRoom('sticker_maker');
+                                  }}
+                                  className="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-slate-900 text-[11px] font-black border-0 cursor-pointer transition"
+                                >
+                                  オリジナル絵文字を作る
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-5 gap-2">
+                                {customEmojisList.map((ce: any) => (
+                                  <button
+                                    key={ce.id}
+                                    type="button"
+                                    title={ce.emojiName ? `:${ce.emojiName}:` : '自作絵文字'}
+                                    onClick={() => handleSendStickerMessage(ce.imageUrl, { isCustomEmoji: true, label: ce.emojiName })}
+                                    className="aspect-square flex flex-col items-center justify-center hover:bg-black/10 dark:hover:bg-white/10 rounded-xl p-1 border-0 bg-transparent cursor-pointer transition"
+                                  >
+                                    <img src={ce.imageUrl} loading="lazy" decoding="async" className="w-9 h-9 object-contain rounded" />
+                                  </button>
+                                ))}
+                              </div>
+                            )
+                          ) : activePack.customItems ? (
+                            <div className="grid grid-cols-4 gap-2">
+                              {activePack.customItems.map((cs: any) => (
+                                <button
+                                  key={cs.id}
+                                  type="button"
+                                  onClick={() => handleSendStickerMessage(cs.imageUrl, { isCustomEmoji: false })}
+                                  className="aspect-square flex items-center justify-center hover:bg-black/10 dark:hover:bg-white/10 rounded-xl p-1 border-0 bg-transparent cursor-pointer"
+                                >
+                                  <img src={cs.imageUrl} loading="lazy" decoding="async" className="max-h-[58px] object-contain rounded-lg" />
+                                </button>
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-4 gap-2">
+                              {(activePack.items || []).map((item: string, i: number) => (
+                                <button
+                                  key={i}
+                                  onClick={() => handleSendStickerMessage(item)}
+                                  className="aspect-square flex items-center justify-center hover:bg-black/10 rounded-xl text-2xl border-0 bg-transparent cursor-pointer"
+                                >
+                                  {item.startsWith('data:') ? <img src={item} loading="lazy" decoding="async" className="max-h-[60px] object-contain rounded-lg" /> : item}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       </div>
-                      <div className="flex-1 overflow-y-auto p-2.5 sm:p-3 grid grid-cols-4 gap-2">
-                         {([{id:'basic_emoji',icon:'😀',price:0,items:['😀','😂','😎','😍','😭','😡','👍','🙏','🎉','💡','🔥','👀']}, ...shopStickerPacks].find(p=>p.id===activeStickerTab)?.items || []).map((item:string,i:number) => <button key={i} onClick={()=>handleSendStickerMessage(item)} className="aspect-square flex items-center justify-center hover:bg-black/10 rounded-xl text-2xl">{item.startsWith('data:')?<img src={item} loading="lazy" decoding="async" className="max-h-[60px] object-contain rounded-lg"/>:item}</button>)}
-                      </div>
-                    </div>
-                  )}
+                    );
+                  })()}
                   {replyingToMsg && replyingToMsg.roomId === room && (
                     <div
                       className={`absolute bottom-full mb-2 left-1 right-1 sm:left-3 sm:right-3 px-3 py-2 rounded-2xl border shadow-lg flex items-center justify-between gap-2 z-[44] ${
@@ -10587,8 +11178,6 @@ export default function App() {
                   )}
                   
                   <div className={`flex-1 overflow-y-auto space-y-1.5 ${isFriendListCollapsed ? 'flex flex-col items-center py-1' : 'pr-1 pb-2'}`}>
-                    {!isFriendListCollapsed && <span className="text-[10px] font-black text-slate-400 block px-1 uppercase tracking-wider mb-2">友達リスト</span>}
-                    
                     {(() => {
                       const myFriendsSet = new Set<string>();
                       allFriends.forEach(f => {
@@ -10596,56 +11185,196 @@ export default function App() {
                         if (f.friend === loginUser.id) myFriendsSet.add(f.user);
                       });
                       const myFriendsArr = Array.from(myFriendsSet);
-                      if (myFriendsArr.length === 0) {
-                        return !isFriendListCollapsed ? <div className="text-center py-10 text-[10px] text-slate-500 italic">まだ友達がいません。IDを入力して検索・追加しましょう！</div> : null;
-                      }
-                      
-                      return myFriendsArr.map(fId => {
+                      const hiddenFriendsArr = myFriendsArr.filter((fId) => {
                         const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
-                        const isCurrentActive = room === dmRoomId;
-                        const isOnline = dbUsers[fId] && Date.now() - (dbUsers[fId].lastActive || 0) < 5 * 60 * 1000;
-                        const unread = getUnreadCount(dmRoomId);
-                        
-                        if (isFriendListCollapsed) {
-                          return (
-                            <div 
-                              key={fId} 
-                              onClick={() => { setRoom(dmRoomId); showToast(`@${fId} との個別チャットに入室しました！`); }}
-                              className={`p-1.5 rounded-xl cursor-pointer relative hover:scale-105 transition ${isCurrentActive ? 'ring-2 ring-purple-500' : ''}`}
-                              title={`@${fId} とチャット`}
-                            >
-                              {renderAvatarBox(fId, false, "w-8 h-8 text-[10px]")}
-                              {isOnline && <span className="w-2 h-2 rounded-full bg-emerald-500 absolute top-1 right-1 border border-black"></span>}
-                              {unread > 0 && (
-                                <span className="absolute -top-1 -right-1 bg-rose-600 text-white text-[9px] font-black rounded-full min-w-[16px] h-[16px] flex items-center justify-center px-0.5 shadow border border-slate-900 animate-pulse">
-                                  {unread > 99 ? '99+' : unread}
-                                </span>
-                              )}
-                            </div>
-                          );
-                        }
-
-                        return (
-                          <div key={fId} className={`w-full p-3 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`} onClick={() => { setRoom(dmRoomId); showToast(`@${fId} との個別チャットに入室しました！`); }}>
-                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                              <div className="relative shrink-0">
-                                {renderAvatarBox(fId, false, "w-8 h-8 text-[10px]")}
-                                {isOnline && <span className="w-2 h-2 rounded-full bg-emerald-500 absolute -bottom-0.5 -right-0.5 border border-black"></span>}
-                              </div>
-                              <div className="truncate text-left min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5">
-                                  <UserLabel userId={fId} textClassName="font-extrabold text-xs" />
-                                </div>
-                                <p className={`truncate text-[9px] ${styles.textMuted} mt-0.5`}>トークルームに入室</p>
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              {renderUnreadBadge(unread)}
-                              {isOnline && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shadow-sm animate-pulse"></span>}
-                            </div>
-                          </div>
-                        );
+                        return isRoomHiddenInList(dmRoomId);
                       });
+                      const visibleFriendsArr = myFriendsArr.filter((fId) => {
+                        const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
+                        return !isRoomHiddenInList(dmRoomId);
+                      });
+                      const targetList = showHiddenDms ? hiddenFriendsArr : visibleFriendsArr;
+
+                      return (
+                        <>
+                          {!isFriendListCollapsed && (
+                            <div className="flex items-center justify-between gap-1.5 mb-2 px-0.5">
+                              <div className={`flex-1 grid grid-cols-2 p-0.5 rounded-xl border ${styles.borderMain} ${styles.bgInput}`}>
+                                <button
+                                  type="button"
+                                  onClick={() => setShowHiddenDms(false)}
+                                  className={`py-1 px-2 rounded-lg text-[10px] font-black transition border-0 cursor-pointer ${
+                                    !showHiddenDms
+                                      ? 'bg-purple-600 text-white shadow-sm'
+                                      : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                                  }`}
+                                >
+                                  トーク ({visibleFriendsArr.length})
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setShowHiddenDms(true)}
+                                  className={`py-1 px-2 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 ${
+                                    showHiddenDms
+                                      ? 'bg-slate-700 text-white shadow-sm'
+                                      : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                                  }`}
+                                >
+                                  <Icon name="EyeOff" size={11} />
+                                  非表示 ({hiddenFriendsArr.length})
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {myFriendsArr.length === 0 ? (
+                            !isFriendListCollapsed ? <div className="text-center py-10 text-[10px] text-slate-500 italic">まだ友達がいません。IDを入力して検索・追加しましょう！</div> : null
+                          ) : targetList.length === 0 ? (
+                            !isFriendListCollapsed ? (
+                              <div className="text-center py-10 px-3 space-y-2">
+                                <p className="text-[11px] font-bold text-slate-400">
+                                  {showHiddenDms ? '非表示のトークはありません' : '表示中のトークはありません'}
+                                </p>
+                                {!showHiddenDms && hiddenFriendsArr.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowHiddenDms(true)}
+                                    className="px-3 py-1.5 rounded-xl bg-slate-500/10 hover:bg-slate-500/20 text-[10px] font-black text-slate-500 dark:text-slate-300 border-0 cursor-pointer transition"
+                                  >
+                                    非表示リスト ({hiddenFriendsArr.length}) を見る
+                                  </button>
+                                )}
+                              </div>
+                            ) : null
+                          ) : (
+                            targetList.map(fId => {
+                              const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
+                              const isCurrentActive = room === dmRoomId;
+                              const isOnline = dbUsers[fId] && Date.now() - (dbUsers[fId].lastActive || 0) < 5 * 60 * 1000;
+                              const unread = getUnreadCount(dmRoomId);
+                              const isHiddenNow = isRoomHiddenInList(dmRoomId);
+                              const clearedAt = clearedRooms[dmRoomId] || 0;
+                              const latestMsg = allMessages
+                                .filter((m) => m && m.roomId === dmRoomId && !deletedDocIds.includes(m.id) && (m.time || 0) > clearedAt)
+                                .sort((a, b) => (b.time || 0) - (a.time || 0))[0];
+                              const previewText = latestMsg
+                                ? (() => {
+                                    const dt = getDisplayMessageText(latestMsg);
+                                    if (dt && dt.startsWith('__custom_emoji__')) return 'オリジナル絵文字';
+                                    if (dt === '__custom_sticker__' || latestMsg.isSticker) return 'スタンプ';
+                                    if (dt) return dt;
+                                    if (latestMsg.img) return '画像';
+                                    return 'メッセージ';
+                                  })()
+                                : clearedAt > 0
+                                ? '履歴削除済み（タップで再開）'
+                                : 'トークルームに入室';
+                              const friendDisplayName = dbUsers[fId]?.name || `@${fId}`;
+
+                              if (isFriendListCollapsed) {
+                                return (
+                                  <div 
+                                    key={fId} 
+                                    onClick={() => { setRoom(dmRoomId); showToast(`@${fId} との個別チャットに入室しました！`); }}
+                                    className={`p-1.5 rounded-xl cursor-pointer relative hover:scale-105 transition ${isCurrentActive ? 'ring-2 ring-purple-500' : ''}`}
+                                    title={`@${fId} とチャット`}
+                                  >
+                                    {renderAvatarBox(fId, false, "w-8 h-8 text-[10px]")}
+                                    {isOnline && <span className="w-2 h-2 rounded-full bg-emerald-500 absolute top-1 right-1 border border-black"></span>}
+                                    {unread > 0 && (
+                                      <span className="absolute -top-1 -right-1 bg-rose-600 text-white text-[9px] font-black rounded-full min-w-[16px] h-[16px] flex items-center justify-center px-0.5 shadow border border-slate-900 animate-pulse">
+                                        {unread > 99 ? '99+' : unread}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              }
+
+                              return (
+                                <div
+                                  key={fId}
+                                  className={`group w-full p-2.5 sm:p-3 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`}
+                                  onClick={() => {
+                                    if (isHiddenNow) handleUnhideRoom(dmRoomId, friendDisplayName);
+                                    setRoom(dmRoomId);
+                                    showToast(`@${fId} との個別チャットに入室しました！`);
+                                  }}
+                                  onContextMenu={(e) => {
+                                    e.preventDefault();
+                                    setChatActionSheetTarget({
+                                      roomId: dmRoomId,
+                                      name: friendDisplayName,
+                                      isHidden: isHiddenNow,
+                                    });
+                                  }}
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                    <div className="relative shrink-0">
+                                      {renderAvatarBox(fId, false, "w-8 h-8 text-[10px]")}
+                                      {isOnline && <span className="w-2 h-2 rounded-full bg-emerald-500 absolute -bottom-0.5 -right-0.5 border border-black"></span>}
+                                    </div>
+                                    <div className="truncate text-left min-w-0 flex-1">
+                                      <div className="flex items-center gap-1.5">
+                                        <UserLabel userId={fId} textClassName="font-extrabold text-xs" />
+                                      </div>
+                                      <p className={`truncate text-[10px] ${styles.textMuted} mt-0.5`}>{previewText}</p>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0 ml-1">
+                                    {showHiddenDms ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleUnhideRoom(dmRoomId, friendDisplayName);
+                                          }}
+                                          className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-300 text-[10px] font-black border-0 cursor-pointer transition"
+                                          title="再表示"
+                                        >
+                                          再表示
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setChatDeleteConfirmTarget({ roomId: dmRoomId, name: friendDisplayName });
+                                          }}
+                                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 bg-transparent border-0 cursor-pointer transition"
+                                          title="トークを削除（自分のみ）"
+                                        >
+                                          <Icon name="Trash2" size={13} />
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <>
+                                        {renderUnreadBadge(unread)}
+                                        {isOnline && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shadow-sm animate-pulse"></span>}
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setChatActionSheetTarget({
+                                              roomId: dmRoomId,
+                                              name: friendDisplayName,
+                                              isHidden: isHiddenNow,
+                                            });
+                                          }}
+                                          className="px-1.5 py-1 rounded-lg text-slate-400 hover:text-purple-500 hover:bg-purple-500/10 bg-transparent border-0 cursor-pointer text-xs font-black leading-none transition"
+                                          title="非表示・削除メニュー"
+                                          aria-label="トーク操作メニュー"
+                                        >
+                                          ⋯
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </>
+                      );
                     })()}
                   </div>
                 </div>
@@ -11144,59 +11873,164 @@ export default function App() {
 
                   {/* 参加中一覧 */}
                   <div className="flex-1 overflow-y-auto space-y-2 pr-1">
-                    {!isPrivateListCollapsed && <span className={`text-[10px] font-black ${styles.textMuted} uppercase px-1 mb-1 block select-none`}>加入済みのルーム</span>}
-                    {joinedPrivateRooms.length === 0 ? (
-                      !isPrivateListCollapsed ? <div className="text-center py-8 text-[10px] text-slate-500 italic">加入済みの部屋はありません。上のフォームからID入力または新規作成して入室しましょう！</div> : null
-                    ) : (
-                      joinedPrivateRooms.map(priId => {
-                        const roomData = allRoomsList.find(r => r.id === priId);
-                        const rName = roomData?.name || priId;
-                        const isCurrentActive = room === priId;
-                        const unread = getUnreadCount(priId);
-
-                        if (isPrivateListCollapsed) {
-                          return (
-                            <div 
-                              key={priId} 
-                              onClick={() => { setRoom(priId); showToast(`「${rName}」に入室しました`); }}
-                              className={`p-2 rounded-xl cursor-pointer relative hover:scale-105 transition flex items-center justify-center ${isCurrentActive ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-600'}`}
-                              title={`「${rName}」に入室`}
-                            >
-                              <Icon name="Lock" size={16} />
-                              {renderUnreadBadge(unread, "absolute -top-1 -right-1")}
-                            </div>
-                          );
-                        }
-
-                        return (
-                          <div 
-                            key={priId} 
-                            className={`w-full p-2.5 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`}
-                            onClick={() => { setRoom(priId); showToast(`「${rName}」に入室しました`); }}
-                          >
-                            <div className="flex items-center gap-2 min-w-0 flex-1">
-                              <span className="p-1.5 bg-purple-500/10 text-purple-600 dark:text-purple-400 rounded-lg shrink-0">
-                                <Icon name="Lock" size={14} />
-                              </span>
-                              <div className="truncate text-left min-w-0 flex-1">
-                                <div className="font-extrabold text-xs truncate">{rName}</div>
-                                <p className={`truncate text-[9px] ${styles.textMuted} mt-0.5`}>暗号化ルームに入室</p>
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0 ml-1">
-                              {renderUnreadBadge(unread)}
-                              <button 
-                                onClick={(e) => { e.stopPropagation(); handleLeavePrivateRoom(priId); }} 
-                                className="p-1 text-slate-400 hover:text-rose-500 transition rounded-lg hover:bg-rose-500/10 border-0 cursor-pointer shrink-0"
-                                title="非表示・退出"
+                    {(() => {
+                      const hiddenPriRooms = joinedPrivateRooms.filter((priId) => isRoomHiddenInList(priId));
+                      const visiblePriRooms = joinedPrivateRooms.filter((priId) => !isRoomHiddenInList(priId));
+                      const targetPriList = showHiddenPrivateRooms ? hiddenPriRooms : visiblePriRooms;
+                      return (
+                        <>
+                          {!isPrivateListCollapsed && (
+                            <div className={`grid grid-cols-2 p-0.5 rounded-xl border ${styles.borderMain} ${styles.bgInput} mb-1.5`}>
+                              <button
+                                type="button"
+                                onClick={() => setShowHiddenPrivateRooms(false)}
+                                className={`py-1 px-2 rounded-lg text-[10px] font-black transition border-0 cursor-pointer ${
+                                  !showHiddenPrivateRooms
+                                    ? 'bg-purple-600 text-white shadow-sm'
+                                    : 'bg-transparent text-slate-500 dark:text-slate-400'
+                                }`}
                               >
-                                <Icon name="LogOut" size={14} />
+                                参加中 ({visiblePriRooms.length})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setShowHiddenPrivateRooms(true)}
+                                className={`py-1 px-2 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 ${
+                                  showHiddenPrivateRooms
+                                    ? 'bg-slate-700 text-white shadow-sm'
+                                    : 'bg-transparent text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                <Icon name="EyeOff" size={11} />
+                                非表示 ({hiddenPriRooms.length})
                               </button>
                             </div>
-                          </div>
-                        );
-                      })
-                    )}
+                          )}
+
+                          {joinedPrivateRooms.length === 0 ? (
+                            !isPrivateListCollapsed ? <div className="text-center py-8 text-[10px] text-slate-500 italic">加入済みの部屋はありません。上のフォームからID入力または新規作成して入室しましょう！</div> : null
+                          ) : targetPriList.length === 0 ? (
+                            !isPrivateListCollapsed ? (
+                              <div className="text-center py-8 text-[11px] font-bold text-slate-400">
+                                {showHiddenPrivateRooms ? '非表示のルームはありません' : '表示中のルームはありません'}
+                              </div>
+                            ) : null
+                          ) : (
+                            targetPriList.map(priId => {
+                              const roomData = allRoomsList.find(r => r.id === priId);
+                              const rName = roomData?.name || priId;
+                              const isCurrentActive = room === priId;
+                              const unread = getUnreadCount(priId);
+                              const isHiddenNow = isRoomHiddenInList(priId);
+                              const isGroupAdmin = isUserPrivateRoomAdmin(priId);
+
+                              if (isPrivateListCollapsed) {
+                                return (
+                                  <div 
+                                    key={priId} 
+                                    onClick={() => { setRoom(priId); showToast(`「${rName}」に入室しました`); }}
+                                    className={`p-2 rounded-xl cursor-pointer relative hover:scale-105 transition flex items-center justify-center ${isCurrentActive ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-600'}`}
+                                    title={`「${rName}」に入室`}
+                                  >
+                                    <Icon name="Lock" size={16} />
+                                    {renderUnreadBadge(unread, "absolute -top-1 -right-1")}
+                                  </div>
+                                );
+                              }
+
+                              return (
+                                <div 
+                                  key={priId} 
+                                  className={`w-full p-2.5 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`}
+                                  onClick={() => {
+                                    if (isHiddenNow) handleUnhideRoom(priId, rName);
+                                    setRoom(priId);
+                                    showToast(`「${rName}」に入室しました`);
+                                  }}
+                                  onContextMenu={(e) => {
+                                    e.preventDefault();
+                                    setChatActionSheetTarget({
+                                      roomId: priId,
+                                      name: rName,
+                                      isPrivate: true,
+                                      isPrivateAdmin: isGroupAdmin,
+                                      isHidden: isHiddenNow,
+                                    });
+                                  }}
+                                >
+                                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                                    <span className="p-1.5 bg-purple-500/10 text-purple-600 dark:text-purple-400 rounded-lg shrink-0">
+                                      <Icon name="Lock" size={14} />
+                                    </span>
+                                    <div className="truncate text-left min-w-0 flex-1">
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        <span className="font-extrabold text-xs truncate">{rName}</span>
+                                        {isGroupAdmin && (
+                                          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[9px] font-black shrink-0">
+                                            管理者
+                                          </span>
+                                        )}
+                                      </div>
+                                      <p className={`truncate text-[9px] ${styles.textMuted} mt-0.5`}>
+                                        {clearedRooms[priId] ? '履歴削除済み（タップで再開）' : '暗号化ルームに入室'}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0 ml-1">
+                                    {showHiddenPrivateRooms ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleUnhideRoom(priId, rName);
+                                          }}
+                                          className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-300 text-[10px] font-black border-0 cursor-pointer transition"
+                                        >
+                                          再表示
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setChatDeleteConfirmTarget({ roomId: priId, name: rName });
+                                          }}
+                                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 bg-transparent border-0 cursor-pointer transition"
+                                          title="トークを削除（自分のみ）"
+                                        >
+                                          <Icon name="Trash2" size={13} />
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <>
+                                        {renderUnreadBadge(unread)}
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setChatActionSheetTarget({
+                                              roomId: priId,
+                                              name: rName,
+                                              isPrivate: true,
+                                              isPrivateAdmin: isGroupAdmin,
+                                              isHidden: isHiddenNow,
+                                            });
+                                          }}
+                                          className="px-1.5 py-1 text-slate-400 hover:text-purple-500 transition rounded-lg hover:bg-purple-500/10 bg-transparent border-0 cursor-pointer text-xs font-black leading-none shrink-0"
+                                          title="非表示・削除メニュー"
+                                        >
+                                          ⋯
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -13740,9 +14574,21 @@ export default function App() {
               </div>
               
               <div className="flex justify-center gap-4 text-xs font-bold pt-4 border-t border-slate-150 dark:border-slate-800">
-                <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-[#7c3aed] dark:text-purple-400 hover:underline hover:opacity-90">利用規約</a>
+                <a
+                  href="/terms.html"
+                  onClick={(e) => { e.preventDefault(); setActivePolicyDoc('terms'); }}
+                  className="text-[#7c3aed] dark:text-purple-400 hover:underline hover:opacity-90 cursor-pointer"
+                >
+                  利用規約
+                </a>
                 <span className="text-slate-300 dark:text-slate-700">|</span>
-                <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-[#7c3aed] dark:text-purple-400 hover:underline hover:opacity-90">プライバシーポリシー</a>
+                <a
+                  href="/privacy.html"
+                  onClick={(e) => { e.preventDefault(); setActivePolicyDoc('privacy'); }}
+                  className="text-[#7c3aed] dark:text-purple-400 hover:underline hover:opacity-90 cursor-pointer"
+                >
+                  プライバシーポリシー
+                </a>
               </div>
             </div>
           </div>
@@ -13954,20 +14800,35 @@ export default function App() {
         const isMe = m.u === loginUser?.id;
         const isAnon = !!m.isAnonymous;
         const isCurrentlyPinned = !!m.isPinned;
+        const previewText = getDisplayMessageText(m);
+        const previewImg = getDisplayMessageImage(m);
+        const closeContextMenu = () => {
+          setLineContextMenuMsg(null);
+          setShowAllReactionEmojis(false);
+          setCustomReactionEmoji('');
+        };
+        const ALL_REACTION_EMOJIS = [
+          '👍', '❤️', '😂', '🥹', '😍', '🤣', '😊', '😭', '🙏', '🎉', '🔥', '✨',
+          '💯', '👀', '🫡', '🤔', '🫠', '🥳', '🫶', '👏', '🙌', '🤝', '💪', '😮',
+          '😱', '😡', '😴', '🤯', '😇', '😎', '🥺', '💀', '👻', '🤡', '🐱', '🐶',
+          '🐻', '🐰', '🦊', '🐼', '🐸', '🐣', '🍕', '🍜', '🍣', '🍰', '🍦', '🧁',
+          '☕', '🧋', '🍺', '🍓', '🌸', '🍀', '🌈', '⭐', '🌙', '⚡', '🎵', '🎤',
+          '🎮', '⚽', '📚', '💡', '📌', '✅', '❌', '❓', '❗', '👑', '💎', '🎁'
+        ];
         
         return (
           <div 
-            onClick={() => setLineContextMenuMsg(null)} 
-            className="fixed inset-0 z-[9999] bg-black/60 backdrop-blur-sm flex flex-col items-center justify-center p-4 select-none animate-fadeIn"
+            onClick={closeContextMenu} 
+            className="fixed inset-0 z-[9999] bg-black/60 backdrop-blur-sm flex flex-col items-center justify-center p-4 select-none animate-fadeIn overflow-y-auto"
           >
             {/* Context Menu Container */}
             <div 
               onClick={(e) => e.stopPropagation()} 
-              className="w-full max-w-sm flex flex-col items-center gap-4 animate-scaleUp"
+              className="w-full max-w-sm flex flex-col items-center gap-3.5 animate-scaleUp my-auto"
             >
               
               {/* Emoji Reactions Bar */}
-              <div className="bg-[#1c1c1e] border border-white/10 rounded-full px-4 py-2.5 flex items-center gap-4.5 shadow-2xl">
+              <div className="bg-[#1c1c1e] border border-white/10 rounded-full px-3.5 py-2 flex items-center gap-3.5 shadow-2xl">
                 {['🐱', '🍦', '🧁', '👎', '🎤', '🔥'].map(emoji => {
                   const hasReacted = (m.reactions?.[emoji] || []).includes(loginUser?.id);
                   return (
@@ -13975,7 +14836,7 @@ export default function App() {
                       key={emoji}
                       onClick={() => {
                         handleToggleReaction(m, emoji);
-                        setLineContextMenuMsg(null);
+                        closeContextMenu();
                       }}
                       className="text-2xl hover:scale-125 transition-transform duration-150 cursor-pointer bg-transparent border-0 p-0 flex items-center justify-center relative"
                       title={`${emoji} でリアクション`}
@@ -13987,27 +14848,98 @@ export default function App() {
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={() => setShowAllReactionEmojis(v => !v)}
+                  className={`w-8 h-8 rounded-full flex items-center justify-center border-0 cursor-pointer transition ${
+                    showAllReactionEmojis
+                      ? 'bg-purple-600 text-white'
+                      : 'bg-white/10 hover:bg-white/20 text-zinc-200'
+                  }`}
+                  title="すべての絵文字から選ぶ"
+                >
+                  <Icon name={showAllReactionEmojis ? 'X' : 'Plus'} size={16} />
+                </button>
               </div>
 
-              {/* Message Preview */}
-              <div className={`p-4 rounded-[22px] max-w-[85%] text-sm break-all shadow-xl select-all ${
+              {/* Extended Any-Emoji Reaction Picker */}
+              {showAllReactionEmojis && (
+                <div className="w-full bg-[#1c1c1e] border border-white/10 rounded-3xl p-3 shadow-2xl space-y-2.5">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const picked = extractSingleReactionEmoji(customReactionEmoji);
+                      if (!picked) return;
+                      handleToggleReaction(m, picked);
+                      closeContextMenu();
+                    }}
+                    className="flex gap-1.5"
+                  >
+                    <input
+                      type="text"
+                      value={customReactionEmoji}
+                      onChange={(e) => setCustomReactionEmoji(e.target.value)}
+                      placeholder="キーボードから好きな絵文字を入力..."
+                      className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-zinc-900 border border-white/15 text-white text-sm outline-none focus:border-purple-500"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!customReactionEmoji.trim()}
+                      className="px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 text-white text-xs font-black border-0 cursor-pointer shrink-0 transition"
+                    >
+                      追加
+                    </button>
+                  </form>
+                  <div className="grid grid-cols-8 gap-1 max-h-40 overflow-y-auto pr-0.5">
+                    {ALL_REACTION_EMOJIS.map((emoji) => {
+                      const hasReacted = (m.reactions?.[emoji] || []).includes(loginUser?.id);
+                      return (
+                        <button
+                          key={emoji}
+                          type="button"
+                          onClick={() => {
+                            handleToggleReaction(m, emoji);
+                            closeContextMenu();
+                          }}
+                          className={`text-xl py-1.5 rounded-xl border-0 cursor-pointer transition hover:scale-115 flex items-center justify-center ${
+                            hasReacted ? 'bg-purple-600/40 ring-1 ring-purple-400' : 'bg-transparent hover:bg-white/10'
+                          }`}
+                        >
+                          {emoji}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Message Preview (Decrypted) */}
+              <div className={`p-4 rounded-[22px] max-w-[85%] text-sm break-words [overflow-wrap:anywhere] shadow-xl select-all ${
                 isMe 
                   ? 'bg-purple-600 text-white rounded-tr-[4px] self-end ml-12' 
                   : 'bg-zinc-800 text-zinc-100 rounded-tl-[4px] self-start mr-12'
               }`} style={isMe ? getCustomInlineStyle('primary') : {}}>
-                {m.img && (
-                  <img src={m.img} className="max-w-full max-h-40 object-contain rounded-xl mb-2" referrerPolicy="no-referrer" />
+                {previewImg && (
+                  <img src={previewImg} className="max-w-full max-h-40 object-contain rounded-xl mb-2" referrerPolicy="no-referrer" />
                 )}
-                {m.t && <p className="whitespace-pre-wrap leading-relaxed">{renderTextWithLinksAndTags(m.t, isMe)}</p>}
+                {m.isSticker ? (
+                  previewText.startsWith('data:') && sanitizeImageSrc(previewText) ? (
+                    <img src={sanitizeImageSrc(previewText)!} className="max-w-[120px] rounded-xl" referrerPolicy="no-referrer" />
+                  ) : (
+                    <span className="text-3xl inline-block">{previewText}</span>
+                  )
+                ) : (
+                  previewText && <p className="whitespace-pre-wrap leading-relaxed">{renderTextWithLinksAndTags(previewText, isMe)}</p>
+                )}
               </div>
 
               {/* Action Menu Options Grid */}
               <div className="bg-[#1c1c1e] border border-white/10 rounded-3xl p-3 w-72 shadow-2xl flex flex-col divide-y divide-white/5 overflow-hidden">
                 <button
                   onClick={() => {
-                    navigator.clipboard.writeText(m.t || m.img || 'スタンプ');
+                    navigator.clipboard.writeText(previewText || previewImg || 'スタンプ');
                     showToast("コピーしました 📋");
-                    setLineContextMenuMsg(null);
+                    closeContextMenu();
                   }}
                   className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-zinc-200 hover:text-white flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
                 >
@@ -14027,7 +14959,7 @@ export default function App() {
                       safeStorage.setItem('wase_all_messages', JSON.stringify(updatedMessages));
                       showToast(!isCurrentlyPinned ? "⚠️DB一時制限: ローカルで固定しました" : "⚠️DB一時制限: ローカルで解除しました");
                     }
-                    setLineContextMenuMsg(null);
+                    closeContextMenu();
                   }}
                   className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-zinc-200 hover:text-white flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
                 >
@@ -14039,7 +14971,7 @@ export default function App() {
                   <button
                     onClick={() => {
                       setConfirmDeleteTarget(m);
-                      setLineContextMenuMsg(null);
+                      closeContextMenu();
                     }}
                     className="w-full py-3.5 px-4 text-left hover:bg-rose-900/20 text-rose-400 hover:text-rose-300 flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
                   >
@@ -14052,9 +14984,9 @@ export default function App() {
                   <button
                     onClick={() => {
                       if (!loginUser) return showToast("ログインしていません");
-                      setReportTarget({ id: m.id, type: 'message', u: m.u, t: m.t || m.img || m.isSticker });
+                      setReportTarget({ id: m.id, type: 'message', u: m.u, t: previewText || previewImg || m.isSticker });
                       setIsReportModalOpen(true);
-                      setLineContextMenuMsg(null);
+                      closeContextMenu();
                     }}
                     className="w-full py-3.5 px-4 text-left hover:bg-rose-900/10 text-rose-400 hover:text-rose-300 flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
                   >
@@ -14065,14 +14997,14 @@ export default function App() {
 
                 <button
                   onClick={() => {
-                    const sourceText = getDisplayMessageText(m);
+                    const sourceText = previewText;
                     const parsedExisting = parseQuotedReplyMessage(sourceText);
                     const cleanSourceText = parsedExisting ? parsedExisting.bodyText : (sourceText || '');
                     const preview = m.isSticker
                       ? '[スタンプ]'
                       : cleanSourceText
                       ? (cleanSourceText.length > 32 ? cleanSourceText.substring(0, 32) + '...' : cleanSourceText)
-                      : m.img
+                      : previewImg
                       ? '[メディアファイル]'
                       : 'メッセージ';
                     setReplyingToMsg({
@@ -14080,7 +15012,7 @@ export default function App() {
                       preview,
                       roomId: m.roomId || room,
                     });
-                    setLineContextMenuMsg(null);
+                    closeContextMenu();
                     requestAnimationFrame(() => chatMessageInputRef.current?.focus());
                   }}
                   className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-zinc-200 hover:text-white flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
@@ -14092,7 +15024,7 @@ export default function App() {
                 <button
                   onClick={() => {
                     const msgTarget = m;
-                    setLineContextMenuMsg(null);
+                    closeContextMenu();
                     handleSaveOrOpenBookmark('message', msgTarget, msgTarget.roomId || room);
                   }}
                   className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-amber-300 hover:text-amber-200 flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
@@ -14104,14 +15036,15 @@ export default function App() {
                 <button
                   onClick={() => {
                     if (!keeps.find(k => k.id === m.id)) {
-                      const newKeeps = [m, ...keeps];
+                      const decryptedKeep = { ...m, t: previewText || m.t, ...(previewImg ? { img: previewImg } : {}) };
+                      const newKeeps = [decryptedKeep, ...keeps];
                       setKeeps(newKeeps);
                       safeStorage.setItem('wase_keeps', JSON.stringify(newKeeps));
                       showToast("Keepに保存しました 🍦");
                     } else {
                       showToast("すでにKeepに保存されています");
                     }
-                    setLineContextMenuMsg(null);
+                    closeContextMenu();
                   }}
                   className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-zinc-200 hover:text-white flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
                 >
@@ -14319,64 +15252,316 @@ export default function App() {
         primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
       />
 
-      <RoomSettingsModal
-        isOpen={isRoomSettingsOpen && isChatRoom}
-        onClose={() => setIsRoomSettingsOpen(false)}
-        roomId={room}
-        roomName={resolveRoomDisplayName(room)}
-        isDark={theme === 'dark'}
-        muteUntil={effectiveMutedRooms?.[room]}
-        nowTick={muteClockTick}
-        isSaving={isMuteSaving}
-        onSetMuteDuration={(durationMs) => handleSetRoomMute(room, durationMs)}
-        onUnmute={() => handleUnmuteRoom(room)}
-        isPrivateRoom={room.startsWith('pri_') && room !== 'private_rooms'}
-        onInviteFriend={
-          room.startsWith('pri_') && room !== 'private_rooms'
-            ? () => setIsInviteModalOpen(true)
-            : undefined
-        }
-        onLeavePrivateRoom={
-          room.startsWith('pri_') && room !== 'private_rooms'
-            ? () => handleLeavePrivateRoom(room)
-            : undefined
-        }
-        e2eeActive={currentRoomE2eeState.active}
-        e2eeStatusText={currentRoomE2eeState.statusText}
-        e2eeSafetyNumber={currentRoomSafetyNumber}
-        privateRoomE2eeKey={privateRoomE2eeKeys[room] || ''}
-        onSavePrivateRoomE2eeKey={
-          room.startsWith('pri_') && room !== 'private_rooms'
-            ? (secret) => handleSavePrivateRoomE2eeKey(room, secret)
-            : undefined
-        }
-        onGenerateRandomE2eeKey={generateRandomRoomPassphrase}
-        onCopyText={handleCopyE2eeText}
-      />
+      {isRoomSettingsOpen && isChatRoom && (
+        <Suspense fallback={null}>
+          <RoomSettingsModal
+            isOpen={isRoomSettingsOpen && isChatRoom}
+            onClose={() => setIsRoomSettingsOpen(false)}
+            roomId={room}
+            roomName={resolveRoomDisplayName(room)}
+            isDark={theme === 'dark'}
+            muteUntil={effectiveMutedRooms?.[room]}
+            nowTick={muteClockTick}
+            isSaving={isMuteSaving}
+            onSetMuteDuration={(durationMs) => handleSetRoomMute(room, durationMs)}
+            onUnmute={() => handleUnmuteRoom(room)}
+            isPrivateRoom={room.startsWith('pri_') && room !== 'private_rooms'}
+            onInviteFriend={
+              room.startsWith('pri_') && room !== 'private_rooms'
+                ? () => setIsInviteModalOpen(true)
+                : undefined
+            }
+            onLeavePrivateRoom={
+              room.startsWith('pri_') && room !== 'private_rooms'
+                ? () => handleLeavePrivateRoom(room)
+                : undefined
+            }
+            e2eeActive={currentRoomE2eeState.active}
+            e2eeStatusText={currentRoomE2eeState.statusText}
+            e2eeSafetyNumber={currentRoomSafetyNumber}
+            privateRoomE2eeKey={privateRoomE2eeKeys[room] || ''}
+            onSavePrivateRoomE2eeKey={
+              room.startsWith('pri_') && room !== 'private_rooms'
+                ? (secret) => handleSavePrivateRoomE2eeKey(room, secret)
+                : undefined
+            }
+            onGenerateRandomE2eeKey={generateRandomRoomPassphrase}
+            onCopyText={handleCopyE2eeText}
+            isRoomHidden={isRoomHiddenInList(room)}
+            onToggleHideRoom={() => {
+              if (isRoomHiddenInList(room)) {
+                handleUnhideRoom(room);
+              } else {
+                handleHideRoom(room);
+              }
+            }}
+            onClearRoomHistory={() => handleDeleteChatLocal(room)}
+            isPrivateRoomAdmin={isUserPrivateRoomAdmin(room)}
+            isDeletingPrivateRoom={isDeletingPrivateRoom}
+            onDeletePrivateRoomPermanently={
+              isUserPrivateRoomAdmin(room)
+                ? () => handleDeletePrivateRoomPermanently(room)
+                : undefined
+            }
+            groupMembers={currentRoomMembersInfo.allMemberIds}
+            groupRoles={getRoomGroupRoles(room)}
+            dbUsers={dbUsers}
+            onSaveGroupRole={
+              isUserPrivateRoomAdmin(room)
+                ? (memberId, label, color) => handleSaveGroupRole(room, memberId, label, color)
+                : undefined
+            }
+            onRemoveGroupRole={
+              isUserPrivateRoomAdmin(room)
+                ? (memberId) => handleRemoveGroupRole(room, memberId)
+                : undefined
+            }
+          />
+        </Suspense>
+      )}
 
-      <RoomMembersModal
-        isOpen={isRoomMembersOpen && isChatRoom && !room.startsWith('dm_')}
-        onClose={() => setIsRoomMembersOpen(false)}
-        roomId={room}
-        roomName={resolveRoomDisplayName(room)}
-        isPrivateRoom={currentRoomMembersInfo.isPrivate}
-        creatorId={currentRoomMembersInfo.creatorId}
-        connectedUserIds={currentRoomMembersInfo.connectedUserIds}
-        allMemberIds={currentRoomMembersInfo.allMemberIds}
-        currentUserId={loginUser?.id || ''}
-        dbUsers={dbUsers}
-        isDark={theme === 'dark'}
-        renderAvatar={(uid, sizeClass) => renderAvatarBox(uid, false, sizeClass)}
-        renderOfficialBadge={(uid) =>
-          dbUsers?.[uid]?.isOfficial ? (
-            <OfficialBadge verified={isOfficialUserVerified(dbUsers[uid])} size={13} />
-          ) : null
-        }
-        onOpenProfile={(uid) => setProfileTarget(uid)}
-        onInviteFriend={
-          currentRoomMembersInfo.isPrivate ? () => setIsInviteModalOpen(true) : undefined
-        }
-      />
+      {/* LINE風 トーク操作アクションシート（非表示 / 再表示 / 自分のみ削除） */}
+      {chatActionSheetTarget && (
+        <div
+          className="fixed inset-0 z-[120] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-3 sm:p-4 animate-fadeIn"
+          onClick={() => setChatActionSheetTarget(null)}
+        >
+          <div
+            className={`w-full max-w-sm rounded-3xl border shadow-2xl overflow-hidden ${
+              theme === 'dark'
+                ? 'bg-slate-900 border-slate-700 text-white'
+                : 'bg-white border-slate-200 text-slate-900'
+            }`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className={`px-5 py-3.5 border-b ${theme === 'dark' ? 'border-slate-800' : 'border-slate-100'}`}>
+              <div className="text-xs font-black truncate">{chatActionSheetTarget.name}</div>
+              <div className="text-[10px] font-bold text-slate-400 mt-0.5">自分側の表示設定（相手側には影響しません）</div>
+            </div>
+            <div className="p-3 space-y-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const t = chatActionSheetTarget;
+                  setChatActionSheetTarget(null);
+                  if (t.isHidden) {
+                    handleUnhideRoom(t.roomId, t.name);
+                  } else {
+                    handleHideRoom(t.roomId, t.name);
+                  }
+                }}
+                className={`w-full py-3 px-4 rounded-2xl text-xs font-black flex items-center gap-3 border-0 cursor-pointer transition text-left ${
+                  theme === 'dark'
+                    ? 'bg-slate-800/80 hover:bg-slate-800 text-white'
+                    : 'bg-slate-50 hover:bg-slate-100 text-slate-800'
+                }`}
+              >
+                <Icon name={chatActionSheetTarget.isHidden ? 'Eye' : 'EyeOff'} size={16} className="text-purple-500 shrink-0" />
+                <div>
+                  <div>{chatActionSheetTarget.isHidden ? 'トークを再表示する' : 'トークを非表示にする'}</div>
+                  <div className="text-[10px] font-bold text-slate-400 mt-0.5">
+                    {chatActionSheetTarget.isHidden ? 'トーク一覧に戻します' : '履歴を残したまま一覧から隠します'}
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const t = chatActionSheetTarget;
+                  setChatActionSheetTarget(null);
+                  setChatDeleteConfirmTarget({ roomId: t.roomId, name: t.name });
+                }}
+                className="w-full py-3 px-4 rounded-2xl text-xs font-black flex items-center gap-3 border-0 cursor-pointer transition text-left bg-rose-500/10 hover:bg-rose-500/20 text-rose-500"
+              >
+                <Icon name="Trash2" size={16} className="shrink-0" />
+                <div>
+                  <div>トークを削除する（自分のみ）</div>
+                  <div className="text-[10px] font-bold opacity-80 mt-0.5">自分の画面の履歴を消去して一覧から消します</div>
+                </div>
+              </button>
+
+              {chatActionSheetTarget.isPrivate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const t = chatActionSheetTarget;
+                    setChatActionSheetTarget(null);
+                    handleLeavePrivateRoom(t.roomId);
+                  }}
+                  className="w-full py-2.5 px-4 rounded-2xl text-xs font-black flex items-center gap-3 border-0 cursor-pointer transition text-left bg-transparent hover:bg-rose-500/10 text-rose-500"
+                >
+                  <Icon name="LogOut" size={15} className="shrink-0" />
+                  <span>プライベートルームから退出する</span>
+                </button>
+              )}
+
+              {chatActionSheetTarget.isPrivate && chatActionSheetTarget.isPrivateAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const t = chatActionSheetTarget;
+                    setChatActionSheetTarget(null);
+                    setPrivateRoomDeleteConfirmTarget({ roomId: t.roomId, name: t.name });
+                  }}
+                  className="w-full py-3 px-4 rounded-2xl text-xs font-black flex items-center gap-3 border border-rose-500/30 cursor-pointer transition text-left bg-rose-600/15 hover:bg-rose-600/25 text-rose-600 dark:text-rose-400"
+                >
+                  <Icon name="Trash2" size={16} className="shrink-0" />
+                  <div>
+                    <div>グループを完全削除（管理者）</div>
+                    <div className="text-[10px] font-bold opacity-80 mt-0.5">ルームと全履歴をFirestoreから完全消去</div>
+                  </div>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setChatActionSheetTarget(null)}
+                className={`w-full py-2.5 rounded-2xl text-xs font-black border-0 cursor-pointer transition mt-1 ${
+                  theme === 'dark'
+                    ? 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-600'
+                }`}
+              >
+                キャンセル
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* LINE風 トーク削除（自分のみ）確認モーダル */}
+      {chatDeleteConfirmTarget && (
+        <div
+          className="fixed inset-0 z-[125] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn"
+          onClick={() => setChatDeleteConfirmTarget(null)}
+        >
+          <div
+            className={`w-full max-w-xs rounded-3xl border shadow-2xl p-5 space-y-4 ${
+              theme === 'dark'
+                ? 'bg-slate-900 border-slate-700 text-white'
+                : 'bg-white border-slate-200 text-slate-900'
+            }`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1.5 text-center">
+              <div className="w-11 h-11 rounded-2xl bg-rose-500/15 text-rose-500 flex items-center justify-center mx-auto">
+                <Icon name="Trash2" size={20} />
+              </div>
+              <h4 className="text-sm font-black">トークを削除しますか？</h4>
+              <p className="text-[11px] font-bold text-slate-400 leading-relaxed">
+                「{chatDeleteConfirmTarget.name}」のトーク履歴を自分の画面から削除し、一覧から消します。相手側の画面からは消えません。
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setChatDeleteConfirmTarget(null)}
+                className={`flex-1 py-2.5 rounded-xl text-xs font-black border-0 cursor-pointer transition ${
+                  theme === 'dark'
+                    ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                }`}
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const t = chatDeleteConfirmTarget;
+                  setChatDeleteConfirmTarget(null);
+                  handleDeleteChatLocal(t.roomId, t.name);
+                }}
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black border-0 cursor-pointer transition"
+              >
+                削除する
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* グループ管理者によるプライベートルーム完全削除（Firestore）確認モーダル */}
+      {privateRoomDeleteConfirmTarget && (
+        <div
+          className="fixed inset-0 z-[130] bg-black/65 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn"
+          onClick={() => !isDeletingPrivateRoom && setPrivateRoomDeleteConfirmTarget(null)}
+        >
+          <div
+            className={`w-full max-w-xs rounded-3xl border shadow-2xl p-5 space-y-4 ${
+              theme === 'dark'
+                ? 'bg-slate-900 border-rose-500/40 text-white'
+                : 'bg-white border-rose-200 text-slate-900'
+            }`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1.5 text-center">
+              <div className="w-11 h-11 rounded-2xl bg-rose-600/15 text-rose-500 flex items-center justify-center mx-auto">
+                <Icon name="Trash2" size={20} />
+              </div>
+              <h4 className="text-sm font-black">グループを完全削除しますか？</h4>
+              <p className="text-[11px] font-bold text-slate-400 leading-relaxed">
+                「{privateRoomDeleteConfirmTarget.name}」と全メッセージをFirestoreから完全削除します。全メンバーから見られなくなり、元に戻せません。
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={isDeletingPrivateRoom}
+                onClick={() => setPrivateRoomDeleteConfirmTarget(null)}
+                className={`flex-1 py-2.5 rounded-xl text-xs font-black border-0 cursor-pointer transition ${
+                  theme === 'dark'
+                    ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                }`}
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingPrivateRoom}
+                onClick={async () => {
+                  const t = privateRoomDeleteConfirmTarget;
+                  await handleDeletePrivateRoomPermanently(t.roomId);
+                  setPrivateRoomDeleteConfirmTarget(null);
+                }}
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-black border-0 cursor-pointer transition"
+              >
+                {isDeletingPrivateRoom ? '削除中...' : '完全削除する'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isRoomMembersOpen && isChatRoom && !room.startsWith('dm_') && (
+        <Suspense fallback={null}>
+          <RoomMembersModal
+            isOpen={isRoomMembersOpen && isChatRoom && !room.startsWith('dm_')}
+            onClose={() => setIsRoomMembersOpen(false)}
+            roomId={room}
+            roomName={resolveRoomDisplayName(room)}
+            isPrivateRoom={currentRoomMembersInfo.isPrivate}
+            creatorId={currentRoomMembersInfo.creatorId}
+            groupRoles={getRoomGroupRoles(room)}
+            connectedUserIds={currentRoomMembersInfo.connectedUserIds}
+            allMemberIds={currentRoomMembersInfo.allMemberIds}
+            currentUserId={loginUser?.id || ''}
+            dbUsers={dbUsers}
+            isDark={theme === 'dark'}
+            renderAvatar={(uid, sizeClass) => renderAvatarBox(uid, false, sizeClass)}
+            renderOfficialBadge={(uid) =>
+              dbUsers?.[uid]?.isOfficial ? (
+                <OfficialBadge verified={isOfficialUserVerified(dbUsers[uid])} size={13} />
+              ) : null
+            }
+            onOpenProfile={(uid) => setProfileTarget(uid)}
+            onInviteFriend={
+              currentRoomMembersInfo.isPrivate ? () => setIsInviteModalOpen(true) : undefined
+            }
+          />
+        </Suspense>
+      )}
 
       <ShareBookmarkListModal
         isOpen={Boolean(sharingBookmarkList)}

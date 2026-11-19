@@ -5,7 +5,7 @@
 // - PBKDF2-SHA-256 (100,000 iterations) for Private Room shared passphrase E2EE
 // - AES-256-GCM authenticated encryption for message text & images
 
-import { safeStorage } from './storage';
+import { safeStorage } from '../storage/storage';
 
 export const E2EE_TEXT_PREFIX = 'e2ee:v1:';
 export const E2EE_IMAGE_PREFIX = 'e2eeimg:v1:';

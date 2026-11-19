@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { fb } from '../firebase';
-import Icon from './Icon';
-import { safeStorage } from '../lib/storage';
-import { sanitizeImageSrc, sanitizeMessageText } from '../lib/quantumCrypto';
+import { fb } from '../../firebase/firebase';
+import Icon from '../common/Icon';
+import { safeStorage } from '../../lib/storage/storage';
+import { sanitizeImageSrc, sanitizeMessageText } from '../../lib/security/quantumCrypto';
 
 const ADMIN_USERS = ["Mutsu_0120", "Mutsu_0120sub", "wasechat_develop",];
 const appId = 'c_68da442d1d346823_migration_html-842';
@@ -128,6 +128,8 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
   const [activeApplications, setActiveApplications] = useState<any[]>([]);
 
   // 編集スタジオ状態
+  const [creationMode, setCreationMode] = useState<"sticker" | "emoji">("sticker");
+  const [customEmojiName, setCustomEmojiName] = useState("");
   const [canvasBg, setCanvasBg] = useState("transparent");
   const [canvasItems, setCanvasItems] = useState<any[]>([]);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
@@ -145,6 +147,8 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
   const [textStrokeColor, setTextStrokeColor] = useState("#000000");
   const [textStrokeWidth, setTextStrokeWidth] = useState(6);
   const [textSize, setTextSize] = useState(32);
+  const [customEmojiInput, setCustomEmojiInput] = useState("");
+  const [emojiAddSize, setEmojiAddSize] = useState<number>(96);
 
   const [isDrawingActive, setIsDrawingActive] = useState(false);
   const [brushColor, setBrushColor] = useState("#ff0055");
@@ -347,11 +351,26 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
   };
 
   const startNewSticker = () => {
+    setCreationMode("sticker");
+    setCustomEmojiName("");
     setCanvasItems([]);
     setUploadedImage(null);
     setSelectedItemId(null);
     setCanvasBg("transparent");
     setActiveTool("photo");
+    setView("studio");
+    setTimeout(() => clearDrawingCanvas(), 100);
+  };
+
+  const startNewCustomEmoji = () => {
+    setCreationMode("emoji");
+    setCustomEmojiName("");
+    setCanvasItems([]);
+    setUploadedImage(null);
+    setSelectedItemId(null);
+    setCanvasBg("transparent");
+    setActiveTool("draw");
+    setIsDrawingActive(true);
     setView("studio");
     setTimeout(() => clearDrawingCanvas(), 100);
   };
@@ -541,19 +560,23 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
     }
   };
 
-  const handleAddDeco = (emoji: string) => {
+  const handleAddDeco = (emoji: string, customSize?: number) => {
+    const clean = (emoji || '').trim();
+    if (!clean) return;
+    const size = customSize || emojiAddSize || 64;
+    const pos = Math.max(20, Math.round((400 - size) / 2));
     const newItem = {
-      id: 'deco_' + Date.now(),
+      id: 'deco_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
       type: 'deco',
-      content: emoji,
-      x: 180,
-      y: 180,
-      size: 64,
+      content: clean,
+      x: pos,
+      y: pos,
+      size,
       rotation: 0
     };
-    setCanvasItems([...canvasItems, newItem]);
+    setCanvasItems(prev => [...prev, newItem]);
     setSelectedItemId(newItem.id);
-    showToast("デコを追加しました！");
+    showToast(`${clean} を追加しました！`);
   };
 
   const handleBuyTemplate = async (templateId: string, price: number) => {
@@ -664,7 +687,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
             ctx.fillStyle = item.color;
             ctx.fillText(item.content, tx, ty);
           } else if (item.type === 'deco') {
-            ctx.font = `${item.size}px sans-serif`;
+            ctx.font = `${item.size}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
             ctx.fillText(item.content, item.x + item.size / 2, item.y + item.size / 2);
@@ -690,7 +713,10 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
     setIsPending(true);
     try {
       const rawDataUrl = await generateFinalStickerImage();
-      const compactDataUrl = await compressStickerImage(rawDataUrl, 400, 180000);
+      const isEmojiMode = creationMode === "emoji";
+      const compactDataUrl = isEmojiMode
+        ? await compressStickerImage(rawDataUrl, 128, 32000)
+        : await compressStickerImage(rawDataUrl, 400, 180000);
 
       let uid = fb.auth.currentUser?.uid;
       if (!uid) {
@@ -700,14 +726,17 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
         } catch {}
       }
 
-      const stickerId = 'sticker_' + Date.now();
+      const cleanEmojiName = customEmojiName.trim().replace(/[^a-zA-Z0-9_\-\u3040-\u30ff\u4e00-\u9faf]/g, '').slice(0, 16) || `emoji_${Date.now().toString().slice(-4)}`;
+      const stickerId = (isEmojiMode ? 'emoji_' : 'sticker_') + Date.now();
       const newSticker = {
         id: stickerId,
         imageUrl: compactDataUrl,
         createdAt: new Date().toLocaleDateString('ja-JP'),
         time: Date.now(),
         bg: canvasBg,
-        itemsCount: canvasItems.length
+        itemsCount: canvasItems.length,
+        isCustomEmoji: isEmojiMode,
+        ...(isEmojiMode ? { emojiName: cleanEmojiName } : {})
       };
 
       const updated = [newSticker, ...myStickers];
@@ -722,14 +751,14 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
             fb.doc(fb.db, 'artifacts', appId, 'public', 'data', `my_stickers_${uid}`, stickerId),
             newSticker
           );
-          showToast("クラウドマイスタンプに保存しました！ 🎉");
+          showToast(isEmojiMode ? `オリジナル絵文字「:${cleanEmojiName}:」を保存しました！チャットの絵文字タブからすぐ使えます ✨` : "クラウドマイスタンプに保存しました！ 🎉");
           setView("home");
           return;
         } catch (e) {
           console.warn("Cloud sticker save fallback to local:", e);
         }
       }
-      showToast("マイスタンプを保存しました！");
+      showToast(isEmojiMode ? `オリジナル絵文字「:${cleanEmojiName}:」を保存しました！ ✨` : "マイスタンプを保存しました！");
       setView("home");
     } finally {
       setIsPending(false);
@@ -1159,6 +1188,9 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
                 <button onClick={startNewSticker} className="px-5 py-2.5 bg-white text-green-600 font-black rounded-xl shadow hover:scale-[1.03] active:scale-95 transition-all text-xs inline-flex items-center gap-2.5">
                   <Icon name="PlusCircle" size={14} /> スタンプを作成
                 </button>
+                <button onClick={startNewCustomEmoji} className="px-5 py-2.5 bg-amber-400 text-slate-900 font-black rounded-xl shadow hover:scale-[1.03] active:scale-95 transition-all text-xs inline-flex items-center gap-2">
+                  <Icon name="Smile" size={14} /> オリジナル絵文字を作成
+                </button>
                 <button onClick={startPackCreation} disabled={myStickers.length === 0} className="px-5 py-2.5 bg-green-950/40 border border-green-400/30 text-white hover:bg-green-950/60 font-black rounded-xl shadow hover:scale-[1.03] active:scale-95 transition-all text-xs inline-flex items-center gap-2.5 disabled:opacity-40 disabled:pointer-events-none">
                   <Icon name="PackagePlus" size={14} /> スタンプパック化 📦
                 </button>
@@ -1250,19 +1282,24 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
 
               <div>
                 <div className="flex justify-between items-center border-b border-slate-205 dark:border-slate-800 pb-2 mb-4">
-                  <h3 className="text-xs font-black flex items-center gap-1.5"><Icon name="Image" className="text-green-500" /> 作成したマイスタンプ単体 ({myStickers.length}枚)</h3>
+                  <h3 className="text-xs font-black flex items-center gap-1.5"><Icon name="Image" className="text-green-500" /> 作成したマイスタンプ・絵文字 ({myStickers.length}個)</h3>
                 </div>
 
                 {myStickers.length === 0 ? (
                   <div className="text-center py-12 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 text-slate-400 text-xs shadow-sm">
-                    まだスタンプがありません。左上の「スタンプを作成」から始めましょう！
+                    まだスタンプや絵文字がありません。上の「スタンプを作成」または「オリジナル絵文字を作成」から始めましょう！
                   </div>
                 ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   {myStickers.map((sticker) => (
                     <div key={sticker.id} className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-xl p-2.5 shadow-sm flex flex-col justify-between group relative">
-                      <div className="aspect-square checkerboard-bg rounded-lg overflow-hidden flex items-center justify-center p-1.5 border border-slate-105 dark:border-slate-800">
-                        <img src={sticker.imageUrl} className="max-w-full max-h-full object-contain drop-shadow" />
+                      <div className="aspect-square checkerboard-bg rounded-lg overflow-hidden flex items-center justify-center p-1.5 border border-slate-105 dark:border-slate-800 relative">
+                        <img src={sticker.imageUrl} className={`${sticker.isCustomEmoji ? 'w-14 h-14' : 'max-w-full max-h-full'} object-contain drop-shadow`} />
+                        {sticker.isCustomEmoji && (
+                          <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-amber-400 text-slate-900 text-[9px] font-black">
+                            絵文字{sticker.emojiName ? ` :${sticker.emojiName}:` : ''}
+                          </span>
+                        )}
                       </div>
 
                       <div className="mt-2.5 space-y-1">
@@ -1443,7 +1480,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
                           activeTool === tool ? 'text-green-500 border-b-2 border-green-500 bg-green-500/5' : 'text-slate-400 hover:text-slate-200'
                         }`}
                       >
-                        {tool === "photo" ? "写真" : tool === "text" ? "文字" : tool === "draw" ? "描画" : tool === "deco" ? "デコ" : "素材"}
+                        {tool === "photo" ? "写真" : tool === "text" ? "文字" : tool === "draw" ? "描画" : tool === "deco" ? "絵文字" : "素材"}
                       </button>
                     ))}
                   </div>
@@ -1509,12 +1546,66 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
 
                     {activeTool === "deco" && (
                       <div className="space-y-3">
+                        <div className="bg-slate-50 dark:bg-slate-950 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
+                          <span className="font-bold text-[10px] text-slate-400 block uppercase">好きな絵文字を自由に追加</span>
+                          <div className="flex gap-1.5">
+                            <input
+                              type="text"
+                              value={customEmojiInput}
+                              onChange={e => setCustomEmojiInput(e.target.value)}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter' && customEmojiInput.trim()) {
+                                  e.preventDefault();
+                                  handleAddDeco(customEmojiInput.trim(), emojiAddSize);
+                                  setCustomEmojiInput("");
+                                }
+                              }}
+                              placeholder="絵文字を入力 (例: 🥹🫶✨)"
+                              className="flex-1 min-w-0 px-2.5 py-1.5 bg-white dark:bg-slate-900 text-sm border border-slate-200 dark:border-slate-700 rounded-lg outline-none focus:border-green-500"
+                            />
+                            <button
+                              type="button"
+                              disabled={!customEmojiInput.trim()}
+                              onClick={() => {
+                                if (!customEmojiInput.trim()) return;
+                                handleAddDeco(customEmojiInput.trim(), emojiAddSize);
+                                setCustomEmojiInput("");
+                              }}
+                              className="px-3 py-1.5 bg-green-500 hover:bg-green-600 disabled:opacity-40 text-white rounded-lg text-xs font-bold transition shrink-0"
+                            >
+                              追加
+                            </button>
+                          </div>
+                          <div className="flex items-center justify-between gap-1.5 text-[10px]">
+                            <span className="text-slate-400 font-bold">配置サイズ</span>
+                            <div className="flex gap-1">
+                              {[
+                                { label: '小', size: 64 },
+                                { label: '中', size: 110 },
+                                { label: '特大(主役)', size: 220 }
+                              ].map(opt => (
+                                <button
+                                  key={opt.size}
+                                  type="button"
+                                  onClick={() => setEmojiAddSize(opt.size)}
+                                  className={`px-2 py-1 rounded-md font-bold transition ${
+                                    emojiAddSize === opt.size
+                                      ? 'bg-green-500 text-white'
+                                      : 'bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
                         {STICKER_PRESETS.map((preset, idx) => (
                           <div key={idx} className="bg-slate-50 dark:bg-slate-950 p-2 rounded-xl border border-slate-240 dark:border-slate-800 text-[10px]">
                             <span className="font-bold text-slate-400 block mb-1.5 uppercase">{preset.category}</span>
                             <div className="grid grid-cols-6 gap-1 select-none">
                               {preset.items.map(emoji => (
-                                <button key={emoji} onClick={() => handleAddDeco(emoji)} className="text-lg p-1 hover:bg-white dark:hover:bg-slate-800 rounded transition hover:scale-110 active:scale-95">{emoji}</button>
+                                <button key={emoji} onClick={() => handleAddDeco(emoji, emojiAddSize)} className="text-lg p-1 hover:bg-white dark:hover:bg-slate-800 rounded transition hover:scale-110 active:scale-95">{emoji}</button>
                               ))}
                             </div>
                           </div>
@@ -1554,13 +1645,59 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
                     )}
                   </div>
 
-                  <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2 bg-slate-50 dark:bg-slate-900/40">
+                  <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5 bg-slate-50 dark:bg-slate-900/40">
+                    {/* スタンプ / オリジナル絵文字 モード切替 */}
+                    <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800/80">
+                      <button
+                        type="button"
+                        onClick={() => setCreationMode("sticker")}
+                        className={`py-1.5 rounded-lg text-[11px] font-black transition border-0 cursor-pointer ${
+                          creationMode === "sticker"
+                            ? 'bg-white dark:bg-slate-900 text-green-600 dark:text-green-400 shadow-sm'
+                            : 'bg-transparent text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        スタンプとして保存
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCreationMode("emoji")}
+                        className={`py-1.5 rounded-lg text-[11px] font-black transition border-0 cursor-pointer ${
+                          creationMode === "emoji"
+                            ? 'bg-amber-400 text-slate-900 shadow-sm'
+                            : 'bg-transparent text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        オリジナル絵文字として保存
+                      </button>
+                    </div>
+                    {creationMode === "emoji" && (
+                      <div className="space-y-1">
+                        <input
+                          type="text"
+                          value={customEmojiName}
+                          onChange={(e) => setCustomEmojiName(e.target.value)}
+                          placeholder="絵文字の名前 (例: wase, kusa, おつ)"
+                          maxLength={16}
+                          className="w-full px-3 py-1.5 rounded-lg text-xs bg-white dark:bg-slate-900 border border-amber-400/60 outline-none focus:border-amber-500"
+                        />
+                        <p className="text-[10px] text-slate-400 font-bold">
+                          128×128の軽量透過絵文字として保存され、チャットの絵文字タブからすぐ送れます。
+                        </p>
+                      </div>
+                    )}
                     <button 
                       onClick={handleSaveSticker} 
-                      disabled={canvasItems.length === 0 || isPending} 
-                      className="w-full py-3 bg-green-500 hover:bg-green-600 disabled:opacity-40 text-white font-black rounded-xl text-xs shadow-md transition"
+                      disabled={(canvasItems.length === 0 && !isDrawingActive) || isPending} 
+                      className={`w-full py-3 disabled:opacity-40 font-black rounded-xl text-xs shadow-md transition ${
+                        creationMode === "emoji"
+                          ? 'bg-amber-400 hover:bg-amber-500 text-slate-900'
+                          : 'bg-green-500 hover:bg-green-600 text-white'
+                      }`}
                     >
-                      {isPending ? "クラウド保存中..." : "スタンプを完成させて保存"}
+                      {isPending
+                        ? "クラウド保存中..."
+                        : (creationMode === "emoji" ? "オリジナル絵文字を完成させて保存 ✨" : "スタンプを完成させて保存")}
                     </button>
                     <button onClick={() => setView("home")} className="w-full py-1 text-slate-400 text-[10px] font-bold hover:text-slate-350 transition">スタジオホームに戻る</button>
                   </div>

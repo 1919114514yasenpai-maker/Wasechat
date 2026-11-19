@@ -1,5 +1,5 @@
 import React from 'react';
-import { Icon } from './Icon';
+import { Icon } from '../common/Icon';
 
 export type TimelineVisibility = 'public' | 'mutual' | 'followers' | 'following';
 

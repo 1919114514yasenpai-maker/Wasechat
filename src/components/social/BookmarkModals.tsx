@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import Icon from './Icon';
-import { type ModalStyles } from './PollsGiftsModals';
+import Icon from '../common/Icon';
+import { type ModalStyles } from '../chat/PollsGiftsModals';
 
 export type BookmarkTargetType = 'tweet' | 'message';
 

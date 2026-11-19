@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { safeStorage } from './storage';
+import { safeStorage } from '../storage/storage';
 import {
   generateAndStorePqPasskeyIdentity,
   removePqPasskeyIdentity,

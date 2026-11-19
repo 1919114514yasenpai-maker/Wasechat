@@ -9,7 +9,7 @@ import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js';
 import { sha3_512 } from '@noble/hashes/sha3.js';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
-import { safeStorage } from './storage';
+import { safeStorage } from '../storage/storage';
 
 const PQ_PASSKEY_VAULT_PREFIX = 'wase_pq_sk_v1_';
 const DEVICE_SEAL_KEY = 'wase_device_seal_v1';

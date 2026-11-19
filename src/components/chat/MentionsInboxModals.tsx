@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import Icon from './Icon';
-import OfficialBadge from './OfficialBadge';
+import Icon from '../common/Icon';
+import OfficialBadge from '../common/OfficialBadge';
 import { type ModalStyles } from './PollsGiftsModals';
 
 export type InboxNotificationType =

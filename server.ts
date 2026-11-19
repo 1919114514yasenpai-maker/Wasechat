@@ -24,7 +24,7 @@ import {
   verifyPasskeyAgainstFirestoreAndMintToken,
   verifyPqSignature,
   verifyWebAuthnAssertionSignature
-} from "./src/lib/webauthnServer.ts";
+} from "./src/lib/security/webauthnServer.ts";
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;

@@ -205,7 +205,7 @@ service cloud.firestore {
 
     function isValidRoom(data) {
       return data.keys().hasAll(['name']) &&
-             data.keys().hasOnly(['id', 'name', 'isPrivate', 'isThread', 'creator', 'members', 'memberUids', 'passHash', 'time']) &&
+             data.keys().hasOnly(['id', 'name', 'isPrivate', 'isThread', 'creator', 'members', 'memberUids', 'passHash', 'time', 'groupRoles']) &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 64 &&
              (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
              (!('isPrivate' in data) || data.isPrivate is bool) &&
@@ -214,6 +214,7 @@ service cloud.firestore {
              (!('passHash' in data) || (data.passHash is string && data.passHash.size() <= 128)) &&
              (!('members' in data) || (data.members is list && data.members.size() <= 200)) &&
              (!('memberUids' in data) || (data.memberUids is list && data.memberUids.size() <= 200)) &&
+             (!('groupRoles' in data) || (data.groupRoles is map && data.groupRoles.size() <= 200)) &&
              (!('time' in data) || data.time is number);
     }
 
@@ -618,7 +619,20 @@ service cloud.firestore {
            incoming().time == existing().time &&
            (!existing().roomId.matches('^dm_.*') || !('participantUids' in existing()) || request.auth.uid in existing().participantUids))
         );
-        allow delete: if isSignedIn() && isValidId(msgId) && (ownsCustomId(appId, existing().u) || isAdmin(appId));
+        allow delete: if isSignedIn() && isValidId(msgId) && (
+          ownsCustomId(appId, existing().u) ||
+          isAdmin(appId) ||
+          (existing().roomId.matches('^pri_.*') &&
+           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)) && (
+             ('creator' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data &&
+              ownsCustomId(appId, get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data.creator)) ||
+             ('memberUids' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data &&
+              get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data.memberUids is list &&
+              ((get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data.memberUids.size() == 1 &&
+                request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data.memberUids) ||
+               get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data.memberUids.size() == 0))
+           ))
+        );
       }
 
       // -- TIMELINE --
@@ -657,9 +671,25 @@ service cloud.firestore {
            (!('members' in existing()) || incoming().members.hasAll(existing().members)) &&
            (!('memberUids' in existing()) || incoming().memberUids.hasAll(existing().memberUids)) &&
            request.auth.uid in incoming().memberUids) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['members', 'memberUids']) &&
+           'memberUids' in existing() &&
+           existing().memberUids is list &&
+           request.auth.uid in existing().memberUids &&
+           !(request.auth.uid in incoming().memberUids) &&
+           incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+           existing().memberUids.hasAll(incoming().memberUids) &&
+           (!('members' in existing()) || existing().members.hasAll(incoming().members))) ||
           isAdmin(appId)
         );
-        allow delete: if isAdmin(appId) && isValidId(roomId);
+        allow delete: if isSignedIn() && isValidId(roomId) && (
+          isAdmin(appId) ||
+          (existing().isPrivate == true && 'creator' in existing() && ownsCustomId(appId, existing().creator)) ||
+          (existing().isPrivate == true &&
+           'memberUids' in existing() &&
+           existing().memberUids is list &&
+           ((existing().memberUids.size() == 1 && request.auth.uid in existing().memberUids) ||
+            existing().memberUids.size() == 0))
+        );
       }
 
       // -- FRIENDS --

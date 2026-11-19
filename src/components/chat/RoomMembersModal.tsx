@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import Icon from './Icon';
+import Icon from '../common/Icon';
+import { getGroupRoleBadgeClass, type GroupRolesMap } from '../../lib/chat/roomHelpers';
 
 interface RoomMembersModalProps {
   isOpen: boolean;
@@ -8,6 +9,7 @@ interface RoomMembersModalProps {
   roomName: string;
   isPrivateRoom: boolean;
   creatorId?: string;
+  groupRoles?: GroupRolesMap;
   connectedUserIds: string[];
   allMemberIds: string[];
   currentUserId: string;
@@ -38,6 +40,7 @@ export const RoomMembersModal: React.FC<RoomMembersModalProps> = ({
   roomName,
   isPrivateRoom,
   creatorId,
+  groupRoles,
   connectedUserIds,
   allMemberIds,
   currentUserId,
@@ -274,7 +277,16 @@ export const RoomMembersModal: React.FC<RoomMembersModalProps> = ({
                         )}
                         {isPrivateRoom && isCreator && (
                           <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[9px] font-black shrink-0">
-                            作成者
+                            グループ管理者
+                          </span>
+                        )}
+                        {isPrivateRoom && groupRoles?.[uid]?.label && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded-md border text-[9px] font-black shrink-0 ${getGroupRoleBadgeClass(
+                              groupRoles[uid].color
+                            )}`}
+                          >
+                            {groupRoles[uid].label}
                           </span>
                         )}
                       </div>

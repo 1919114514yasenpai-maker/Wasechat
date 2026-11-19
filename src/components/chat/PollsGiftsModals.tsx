@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import Icon from './Icon';
+import Icon from '../common/Icon';
 
 export interface PollItem {
   id: string;

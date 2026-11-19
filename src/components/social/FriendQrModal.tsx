@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import jsQR from 'jsqr';
-import Icon from './Icon';
+import Icon from '../common/Icon';
 
 export type ParsedQrPayload =
   | { kind: 'token'; token: string }
