@@ -1563,16 +1563,26 @@ export default function App() {
     }
   };
 
-  // 通知タップ時（Service Worker経由・URLクエリ ?room=...）に対象チャットへ直接移動
+  // 通知タップ時（Service Worker経由・URLクエリ ?room=...）や招待リンク（?inviteRoom=pri_...）に対象チャットへ直接移動・自動入室
+  const pendingInviteRoomRef = useRef<string>('');
   useEffect(() => {
     if (!loginUser?.id || typeof window === 'undefined') return;
     try {
       const params = new URLSearchParams(window.location.search);
       const targetRoom = (params.get('room') || '').trim();
-      if (targetRoom && /^[a-zA-Z0-9_\-]{1,128}$/.test(targetRoom)) {
+      const inviteRoom = (params.get('inviteRoom') || '').trim();
+      let changed = false;
+      if (inviteRoom && /^pri_[a-zA-Z0-9_\-]{1,120}$/.test(inviteRoom)) {
+        pendingInviteRoomRef.current = inviteRoom;
+        params.delete('inviteRoom');
+        changed = true;
+      } else if (targetRoom && /^[a-zA-Z0-9_\-]{1,128}$/.test(targetRoom)) {
         setRoom(targetRoom);
         setIsMobileSidebarOpen(false);
         params.delete('room');
+        changed = true;
+      }
+      if (changed) {
         const nextSearch = params.toString();
         const nextUrl = window.location.pathname + (nextSearch ? `?${nextSearch}` : '') + window.location.hash;
         window.history.replaceState({}, '', nextUrl);
@@ -7110,6 +7120,78 @@ export default function App() {
     }
   };
 
+  // 招待DMリンク / ?inviteRoom=pri_... からパスワード（合い言葉）なしで自動入室
+  const parsePrivateRoomInvite = (text: string): { roomId: string; roomName: string } | null => {
+    if (!text) return null;
+    const match = text.match(/[?&]inviteRoom=(pri_[a-zA-Z0-9_\-]{1,120})/);
+    if (!match) return null;
+    const inviteRoomId = match[1];
+    const nameMatch = text.match(/「([^」]{1,64})」/);
+    const fallbackName = allRoomsList.find((r) => r.id === inviteRoomId)?.name || inviteRoomId;
+    return {
+      roomId: inviteRoomId,
+      roomName: nameMatch ? nameMatch[1] : fallbackName,
+    };
+  };
+
+  const handleJoinPrivateRoomByInvite = async (targetRoomId: string) => {
+    const cleanId = (targetRoomId || '').trim();
+    if (!cleanId || !cleanId.startsWith('pri_') || !loginUser?.id) return;
+    setIsPending(true);
+    try {
+      const roomSnap = await fb.getDoc(getDocRef('rooms', cleanId));
+      if (!roomSnap.exists()) {
+        showToast("招待されたプライベートルームが見つかりません（削除された可能性があります）。");
+        return;
+      }
+      const roomData = roomSnap.data();
+      if (!roomData?.isPrivate) {
+        setRoom(cleanId);
+        setIsMobileSidebarOpen(false);
+        return;
+      }
+      // 招待リンク経由のため passHash（合い言葉）チェックをスキップしてメンバー登録＆入室
+      const uid = fb.auth.currentUser?.uid || currentUser?.uid || '';
+      if (uid) {
+        try {
+          await fb.upd(getDocRef('rooms', cleanId), {
+            members: fb.arrayUnion(loginUser.id),
+            memberUids: fb.arrayUnion(uid)
+          });
+        } catch (err) {
+          console.warn("Could not append invited member to room:", err);
+        }
+      }
+      setLeftPrivateRooms(prev => {
+        const next = prev.filter(id => id !== cleanId);
+        safeStorage.setItem('wasechat_left_private_rooms', JSON.stringify(next));
+        return next;
+      });
+      setJoinedPrivateRooms(prev => {
+        if (prev.includes(cleanId)) return prev;
+        const updated = [...prev, cleanId];
+        safeStorage.setItem('wasechat_private_rooms', JSON.stringify(updated));
+        return updated;
+      });
+      setRoom(cleanId);
+      setIsPrivateMode(false);
+      setIsMobileSidebarOpen(false);
+      showToast(`「${roomData.name || cleanId}」に招待リンクから入室しました！`);
+    } catch {
+      showToast("招待リンクからの入室に失敗しました");
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  // URLクエリ ?inviteRoom=pri_... が指定されていた場合にログイン完了後すぐ自動入室
+  useEffect(() => {
+    if (!isDbReady || !loginUser?.id || !currentUser?.uid || !pendingInviteRoomRef.current) return;
+    const inviteRoomId = pendingInviteRoomRef.current;
+    pendingInviteRoomRef.current = '';
+    handleJoinPrivateRoomByInvite(inviteRoomId);
+  }, [isDbReady, loginUser?.id, currentUser?.uid]);
+
   const handleLeavePrivateRoom = (roomId: string) => {
     const updatedRooms = joinedPrivateRooms.filter(id => id !== roomId);
     setJoinedPrivateRooms(updatedRooms);
@@ -9416,6 +9498,41 @@ export default function App() {
                                                         {renderTextWithLinksAndTags(parsedReply.bodyText, isMe)}
                                                       </p>
                                                     )}
+                                                  </div>
+                                                );
+                                              }
+                                              const parsedInvite = parsePrivateRoomInvite(displayMsgText);
+                                              if (parsedInvite) {
+                                                const liveRoomName = allRoomsList.find((r) => r.id === parsedInvite.roomId)?.name || parsedInvite.roomName;
+                                                const alreadyJoined = joinedPrivateRooms.includes(parsedInvite.roomId);
+                                                return (
+                                                  <div className="space-y-2 min-w-0">
+                                                    <div className="flex items-center gap-1.5 text-[11px] font-black opacity-90">
+                                                      <Icon name="Lock" size={12} />
+                                                      <span>プライベートルーム招待</span>
+                                                    </div>
+                                                    <div className="font-black text-sm leading-snug break-words">
+                                                      「{liveRoomName}」
+                                                    </div>
+                                                    <p className="text-[11px] opacity-80 leading-relaxed">
+                                                      タップすると合い言葉（パスワード）入力なしでそのまま入室できます。
+                                                    </p>
+                                                    <button
+                                                      type="button"
+                                                      disabled={isPending}
+                                                      onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        handleJoinPrivateRoomByInvite(parsedInvite.roomId);
+                                                      }}
+                                                      className={`w-full py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 border-0 cursor-pointer transition shadow-sm ${
+                                                        isMe
+                                                          ? 'bg-white text-purple-700 hover:bg-purple-50'
+                                                          : 'bg-purple-600 text-white hover:bg-purple-700'
+                                                      }`}
+                                                    >
+                                                      <Icon name="LogIn" size={13} />
+                                                      <span>{alreadyJoined ? 'このルームを開く' : 'パスワードなしで入室する'}</span>
+                                                    </button>
                                                   </div>
                                                 );
                                               }
@@ -11969,20 +12086,30 @@ export default function App() {
                         try {
                           const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
                           const roomName = allRoomsList.find(r => r.id === room)?.name || room;
+                          const inviteUrl = `${typeof window !== 'undefined' ? window.location.origin : ''}/?inviteRoom=${encodeURIComponent(room)}`;
+                          const plainInviteText = `プライベートルーム「${roomName}」に招待されました！下のリンクからパスワードなしで入室できます。\n${inviteUrl}`;
                           const msgId = generateSecureId('msg');
                           const dmMeta = resolveDmParticipants(dmRoomId);
+                          let storedInviteText = plainInviteText;
+                          try {
+                            const dmAesKey = await deriveAesKeyForRoom(dmRoomId);
+                            if (dmAesKey) {
+                              const enc = await encryptTextWithinLimit(dmAesKey, plainInviteText, dmRoomId, 1000);
+                              storedInviteText = enc.value;
+                            }
+                          } catch {}
                           const msgDoc: any = {
                             id: msgId,
                             roomId: dmRoomId,
                             u: loginUser.id,
-                            t: `※ プライベートルーム「${roomName}」に招待されました！ 部屋の名前「${roomName}」を入力して入室してください。`,
+                            t: storedInviteText,
                             time: Date.now(),
                             isAnonymous: false,
                             ...dmMeta
                           };
                           await fb.setDoc(getDocRef('messages', msgId), msgDoc);
-                          triggerPushForMessage(msgDoc);
-                          showToast(`${fId}さんに招待DMを送信しました！`);
+                          triggerPushForMessage(msgDoc, `📩 プライベートルーム「${roomName}」に招待されました`);
+                          showToast(`${fId}さんに招待リンクDMを送信しました！`);
                           setIsInviteModalOpen(false);
                         } catch (e) {
                           showToast("招待に失敗しました");
