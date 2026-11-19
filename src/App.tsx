@@ -52,6 +52,7 @@ import {
   encryptImageWithinLimit,
   decryptRecordFields,
   generateRecoveryPassphrase,
+  deriveAutoVaultPassphrase,
   encryptKeyVaultForCloud,
   decryptKeyVaultFromCloud,
   type StoredE2eeKeyPair,
@@ -773,6 +774,7 @@ export default function App() {
   const [e2eeBackupImportInput, setE2eeBackupImportInput] = useState<string>('');
   const [e2eeCloudVault, setE2eeCloudVault] = useState<E2eeKeyVaultRecord | null>(null);
   const [e2eeCloudVaultChecked, setE2eeCloudVaultChecked] = useState<boolean>(false);
+  const [e2eeAutoSyncStatus, setE2eeAutoSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'needs_passphrase' | 'rules_pending'>('idle');
   const [e2eeVaultPassphrase, setE2eeVaultPassphrase] = useState<string>('');
   const [showE2eeVaultPass, setShowE2eeVaultPass] = useState<boolean>(false);
   const [e2eeVaultBusy, setE2eeVaultBusy] = useState<boolean>(false);
@@ -2825,34 +2827,99 @@ export default function App() {
     };
   }, [loginUser?.id]);
 
-  // クラウド上の本人限定E2EE鍵ボールトを確認（複数端末同期用）
+  // ログイン時に本人限定DBの暗号化秘密鍵ボールトを自動確認・自動復元・自動保存（パスフレーズ入力不要）
+  const e2eeAutoSyncedUserRef = useRef<string>('');
   useEffect(() => {
-    if (!isDbReady || !loginUser?.id || !hasActiveFirebaseOwnership) {
-      setE2eeCloudVault(null);
-      setE2eeCloudVaultChecked(false);
+    if (!isDbReady || !loginUser?.id || !currentUser?.uid || !hasActiveFirebaseOwnership || !myE2eeKeyPair?.pubB64) {
+      if (!loginUser?.id) {
+        setE2eeCloudVault(null);
+        setE2eeCloudVaultChecked(false);
+        setE2eeAutoSyncStatus('idle');
+        e2eeAutoSyncedUserRef.current = '';
+      }
       return;
     }
+    const syncKey = `${loginUser.id}:${currentUser.uid}`;
+    if (e2eeAutoSyncedUserRef.current === syncKey) return;
+    e2eeAutoSyncedUserRef.current = syncKey;
+
     let cancelled = false;
-    fb.getDoc(getDocRef('e2ee_key_vaults', loginUser.id))
-      .then((snap: any) => {
+    setE2eeAutoSyncStatus('syncing');
+
+    (async () => {
+      try {
+        const autoPass = await deriveAutoVaultPassphrase(loginUser.id);
+        const snap: any = await fb.getDoc(getDocRef('e2ee_key_vaults', loginUser.id));
         if (cancelled) return;
+
         if (snap && snap.exists && snap.exists()) {
-          const data = snap.data() as E2eeKeyVaultRecord;
-          setE2eeCloudVault(data && data.ciphertextB64 ? data : null);
-        } else {
-          setE2eeCloudVault(null);
+          const vaultData = snap.data() as E2eeKeyVaultRecord;
+          if (vaultData && vaultData.ciphertextB64) {
+            setE2eeCloudVault(vaultData);
+            if (vaultData.pubB64 && vaultData.pubB64 !== myE2eeKeyPair.pubB64) {
+              // 別端末の鍵がクラウドにある → 自動復号してこの端末へ復元
+              const dec = await decryptKeyVaultFromCloud({
+                userId: loginUser.id,
+                vault: vaultData,
+                passphrase: autoPass,
+              });
+              if (cancelled) return;
+              if (dec.ok && dec.keyPair) {
+                setMyE2eeKeyPair(dec.keyPair);
+                if (dec.roomKeys) setPrivateRoomE2eeKeys(dec.roomKeys);
+                setDecryptedMessages({});
+                e2eePubSyncedRef.current = '';
+                setE2eeAutoSyncStatus('synced');
+              } else {
+                // カスタムパスフレーズで保護されている場合は手動復元を案内
+                setE2eeAutoSyncStatus('needs_passphrase');
+              }
+            } else {
+              // すでに同じ鍵で同期済み（ルーム鍵があればローカルへ統合）
+              const dec = await decryptKeyVaultFromCloud({
+                userId: loginUser.id,
+                vault: vaultData,
+                passphrase: autoPass,
+              });
+              if (!cancelled && dec.ok && dec.roomKeys) {
+                setPrivateRoomE2eeKeys(dec.roomKeys);
+              }
+              if (!cancelled) setE2eeAutoSyncStatus('synced');
+            }
+            if (!cancelled) setE2eeCloudVaultChecked(true);
+            return;
+          }
         }
-        setE2eeCloudVaultChecked(true);
-      })
-      .catch(() => {
+
+        // クラウドに未保存 → 現在の端末の秘密鍵を自動暗号化して本人限定DBへ保存
+        const enc = await encryptKeyVaultForCloud({
+          userId: loginUser.id,
+          ownerUid: currentUser.uid,
+          keyPair: myE2eeKeyPair,
+          roomKeys: loadPrivateRoomE2eeKeys(loginUser.id),
+          passphrase: autoPass,
+        });
         if (cancelled) return;
-        setE2eeCloudVault(null);
+        if (enc.ok && enc.record) {
+          await fb.setDoc(getDocRef('e2ee_key_vaults', loginUser.id), enc.record);
+          if (!cancelled) {
+            setE2eeCloudVault(enc.record);
+            setE2eeAutoSyncStatus('synced');
+          }
+        }
+        if (!cancelled) setE2eeCloudVaultChecked(true);
+      } catch (err: any) {
+        if (cancelled) return;
+        const isPerm = String(err?.code || err?.message || '').includes('permission');
+        setE2eeAutoSyncStatus(isPerm ? 'rules_pending' : 'idle');
         setE2eeCloudVaultChecked(true);
-      });
+      }
+    })();
+
     return () => {
       cancelled = true;
     };
-  }, [isDbReady, loginUser?.id, hasActiveFirebaseOwnership]);
+  }, [isDbReady, loginUser?.id, currentUser?.uid, hasActiveFirebaseOwnership, myE2eeKeyPair?.pubB64]);
 
   // 自分のECDH公開鍵をFirestoreのusersドキュメントへ自動同期
   // ※別端末のクラウド鍵ボールトが存在し未復元の場合は、元の公開鍵を上書きしない
@@ -3039,6 +3106,25 @@ export default function App() {
       });
       return next;
     });
+    // プライベートルームの合言葉変更も自動同期ボールトへ反映
+    if (isDbReady && currentUser?.uid && myE2eeKeyPair && e2eeAutoSyncStatus === 'synced') {
+      (async () => {
+        try {
+          const autoPass = await deriveAutoVaultPassphrase(loginUser.id);
+          const enc = await encryptKeyVaultForCloud({
+            userId: loginUser.id,
+            ownerUid: currentUser.uid,
+            keyPair: myE2eeKeyPair,
+            roomKeys: nextMap,
+            passphrase: autoPass,
+          });
+          if (enc.ok && enc.record) {
+            await fb.setDoc(getDocRef('e2ee_key_vaults', loginUser.id), enc.record);
+            setE2eeCloudVault(enc.record);
+          }
+        } catch {}
+      })();
+    }
     showToast(secret ? '🔒 プライベートルームのE2EEを有効にしました' : 'プライベートルームのE2EEを解除しました');
   };
 
@@ -3168,10 +3254,68 @@ export default function App() {
     try {
       await fb.del(getDocRef('e2ee_key_vaults', loginUser.id));
       setE2eeCloudVault(null);
+      setE2eeAutoSyncStatus('idle');
+      e2eeAutoSyncedUserRef.current = '';
       showToast('🗑️ クラウド上の暗号化秘密鍵を削除しました');
     } catch (err: any) {
       console.warn('Cloud key vault delete error:', err);
       showToast('⚠️ クラウド上の鍵の削除に失敗しました');
+    } finally {
+      setE2eeVaultBusy(false);
+    }
+  };
+
+  const handleAutoResyncKeyVault = async () => {
+    if (!isDbReady || !loginUser?.id || !currentUser?.uid || !myE2eeKeyPair) return;
+    setE2eeVaultBusy(true);
+    setE2eeAutoSyncStatus('syncing');
+    try {
+      const autoPass = await deriveAutoVaultPassphrase(loginUser.id);
+      const snap: any = await fb.getDoc(getDocRef('e2ee_key_vaults', loginUser.id));
+      if (snap && snap.exists && snap.exists()) {
+        const vaultData = snap.data() as E2eeKeyVaultRecord;
+        if (vaultData?.ciphertextB64) {
+          const dec = await decryptKeyVaultFromCloud({
+            userId: loginUser.id,
+            vault: vaultData,
+            passphrase: autoPass,
+          });
+          if (dec.ok && dec.keyPair) {
+            setMyE2eeKeyPair(dec.keyPair);
+            if (dec.roomKeys) setPrivateRoomE2eeKeys(dec.roomKeys);
+            setDecryptedMessages({});
+            setE2eeCloudVault(vaultData);
+            setE2eeAutoSyncStatus('synced');
+            e2eePubSyncedRef.current = '';
+            showToast('☁️ クラウドからE2EE秘密鍵を自動同期しました');
+            return;
+          }
+          setE2eeAutoSyncStatus('needs_passphrase');
+          showToast('🔑 この鍵はカスタムパスフレーズで保護されています。下の詳細欄から復元してください');
+          return;
+        }
+      }
+      const enc = await encryptKeyVaultForCloud({
+        userId: loginUser.id,
+        ownerUid: currentUser.uid,
+        keyPair: myE2eeKeyPair,
+        roomKeys: privateRoomE2eeKeys,
+        passphrase: autoPass,
+      });
+      if (enc.ok && enc.record) {
+        await fb.setDoc(getDocRef('e2ee_key_vaults', loginUser.id), enc.record);
+        setE2eeCloudVault(enc.record);
+        setE2eeAutoSyncStatus('synced');
+        showToast('☁️ この端末のE2EE秘密鍵を本人限定DBへ自動同期しました');
+      }
+    } catch (err: any) {
+      const isPerm = String(err?.code || err?.message || '').includes('permission');
+      setE2eeAutoSyncStatus(isPerm ? 'rules_pending' : 'idle');
+      showToast(
+        isPerm
+          ? '⚠️ Firestoreルールが未反映のため同期できません（firestore.rulesのデプロイが必要です）'
+          : '⚠️ 自動同期に失敗しました'
+      );
     } finally {
       setE2eeVaultBusy(false);
     }
@@ -13309,135 +13453,146 @@ export default function App() {
                   <span className={`text-xs font-black ${lowDataMode ? 'text-emerald-500' : 'text-slate-400'}`}>{lowDataMode ? 'ON（通信量削減中）' : 'OFF'}</span>
                 </button>
 
-                {/* E2EE 秘密鍵クラウド同期（本人限定ルール）＆バックアップ・復元 */}
-                <div className={`w-full p-3.5 rounded-2xl border space-y-3 ${theme==='dark' ? 'bg-emerald-950/20 border-emerald-800/40' : 'bg-emerald-50/70 border-emerald-200'}`}>
+                {/* E2EE 秘密鍵クラウド自動同期（本人限定ルール） */}
+                <div className={`w-full p-3.5 rounded-2xl border space-y-2.5 ${theme==='dark' ? 'bg-emerald-950/20 border-emerald-800/40' : 'bg-emerald-50/70 border-emerald-200'}`}>
                   <div className="flex items-center justify-between gap-2">
                     <span className="flex items-center gap-2 text-sm font-black text-emerald-700 dark:text-emerald-300">
-                      <Icon name="ShieldCheck" size={16} /> E2EE秘密鍵の複数端末共有
+                      <Icon name="ShieldCheck" size={16} /> E2EE秘密鍵の複数端末・自動共有
                     </span>
                     <span className="text-[10px] font-mono font-bold text-emerald-600 dark:text-emerald-400">
                       {myE2eeKeyPair?.pubB64 ? `ID:${myE2eeKeyPair.pubB64.slice(0, 8)}` : '未生成'}
                     </span>
                   </div>
 
-                  {/* クラウド同期ステータス */}
+                  {/* 自動同期ステータス */}
                   <div className={`text-[11px] font-bold px-2.5 py-2 rounded-xl border ${
-                    e2eeCloudVault
-                      ? (e2eeCloudVault.pubB64 === myE2eeKeyPair?.pubB64
-                          ? (theme === 'dark' ? 'bg-emerald-900/30 border-emerald-700/50 text-emerald-300' : 'bg-emerald-100/80 border-emerald-300 text-emerald-800')
-                          : (theme === 'dark' ? 'bg-amber-950/40 border-amber-700/60 text-amber-300' : 'bg-amber-50 border-amber-300 text-amber-800'))
-                      : (theme === 'dark' ? 'bg-slate-900/60 border-slate-700 text-slate-300' : 'bg-white border-slate-200 text-slate-600')
+                    e2eeAutoSyncStatus === 'synced'
+                      ? (theme === 'dark' ? 'bg-emerald-900/30 border-emerald-700/50 text-emerald-300' : 'bg-emerald-100/80 border-emerald-300 text-emerald-800')
+                      : e2eeAutoSyncStatus === 'needs_passphrase' || e2eeAutoSyncStatus === 'rules_pending'
+                        ? (theme === 'dark' ? 'bg-amber-950/40 border-amber-700/60 text-amber-300' : 'bg-amber-50 border-amber-300 text-amber-800')
+                        : (theme === 'dark' ? 'bg-slate-900/60 border-slate-700 text-slate-300' : 'bg-white border-slate-200 text-slate-600')
                   }`}>
-                    {e2eeCloudVault
-                      ? (e2eeCloudVault.pubB64 === myE2eeKeyPair?.pubB64
-                          ? '☁️ クラウド同期済み（本人認証アカウント限定で暗号化保存されています）'
-                          : '🔑 別端末のE2EE秘密鍵がクラウドにあります。パスフレーズを入力して「クラウドから復元」を押すと過去メッセージが復号できます。')
-                      : '秘密鍵をパスフレーズでさらに暗号化（PBKDF2+AES-256-GCM）し、本人限定ルールのDBに保存して複数端末で共有できます。'}
+                    {e2eeAutoSyncStatus === 'synced'
+                      ? '☁️ 自動同期済み（パスフレーズ不要・本人認証アカウント限定で暗号化保存され、別端末でもログインするだけで自動復元されます）'
+                      : e2eeAutoSyncStatus === 'syncing'
+                        ? '⏳ 秘密鍵を本人限定DBと自動同期しています...'
+                        : e2eeAutoSyncStatus === 'rules_pending'
+                          ? '⚠️ Firestoreのセキュリティルール反映待ちです（ルールをデプロイするとログイン時の自動同期が有効になります）'
+                          : e2eeAutoSyncStatus === 'needs_passphrase'
+                            ? '🔑 カスタムパスフレーズで保護された鍵がクラウドにあります。下の詳細設定から復元してください。'
+                            : 'ログインするだけで秘密鍵が自動暗号化され、本人限定DB経由で複数端末に共有されます。'}
                   </div>
 
-                  {/* ゼロ知識パスフレーズ入力 */}
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="text-[11px] font-extrabold text-slate-600 dark:text-slate-300">
-                        バックアップ / 復元用パスフレーズ（8文字以上・DBには送信されません）
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const gen = generateRecoveryPassphrase();
-                          setE2eeVaultPassphrase(gen);
-                          setShowE2eeVaultPass(true);
-                          handleCopyE2eeText(gen, 'リカバリーパスフレーズ');
-                        }}
-                        className="text-[10px] font-black text-purple-600 dark:text-purple-400 hover:underline bg-transparent border-0 p-0 cursor-pointer shrink-0"
-                      >
-                        ランダム生成＆コピー
-                      </button>
-                    </div>
-                    <div className="flex gap-1.5">
-                      <input
-                        type={showE2eeVaultPass ? 'text' : 'password'}
-                        value={e2eeVaultPassphrase}
-                        onChange={(e) => setE2eeVaultPassphrase(e.target.value)}
-                        placeholder="自分だけが知るパスフレーズを入力..."
-                        className={`flex-1 min-w-0 px-3 py-2 rounded-xl text-xs font-mono border outline-none ${theme==='dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'}`}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowE2eeVaultPass((v) => !v)}
-                        className={`px-2.5 py-2 rounded-xl text-[11px] font-bold border cursor-pointer shrink-0 ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-200 text-slate-700'}`}
-                      >
-                        {showE2eeVaultPass ? '隠す' : '表示'}
-                      </button>
-                    </div>
-                  </div>
+                  <button
+                    type="button"
+                    disabled={e2eeVaultBusy}
+                    onClick={handleAutoResyncKeyVault}
+                    className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-black border-0 cursor-pointer transition flex items-center justify-center gap-1.5"
+                  >
+                    <Icon name="RefreshCw" size={14} />
+                    {e2eeVaultBusy ? '同期中...' : '今すぐクラウドと自動同期する'}
+                  </button>
 
-                  {/* クラウド保存・復元ボタン */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      disabled={e2eeVaultBusy || e2eeVaultPassphrase.trim().length < 8}
-                      onClick={handleBackupKeyVaultToCloud}
-                      className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-black border-0 cursor-pointer transition flex items-center justify-center gap-1.5"
-                    >
-                      <Icon name="Lock" size={14} />
-                      {e2eeVaultBusy ? '処理中...' : (e2eeCloudVault ? 'クラウド鍵を更新' : '暗号化してDBに保存')}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={e2eeVaultBusy || !e2eeVaultPassphrase.trim()}
-                      onClick={handleRestoreKeyVaultFromCloud}
-                      className="py-2 px-3 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 text-white text-xs font-black border-0 cursor-pointer transition flex items-center justify-center gap-1.5"
-                    >
-                      <Icon name="Key" size={14} />
-                      {e2eeVaultBusy ? '復号中...' : 'クラウドから復元'}
-                    </button>
-                  </div>
-
-                  {e2eeCloudVault && (
-                    <div className="flex justify-end">
-                      <button
-                        type="button"
-                        disabled={e2eeVaultBusy}
-                        onClick={handleDeleteKeyVaultFromCloud}
-                        className="text-[10.5px] font-bold text-rose-500 hover:underline bg-transparent border-0 p-0 cursor-pointer"
-                      >
-                        クラウド上のバックアップ鍵を削除
-                      </button>
-                    </div>
-                  )}
-
-                  {/* オフライン手動バックアップ（補助） */}
-                  <details className="pt-1 border-t border-emerald-500/20">
+                  {/* 上級者向け：カスタムパスフレーズ保護＆オフライン手動バックアップ */}
+                  <details className="pt-1 border-t border-emerald-500/20" open={e2eeAutoSyncStatus === 'needs_passphrase'}>
                     <summary className="text-[11px] font-bold text-slate-500 dark:text-slate-400 cursor-pointer select-none">
-                      手動バックアップコードで移行する（オフライン用）
+                      詳細設定（カスタムパスフレーズ保護・手動バックアップ）
                     </summary>
-                    <div className="mt-2 space-y-2">
-                      <button
-                        type="button"
-                        onClick={handleExportE2eeBackup}
-                        className={`w-full py-1.5 px-3 rounded-xl text-[11px] font-black border cursor-pointer transition flex items-center justify-center gap-1.5 ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-emerald-300 hover:bg-slate-700' : 'bg-white border-emerald-200 text-emerald-700 hover:bg-emerald-50'}`}
-                      >
-                        <Icon name="Copy" size={13} />
-                        この端末の秘密鍵コードをコピー
-                      </button>
-                      <div className="flex gap-1.5">
-                        <input
-                          type="password"
-                          value={e2eeBackupImportInput}
-                          onChange={(e) => setE2eeBackupImportInput(e.target.value)}
-                          placeholder="別端末のバックアップコードを貼り付け..."
-                          className={`flex-1 min-w-0 px-3 py-1.5 rounded-xl text-xs border outline-none ${theme==='dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'}`}
-                        />
+                    <div className="mt-2.5 space-y-2.5">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-[10.5px] font-extrabold text-slate-600 dark:text-slate-300">
+                            カスタムパスフレーズ（任意・8文字以上）
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const gen = generateRecoveryPassphrase();
+                              setE2eeVaultPassphrase(gen);
+                              setShowE2eeVaultPass(true);
+                              handleCopyE2eeText(gen, 'リカバリーパスフレーズ');
+                            }}
+                            className="text-[10px] font-black text-purple-600 dark:text-purple-400 hover:underline bg-transparent border-0 p-0 cursor-pointer shrink-0"
+                          >
+                            ランダム生成＆コピー
+                          </button>
+                        </div>
+                        <div className="flex gap-1.5">
+                          <input
+                            type={showE2eeVaultPass ? 'text' : 'password'}
+                            value={e2eeVaultPassphrase}
+                            onChange={(e) => setE2eeVaultPassphrase(e.target.value)}
+                            placeholder="独自パスフレーズで保護/復元する場合..."
+                            className={`flex-1 min-w-0 px-3 py-1.5 rounded-xl text-xs font-mono border outline-none ${theme==='dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'}`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowE2eeVaultPass((v) => !v)}
+                            className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border cursor-pointer shrink-0 ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-200 text-slate-700'}`}
+                          >
+                            {showE2eeVaultPass ? '隠す' : '表示'}
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            disabled={e2eeVaultBusy || e2eeVaultPassphrase.trim().length < 8}
+                            onClick={handleBackupKeyVaultToCloud}
+                            className="py-1.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-[11px] font-black border-0 cursor-pointer transition"
+                          >
+                            独自パスで保存
+                          </button>
+                          <button
+                            type="button"
+                            disabled={e2eeVaultBusy || !e2eeVaultPassphrase.trim()}
+                            onClick={handleRestoreKeyVaultFromCloud}
+                            className="py-1.5 px-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 text-white text-[11px] font-black border-0 cursor-pointer transition"
+                          >
+                            独自パスで復元
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-emerald-500/15 space-y-1.5">
                         <button
                           type="button"
-                          disabled={!e2eeBackupImportInput.trim()}
-                          onClick={handleImportE2eeBackup}
-                          className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 text-white text-xs font-black border-0 cursor-pointer shrink-0 transition"
+                          onClick={handleExportE2eeBackup}
+                          className={`w-full py-1.5 px-3 rounded-xl text-[11px] font-black border cursor-pointer transition flex items-center justify-center gap-1.5 ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-emerald-300 hover:bg-slate-700' : 'bg-white border-emerald-200 text-emerald-700 hover:bg-emerald-50'}`}
                         >
-                          復元
+                          <Icon name="Copy" size={13} />
+                          手動バックアップコードをコピー
                         </button>
+                        <div className="flex gap-1.5">
+                          <input
+                            type="password"
+                            value={e2eeBackupImportInput}
+                            onChange={(e) => setE2eeBackupImportInput(e.target.value)}
+                            placeholder="手動バックアップコードを貼り付け..."
+                            className={`flex-1 min-w-0 px-3 py-1.5 rounded-xl text-xs border outline-none ${theme==='dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'}`}
+                          />
+                          <button
+                            type="button"
+                            disabled={!e2eeBackupImportInput.trim()}
+                            onClick={handleImportE2eeBackup}
+                            className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 text-white text-xs font-black border-0 cursor-pointer shrink-0 transition"
+                          >
+                            復元
+                          </button>
+                        </div>
                       </div>
+
+                      {e2eeCloudVault && (
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            disabled={e2eeVaultBusy}
+                            onClick={handleDeleteKeyVaultFromCloud}
+                            className="text-[10.5px] font-bold text-rose-500 hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                          >
+                            クラウド上のバックアップ鍵を削除
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </details>
                 </div>

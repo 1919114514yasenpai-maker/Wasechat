@@ -549,6 +549,14 @@ export function generateRecoveryPassphrase(): string {
   return chars.match(/.{1,4}/g)?.join('-') || chars;
 }
 
+// Deterministic per-account wrapping secret for frictionless automatic multi-device sync
+// Protected in Firestore by strictly owner-only security rules (e2ee_key_vaults/{userId})
+export async function deriveAutoVaultPassphrase(userId: string): Promise<string> {
+  const data = new TextEncoder().encode(`wasechat-auto-e2ee-vault-secret-v1:${userId}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return bytesToBase64Url(new Uint8Array(digest));
+}
+
 async function deriveVaultWrappingKey(
   userId: string,
   passphrase: string,
