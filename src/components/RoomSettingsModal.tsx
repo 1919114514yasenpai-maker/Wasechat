@@ -89,6 +89,13 @@ interface RoomSettingsModalProps {
   isPrivateRoom: boolean;
   onInviteFriend?: () => void;
   onLeavePrivateRoom?: () => void;
+  e2eeActive?: boolean;
+  e2eeStatusText?: string;
+  e2eeSafetyNumber?: string;
+  privateRoomE2eeKey?: string;
+  onSavePrivateRoomE2eeKey?: (key: string | null) => void;
+  onGenerateRandomE2eeKey?: () => string;
+  onCopyText?: (text: string, label: string) => void;
 }
 
 export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
@@ -105,12 +112,28 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   isPrivateRoom,
   onInviteFriend,
   onLeavePrivateRoom,
+  e2eeActive = false,
+  e2eeStatusText = '',
+  e2eeSafetyNumber = '',
+  privateRoomE2eeKey = '',
+  onSavePrivateRoomE2eeKey,
+  onGenerateRandomE2eeKey,
+  onCopyText,
 }) => {
+  const [roomKeyDraft, setRoomKeyDraft] = React.useState(privateRoomE2eeKey);
+
+  React.useEffect(() => {
+    if (isOpen) {
+      setRoomKeyDraft(privateRoomE2eeKey || '');
+    }
+  }, [isOpen, privateRoomE2eeKey, roomId]);
+
   if (!isOpen) return null;
 
+  const isDmRoom = roomId.startsWith('dm_');
   const isMuted = isRoomMutedForUser({ [roomId]: muteUntil }, roomId, nowTick);
   const remainingLabel = isMuted ? formatMuteRemainingLabel(muteUntil, nowTick) : '';
-  const roomTypeLabel = roomId.startsWith('dm_')
+  const roomTypeLabel = isDmRoom
     ? 'DM'
     : isPrivateRoom
     ? 'プライベートルーム'
@@ -122,7 +145,7 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
       onClick={onClose}
     >
       <div
-        className={`w-full max-w-md rounded-3xl border shadow-2xl overflow-hidden ${
+        className={`w-full max-w-md max-h-[88dvh] flex flex-col rounded-3xl border shadow-2xl overflow-hidden ${
           isDark
             ? 'bg-slate-900 border-slate-700/80 text-white'
             : 'bg-white border-slate-200 text-slate-900'
@@ -130,7 +153,7 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         <div
-          className={`px-5 py-4 border-b flex items-center justify-between ${
+          className={`px-5 py-4 border-b flex items-center justify-between shrink-0 ${
             isDark ? 'border-slate-800 bg-slate-950/60' : 'border-slate-100 bg-slate-50/80'
           }`}
         >
@@ -161,7 +184,130 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
           </button>
         </div>
 
-        <div className="p-5 space-y-5">
+        <div className="p-5 space-y-5 overflow-y-auto">
+          {/* E2EE（エンドツーエンド暗号化）設定 */}
+          {(isDmRoom || isPrivateRoom) && (
+            <div
+              className={`rounded-2xl border p-3.5 space-y-3 ${
+                e2eeActive
+                  ? 'bg-emerald-500/10 border-emerald-500/30'
+                  : isDark
+                  ? 'bg-slate-800/50 border-slate-700/80'
+                  : 'bg-slate-50 border-slate-200'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Icon
+                    name={e2eeActive ? 'ShieldCheck' : 'Shield'}
+                    size={16}
+                    className={e2eeActive ? 'text-emerald-500' : 'text-slate-400'}
+                  />
+                  <span className="text-xs font-black">エンドツーエンド暗号化 (E2EE)</span>
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded-lg text-[10px] font-black shrink-0 ${
+                    e2eeActive
+                      ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-300'
+                      : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {e2eeActive ? '保護中' : '待機中'}
+                </span>
+              </div>
+
+              {e2eeStatusText && (
+                <div className="text-[11px] font-bold text-slate-500 dark:text-slate-300 leading-relaxed">
+                  {e2eeStatusText}
+                </div>
+              )}
+
+              {isDmRoom && e2eeActive && e2eeSafetyNumber && (
+                <div
+                  className={`rounded-xl px-3 py-2.5 border flex items-center justify-between gap-2 ${
+                    isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-white border-emerald-200'
+                  }`}
+                >
+                  <div>
+                    <div className="text-[10px] font-black text-slate-400">安全番号（鍵指紋）</div>
+                    <div className="text-sm font-mono font-black tracking-widest text-emerald-600 dark:text-emerald-400 mt-0.5">
+                      {e2eeSafetyNumber}
+                    </div>
+                  </div>
+                  {onCopyText && (
+                    <button
+                      type="button"
+                      onClick={() => onCopyText(e2eeSafetyNumber, '安全番号')}
+                      className="p-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-300 border-0 cursor-pointer transition shrink-0"
+                      title="安全番号をコピー"
+                    >
+                      <Icon name="Copy" size={14} />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {isPrivateRoom && onSavePrivateRoomE2eeKey && (
+                <div className="space-y-2">
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={roomKeyDraft}
+                      onChange={(e) => setRoomKeyDraft(e.target.value)}
+                      placeholder="ルーム暗号化鍵（合言葉）を入力..."
+                      className={`flex-1 min-w-0 px-3 py-2 rounded-xl text-xs font-mono border outline-none focus:ring-1 focus:ring-emerald-500 ${
+                        isDark
+                          ? 'bg-slate-950 border-slate-700 text-white'
+                          : 'bg-white border-slate-300 text-slate-900'
+                      }`}
+                    />
+                    {onGenerateRandomE2eeKey && (
+                      <button
+                        type="button"
+                        onClick={() => setRoomKeyDraft(onGenerateRandomE2eeKey())}
+                        className="px-2.5 py-2 rounded-xl bg-slate-500/15 hover:bg-slate-500/25 text-[11px] font-black border-0 cursor-pointer shrink-0 transition"
+                        title="安全な鍵を自動生成"
+                      >
+                        生成
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onSavePrivateRoomE2eeKey(roomKeyDraft.trim() || null)}
+                      className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black border-0 cursor-pointer transition"
+                    >
+                      {roomKeyDraft.trim() ? 'この鍵でE2EEを有効化' : 'E2EEを解除'}
+                    </button>
+                    {privateRoomE2eeKey && onCopyText && (
+                      <button
+                        type="button"
+                        onClick={() => onCopyText(privateRoomE2eeKey, 'ルーム暗号化鍵')}
+                        className="px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-300 text-xs font-black border-0 cursor-pointer transition flex items-center gap-1 shrink-0"
+                      >
+                        <Icon name="Copy" size={13} />
+                        コピー
+                      </button>
+                    )}
+                    {privateRoomE2eeKey && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRoomKeyDraft('');
+                          onSavePrivateRoomE2eeKey(null);
+                        }}
+                        className="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 text-xs font-black border-0 cursor-pointer transition shrink-0"
+                      >
+                        解除
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* 通知ミュート設定 */}
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">

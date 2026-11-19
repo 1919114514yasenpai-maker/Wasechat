@@ -55,6 +55,24 @@
       },
       "required": []
     },
+    "E2eeKeyVault": {
+      "title": "E2eeKeyVault",
+      "description": "Zero-knowledge passphrase-encrypted E2EE private key vault accessible strictly by the authenticated account owner for multi-device key sync.",
+      "type": "object",
+      "properties": {
+        "v": { "type": "integer" },
+        "userId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "minLength": 1, "maxLength": 48 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "pubB64": { "type": "string", "minLength": 40, "maxLength": 128 },
+        "kdf": { "type": "string", "enum": ["PBKDF2-SHA256"] },
+        "iterations": { "type": "integer" },
+        "saltB64": { "type": "string", "minLength": 16, "maxLength": 64 },
+        "ivB64": { "type": "string", "minLength": 12, "maxLength": 32 },
+        "ciphertextB64": { "type": "string", "minLength": 32, "maxLength": 12000 },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["v", "userId", "ownerUid", "pubB64", "kdf", "iterations", "saltB64", "ivB64", "ciphertextB64", "updatedAt"]
+    },
     "Message": {
       "title": "Message",
       "description": "Standard instant messaging log within a room.",
@@ -493,6 +511,10 @@
     "/artifacts/{appId}/public/data/inbox_notifications/{notifId}": {
       "schema": "InboxNotification",
       "description": "Recipient-isolated @mention, reply, and like notification inbox entries."
+    },
+    "/artifacts/{appId}/public/data/e2ee_key_vaults/{userId}": {
+      "schema": "E2eeKeyVault",
+      "description": "Owner-only encrypted E2EE private key vault for secure multi-device synchronization."
     }
   }
 }

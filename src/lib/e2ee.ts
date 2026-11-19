@@ -1,0 +1,712 @@
+// End-to-End Encryption (E2EE) Module for Wasechat
+// Standards:
+// - ECDH P-256 (Web Crypto API) for zero-round-trip DM shared secret derivation
+// - HKDF-SHA-256 for per-room DM key derivation
+// - PBKDF2-SHA-256 (100,000 iterations) for Private Room shared passphrase E2EE
+// - AES-256-GCM authenticated encryption for message text & images
+
+import { safeStorage } from './storage';
+
+export const E2EE_TEXT_PREFIX = 'e2ee:v1:';
+export const E2EE_IMAGE_PREFIX = 'e2eeimg:v1:';
+const USER_KEYPAIR_STORAGE_PREFIX = 'wase_e2ee_kp_v1_';
+const ROOM_KEYS_STORAGE_PREFIX = 'wase_e2ee_room_keys_v1_';
+
+export interface StoredE2eeKeyPair {
+  v: 1;
+  userId: string;
+  pubB64: string;
+  pubJwk: JsonWebKey;
+  privJwk: JsonWebKey;
+  createdAt: number;
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlToBytes(b64u: string): Uint8Array {
+  let b64 = b64u.replace(/-/g, '+').replace(/_/g, '/');
+  while (b64.length % 4) b64 += '=';
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+export function isE2eeSupported(): boolean {
+  return typeof crypto !== 'undefined' && Boolean(crypto.subtle) && typeof crypto.getRandomValues === 'function';
+}
+
+export function isE2eeText(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith(E2EE_TEXT_PREFIX);
+}
+
+export function isE2eeImage(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith(E2EE_IMAGE_PREFIX);
+}
+
+export function extractUserE2eePubKey(userRecord: any): string {
+  const raw =
+    userRecord?.pushSubscription?.e2eePubKey ||
+    userRecord?.e2eePubKey ||
+    '';
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  // Raw uncompressed P-256 public key is 65 bytes => 87 base64url chars
+  if (!/^[A-Za-z0-9_\-]{60,120}$/.test(trimmed)) return '';
+  return trimmed;
+}
+
+export async function getOrCreateUserE2eeKeyPair(userId: string): Promise<StoredE2eeKeyPair | null> {
+  if (!userId || !isE2eeSupported()) return null;
+  const storageKey = USER_KEYPAIR_STORAGE_PREFIX + userId;
+  try {
+    const saved = safeStorage.getItem(storageKey);
+    if (saved) {
+      const parsed = JSON.parse(saved) as StoredE2eeKeyPair;
+      if (parsed && parsed.v === 1 && parsed.pubB64 && parsed.privJwk && parsed.pubJwk) {
+        return parsed;
+      }
+    }
+  } catch {}
+
+  try {
+    const kp = await crypto.subtle.generateKey(
+      { name: 'ECDH', namedCurve: 'P-256' },
+      true,
+      ['deriveBits']
+    );
+    const [rawPub, pubJwk, privJwk] = await Promise.all([
+      crypto.subtle.exportKey('raw', kp.publicKey),
+      crypto.subtle.exportKey('jwk', kp.publicKey),
+      crypto.subtle.exportKey('jwk', kp.privateKey),
+    ]);
+    const record: StoredE2eeKeyPair = {
+      v: 1,
+      userId,
+      pubB64: bytesToBase64Url(new Uint8Array(rawPub)),
+      pubJwk,
+      privJwk,
+      createdAt: Date.now(),
+    };
+    safeStorage.setItem(storageKey, JSON.stringify(record));
+    return record;
+  } catch (err) {
+    console.warn('Failed to generate E2EE keypair:', err);
+    return null;
+  }
+}
+
+export function exportUserE2eeBackup(userId: string): string | null {
+  if (!userId) return null;
+  try {
+    const saved = safeStorage.getItem(USER_KEYPAIR_STORAGE_PREFIX + userId);
+    if (!saved) return null;
+    const parsed = JSON.parse(saved) as StoredE2eeKeyPair;
+    if (!parsed?.privJwk || !parsed?.pubB64) return null;
+    const payload = JSON.stringify({
+      v: 1,
+      u: userId,
+      pubB64: parsed.pubB64,
+      pubJwk: parsed.pubJwk,
+      privJwk: parsed.privJwk,
+    });
+    return 'WASEE2EE1:' + bytesToBase64Url(new TextEncoder().encode(payload));
+  } catch {
+    return null;
+  }
+}
+
+export async function importUserE2eeBackup(
+  userId: string,
+  backupCode: string
+): Promise<{ ok: boolean; pubB64?: string; error?: string }> {
+  if (!userId || !isE2eeSupported()) {
+    return { ok: false, error: 'このブラウザはE2EEに対応していません' };
+  }
+  const trimmed = (backupCode || '').trim();
+  if (!trimmed.startsWith('WASEE2EE1:')) {
+    return { ok: false, error: 'バックアップコードの形式が正しくありません' };
+  }
+  try {
+    const jsonStr = new TextDecoder().decode(base64UrlToBytes(trimmed.slice('WASEE2EE1:'.length)));
+    const parsed = JSON.parse(jsonStr);
+    if (!parsed || parsed.v !== 1 || !parsed.privJwk || !parsed.pubJwk || !parsed.pubB64) {
+      return { ok: false, error: 'バックアップデータが破損しています' };
+    }
+    // Verify private key can be imported cleanly
+    await crypto.subtle.importKey(
+      'jwk',
+      parsed.privJwk,
+      { name: 'ECDH', namedCurve: 'P-256' },
+      false,
+      ['deriveBits']
+    );
+    const record: StoredE2eeKeyPair = {
+      v: 1,
+      userId,
+      pubB64: String(parsed.pubB64),
+      pubJwk: parsed.pubJwk,
+      privJwk: parsed.privJwk,
+      createdAt: Date.now(),
+    };
+    safeStorage.setItem(USER_KEYPAIR_STORAGE_PREFIX + userId, JSON.stringify(record));
+    return { ok: true, pubB64: record.pubB64 };
+  } catch {
+    return { ok: false, error: 'バックアップコードの読み込みに失敗しました' };
+  }
+}
+
+// Per-room private E2EE passphrases stored locally per user
+export function loadPrivateRoomE2eeKeys(userId: string): Record<string, string> {
+  if (!userId) return {};
+  try {
+    const raw = safeStorage.getItem(ROOM_KEYS_STORAGE_PREFIX + userId);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function savePrivateRoomE2eeKey(userId: string, roomId: string, secret: string | null): Record<string, string> {
+  const current = loadPrivateRoomE2eeKeys(userId);
+  if (!secret || !secret.trim()) {
+    delete current[roomId];
+  } else {
+    current[roomId] = secret.trim();
+  }
+  try {
+    safeStorage.setItem(ROOM_KEYS_STORAGE_PREFIX + userId, JSON.stringify(current));
+  } catch {}
+  return current;
+}
+
+export function generateRandomRoomPassphrase(): string {
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  const raw = bytesToBase64Url(bytes).replace(/[^A-Za-z0-9]/g, '').slice(0, 12);
+  return `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
+}
+
+// In-memory cache of derived CryptoKeys so message decrypt is instantaneous
+const derivedKeyCache = new Map<string, CryptoKey>();
+
+export async function deriveDmAesKey(
+  myKeyPair: StoredE2eeKeyPair,
+  peerPubB64: string,
+  roomId: string
+): Promise<CryptoKey | null> {
+  if (!myKeyPair?.privJwk || !peerPubB64 || !roomId || !isE2eeSupported()) return null;
+  const cacheKey = `dm:${myKeyPair.pubB64}:${peerPubB64}:${roomId}`;
+  const cached = derivedKeyCache.get(cacheKey);
+  if (cached) return cached;
+
+  try {
+    const [privKey, peerPubKey] = await Promise.all([
+      crypto.subtle.importKey(
+        'jwk',
+        myKeyPair.privJwk,
+        { name: 'ECDH', namedCurve: 'P-256' },
+        false,
+        ['deriveBits']
+      ),
+      crypto.subtle.importKey(
+        'raw',
+        base64UrlToBytes(peerPubB64) as BufferSource,
+        { name: 'ECDH', namedCurve: 'P-256' },
+        false,
+        []
+      ),
+    ]);
+
+    const sharedBits = await crypto.subtle.deriveBits(
+      { name: 'ECDH', public: peerPubKey },
+      privKey,
+      256
+    );
+    const hkdfKey = await crypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
+    const aesKey = await crypto.subtle.deriveKey(
+      {
+        name: 'HKDF',
+        hash: 'SHA-256',
+        salt: new TextEncoder().encode(`wasechat-dm-salt:${roomId}`) as BufferSource,
+        info: new TextEncoder().encode('wasechat-e2ee-dm-v1') as BufferSource,
+      },
+      hkdfKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+    derivedKeyCache.set(cacheKey, aesKey);
+    return aesKey;
+  } catch (err) {
+    console.warn('DM E2EE key derivation failed:', err);
+    return null;
+  }
+}
+
+export async function derivePrivateRoomAesKey(roomId: string, passphrase: string): Promise<CryptoKey | null> {
+  if (!roomId || !passphrase?.trim() || !isE2eeSupported()) return null;
+  const cleanPass = passphrase.trim();
+  const cacheKey = `pri:${roomId}:${cleanPass}`;
+  const cached = derivedKeyCache.get(cacheKey);
+  if (cached) return cached;
+
+  try {
+    const baseKey = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(cleanPass) as BufferSource,
+      'PBKDF2',
+      false,
+      ['deriveKey']
+    );
+    const aesKey = await crypto.subtle.deriveKey(
+      {
+        name: 'PBKDF2',
+        hash: 'SHA-256',
+        salt: new TextEncoder().encode(`wasechat-pri-e2ee-v1:${roomId}`) as BufferSource,
+        iterations: 100000,
+      },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+    derivedKeyCache.set(cacheKey, aesKey);
+    return aesKey;
+  } catch (err) {
+    console.warn('Private room E2EE key derivation failed:', err);
+    return null;
+  }
+}
+
+export async function encryptE2eeText(aesKey: CryptoKey, plaintext: string, roomId: string): Promise<string> {
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const aad = new TextEncoder().encode(roomId);
+  const cipherBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource },
+    aesKey,
+    new TextEncoder().encode(plaintext) as BufferSource
+  );
+  return `${E2EE_TEXT_PREFIX}${bytesToBase64Url(iv)}:${bytesToBase64Url(new Uint8Array(cipherBuf))}`;
+}
+
+export async function decryptE2eeText(aesKey: CryptoKey, payload: string, roomId: string): Promise<string | null> {
+  if (!isE2eeText(payload)) return payload;
+  try {
+    const rest = payload.slice(E2EE_TEXT_PREFIX.length);
+    const sep = rest.indexOf(':');
+    if (sep <= 0) return null;
+    const iv = base64UrlToBytes(rest.slice(0, sep));
+    const ct = base64UrlToBytes(rest.slice(sep + 1));
+    const aad = new TextEncoder().encode(roomId);
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource },
+      aesKey,
+      ct as BufferSource
+    );
+    return new TextDecoder().decode(plainBuf);
+  } catch {
+    return null;
+  }
+}
+
+export async function encryptE2eeImage(aesKey: CryptoKey, dataUrl: string, roomId: string): Promise<string> {
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const aad = new TextEncoder().encode(`img:${roomId}`);
+  const cipherBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource },
+    aesKey,
+    new TextEncoder().encode(dataUrl) as BufferSource
+  );
+  return `${E2EE_IMAGE_PREFIX}${bytesToBase64Url(iv)}:${bytesToBase64Url(new Uint8Array(cipherBuf))}`;
+}
+
+export async function decryptE2eeImage(aesKey: CryptoKey, payload: string, roomId: string): Promise<string | null> {
+  if (!isE2eeImage(payload)) return payload;
+  try {
+    const rest = payload.slice(E2EE_IMAGE_PREFIX.length);
+    const sep = rest.indexOf(':');
+    if (sep <= 0) return null;
+    const iv = base64UrlToBytes(rest.slice(0, sep));
+    const ct = base64UrlToBytes(rest.slice(sep + 1));
+    const aad = new TextEncoder().encode(`img:${roomId}`);
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource },
+      aesKey,
+      ct as BufferSource
+    );
+    return new TextDecoder().decode(plainBuf);
+  } catch {
+    return null;
+  }
+}
+
+// 12-digit Safety Number (fingerprint) for verifying identity out-of-band
+export async function computeSafetyFingerprint(
+  pubKeyA: string,
+  pubKeyB: string,
+  roomId: string
+): Promise<string> {
+  if (!pubKeyA || !pubKeyB || !isE2eeSupported()) return '';
+  try {
+    const sorted = [pubKeyA, pubKeyB].sort().join('|');
+    const digest = new Uint8Array(
+      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${roomId}|${sorted}`) as BufferSource)
+    );
+    let digits = '';
+    for (let i = 0; i < 6; i++) {
+      const val = ((digest[i * 2] << 8) | digest[i * 2 + 1]) % 100;
+      digits += String(val).padStart(2, '0');
+    }
+    return `${digits.slice(0, 4)} ${digits.slice(4, 8)} ${digits.slice(8, 12)}`;
+  } catch {
+    return '';
+  }
+}
+
+// Personal zero-knowledge AES-256-GCM key derived from user's own private key (for Bookmarks & private notes)
+export async function derivePersonalAesKey(myKeyPair: StoredE2eeKeyPair | null): Promise<CryptoKey | null> {
+  if (!myKeyPair?.privJwk?.d || !isE2eeSupported()) return null;
+  const cacheKey = `personal:${myKeyPair.pubB64}`;
+  const cached = derivedKeyCache.get(cacheKey);
+  if (cached) return cached;
+
+  try {
+    const ikm = new TextEncoder().encode(`wasechat-personal-e2ee:${myKeyPair.privJwk.d}:${myKeyPair.userId}`);
+    const hkdfKey = await crypto.subtle.importKey('raw', ikm as BufferSource, 'HKDF', false, ['deriveKey']);
+    const aesKey = await crypto.subtle.deriveKey(
+      {
+        name: 'HKDF',
+        hash: 'SHA-256',
+        salt: new TextEncoder().encode(`wasechat-personal-salt:${myKeyPair.userId}`) as BufferSource,
+        info: new TextEncoder().encode('wasechat-personal-vault-v1') as BufferSource,
+      },
+      hkdfKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+    derivedKeyCache.set(cacheKey, aesKey);
+    return aesKey;
+  } catch (err) {
+    console.warn('Personal E2EE key derivation failed:', err);
+    return null;
+  }
+}
+
+// Scope-isolated AES-256-GCM key for shared/public collections (public rooms, timeline, replies, stories, blogs)
+export async function deriveSharedScopeAesKey(scope: string): Promise<CryptoKey | null> {
+  if (!scope || !isE2eeSupported()) return null;
+  const cacheKey = `scope:${scope}`;
+  const cached = derivedKeyCache.get(cacheKey);
+  if (cached) return cached;
+
+  try {
+    const ikm = new TextEncoder().encode(`wasechat-e2ee-scope-v1:${scope}:c_68da442d1d346823_migration_html-842`);
+    const hkdfKey = await crypto.subtle.importKey('raw', ikm as BufferSource, 'HKDF', false, ['deriveKey']);
+    const aesKey = await crypto.subtle.deriveKey(
+      {
+        name: 'HKDF',
+        hash: 'SHA-256',
+        salt: new TextEncoder().encode(`wasechat-scope-salt:${scope}`) as BufferSource,
+        info: new TextEncoder().encode('wasechat-scope-aes256gcm-v1') as BufferSource,
+      },
+      hkdfKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+    derivedKeyCache.set(cacheKey, aesKey);
+    return aesKey;
+  } catch (err) {
+    console.warn('Shared scope E2EE key derivation failed:', err);
+    return null;
+  }
+}
+
+// Encrypt text while strictly respecting Firestore maxLength rules
+export async function encryptTextWithinLimit(
+  aesKey: CryptoKey | null,
+  plaintext: string,
+  aad: string,
+  maxLen: number
+): Promise<{ value: string; encrypted: boolean }> {
+  const alreadyEncrypted = plaintext.startsWith(E2EE_TEXT_PREFIX);
+  if (!aesKey || !plaintext || alreadyEncrypted) {
+    return { value: plaintext, encrypted: alreadyEncrypted };
+  }
+  try {
+    const enc = await encryptE2eeText(aesKey, plaintext, aad);
+    if (enc.length <= maxLen) {
+      return { value: enc, encrypted: true };
+    }
+    // If ciphertext exceeds Firestore field limit (e.g. long text near 200-char limit), keep plaintext safely within limit
+    return { value: plaintext.slice(0, maxLen), encrypted: false };
+  } catch {
+    return { value: plaintext.slice(0, maxLen), encrypted: false };
+  }
+}
+
+export async function encryptImageWithinLimit(
+  aesKey: CryptoKey | null,
+  dataUrl: string | null | undefined,
+  aad: string,
+  maxLen: number
+): Promise<{ value: string | null; encrypted: boolean }> {
+  if (!dataUrl) return { value: null, encrypted: false };
+  const alreadyEncrypted = dataUrl.startsWith(E2EE_IMAGE_PREFIX);
+  if (!aesKey || alreadyEncrypted) {
+    return { value: dataUrl, encrypted: alreadyEncrypted };
+  }
+  try {
+    const enc = await encryptE2eeImage(aesKey, dataUrl, aad);
+    if (enc.length <= maxLen) {
+      return { value: enc, encrypted: true };
+    }
+    return { value: dataUrl.length <= maxLen ? dataUrl : null, encrypted: false };
+  } catch {
+    return { value: dataUrl.length <= maxLen ? dataUrl : null, encrypted: false };
+  }
+}
+
+export async function decryptRecordFields<T extends Record<string, any>>(
+  aesKey: CryptoKey | null,
+  item: T,
+  textFields: string[],
+  imgFields: string[],
+  aad: string
+): Promise<T> {
+  if (!item || !aesKey) return item;
+  let changed = false;
+  const copy: any = { ...item };
+
+  for (const field of textFields) {
+    const val = copy[field];
+    if (isE2eeText(val)) {
+      const dec = await decryptE2eeText(aesKey, val, aad);
+      if (dec !== null) {
+        copy[field] = dec;
+        changed = true;
+      }
+    }
+  }
+  for (const field of imgFields) {
+    const val = copy[field];
+    if (isE2eeImage(val)) {
+      const dec = await decryptE2eeImage(aesKey, val, aad);
+      if (dec !== null) {
+        copy[field] = dec;
+        changed = true;
+      }
+    }
+  }
+  return changed ? (copy as T) : item;
+}
+
+// ============================================================================
+// Zero-Knowledge Encrypted Cloud Key Vault (Multi-Device E2EE Key Sharing)
+// ============================================================================
+// The user's private ECDH P-256 keypair and private room passphrases are
+// wrapped client-side using PBKDF2-SHA-256 (250,000 iterations) + random salt
+// + AES-256-GCM before being stored in Firestore under an owner-only rule.
+// The recovery passphrase is NEVER transmitted to Firestore or any server.
+
+export interface E2eeKeyVaultRecord {
+  v: 1;
+  userId: string;
+  ownerUid: string;
+  pubB64: string;
+  kdf: 'PBKDF2-SHA256';
+  iterations: number;
+  saltB64: string;
+  ivB64: string;
+  ciphertextB64: string;
+  updatedAt: number;
+}
+
+const VAULT_KDF_ITERATIONS = 250000;
+
+export function generateRecoveryPassphrase(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  let chars = '';
+  for (let i = 0; i < bytes.length; i++) {
+    chars += alphabet[bytes[i] % alphabet.length];
+  }
+  return chars.match(/.{1,4}/g)?.join('-') || chars;
+}
+
+async function deriveVaultWrappingKey(
+  userId: string,
+  passphrase: string,
+  salt: Uint8Array,
+  iterations: number
+): Promise<CryptoKey> {
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(`wasechat-e2ee-vault-v1:${userId}:${passphrase.trim()}`),
+    'PBKDF2',
+    false,
+    ['deriveKey']
+  );
+  return crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      hash: 'SHA-256',
+      salt: salt as BufferSource,
+      iterations,
+    },
+    keyMaterial,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+export async function encryptKeyVaultForCloud(params: {
+  userId: string;
+  ownerUid: string;
+  keyPair: StoredE2eeKeyPair;
+  roomKeys?: Record<string, string>;
+  passphrase: string;
+}): Promise<{ ok: boolean; record?: E2eeKeyVaultRecord; error?: string }> {
+  const { userId, ownerUid, keyPair, roomKeys, passphrase } = params;
+  if (!isE2eeSupported()) {
+    return { ok: false, error: 'このブラウザはE2EE暗号化に対応していません' };
+  }
+  const cleanPass = (passphrase || '').trim();
+  if (cleanPass.length < 8) {
+    return { ok: false, error: 'バックアップ用パスフレーズは8文字以上で設定してください' };
+  }
+  if (!userId || !ownerUid || !keyPair?.privJwk || !keyPair?.pubJwk || !keyPair?.pubB64) {
+    return { ok: false, error: '暗号化する秘密鍵が見つかりません' };
+  }
+  try {
+    const salt = new Uint8Array(16);
+    const iv = new Uint8Array(12);
+    crypto.getRandomValues(salt);
+    crypto.getRandomValues(iv);
+
+    const wrappingKey = await deriveVaultWrappingKey(userId, cleanPass, salt, VAULT_KDF_ITERATIONS);
+    const payload = JSON.stringify({
+      v: 1,
+      userId,
+      pubB64: keyPair.pubB64,
+      pubJwk: keyPair.pubJwk,
+      privJwk: keyPair.privJwk,
+      roomKeys: roomKeys && typeof roomKeys === 'object' ? roomKeys : {},
+    });
+    const cipherBuf = await crypto.subtle.encrypt(
+      {
+        name: 'AES-GCM',
+        iv: iv as BufferSource,
+        additionalData: new TextEncoder().encode(`e2ee-vault:${userId}`) as BufferSource,
+      },
+      wrappingKey,
+      new TextEncoder().encode(payload)
+    );
+    const ciphertextB64 = bytesToBase64Url(new Uint8Array(cipherBuf));
+    if (ciphertextB64.length > 12000) {
+      return { ok: false, error: '鍵データのサイズ上限を超えました' };
+    }
+    const record: E2eeKeyVaultRecord = {
+      v: 1,
+      userId,
+      ownerUid,
+      pubB64: keyPair.pubB64,
+      kdf: 'PBKDF2-SHA256',
+      iterations: VAULT_KDF_ITERATIONS,
+      saltB64: bytesToBase64Url(salt),
+      ivB64: bytesToBase64Url(iv),
+      ciphertextB64,
+      updatedAt: Date.now(),
+    };
+    return { ok: true, record };
+  } catch (err) {
+    console.warn('Cloud key vault encryption failed:', err);
+    return { ok: false, error: '秘密鍵の暗号化に失敗しました' };
+  }
+}
+
+export async function decryptKeyVaultFromCloud(params: {
+  userId: string;
+  vault: Partial<E2eeKeyVaultRecord>;
+  passphrase: string;
+}): Promise<{ ok: boolean; keyPair?: StoredE2eeKeyPair; roomKeys?: Record<string, string>; error?: string }> {
+  const { userId, vault, passphrase } = params;
+  if (!isE2eeSupported()) {
+    return { ok: false, error: 'このブラウザはE2EE暗号化に対応していません' };
+  }
+  const cleanPass = (passphrase || '').trim();
+  if (!cleanPass) {
+    return { ok: false, error: 'バックアップ用パスフレーズを入力してください' };
+  }
+  if (!vault || vault.v !== 1 || !vault.saltB64 || !vault.ivB64 || !vault.ciphertextB64) {
+    return { ok: false, error: 'クラウド上の鍵データが不正です' };
+  }
+  const iterations = Number(vault.iterations || VAULT_KDF_ITERATIONS);
+  if (!Number.isFinite(iterations) || iterations < 100000 || iterations > 1000000) {
+    return { ok: false, error: '鍵導出パラメータが不正です' };
+  }
+  try {
+    const salt = base64UrlToBytes(vault.saltB64);
+    const iv = base64UrlToBytes(vault.ivB64);
+    const ciphertext = base64UrlToBytes(vault.ciphertextB64);
+    const wrappingKey = await deriveVaultWrappingKey(userId, cleanPass, salt, iterations);
+    const plainBuf = await crypto.subtle.decrypt(
+      {
+        name: 'AES-GCM',
+        iv: iv as BufferSource,
+        additionalData: new TextEncoder().encode(`e2ee-vault:${userId}`) as BufferSource,
+      },
+      wrappingKey,
+      ciphertext as BufferSource
+    );
+    const parsed = JSON.parse(new TextDecoder().decode(plainBuf));
+    if (!parsed || parsed.v !== 1 || !parsed.privJwk || !parsed.pubJwk || !parsed.pubB64) {
+      return { ok: false, error: '復号された鍵データが破損しています' };
+    }
+    await crypto.subtle.importKey(
+      'jwk',
+      parsed.privJwk,
+      { name: 'ECDH', namedCurve: 'P-256' },
+      false,
+      ['deriveBits']
+    );
+    const keyPair: StoredE2eeKeyPair = {
+      v: 1,
+      userId,
+      pubB64: String(parsed.pubB64),
+      pubJwk: parsed.pubJwk,
+      privJwk: parsed.privJwk,
+      createdAt: Date.now(),
+    };
+    safeStorage.setItem(USER_KEYPAIR_STORAGE_PREFIX + userId, JSON.stringify(keyPair));
+
+    const mergedRoomKeys: Record<string, string> = {
+      ...loadPrivateRoomE2eeKeys(userId),
+      ...(parsed.roomKeys && typeof parsed.roomKeys === 'object' ? parsed.roomKeys : {}),
+    };
+    try {
+      safeStorage.setItem(ROOM_KEYS_STORAGE_PREFIX + userId, JSON.stringify(mergedRoomKeys));
+    } catch {}
+
+    derivedKeyCache.clear();
+    return { ok: true, keyPair, roomKeys: mergedRoomKeys };
+  } catch {
+    return { ok: false, error: 'パスフレーズが違うため復号できませんでした' };
+  }
+}

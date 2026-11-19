@@ -136,6 +136,21 @@ service cloud.firestore {
              (!('masterKey' in data) || (data.masterKey is string && data.masterKey.size() <= 128));
     }
 
+    function isValidE2eeKeyVault(data) {
+      return data.keys().hasAll(['v', 'userId', 'ownerUid', 'pubB64', 'kdf', 'iterations', 'saltB64', 'ivB64', 'ciphertextB64', 'updatedAt']) &&
+             data.keys().hasOnly(['v', 'userId', 'ownerUid', 'pubB64', 'kdf', 'iterations', 'saltB64', 'ivB64', 'ciphertextB64', 'updatedAt']) &&
+             data.v == 1 &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 48 && data.userId.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 && data.ownerUid == request.auth.uid &&
+             data.pubB64 is string && data.pubB64.size() >= 40 && data.pubB64.size() <= 128 &&
+             data.kdf == 'PBKDF2-SHA256' &&
+             data.iterations is int && data.iterations >= 100000 && data.iterations <= 1000000 &&
+             data.saltB64 is string && data.saltB64.size() >= 16 && data.saltB64.size() <= 64 &&
+             data.ivB64 is string && data.ivB64.size() >= 12 && data.ivB64.size() <= 32 &&
+             data.ciphertextB64 is string && data.ciphertextB64.size() >= 32 && data.ciphertextB64.size() <= 12000 &&
+             data.updatedAt is number && data.updatedAt > 0;
+    }
+
     function isValidBan(data) {
       return data.keys().hasAll(['banned', 'time']) &&
              data.keys().hasOnly(['banned', 'time', 'adminId', 'reason']) &&
@@ -536,6 +551,27 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(userId) && isValidUserSecret(incoming()) && (ownsCustomId(appId, userId) || isAdmin(appId));
         allow update: if isSignedIn() && isValidId(userId) && isValidUserSecret(incoming()) && (ownsCustomId(appId, userId) || isAdmin(appId));
         allow list, delete: if false;
+      }
+
+      // -- E2EE ENCRYPTED PRIVATE KEY VAULT (STRICTLY OWNER-ONLY, NO ADMIN ACCESS, NO LISTING) --
+      match /e2ee_key_vaults/{userId} {
+        allow get: if isSignedIn() && isValidId(userId) && ownsCustomId(appId, userId);
+        allow list: if false;
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidE2eeKeyVault(incoming()) &&
+                         incoming().userId == userId &&
+                         incoming().ownerUid == request.auth.uid &&
+                         ownsCustomId(appId, userId);
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidE2eeKeyVault(incoming()) &&
+                         incoming().userId == userId &&
+                         incoming().userId == existing().userId &&
+                         incoming().ownerUid == request.auth.uid &&
+                         ownsCustomId(appId, userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'pubB64', 'kdf', 'iterations', 'saltB64', 'ivB64', 'ciphertextB64', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(userId) && ownsCustomId(appId, userId);
       }
 
       // -- MESSAGES --

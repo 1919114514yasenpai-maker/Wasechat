@@ -151,6 +151,17 @@ app.get("/sw.js", (_req, res) => {
   res.sendFile(swPath);
 });
 
+// Standalone Terms of Service & Privacy Policy routes
+app.get(["/terms", "/terms/"], (_req, res) => {
+  const filePath = path.join(process.cwd(), process.env.NODE_ENV !== "production" ? "public/terms.html" : "dist/terms.html");
+  res.sendFile(filePath);
+});
+
+app.get(["/privacy", "/privacy/"], (_req, res) => {
+  const filePath = path.join(process.cwd(), process.env.NODE_ENV !== "production" ? "public/privacy.html" : "dist/privacy.html");
+  res.sendFile(filePath);
+});
+
 // Authenticated Web Push gateway (Firebase ID token verified, SSRF-protected & rate-limited)
 app.post("/api/send-push", async (req: any, res: any) => {
   res.set("Cache-Control", "private, max-age=0, s-maxage=0, no-cache, no-store");

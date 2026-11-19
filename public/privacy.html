@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>プライバシーポリシー | Wasechat</title>
+  <meta name="description" content="Wasechat プライバシーポリシー" />
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #7c3aed;
+      --accent-soft: rgba(124, 58, 237, 0.08);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #020617;
+        --card: #0f172a;
+        --border: #1e293b;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --accent: #a78bfa;
+        --accent-soft: rgba(167, 139, 250, 0.12);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Kaku Gothic ProN", "Hiragino Sans", Meiryo, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.75;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap {
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 32px 18px 64px;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 24px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--text);
+      font-weight: 900;
+      font-size: 18px;
+      letter-spacing: -0.02em;
+    }
+    .brand-badge {
+      width: 32px;
+      height: 32px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #7c3aed, #4f46e5);
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 900;
+      font-size: 15px;
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .nav a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    .nav a:hover { text-decoration: underline; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 28px 24px;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.05);
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 24px;
+      font-weight: 900;
+      letter-spacing: -0.02em;
+    }
+    .lead {
+      margin: 0 0 24px;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    h2 {
+      margin: 26px 0 10px;
+      font-size: 16px;
+      font-weight: 800;
+      color: var(--accent);
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--border);
+    }
+    p, li {
+      font-size: 14.5px;
+      color: var(--text);
+    }
+    ul {
+      padding-left: 20px;
+      margin: 8px 0 12px;
+    }
+    li { margin-bottom: 6px; }
+    .footer {
+      margin-top: 28px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 9px 16px;
+      border-radius: 12px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      text-decoration: none;
+      font-weight: 800;
+      font-size: 13px;
+    }
+    .btn:hover { opacity: 0.85; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <a href="/" class="brand">
+        <span class="brand-badge">W</span>
+        <span>Wasechat</span>
+      </a>
+      <nav class="nav" aria-label="法務ページナビゲーション">
+        <a href="/terms">利用規約</a>
+        <a href="/">アプリへ戻る</a>
+      </nav>
+    </header>
+
+    <main class="card">
+      <h1>Wasechat プライバシーポリシー</h1>
+      <p class="lead">
+        Wasechat（以下、「本サービス」といいます）における個人情報およびデータ取り扱いに関するポリシーです。
+      </p>
+
+      <h2>1. 収集するデータについて</h2>
+      <p>本サービスでは、サービス提供および向上のため、以下のデータを収集・保管します。</p>
+      <ul>
+        <li>ユーザーが登録したID、ハッシュ化されたパスワード、パスキー公開鍵およびE2EE公開鍵</li>
+        <li>投稿されたつぶやき、画像、チャットメッセージ、ストーリー、ブログ、ブックマーク等のデータ</li>
+        <li>スタンプの購入・着せ替え等に関するデータ（コイン残高など）</li>
+        <li>プッシュ通知配信用のサブスクリプション情報、アクセスログ、最終アクティブ時間</li>
+      </ul>
+
+      <h2>2. データの利用目的</h2>
+      <p>収集したデータは、以下の目的のために利用されます。</p>
+      <ul>
+        <li>本サービスを正常に稼働・提供し、メッセージや通知を配信するため</li>
+        <li>不正アクセスの防止、BAN管理、アカウント保護のため</li>
+        <li>サービス改善、学術・コミュニティ発展のための統計的分析</li>
+      </ul>
+
+      <h2>3. データの保持とセキュリティ（E2EEを含む）</h2>
+      <ul>
+        <li>メッセージ、つぶやき、ストーリー、ブログ、ブックマーク等のコンテンツは、送信時にクライアント側で自動的にエンドツーエンド暗号化（AES-256-GCM / ECDH P-256）されて保存されます。</li>
+        <li>プッシュ通知および通知ボックス表示のため、通知送信時に必要な範囲でプレビューテキストを配信します。</li>
+        <li>パスワードや機密情報はセキュリティ標準に基づきハッシュ化・保護され、Firestore上のデータはセキュリティルールによってアクセス権限を制御しています。</li>
+      </ul>
+
+      <h2>4. 第三者提供について</h2>
+      <p>
+        ユーザー個人の同意なく、収集した情報を第三者に開示または提供することはありません。ただし、法令に基づく場合、および命にかかわる緊急時はこの限りではありません。
+      </p>
+
+      <h2>5. ポリシーの変更と適用</h2>
+      <p>
+        管理者は予告なくプライバシーポリシーを更新することができ、更新内容は本サービス上に掲載された時点から有効となります。
+      </p>
+
+      <div class="footer">
+        <span>Wasechat</span>
+        <div style="display:flex; gap:10px; flex-wrap:wrap;">
+          <a href="/terms" class="btn">利用規約を見る</a>
+          <a href="/" class="btn">Wasechatを開く</a>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

@@ -28,6 +28,35 @@ import {
   hasLocalPqPasskeyIdentity,
   randomBytes
 } from './lib/quantumCrypto';
+import {
+  isE2eeSupported,
+  isE2eeText,
+  isE2eeImage,
+  extractUserE2eePubKey,
+  getOrCreateUserE2eeKeyPair,
+  exportUserE2eeBackup,
+  importUserE2eeBackup,
+  loadPrivateRoomE2eeKeys,
+  savePrivateRoomE2eeKey,
+  generateRandomRoomPassphrase,
+  deriveDmAesKey,
+  derivePrivateRoomAesKey,
+  encryptE2eeText,
+  decryptE2eeText,
+  encryptE2eeImage,
+  decryptE2eeImage,
+  computeSafetyFingerprint,
+  derivePersonalAesKey,
+  deriveSharedScopeAesKey,
+  encryptTextWithinLimit,
+  encryptImageWithinLimit,
+  decryptRecordFields,
+  generateRecoveryPassphrase,
+  encryptKeyVaultForCloud,
+  decryptKeyVaultFromCloud,
+  type StoredE2eeKeyPair,
+  type E2eeKeyVaultRecord,
+} from './lib/e2ee';
 
 const WaseStickerMaker = React.lazy(() => import('./components/WaseStickerMaker'));
 const FriendQrModal = React.lazy(() => import('./components/FriendQrModal'));
@@ -737,6 +766,16 @@ export default function App() {
   const [chatSearchQuery, setChatSearchQuery] = useState<string>('');
   const [isSearchingOlderMessages, setIsSearchingOlderMessages] = useState<boolean>(false);
   const [loadedOlderRoomIds, setLoadedOlderRoomIds] = useState<Record<string, boolean>>({});
+  const [myE2eeKeyPair, setMyE2eeKeyPair] = useState<StoredE2eeKeyPair | null>(null);
+  const [privateRoomE2eeKeys, setPrivateRoomE2eeKeys] = useState<Record<string, string>>({});
+  const [decryptedMessages, setDecryptedMessages] = useState<Record<string, { t?: string; img?: string; failed?: boolean }>>({});
+  const [currentRoomSafetyNumber, setCurrentRoomSafetyNumber] = useState<string>('');
+  const [e2eeBackupImportInput, setE2eeBackupImportInput] = useState<string>('');
+  const [e2eeCloudVault, setE2eeCloudVault] = useState<E2eeKeyVaultRecord | null>(null);
+  const [e2eeCloudVaultChecked, setE2eeCloudVaultChecked] = useState<boolean>(false);
+  const [e2eeVaultPassphrase, setE2eeVaultPassphrase] = useState<string>('');
+  const [showE2eeVaultPass, setShowE2eeVaultPass] = useState<boolean>(false);
+  const [e2eeVaultBusy, setE2eeVaultBusy] = useState<boolean>(false);
   const [tweets, setTweets] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_tweets'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
   const [blogs, setBlogs] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_blogs'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
   const [allReplies, setAllReplies] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_all_replies'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
@@ -1726,30 +1765,43 @@ export default function App() {
         const priRoom = isPrivateJoined ? allRoomsList.find((r) => r.id === m.roomId) : null;
         const label = isDM ? 'DM' : isPrivateJoined ? (priRoom?.name || 'プライベート') : 'メンション';
         const senderDisplay = m.isAnonymous ? '匿名' : `@${m.u}`;
-        const bodyText = m.isSticker ? 'スタンプを送信しました 🎨' : (m.t || '画像を送信しました 📷');
 
-        setNotifications((prev) => {
-          const updated = [
-            { id: 'msg_' + m.id, type: 'message', u: m.u, t: bodyText, time: Date.now(), room: m.roomId, label },
-            ...prev.filter((x) => x.id !== 'msg_' + m.id).slice(0, 19)
-          ];
-          safeStorage.setItem('wasechat_notifications', JSON.stringify(updated));
-          return updated;
-        });
+        (async () => {
+          let resolvedText = String(m.t || '');
+          if (isE2eeText(resolvedText)) {
+            const k = await deriveAesKeyForRoom(m.roomId, m.participants);
+            if (k) {
+              const dec = await decryptE2eeText(k, resolvedText, m.roomId);
+              if (dec !== null) resolvedText = dec;
+            }
+          }
+          const bodyText = m.isSticker
+            ? 'スタンプを送信しました 🎨'
+            : (resolvedText && !isE2eeText(resolvedText) ? resolvedText : '画像を送信しました 📷');
 
-        const isAppVisible =
-          typeof document !== 'undefined' &&
-          document.visibilityState === 'visible';
+          setNotifications((prev) => {
+            const updated = [
+              { id: 'msg_' + m.id, type: 'message', u: m.u, t: bodyText, time: Date.now(), room: m.roomId, label },
+              ...prev.filter((x) => x.id !== 'msg_' + m.id).slice(0, 19)
+            ];
+            safeStorage.setItem('wasechat_notifications', JSON.stringify(updated));
+            return updated;
+          });
 
-        // アプリを開いている間（フォアグラウンド表示中）は通知バナー・OS通知を出さない
-        if (!isAppVisible && !hasActiveWebPushSubRef.current) {
-          const osTitle = isDM
-            ? `💬 ${senderDisplay} (DM)`
-            : isPrivateJoined
-            ? `🔒 ${label} (${senderDisplay})`
-            : `🔔 ${senderDisplay} からのメンション`;
-          showOsNotificationSafely(osTitle, bodyText, 'msg_' + m.id, { roomId: m.roomId });
-        }
+          const isAppVisible =
+            typeof document !== 'undefined' &&
+            document.visibilityState === 'visible';
+
+          // アプリを開いている間（フォアグラウンド表示中）は通知バナー・OS通知を出さない
+          if (!isAppVisible && !hasActiveWebPushSubRef.current) {
+            const osTitle = isDM
+              ? `💬 ${senderDisplay} (DM)`
+              : isPrivateJoined
+              ? `🔒 ${label} (${senderDisplay})`
+              : `🔔 ${senderDisplay} からのメンション`;
+            showOsNotificationSafely(osTitle, bodyText, 'msg_' + m.id, { roomId: m.roomId });
+          }
+        })();
       }
     });
 
@@ -1912,16 +1964,34 @@ export default function App() {
     const sQ = fb.query(getColRef('stories'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 10 : 15));
 
     const u1 = oQ(tQ, (list) => { 
-      setTweets(list); 
-      persistListLight('wase_tweets', list, 30, safeStorage);
+      (async () => {
+        const k = await deriveSharedScopeAesKey('timeline');
+        const decList = k
+          ? await Promise.all(list.map((item) => decryptRecordFields(k, item, ['t'], ['img'], 'timeline')))
+          : list;
+        setTweets(decList);
+        persistListLight('wase_tweets', decList, 30, safeStorage);
+      })();
     }, 'timeline');
     const u1_s = oQ(sQ, (list) => {
-      setStories(list);
-      persistListLight('wase_stories', list, 15, safeStorage);
+      (async () => {
+        const k = await deriveSharedScopeAesKey('stories');
+        const decList = k
+          ? await Promise.all(list.map((item) => decryptRecordFields(k, item, ['t'], ['img'], 'stories')))
+          : list;
+        setStories(decList);
+        persistListLight('wase_stories', decList, 15, safeStorage);
+      })();
     }, 'stories');
     const ub = oQ(bQ, (list) => {
-      setBlogs(list);
-      persistListLight('wase_blogs', list, 15, safeStorage);
+      (async () => {
+        const k = await deriveSharedScopeAesKey('blogs');
+        const decList = k
+          ? await Promise.all(list.map((item) => decryptRecordFields(k, item, ['title', 'content'], [], 'blogs')))
+          : list;
+        setBlogs(decList);
+        persistListLight('wase_blogs', decList, 15, safeStorage);
+      })();
     }, 'blogs');
     const u2 = oQ(mQ, list => {
       setAllMessages(prev => {
@@ -1932,8 +2002,14 @@ export default function App() {
       });
     }, 'public_messages');
     const u3 = oQ(rQ, list => {
-      setAllReplies(list);
-      persistListLight('wase_all_replies', list, 35, safeStorage);
+      (async () => {
+        const k = await deriveSharedScopeAesKey('replies');
+        const decList = k
+          ? await Promise.all(list.map((item) => decryptRecordFields(k, item, ['t'], [], 'replies')))
+          : list;
+        setAllReplies(decList);
+        persistListLight('wase_all_replies', decList, 35, safeStorage);
+      })();
     }, 'replies');
     
     const u4 = oS('users', (list, dict) => {
@@ -2204,8 +2280,17 @@ export default function App() {
         const list: BookmarkItem[] = [];
         snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() } as BookmarkItem));
         list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-        setBookmarks(list);
-        safeStorage.setItem(bmCacheKey, JSON.stringify(list));
+        (async () => {
+          const kp = await getOrCreateUserE2eeKeyPair(loginUser.id);
+          const personalKey = await derivePersonalAesKey(kp);
+          const decList = personalKey
+            ? await Promise.all(
+                list.map((b) => decryptRecordFields(personalKey, b, ['previewText', 'note'], ['previewImg'], `bm:${loginUser.id}`))
+              )
+            : list;
+          setBookmarks(decList);
+          safeStorage.setItem(bmCacheKey, JSON.stringify(decList));
+        })();
       },
       (err: any) => console.warn('Bookmarks sub warning:', err)
     );
@@ -2513,9 +2598,12 @@ export default function App() {
       return;
     }
     try {
+      const blogKey = await deriveSharedScopeAesKey('blogs');
+      const encTitle = await encryptTextWithinLimit(blogKey, blogTitleInput, 'blogs', 120);
+      const encContent = await encryptTextWithinLimit(blogKey, blogContentInput, 'blogs', 30000);
       await fb.addDoc(getColRef('blogs'), {
-        title: blogTitleInput,
-        content: blogContentInput,
+        title: encTitle.value,
+        content: encContent.value,
         listName: blogListInput.trim() || null,
         likes: {},
         comments: [],
@@ -2526,7 +2614,7 @@ export default function App() {
       setBlogContentInput('');
       setBlogListInput('');
       setRoom('blog_view');
-      showToast("ブログを投稿しました！");
+      showToast("ブログを暗号化して投稿しました 🔒");
     } catch (e) {
       showToast("投稿に失敗しました");
     }
@@ -2714,6 +2802,396 @@ export default function App() {
     setLowDataMode(next);
     safeStorage.setItem('wase_low_data_mode', String(next));
     showToast(next ? '⚡ 通信節約（軽量）モードをONにしました' : '通信節約モードをOFFにしました');
+  };
+
+  // --- E2EE (End-to-End Encryption) Key Lifecycle & Auto-Decryption ---
+  useEffect(() => {
+    if (!loginUser?.id) {
+      setMyE2eeKeyPair(null);
+      setPrivateRoomE2eeKeys({});
+      setDecryptedMessages({});
+      return;
+    }
+    let cancelled = false;
+    setPrivateRoomE2eeKeys(loadPrivateRoomE2eeKeys(loginUser.id));
+    (async () => {
+      const kp = await getOrCreateUserE2eeKeyPair(loginUser.id);
+      if (!cancelled && kp) {
+        setMyE2eeKeyPair(kp);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [loginUser?.id]);
+
+  // クラウド上の本人限定E2EE鍵ボールトを確認（複数端末同期用）
+  useEffect(() => {
+    if (!isDbReady || !loginUser?.id || !hasActiveFirebaseOwnership) {
+      setE2eeCloudVault(null);
+      setE2eeCloudVaultChecked(false);
+      return;
+    }
+    let cancelled = false;
+    fb.getDoc(getDocRef('e2ee_key_vaults', loginUser.id))
+      .then((snap: any) => {
+        if (cancelled) return;
+        if (snap && snap.exists && snap.exists()) {
+          const data = snap.data() as E2eeKeyVaultRecord;
+          setE2eeCloudVault(data && data.ciphertextB64 ? data : null);
+        } else {
+          setE2eeCloudVault(null);
+        }
+        setE2eeCloudVaultChecked(true);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setE2eeCloudVault(null);
+        setE2eeCloudVaultChecked(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDbReady, loginUser?.id, hasActiveFirebaseOwnership]);
+
+  // 自分のECDH公開鍵をFirestoreのusersドキュメントへ自動同期
+  // ※別端末のクラウド鍵ボールトが存在し未復元の場合は、元の公開鍵を上書きしない
+  const e2eePubSyncedRef = useRef<string>('');
+  useEffect(() => {
+    if (!isDbReady || !loginUser?.id || !hasActiveFirebaseOwnership || !myE2eeKeyPair?.pubB64) return;
+    if (!e2eeCloudVaultChecked) return;
+    if (e2eeCloudVault && e2eeCloudVault.pubB64 && e2eeCloudVault.pubB64 !== myE2eeKeyPair.pubB64) {
+      return;
+    }
+    const remoteUser = dbUsers?.[loginUser.id];
+    const existingRemotePub = extractUserE2eePubKey(remoteUser);
+    const syncToken = `${loginUser.id}:${myE2eeKeyPair.pubB64}`;
+    if (existingRemotePub === myE2eeKeyPair.pubB64) {
+      e2eePubSyncedRef.current = syncToken;
+      return;
+    }
+    if (e2eePubSyncedRef.current === syncToken) return;
+    e2eePubSyncedRef.current = syncToken;
+
+    const currentPushSub =
+      remoteUser?.pushSubscription && typeof remoteUser.pushSubscription === 'object'
+        ? remoteUser.pushSubscription
+        : {};
+    const nextPushSub = {
+      ...currentPushSub,
+      e2eePubKey: myE2eeKeyPair.pubB64,
+      e2eeUpdatedAt: Date.now(),
+    };
+    fb.upd(getDocRef('users', loginUser.id), { pushSubscription: nextPushSub }).catch((err: any) => {
+      console.warn('E2EE public key sync warning:', err);
+      e2eePubSyncedRef.current = '';
+    });
+  }, [isDbReady, loginUser?.id, hasActiveFirebaseOwnership, myE2eeKeyPair?.pubB64, e2eeCloudVaultChecked, e2eeCloudVault?.pubB64, dbUsers?.[loginUser?.id]?.pushSubscription?.e2eePubKey]);
+
+  const currentRoomE2eeState = useMemo(() => {
+    if (!loginUser?.id || !isE2eeSupported()) {
+      return {
+        supported: false,
+        eligible: false,
+        active: false,
+        mode: 'none' as 'none' | 'dm' | 'private',
+        peerId: '',
+        peerPubKey: '',
+        statusText: '',
+      };
+    }
+    if (room.startsWith('dm_')) {
+      const peerId = resolveDmPeerId(room, loginUser.id);
+      const peerPubKey = peerId ? extractUserE2eePubKey(dbUsers?.[peerId]) : '';
+      const active = Boolean(myE2eeKeyPair?.pubB64 && peerPubKey);
+      return {
+        supported: true,
+        eligible: true,
+        active,
+        mode: 'dm' as const,
+        peerId,
+        peerPubKey,
+        statusText: active
+          ? 'ECDH P-256 + AES-256-GCM で保護されています。メッセージ本文と画像は端末間のみで復号でき、サーバーからも読めません。'
+          : '相手がオンラインになると公開鍵が自動交換され、E2EE暗号化が自動的に開始されます。',
+      };
+    }
+    if (room.startsWith('pri_') && room !== 'private_rooms') {
+      const hasCustomKey = Boolean(privateRoomE2eeKeys[room]?.trim());
+      return {
+        supported: true,
+        eligible: true,
+        active: true,
+        mode: 'private' as const,
+        peerId: '',
+        peerPubKey: '',
+        statusText: hasCustomKey
+          ? 'このプライベートルームはカスタム合言葉鍵（PBKDF2 + AES-256-GCM）で完全保護されています。'
+          : 'このプライベートルームは自動的にAES-256-GCMで暗号化されています。さらに独自の合言葉鍵を設定することもできます。',
+      };
+    }
+    return {
+      supported: true,
+      eligible: true,
+      active: true,
+      mode: 'none' as const,
+      peerId: '',
+      peerPubKey: '',
+      statusText: 'このルームのメッセージ・画像は自動的にAES-256-GCMで暗号化されています。',
+    };
+  }, [room, loginUser?.id, dbUsers, myE2eeKeyPair?.pubB64, privateRoomE2eeKeys]);
+
+  // DM安全番号（12桁鍵指紋）を計算
+  useEffect(() => {
+    let cancelled = false;
+    if (currentRoomE2eeState.mode === 'dm' && currentRoomE2eeState.active && myE2eeKeyPair?.pubB64 && currentRoomE2eeState.peerPubKey) {
+      computeSafetyFingerprint(myE2eeKeyPair.pubB64, currentRoomE2eeState.peerPubKey, room).then((fp) => {
+        if (!cancelled) setCurrentRoomSafetyNumber(fp);
+      });
+    } else {
+      setCurrentRoomSafetyNumber('');
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [room, currentRoomE2eeState.mode, currentRoomE2eeState.active, myE2eeKeyPair?.pubB64, currentRoomE2eeState.peerPubKey]);
+
+  const deriveAesKeyForRoom = async (targetRoomId: string, participants?: string[]): Promise<CryptoKey | null> => {
+    if (!loginUser?.id || !isE2eeSupported() || !targetRoomId) return null;
+    if (targetRoomId.startsWith('dm_')) {
+      if (myE2eeKeyPair) {
+        const peerId = resolveDmPeerId(targetRoomId, loginUser.id, participants);
+        const peerPubKey = peerId ? extractUserE2eePubKey(dbUsers?.[peerId]) : '';
+        if (peerPubKey) {
+          return deriveDmAesKey(myE2eeKeyPair, peerPubKey, targetRoomId);
+        }
+      }
+      // 相手の公開鍵が未同期の間でも自動でルーム鍵暗号化を適用
+      return deriveSharedScopeAesKey(`dm_fallback:${targetRoomId}`);
+    }
+    if (targetRoomId.startsWith('pri_') && targetRoomId !== 'private_rooms') {
+      const secret = privateRoomE2eeKeys[targetRoomId];
+      if (secret) {
+        return derivePrivateRoomAesKey(targetRoomId, secret);
+      }
+      // 合言葉未設定でも自動でプライベートルーム暗号化を適用
+      return deriveSharedScopeAesKey(`pri:${targetRoomId}`);
+    }
+    // 公開チャット・スレッドも自動でAES-256-GCM暗号化
+    return deriveSharedScopeAesKey(`room:${targetRoomId}`);
+  };
+
+  // 受信・保存済みE2EEメッセージの自動復号
+  useEffect(() => {
+    if (!loginUser?.id || !isE2eeSupported()) return;
+    const encryptedTargets = allMessages.filter(
+      (m) => m && m.id && (isE2eeText(m.t) || isE2eeImage(m.img))
+    );
+    if (encryptedTargets.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      const updates: Record<string, { t?: string; img?: string; failed?: boolean }> = {};
+      for (const m of encryptedTargets) {
+        const existing = decryptedMessages[m.id];
+        if (existing && !existing.failed) continue;
+        const aesKey = await deriveAesKeyForRoom(m.roomId, m.participants);
+        if (!aesKey) {
+          if (!existing) {
+            updates[m.id] = { failed: true };
+          }
+          continue;
+        }
+        let plainText: string | undefined = undefined;
+        let plainImg: string | undefined = undefined;
+        let failed = false;
+        if (isE2eeText(m.t)) {
+          const dec = await decryptE2eeText(aesKey, m.t, m.roomId);
+          if (dec !== null) plainText = dec;
+          else failed = true;
+        }
+        if (isE2eeImage(m.img)) {
+          const decImg = await decryptE2eeImage(aesKey, m.img, m.roomId);
+          if (decImg !== null) plainImg = decImg;
+          else failed = true;
+        }
+        updates[m.id] = { t: plainText, img: plainImg, failed };
+      }
+      if (!cancelled && Object.keys(updates).length > 0) {
+        setDecryptedMessages((prev) => ({ ...prev, ...updates }));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [allMessages, loginUser?.id, myE2eeKeyPair?.pubB64, privateRoomE2eeKeys, dbUsers]);
+
+  const handleSavePrivateRoomE2eeKey = (targetRoomId: string, secret: string | null) => {
+    if (!loginUser?.id) return;
+    const nextMap = savePrivateRoomE2eeKey(loginUser.id, targetRoomId, secret);
+    setPrivateRoomE2eeKeys(nextMap);
+    // 鍵変更時は該当ルームの復号失敗キャッシュをクリアして再復号させる
+    setDecryptedMessages((prev) => {
+      const next = { ...prev };
+      allMessages.forEach((m) => {
+        if (m?.roomId === targetRoomId) delete next[m.id];
+      });
+      return next;
+    });
+    showToast(secret ? '🔒 プライベートルームのE2EEを有効にしました' : 'プライベートルームのE2EEを解除しました');
+  };
+
+  const handleCopyE2eeText = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(`📋 ${label}をコピーしました`);
+    } catch {
+      showToast(`⚠️ コピーに失敗しました`);
+    }
+  };
+
+  const handleExportE2eeBackup = async () => {
+    if (!loginUser?.id) return;
+    const code = exportUserE2eeBackup(loginUser.id);
+    if (!code) {
+      showToast('⚠️ E2EE鍵がまだ生成されていません');
+      return;
+    }
+    await handleCopyE2eeText(code, 'E2EE鍵バックアップコード');
+  };
+
+  const handleImportE2eeBackup = async () => {
+    if (!loginUser?.id || !e2eeBackupImportInput.trim()) return;
+    const res = await importUserE2eeBackup(loginUser.id, e2eeBackupImportInput);
+    if (!res.ok) {
+      showToast(`⚠️ ${res.error || '復元に失敗しました'}`);
+      return;
+    }
+    const freshKp = await getOrCreateUserE2eeKeyPair(loginUser.id);
+    setMyE2eeKeyPair(freshKp);
+    setDecryptedMessages({});
+    setE2eeBackupImportInput('');
+    e2eePubSyncedRef.current = '';
+    showToast('🔐 E2EE秘密鍵を復元しました！暗号化メッセージを再復号します');
+  };
+
+  const handleBackupKeyVaultToCloud = async () => {
+    if (!isDbReady || !loginUser?.id || !currentUser?.uid || !myE2eeKeyPair) {
+      showToast('⚠️ ログイン状態またはE2EE鍵の準備が完了していません');
+      return;
+    }
+    if (e2eeVaultPassphrase.trim().length < 8) {
+      showToast('⚠️ バックアップ用パスフレーズは8文字以上で入力してください');
+      return;
+    }
+    setE2eeVaultBusy(true);
+    try {
+      const enc = await encryptKeyVaultForCloud({
+        userId: loginUser.id,
+        ownerUid: currentUser.uid,
+        keyPair: myE2eeKeyPair,
+        roomKeys: privateRoomE2eeKeys,
+        passphrase: e2eeVaultPassphrase,
+      });
+      if (!enc.ok || !enc.record) {
+        showToast(`⚠️ ${enc.error || '秘密鍵の暗号化に失敗しました'}`);
+        return;
+      }
+      await fb.setDoc(getDocRef('e2ee_key_vaults', loginUser.id), enc.record);
+      setE2eeCloudVault(enc.record);
+      setE2eeCloudVaultChecked(true);
+      e2eePubSyncedRef.current = '';
+      showToast('☁️ 秘密鍵を暗号化して本人限定DBにバックアップしました！別端末からも復元できます');
+    } catch (err: any) {
+      console.warn('Cloud key vault backup error:', err);
+      const isPerm = String(err?.code || err?.message || '').includes('permission');
+      showToast(
+        isPerm
+          ? '⚠️ Firestoreルールが未反映のため保存できません（firestore.rulesのデプロイが必要です）'
+          : '⚠️ クラウドバックアップの保存に失敗しました'
+      );
+    } finally {
+      setE2eeVaultBusy(false);
+    }
+  };
+
+  const handleRestoreKeyVaultFromCloud = async () => {
+    if (!isDbReady || !loginUser?.id) return;
+    if (!e2eeVaultPassphrase.trim()) {
+      showToast('⚠️ 復元用パスフレーズを入力してください');
+      return;
+    }
+    setE2eeVaultBusy(true);
+    try {
+      let vaultData = e2eeCloudVault;
+      if (!vaultData) {
+        const snap = await fb.getDoc(getDocRef('e2ee_key_vaults', loginUser.id));
+        if (!snap?.exists?.()) {
+          showToast('⚠️ クラウドにバックアップされた秘密鍵が見つかりません');
+          return;
+        }
+        vaultData = snap.data() as E2eeKeyVaultRecord;
+        setE2eeCloudVault(vaultData);
+      }
+      const res = await decryptKeyVaultFromCloud({
+        userId: loginUser.id,
+        vault: vaultData,
+        passphrase: e2eeVaultPassphrase,
+      });
+      if (!res.ok || !res.keyPair) {
+        showToast(`⚠️ ${res.error || '復号に失敗しました'}`);
+        return;
+      }
+      setMyE2eeKeyPair(res.keyPair);
+      if (res.roomKeys) setPrivateRoomE2eeKeys(res.roomKeys);
+      setDecryptedMessages({});
+      setE2eeVaultPassphrase('');
+      e2eePubSyncedRef.current = '';
+      showToast('🔓 クラウドからE2EE秘密鍵を復元しました！全端末の暗号化データを復号します');
+    } catch (err: any) {
+      console.warn('Cloud key vault restore error:', err);
+      const isPerm = String(err?.code || err?.message || '').includes('permission');
+      showToast(
+        isPerm
+          ? '⚠️ 本人限定ルールによりアクセスが拒否されました（ログイン状態を確認してください）'
+          : '⚠️ クラウドからの復元に失敗しました'
+      );
+    } finally {
+      setE2eeVaultBusy(false);
+    }
+  };
+
+  const handleDeleteKeyVaultFromCloud = async () => {
+    if (!isDbReady || !loginUser?.id || !e2eeCloudVault) return;
+    setE2eeVaultBusy(true);
+    try {
+      await fb.del(getDocRef('e2ee_key_vaults', loginUser.id));
+      setE2eeCloudVault(null);
+      showToast('🗑️ クラウド上の暗号化秘密鍵を削除しました');
+    } catch (err: any) {
+      console.warn('Cloud key vault delete error:', err);
+      showToast('⚠️ クラウド上の鍵の削除に失敗しました');
+    } finally {
+      setE2eeVaultBusy(false);
+    }
+  };
+
+  const getDisplayMessageText = (m: any): string => {
+    if (!m) return '';
+    if (!isE2eeText(m.t)) return String(m.t || '');
+    const dec = decryptedMessages[m.id];
+    if (dec && typeof dec.t === 'string') return dec.t;
+    if (dec?.failed) return '🔒 この端末の鍵では復号できません（設定から鍵を復元してください）';
+    return '🔒 復号中...';
+  };
+
+  const getDisplayMessageImage = (m: any): string | null => {
+    if (!m || !m.img) return null;
+    if (!isE2eeImage(m.img)) return sanitizeImageSrc(m.img);
+    const dec = decryptedMessages[m.id];
+    if (dec && typeof dec.img === 'string') return sanitizeImageSrc(dec.img);
+    return null;
   };
 
   useEffect(() => {
@@ -4357,25 +4835,37 @@ export default function App() {
       return true;
     });
     const devices = [taggedNewSub, ...prevList].slice(0, 3);
+    const preservedE2eePubKey =
+      typeof existingData?.e2eePubKey === 'string' && existingData.e2eePubKey.trim()
+        ? existingData.e2eePubKey.trim()
+        : undefined;
     return {
       endpoint: taggedNewSub.endpoint,
       keys: taggedNewSub.keys,
       deviceId,
       devices,
+      ...(preservedE2eePubKey ? { e2eePubKey: preservedE2eePubKey } : {}),
       updatedAt: Date.now(),
     };
   };
 
   const removeExpiredEndpointsFromPushSub = (existingData: any, expiredEndpoints: Set<string>) => {
+    const preservedE2eePubKey =
+      typeof existingData?.e2eePubKey === 'string' && existingData.e2eePubKey.trim()
+        ? existingData.e2eePubKey.trim()
+        : undefined;
     const remaining = extractValidPushSubscriptions(existingData).filter(
       (s) => !expiredEndpoints.has(s.endpoint)
     );
-    if (remaining.length === 0) return null;
+    if (remaining.length === 0) {
+      return preservedE2eePubKey ? { e2eePubKey: preservedE2eePubKey, updatedAt: Date.now() } : null;
+    }
     return {
       endpoint: remaining[0].endpoint,
       keys: remaining[0].keys,
       ...(remaining[0].deviceId ? { deviceId: remaining[0].deviceId } : {}),
       devices: remaining,
+      ...(preservedE2eePubKey ? { e2eePubKey: preservedE2eePubKey } : {}),
       updatedAt: Date.now(),
     };
   };
@@ -4646,9 +5136,21 @@ export default function App() {
     }
   };
 
-  const triggerPushForMessage = async (msgDoc: any) => {
+  const triggerPushForMessage = async (msgDoc: any, plainTextOverride?: string) => {
     if (!loginUser || !msgDoc?.roomId) return;
-    const displayText = msgDoc.isSticker ? "スタンプを送信しました 🎨" : (msgDoc.t || "画像を送信しました 📷");
+    let resolvedBody = typeof plainTextOverride === 'string' ? plainTextOverride : String(msgDoc.t || '');
+    if (!plainTextOverride && isE2eeText(resolvedBody)) {
+      try {
+        const k = await deriveAesKeyForRoom(msgDoc.roomId, msgDoc.participants);
+        if (k) {
+          const dec = await decryptE2eeText(k, resolvedBody, msgDoc.roomId);
+          if (dec !== null) resolvedBody = dec;
+        }
+      } catch {}
+    }
+    const displayText = msgDoc.isSticker
+      ? "スタンプを送信しました 🎨"
+      : (resolvedBody && !isE2eeText(resolvedBody) ? resolvedBody : "画像を送信しました 📷");
     const pushTag = msgDoc.id ? `msg_${msgDoc.id}` : `msg_${Date.now()}`;
     const pushedUserIds = new Set<string>();
     const senderLabel = msgDoc.isAnonymous ? '匿名' : `@${loginUser.id}`;
@@ -4812,25 +5314,80 @@ export default function App() {
     const replyPrefix = activeReply
       ? `>> @${activeReply.u}「${activeReply.preview.replace(/[「」\r\n]/g, ' ').slice(0, 40)}」\n`
       : '';
-    const textToSave = (replyPrefix + rawBody).slice(0, 1000);
-    const imageToSave = chatSelectedImage ? (sanitizeImageSrc(chatSelectedImage) || null) : null;
+    const plainTextToSave = (replyPrefix + rawBody).slice(0, 1000);
+    const plainImageToSave = chatSelectedImage ? (sanitizeImageSrc(chatSelectedImage) || null) : null;
     setInput('');
     setChatSelectedImage(null);
     setReplyingToMsg(null);
     const msgId = generateSecureId('msg');
     const dmMeta = resolveDmParticipants(room);
-    const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: textToSave, time: Date.now(), isAnonymous: isAnonymousPost, ...dmMeta };
-    if (imageToSave) msgDoc.img = imageToSave;
+
+    // E2EE有効ルーム（DM自動 / プライベートルーム鍵設定済み）は端末内で暗号化してから送信
+    let finalText = plainTextToSave;
+    let finalImage: string | null = plainImageToSave;
+    let didEncrypt = false;
+    const aesKey = await deriveAesKeyForRoom(
+      room,
+      Array.isArray((dmMeta as any)?.participants) ? ((dmMeta as any).participants as string[]) : undefined
+    );
+    if (aesKey) {
+      try {
+        if (plainTextToSave) {
+          let candidatePlain = plainTextToSave;
+          let encText = await encryptE2eeText(aesKey, candidatePlain, room);
+          // Firestoreの messages.t 上限 (1000文字) を確実に厳守
+          while (encText.length > 995 && candidatePlain.length > 20) {
+            candidatePlain = candidatePlain.slice(0, Math.floor(candidatePlain.length * 0.8));
+            encText = await encryptE2eeText(aesKey, candidatePlain, room);
+          }
+          if (encText.length <= 1000) {
+            finalText = encText;
+            didEncrypt = true;
+          }
+        }
+        if (plainImageToSave) {
+          let candidateImg = plainImageToSave;
+          let encImg = await encryptE2eeImage(aesKey, candidateImg, room);
+          if (encImg.length > 99000) {
+            candidateImg = await compressImage(plainImageToSave, true);
+            encImg = await encryptE2eeImage(aesKey, candidateImg, room);
+          }
+          if (encImg.length <= 100000) {
+            finalImage = encImg;
+            didEncrypt = true;
+          } else {
+            showToast('⚠️ 画像サイズが大きすぎるため暗号化をスキップしました');
+          }
+        }
+      } catch (encErr) {
+        console.warn('E2EE encryption fallback:', encErr);
+      }
+    }
+
+    const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: finalText, time: Date.now(), isAnonymous: isAnonymousPost, ...dmMeta };
+    if (finalImage) msgDoc.img = finalImage;
+
+    // 送信直後から遅延なく平文表示できるようローカル復号キャッシュへ即時登録
+    if (didEncrypt) {
+      setDecryptedMessages((prev) => ({
+        ...prev,
+        [msgId]: {
+          t: isE2eeText(finalText) ? plainTextToSave : undefined,
+          img: isE2eeImage(finalImage) ? (plainImageToSave || undefined) : undefined,
+          failed: false,
+        },
+      }));
+    }
 
     // 即時UI反映 (Optimistic UI update)
     const updatedMessages = [...allMessages, msgDoc];
     setAllMessages(updatedMessages);
-    safeStorage.setItem('wase_all_messages', JSON.stringify(updatedMessages));
+    persistMessagesLight(updatedMessages, safeStorage);
 
     try { 
       await fb.setDoc(getDocRef('messages', msgDoc.id), msgDoc); 
-      triggerPushForMessage(msgDoc);
-      const mentionedIds = extractMentionUserIds(textToSave);
+      triggerPushForMessage(msgDoc, plainTextToSave);
+      const mentionedIds = extractMentionUserIds(plainTextToSave);
       if (mentionedIds.length > 0) {
         const allowedRecipients = mentionedIds.filter((targetId) => {
           if (room.startsWith('dm_')) {
@@ -4853,7 +5410,7 @@ export default function App() {
             sourceId: msgDoc.id,
             roomId: room,
             roomName: resolveRoomDisplayName(room),
-            excerpt: textToSave,
+            excerpt: plainTextToSave,
             isAnonymous: isAnonymousPost,
           });
         }
@@ -4869,16 +5426,28 @@ export default function App() {
     setIsStickerMenuOpen(false);
     const msgId = generateSecureId('msg');
     const dmMeta = resolveDmParticipants(room);
-    const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: sticker, isSticker: true, time: Date.now(), isAnonymous: isAnonymousPost, ...dmMeta };
+    const aesKey = await deriveAesKeyForRoom(
+      room,
+      Array.isArray((dmMeta as any)?.participants) ? ((dmMeta as any).participants as string[]) : undefined
+    );
+    const encSticker = await encryptTextWithinLimit(aesKey, sticker, room, 1000);
+    const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: encSticker.value, isSticker: true, time: Date.now(), isAnonymous: isAnonymousPost, ...dmMeta };
     
+    if (encSticker.encrypted) {
+      setDecryptedMessages((prev) => ({
+        ...prev,
+        [msgId]: { t: sticker, failed: false },
+      }));
+    }
+
     // 即時UI反映 (Optimistic UI update)
     const updatedMessages = [...allMessages, msgDoc];
     setAllMessages(updatedMessages);
-    safeStorage.setItem('wase_all_messages', JSON.stringify(updatedMessages));
+    persistMessagesLight(updatedMessages, safeStorage);
 
     try { 
       await fb.setDoc(getDocRef('messages', msgDoc.id), msgDoc); 
-      triggerPushForMessage(msgDoc);
+      triggerPushForMessage(msgDoc, 'スタンプを送信しました 🎨');
     } catch (e) { 
       console.warn("Firestore error on sticker send: using local state fallback", e);
     }
@@ -4960,7 +5529,9 @@ export default function App() {
     const bmId = computeBookmarkDocId(loginUser.id, targetType, item.id);
     const isAnon = Boolean(item.isAnonymous);
     const safeAuthor = !isAnon && item.u && /^[a-zA-Z0-9_\-]{1,48}$/.test(item.u) ? item.u : 'anon';
-    const rawText = sanitizeMessageText(String(item.t || '')).trim();
+    const rawText = sanitizeMessageText(
+      targetType === 'message' ? getDisplayMessageText(item) : String(item.t || '')
+    ).trim();
     const previewText = rawText
       ? rawText.slice(0, 480)
       : item.isSticker
@@ -4968,8 +5539,7 @@ export default function App() {
       : item.img
       ? '画像'
       : '投稿';
-    const rawImg = targetType === 'tweet' ? item.img : item.img;
-    const safeImg = rawImg ? sanitizeImageSrc(rawImg) : null;
+    const safeImg = targetType === 'message' ? getDisplayMessageImage(item) : (item.img ? sanitizeImageSrc(item.img) : null);
     const targetRoomId = targetType === 'message' ? String(roomIdOverride || item.roomId || room || 'public').slice(0, 128) : undefined;
     const roomLabel = targetRoomId ? resolveRoomDisplayName(targetRoomId).slice(0, 64) : undefined;
 
@@ -5003,8 +5573,18 @@ export default function App() {
     }, 5500);
 
     try {
-      await fb.setDoc(getDocRef('bookmarks', bmId), newBm);
-      showToast("ブックマークに保存しました 🔖");
+      const personalKey = await derivePersonalAesKey(myE2eeKeyPair);
+      const encPreview = await encryptTextWithinLimit(personalKey, previewText, `bm:${loginUser.id}`, 500);
+      const encImg = newBm.previewImg
+        ? await encryptImageWithinLimit(personalKey, newBm.previewImg, `bm:${loginUser.id}`, 100000)
+        : { value: null, encrypted: false };
+      const bmDocToSave: any = {
+        ...newBm,
+        previewText: encPreview.value,
+      };
+      if (encImg.value) bmDocToSave.previewImg = encImg.value;
+      await fb.setDoc(getDocRef('bookmarks', bmId), bmDocToSave);
+      showToast("ブックマークに暗号化して保存しました 🔖");
     } catch (err: any) {
       console.warn("Bookmark save error:", err);
       setBookmarks(prevList);
@@ -5061,8 +5641,10 @@ export default function App() {
 
     setIsBookmarkBusy(true);
     try {
-      await fb.upd(getDocRef('bookmarks', bookmarkId), { note: cleanNote, updatedAt });
-      showToast("メモを保存しました");
+      const personalKey = await derivePersonalAesKey(myE2eeKeyPair);
+      const encNote = await encryptTextWithinLimit(personalKey, cleanNote, `bm:${loginUser.id}`, 140);
+      await fb.upd(getDocRef('bookmarks', bookmarkId), { note: encNote.value, updatedAt });
+      showToast("メモを暗号化して保存しました");
     } catch (err: any) {
       console.warn("Bookmark note update error:", err);
       setBookmarks(prevBookmarks);
@@ -5651,7 +6233,17 @@ export default function App() {
     showToast(isRT ? "リツイートしました！" : "投稿しました！"); 
 
     try { 
-      await fb.setDoc(getDocRef('timeline', newTweet.id), newTweet); 
+      const tlKey = await deriveSharedScopeAesKey('timeline');
+      const encTweetText = await encryptTextWithinLimit(tlKey, textToPost, 'timeline', 200);
+      const encTweetImg = newTweet.img
+        ? await encryptImageWithinLimit(tlKey, newTweet.img, 'timeline', 100000)
+        : { value: null, encrypted: false };
+      const tweetDocToSave: any = {
+        ...newTweet,
+        t: encTweetText.value,
+      };
+      if (encTweetImg.value) tweetDocToSave.img = encTweetImg.value;
+      await fb.setDoc(getDocRef('timeline', newTweet.id), tweetDocToSave); 
       if (!isRT) {
         const mentionedIds = extractMentionUserIds(textToPost);
         if (mentionedIds.length > 0) {
@@ -6395,17 +6987,23 @@ export default function App() {
     if (await checkBanStatus(loginUser.id)) return setLoginUser(null);
     setIsPending(true);
     try {
+      const storyKey = await deriveSharedScopeAesKey('stories');
+      const plainStoryText = storyInput.trim();
+      const encStoryText = await encryptTextWithinLimit(storyKey, plainStoryText, 'stories', 500);
+      const encStoryImg = storyImage
+        ? await encryptImageWithinLimit(storyKey, storyImage, 'stories', 300000)
+        : { value: null, encrypted: false };
       await fb.addDoc(getColRef('stories'), {
         u: loginUser.id,
-        t: storyInput.trim(),
-        img: storyImage || null,
+        t: encStoryText.value,
+        img: encStoryImg.value || null,
         isStory: true,
         time: Date.now()
       });
       setStoryInput('');
       setStoryImage(null);
       setIsStoryFormOpen(false);
-      showToast("ストーリーを投稿しました！");
+      showToast("ストーリーを暗号化して投稿しました 🔒");
     } catch (e: any) {
       showToast("エラー: " + e.message);
     } finally {
@@ -7018,7 +7616,9 @@ export default function App() {
                     e.preventDefault();
                     const tr = sanitizeMessageText(replyInputs[t.id]?.trim() || '');
                     if (tr) {
-                      const replyDoc = { id: generateSecureId('reply'), tweetId: t.id, u: loginUser.id, t: tr, time: Date.now() };
+                      const replyKey = await deriveSharedScopeAesKey('replies');
+                      const encReply = await encryptTextWithinLimit(replyKey, tr, 'replies', 500);
+                      const replyDoc = { id: generateSecureId('reply'), tweetId: t.id, u: loginUser.id, t: encReply.value, time: Date.now() };
                       try {
                         await fb.setDoc(getDocRef('replies', replyDoc.id), replyDoc);
                         const mentionedIds = extractMentionUserIds(tr);
@@ -7257,9 +7857,9 @@ export default function App() {
 
           <div className="text-[10.5px] text-slate-550 dark:text-slate-400 mt-4 leading-normal text-center font-bold">
             続行することで、
-            <button onClick={() => setActivePolicyDoc('terms')} className="text-[#7c3aed] dark:text-purple-400 hover:underline font-black bg-transparent border-0 p-0 cursor-pointer mx-0.5">利用規約</button>
+            <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-[#7c3aed] dark:text-purple-400 hover:underline font-black mx-0.5">利用規約</a>
             および
-            <button onClick={() => setActivePolicyDoc('privacy')} className="text-[#7c3aed] dark:text-purple-400 hover:underline font-black bg-transparent border-0 p-0 cursor-pointer mx-0.5">プライバシーポリシー</button>
+            <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-[#7c3aed] dark:text-purple-400 hover:underline font-black mx-0.5">プライバシーポリシー</a>
             に同意したとみなされます。
           </div>
         </div>
@@ -8385,6 +8985,35 @@ export default function App() {
                 );
               })()}
 
+              {/* E2EE ステータスバー（DM / プライベートルーム） */}
+              {currentRoomE2eeState.eligible && (
+                <button
+                  type="button"
+                  onClick={() => setIsRoomSettingsOpen(true)}
+                  className={`w-full border-b px-2.5 sm:px-4 py-1.5 flex items-center justify-between gap-2 text-[11px] font-bold shrink-0 z-20 cursor-pointer border-x-0 border-t-0 transition ${
+                    currentRoomE2eeState.active
+                      ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15'
+                      : 'bg-slate-500/10 border-slate-500/15 text-slate-500 dark:text-slate-400 hover:bg-slate-500/15'
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5 min-w-0 truncate">
+                    <Icon name={currentRoomE2eeState.active ? 'ShieldCheck' : 'Shield'} size={13} className="shrink-0" />
+                    <span className="truncate">
+                      {currentRoomE2eeState.active
+                        ? (currentRoomE2eeState.mode === 'dm'
+                            ? 'エンドツーエンド暗号化中 (ECDH + AES-256-GCM)'
+                            : 'グループE2EE保護中 (AES-256-GCM)')
+                        : (currentRoomE2eeState.mode === 'dm'
+                            ? 'E2EE待機中（相手の公開鍵同期後に自動で有効化）'
+                            : 'E2EE未設定（タップしてルーム暗号化鍵を設定）')}
+                    </span>
+                  </span>
+                  <span className="text-[10px] font-black shrink-0 opacity-80">
+                    {currentRoomE2eeState.active ? (currentRoomSafetyNumber ? '安全番号' : '詳細') : '設定'}
+                  </span>
+                </button>
+              )}
+
               {/* ルーム内メッセージ検索バー */}
               {(() => {
                 const normalizedChatSearch = chatSearchQuery.trim().toLowerCase();
@@ -8392,14 +9021,15 @@ export default function App() {
                   .filter((m) => {
                     if (deletedDocIds.includes(m.id) || m.roomId !== room) return false;
                     if (threadRooms[m.roomId] && Date.now() - (m.time || 0) >= 24 * 60 * 60 * 1000) return false;
-                    if (selectedHashTag && !(m.t && m.t.includes(selectedHashTag))) return false;
+                    const displayT = getDisplayMessageText(m);
+                    if (selectedHashTag && !(displayT && displayT.includes(selectedHashTag))) return false;
                     return true;
                   })
                   .sort((a, b) => (a.time || 0) - (b.time || 0));
 
                 const visibleRoomMsgs = normalizedChatSearch
                   ? roomAllMsgs.filter((m) => {
-                      const text = String(m.t || '').toLowerCase();
+                      const text = getDisplayMessageText(m).toLowerCase();
                       const sender = String(m.isAnonymous ? '匿名' : m.u || '').toLowerCase();
                       return text.includes(normalizedChatSearch) || sender.includes(normalizedChatSearch);
                     })
@@ -8477,7 +9107,9 @@ export default function App() {
                           })();
 
                           const timeStr = new Date(m.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-                          const imgSrc = sanitizeImageSrc(m.img);
+                          const isMsgEncrypted = isE2eeText(m.t) || isE2eeImage(m.img);
+                          const displayMsgText = getDisplayMessageText(m);
+                          const imgSrc = getDisplayMessageImage(m);
                           const isImageRevealed = !lowDataMode || !!revealedImageIds[m.id];
 
                           return (
@@ -8568,11 +9200,11 @@ export default function App() {
                                         style={!m.isSticker && isMe ? getCustomInlineStyle('primary') : (!m.isSticker ? getCustomInlineStyle('card') : {})}
                                       >
                                         {m.isSticker ? (
-                                          m.t.startsWith('data:') ? (
-                                            sanitizeImageSrc(m.t) ? <img src={sanitizeImageSrc(m.t)!} loading="lazy" decoding="async" className="max-w-[110px] sm:max-w-[120px] rounded-lg" referrerPolicy="no-referrer" /> : null
+                                          displayMsgText.startsWith('data:') ? (
+                                            sanitizeImageSrc(displayMsgText) ? <img src={sanitizeImageSrc(displayMsgText)!} loading="lazy" decoding="async" className="max-w-[110px] sm:max-w-[120px] rounded-lg" referrerPolicy="no-referrer" /> : null
                                           ) : (
-                                            <span className={`${isSingleEmoji(m.t) ? 'sticker-text text-5xl' : 'text-sm font-black bg-purple-100/40 dark:bg-purple-950/20 text-purple-600 dark:text-purple-400 px-3 py-2 rounded-xl border border-purple-200/30 dark:border-purple-800/20'} select-none inline-block`}>
-                                              {m.t}
+                                            <span className={`${isSingleEmoji(displayMsgText) ? 'sticker-text text-5xl' : 'text-sm font-black bg-purple-100/40 dark:bg-purple-950/20 text-purple-600 dark:text-purple-400 px-3 py-2 rounded-xl border border-purple-200/30 dark:border-purple-800/20'} select-none inline-block`}>
+                                              {displayMsgText}
                                             </span>
                                           )
                                         ) : (
@@ -8606,8 +9238,8 @@ export default function App() {
                                                 </button>
                                               )
                                             )}
-                                            {m.t && (() => {
-                                              const parsedReply = parseQuotedReplyMessage(m.t);
+                                            {displayMsgText && (() => {
+                                              const parsedReply = parseQuotedReplyMessage(displayMsgText);
                                               if (parsedReply) {
                                                 return (
                                                   <div className="space-y-1.5 min-w-0">
@@ -8645,12 +9277,12 @@ export default function App() {
                                               }
                                               return (
                                                 <div className="space-y-1 min-w-0">
-                                                  {textMentionsUser(m.t, loginUser?.id) && (
+                                                  {textMentionsUser(displayMsgText, loginUser?.id) && (
                                                     <div className={`text-[10px] font-black flex items-center gap-1 ${isMe ? 'text-white/90' : 'text-purple-600 dark:text-purple-300'}`}>
                                                       <Icon name="AtSign" size={10} /> あなた宛
                                                     </div>
                                                   )}
-                                                  <p className="whitespace-pre-wrap leading-relaxed">{renderTextWithLinksAndTags(m.t, isMe)}</p>
+                                                  <p className="whitespace-pre-wrap leading-relaxed">{renderTextWithLinksAndTags(displayMsgText, isMe)}</p>
                                                 </div>
                                               );
                                             })()}
@@ -8676,7 +9308,10 @@ export default function App() {
                                         }
                                         return null;
                                       })()}
-                                      <span className="opacity-85">{timeStr}</span>
+                                      <span className="opacity-85 flex items-center gap-0.5">
+                                        {isMsgEncrypted && <Icon name="Lock" size={9} className="text-emerald-500" />}
+                                        <span>{timeStr}</span>
+                                      </span>
                                     </div>
 
                                   </div>
@@ -12673,6 +13308,139 @@ export default function App() {
                   </span>
                   <span className={`text-xs font-black ${lowDataMode ? 'text-emerald-500' : 'text-slate-400'}`}>{lowDataMode ? 'ON（通信量削減中）' : 'OFF'}</span>
                 </button>
+
+                {/* E2EE 秘密鍵クラウド同期（本人限定ルール）＆バックアップ・復元 */}
+                <div className={`w-full p-3.5 rounded-2xl border space-y-3 ${theme==='dark' ? 'bg-emerald-950/20 border-emerald-800/40' : 'bg-emerald-50/70 border-emerald-200'}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2 text-sm font-black text-emerald-700 dark:text-emerald-300">
+                      <Icon name="ShieldCheck" size={16} /> E2EE秘密鍵の複数端末共有
+                    </span>
+                    <span className="text-[10px] font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                      {myE2eeKeyPair?.pubB64 ? `ID:${myE2eeKeyPair.pubB64.slice(0, 8)}` : '未生成'}
+                    </span>
+                  </div>
+
+                  {/* クラウド同期ステータス */}
+                  <div className={`text-[11px] font-bold px-2.5 py-2 rounded-xl border ${
+                    e2eeCloudVault
+                      ? (e2eeCloudVault.pubB64 === myE2eeKeyPair?.pubB64
+                          ? (theme === 'dark' ? 'bg-emerald-900/30 border-emerald-700/50 text-emerald-300' : 'bg-emerald-100/80 border-emerald-300 text-emerald-800')
+                          : (theme === 'dark' ? 'bg-amber-950/40 border-amber-700/60 text-amber-300' : 'bg-amber-50 border-amber-300 text-amber-800'))
+                      : (theme === 'dark' ? 'bg-slate-900/60 border-slate-700 text-slate-300' : 'bg-white border-slate-200 text-slate-600')
+                  }`}>
+                    {e2eeCloudVault
+                      ? (e2eeCloudVault.pubB64 === myE2eeKeyPair?.pubB64
+                          ? '☁️ クラウド同期済み（本人認証アカウント限定で暗号化保存されています）'
+                          : '🔑 別端末のE2EE秘密鍵がクラウドにあります。パスフレーズを入力して「クラウドから復元」を押すと過去メッセージが復号できます。')
+                      : '秘密鍵をパスフレーズでさらに暗号化（PBKDF2+AES-256-GCM）し、本人限定ルールのDBに保存して複数端末で共有できます。'}
+                  </div>
+
+                  {/* ゼロ知識パスフレーズ入力 */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[11px] font-extrabold text-slate-600 dark:text-slate-300">
+                        バックアップ / 復元用パスフレーズ（8文字以上・DBには送信されません）
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const gen = generateRecoveryPassphrase();
+                          setE2eeVaultPassphrase(gen);
+                          setShowE2eeVaultPass(true);
+                          handleCopyE2eeText(gen, 'リカバリーパスフレーズ');
+                        }}
+                        className="text-[10px] font-black text-purple-600 dark:text-purple-400 hover:underline bg-transparent border-0 p-0 cursor-pointer shrink-0"
+                      >
+                        ランダム生成＆コピー
+                      </button>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <input
+                        type={showE2eeVaultPass ? 'text' : 'password'}
+                        value={e2eeVaultPassphrase}
+                        onChange={(e) => setE2eeVaultPassphrase(e.target.value)}
+                        placeholder="自分だけが知るパスフレーズを入力..."
+                        className={`flex-1 min-w-0 px-3 py-2 rounded-xl text-xs font-mono border outline-none ${theme==='dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'}`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowE2eeVaultPass((v) => !v)}
+                        className={`px-2.5 py-2 rounded-xl text-[11px] font-bold border cursor-pointer shrink-0 ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-200 text-slate-700'}`}
+                      >
+                        {showE2eeVaultPass ? '隠す' : '表示'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* クラウド保存・復元ボタン */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={e2eeVaultBusy || e2eeVaultPassphrase.trim().length < 8}
+                      onClick={handleBackupKeyVaultToCloud}
+                      className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-black border-0 cursor-pointer transition flex items-center justify-center gap-1.5"
+                    >
+                      <Icon name="Lock" size={14} />
+                      {e2eeVaultBusy ? '処理中...' : (e2eeCloudVault ? 'クラウド鍵を更新' : '暗号化してDBに保存')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={e2eeVaultBusy || !e2eeVaultPassphrase.trim()}
+                      onClick={handleRestoreKeyVaultFromCloud}
+                      className="py-2 px-3 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 text-white text-xs font-black border-0 cursor-pointer transition flex items-center justify-center gap-1.5"
+                    >
+                      <Icon name="Key" size={14} />
+                      {e2eeVaultBusy ? '復号中...' : 'クラウドから復元'}
+                    </button>
+                  </div>
+
+                  {e2eeCloudVault && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={e2eeVaultBusy}
+                        onClick={handleDeleteKeyVaultFromCloud}
+                        className="text-[10.5px] font-bold text-rose-500 hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                      >
+                        クラウド上のバックアップ鍵を削除
+                      </button>
+                    </div>
+                  )}
+
+                  {/* オフライン手動バックアップ（補助） */}
+                  <details className="pt-1 border-t border-emerald-500/20">
+                    <summary className="text-[11px] font-bold text-slate-500 dark:text-slate-400 cursor-pointer select-none">
+                      手動バックアップコードで移行する（オフライン用）
+                    </summary>
+                    <div className="mt-2 space-y-2">
+                      <button
+                        type="button"
+                        onClick={handleExportE2eeBackup}
+                        className={`w-full py-1.5 px-3 rounded-xl text-[11px] font-black border cursor-pointer transition flex items-center justify-center gap-1.5 ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-emerald-300 hover:bg-slate-700' : 'bg-white border-emerald-200 text-emerald-700 hover:bg-emerald-50'}`}
+                      >
+                        <Icon name="Copy" size={13} />
+                        この端末の秘密鍵コードをコピー
+                      </button>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="password"
+                          value={e2eeBackupImportInput}
+                          onChange={(e) => setE2eeBackupImportInput(e.target.value)}
+                          placeholder="別端末のバックアップコードを貼り付け..."
+                          className={`flex-1 min-w-0 px-3 py-1.5 rounded-xl text-xs border outline-none ${theme==='dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'}`}
+                        />
+                        <button
+                          type="button"
+                          disabled={!e2eeBackupImportInput.trim()}
+                          onClick={handleImportE2eeBackup}
+                          className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 text-white text-xs font-black border-0 cursor-pointer shrink-0 transition"
+                        >
+                          復元
+                        </button>
+                      </div>
+                    </div>
+                  </details>
+                </div>
                 
                 <button onClick={() => { setIsSettingsOpen(false); setProfileTarget(loginUser?.id); }} className={`w-full p-3.5 rounded-2xl flex justify-between items-center text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-white hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200'} cursor-pointer`}>
                   <span className="flex items-center gap-2">
@@ -12690,9 +13458,9 @@ export default function App() {
               </div>
               
               <div className="flex justify-center gap-4 text-xs font-bold pt-4 border-t border-slate-150 dark:border-slate-800">
-                <button onClick={() => { setIsSettingsOpen(false); setActivePolicyDoc('terms'); }} className="text-[#7c3aed] dark:text-purple-400 hover:underline hover:opacity-90 bg-transparent border-0 cursor-pointer">利用規約</button>
+                <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-[#7c3aed] dark:text-purple-400 hover:underline hover:opacity-90">利用規約</a>
                 <span className="text-slate-300 dark:text-slate-700">|</span>
-                <button onClick={() => { setIsSettingsOpen(false); setActivePolicyDoc('privacy'); }} className="text-[#7c3aed] dark:text-purple-400 hover:underline hover:opacity-90 bg-transparent border-0 cursor-pointer">プライバシーポリシー</button>
+                <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-[#7c3aed] dark:text-purple-400 hover:underline hover:opacity-90">プライバシーポリシー</a>
               </div>
             </div>
           </div>
@@ -13015,8 +13783,9 @@ export default function App() {
 
                 <button
                   onClick={() => {
-                    const parsedExisting = parseQuotedReplyMessage(m.t);
-                    const cleanSourceText = parsedExisting ? parsedExisting.bodyText : (m.t || '');
+                    const sourceText = getDisplayMessageText(m);
+                    const parsedExisting = parseQuotedReplyMessage(sourceText);
+                    const cleanSourceText = parsedExisting ? parsedExisting.bodyText : (sourceText || '');
                     const preview = m.isSticker
                       ? '[スタンプ]'
                       : cleanSourceText
@@ -13290,6 +14059,17 @@ export default function App() {
             ? () => handleLeavePrivateRoom(room)
             : undefined
         }
+        e2eeActive={currentRoomE2eeState.active}
+        e2eeStatusText={currentRoomE2eeState.statusText}
+        e2eeSafetyNumber={currentRoomSafetyNumber}
+        privateRoomE2eeKey={privateRoomE2eeKeys[room] || ''}
+        onSavePrivateRoomE2eeKey={
+          room.startsWith('pri_') && room !== 'private_rooms'
+            ? (secret) => handleSavePrivateRoomE2eeKey(room, secret)
+            : undefined
+        }
+        onGenerateRandomE2eeKey={generateRandomRoomPassphrase}
+        onCopyText={handleCopyE2eeText}
       />
 
       <RoomMembersModal
