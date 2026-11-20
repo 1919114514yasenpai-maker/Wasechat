@@ -1123,13 +1123,6 @@ export default function App() {
   const [lineContextMenuMsg, setLineContextMenuMsg] = useState<any | null>(null);
   const [showAllReactionEmojis, setShowAllReactionEmojis] = useState<boolean>(false);
   const [customReactionEmoji, setCustomReactionEmoji] = useState<string>('');
-  const [keeps, setKeeps] = useState<any[]>(() => {
-    try {
-      const saved = safeStorage.getItem('wase_keeps');
-      return saved ? JSON.parse(saved) : [];
-    } catch(e) { return []; }
-  });
-  const [isKeepModalOpen, setIsKeepModalOpen] = useState(false);
   const [isThreadRoomModalOpen, setIsThreadRoomModalOpen] = useState(false);
   const [isBugReportModalOpen, setIsBugReportModalOpen] = useState(false);
   const [bugReportText, setBugReportText] = useState('');
@@ -8619,16 +8612,24 @@ export default function App() {
             )}
 
             {[{i:'timeline',n:'Sparkles',l:'タイムライン'},{i:'reels',n:'Tv',l:'画像リール'},{i:'blog_view',n:'BookOpen',l:'ブログ'},{i:'news',n:'Megaphone',l:'公式ニュース'},{i:'shop',n:'Store',l:'着せ替え・スタンプ'},{i:'notification_test',n:'BellRing',l:'iPad通知テスト'}]
-              .map(m => (
-                <button
-                  key={m.i}
-                  onClick={() => { setRoom(m.i); setIsMobileSidebarOpen(false); setSelectedBlog(null); }}
-                  className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${room === m.i ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}
-                  title={m.l}
-                >
-                  <Icon name={m.n} size={18} />
-                </button>
-              ))
+              .map(m => {
+                const isActive = m.i === 'timeline' ? (room === 'timeline' && timelineTab !== 'bookmarks') : room === m.i;
+                return (
+                  <button
+                    key={m.i}
+                    onClick={() => {
+                      if (m.i === 'timeline' && timelineTab === 'bookmarks') setTimelineTab('all');
+                      setRoom(m.i);
+                      setIsMobileSidebarOpen(false);
+                      setSelectedBlog(null);
+                    }}
+                    className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${isActive ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}
+                    title={m.l}
+                  >
+                    <Icon name={m.n} size={18} />
+                  </button>
+                );
+              })
             }
 
             {!(loginUser && dbUsers[loginUser.id]?.isOfficial) && (
@@ -8643,7 +8644,14 @@ export default function App() {
               {renderUnreadBadge(unreadDMs, "absolute -top-1 -right-1")}
             </button>
             <button onClick={() => { openFriendQrModal('my_qr'); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`} title="QRで友達追加・マイQR"><Icon name="QrCode" size={18} /></button>
-            <button onClick={() => { setIsKeepModalOpen(true); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`} title="Keep (保存済み)"><Icon name="BookOpen" size={18} /></button>
+            <button onClick={() => { setRoom('timeline'); setTimelineTab('bookmarks'); setIsMobileSidebarOpen(false); setSelectedBlog(null); }} className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${room === 'timeline' && timelineTab === 'bookmarks' ? activeBg + ' text-amber-500 dark:text-amber-400' : linkTextTheme + ' ' + hoverBg}`} title="ブックマーク">
+              <Icon name="Bookmark" size={18} />
+              {bookmarks.length > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-amber-500 text-white text-[9px] font-black flex items-center justify-center">
+                  {bookmarks.length > 99 ? '99+' : bookmarks.length}
+                </span>
+              )}
+            </button>
             <button onClick={() => { setIsSettingsOpen(true); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`} title="設定・シェア"><Icon name="Settings" size={18} /></button>
             {isAdmin && <button onClick={() => { setRoom('admin_settings'); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${room === 'admin_settings' ? activeBg : linkTextTheme + ' ' + hoverBg}`} title="管理者設定"><Icon name="Shield" size={18} /></button>}
           </div>
@@ -8718,7 +8726,23 @@ export default function App() {
                 </>
               )}
 
-              {[{i:'timeline',n:'Sparkles',l:'タイムライン'},{i:'reels',n:'Tv',l:'画像リール'},{i:'blog_view',n:'BookOpen',l:'ブログ'},{i:'news',n:'Megaphone',l:'公式ニュース'},{i:'shop',n:'Store',l:'着せ替え・スタンプ'},{i:'notification_test',n:'BellRing',l:'iPad通知テスト'}].map(m=><button key={m.i} onClick={()=>{setRoom(m.i);setIsMobileSidebarOpen(false);setSelectedBlog(null);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${room===m.i ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}><Icon name={m.n} /> {m.l}</button>)}
+              {[{i:'timeline',n:'Sparkles',l:'タイムライン'},{i:'reels',n:'Tv',l:'画像リール'},{i:'blog_view',n:'BookOpen',l:'ブログ'},{i:'news',n:'Megaphone',l:'公式ニュース'},{i:'shop',n:'Store',l:'着せ替え・スタンプ'},{i:'notification_test',n:'BellRing',l:'iPad通知テスト'}].map(m=>{
+                const isActive = m.i === 'timeline' ? (room === 'timeline' && timelineTab !== 'bookmarks') : room === m.i;
+                return (
+                  <button
+                    key={m.i}
+                    onClick={()=>{
+                      if (m.i === 'timeline' && timelineTab === 'bookmarks') setTimelineTab('all');
+                      setRoom(m.i);
+                      setIsMobileSidebarOpen(false);
+                      setSelectedBlog(null);
+                    }}
+                    className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${isActive ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}
+                  >
+                    <Icon name={m.n} /> {m.l}
+                  </button>
+                );
+              })}
               
               {loginUser && dbUsers[loginUser.id]?.isOfficial && (
                 <button onClick={()=>{setIsBroadcastModalOpen(true);setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black text-white bg-blue-500 hover:bg-blue-600 shadow-sm mt-2`}><Icon name="Send" /> フォロワーに一斉DM</button>
@@ -8804,7 +8828,17 @@ export default function App() {
 
                 <button onClick={()=>{openFriendQrModal('my_qr');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${linkTextTheme} ${hoverBg}`}><Icon name="QrCode" /> QRで友達追加</button>
                 
-                <button onClick={()=>{setIsKeepModalOpen(true);setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${linkTextTheme} ${hoverBg}`}><Icon name="BookOpen" /> Keep (保存済み)</button>
+                <button
+                  onClick={()=>{setRoom('timeline');setTimelineTab('bookmarks');setIsMobileSidebarOpen(false);setSelectedBlog(null);}}
+                  className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${room==='timeline' && timelineTab==='bookmarks' ? activeBg + ' text-amber-500 dark:text-amber-400' : linkTextTheme + ' ' + hoverBg}`}
+                >
+                  <span className="flex items-center gap-2.5 truncate"><Icon name="Bookmark" /> ブックマーク</span>
+                  {bookmarks.length > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[10px] font-black tabular-nums">
+                      {bookmarks.length > 99 ? '99+' : bookmarks.length}
+                    </span>
+                  )}
+                </button>
 
                 <button onClick={()=>{setIsSettingsOpen(true);setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${linkTextTheme} ${hoverBg}`}><Icon name="Settings" /> 設定・シェア</button>
 
@@ -8875,7 +8909,7 @@ export default function App() {
               )}
               <button onClick={()=>setIsMobileSidebarOpen(true)} className="md:hidden p-1.5 sm:p-2 rounded-xl border border-purple-500 bg-[#7c3aed] hover:bg-purple-700 text-white transition shadow-md flex items-center justify-center font-bold shrink-0" style={getCustomInlineStyle('primary')} aria-label="メニュー"><Icon name="Menu" size={17}/></button>
               <div className="font-black text-sm sm:text-[16px] tracking-wide truncate min-w-0">
-                {room==='timeline'?'タイムライン'
+                {room==='timeline'?(timelineTab==='bookmarks'?'ブックマーク':'タイムライン')
                 :room==='messages'?'トーク'
                 :room==='public_rooms'?'公開チャットを探す'
                 :room==='thread_rooms'?'公開スレッドを探す'
@@ -9063,14 +9097,15 @@ export default function App() {
           
           {room === 'timeline' && (
             <div className="flex-1 flex flex-col overflow-hidden relative min-h-0 w-full">
-              <div className={`px-3 pt-3.5 pb-0 border-b shrink-0 z-20 shadow-sm ${styles.headerClass}`} style={getCustomInlineStyle('card')}>
-                <div className="max-w-xl mx-auto flex text-[11px] sm:text-xs font-bold overflow-x-auto no-scrollbar">
-                  <button onClick={()=>setTimelineTab('all')} className={`flex-1 min-w-[78px] pb-3 transition-all border-b-2 flex items-center justify-center gap-1 whitespace-nowrap ${timelineTab==='all'?'border-purple-600 text-purple-600 dark:text-purple-400 font-bold':'border-transparent text-slate-400'}`} style={timelineTab==='all'?getCustomInlineStyle('primaryBorder'):{}}><Icon name="Globe" size={12}/>すべて</button>
-                  <button onClick={()=>setTimelineTab('recommended')} className={`flex-1 min-w-[74px] pb-3 transition-all border-b-2 flex items-center justify-center gap-1 whitespace-nowrap ${timelineTab==='recommended'?'border-purple-600 text-purple-600 dark:text-purple-400 font-bold':'border-transparent text-slate-400'}`} style={timelineTab==='recommended'?getCustomInlineStyle('primaryBorder'):{}}><Icon name="Sparkles" size={12}/>おすすめ</button>
-                  <button onClick={()=>setTimelineTab('following')} className={`flex-1 min-w-[92px] pb-3 transition-all border-b-2 flex items-center justify-center gap-1 whitespace-nowrap ${timelineTab==='following'?'border-purple-600 text-purple-600 dark:text-purple-400 font-bold':'border-transparent text-slate-400'}`} style={timelineTab==='following'?getCustomInlineStyle('primaryBorder'):{}}><Icon name="Heart" size={12}/>フォロー中 ({myFollowingList.length})</button>
-                  <button onClick={()=>setTimelineTab('bookmarks')} className={`flex-1 min-w-[96px] pb-3 transition-all border-b-2 flex items-center justify-center gap-1 whitespace-nowrap ${timelineTab==='bookmarks'?'border-amber-500 text-amber-500 font-bold':'border-transparent text-slate-400'}`}><Icon name="Bookmark" size={12}/>ブックマーク{bookmarks.length > 0 ? ` (${bookmarks.length})` : ''}</button>
+              {timelineTab !== 'bookmarks' && (
+                <div className={`px-3 pt-3.5 pb-0 border-b shrink-0 z-20 shadow-sm ${styles.headerClass}`} style={getCustomInlineStyle('card')}>
+                  <div className="max-w-xl mx-auto flex text-[11px] sm:text-xs font-bold overflow-x-auto no-scrollbar">
+                    <button onClick={()=>setTimelineTab('all')} className={`flex-1 min-w-[78px] pb-3 transition-all border-b-2 flex items-center justify-center gap-1 whitespace-nowrap ${timelineTab==='all'?'border-purple-600 text-purple-600 dark:text-purple-400 font-bold':'border-transparent text-slate-400'}`} style={timelineTab==='all'?getCustomInlineStyle('primaryBorder'):{}}><Icon name="Globe" size={12}/>すべて</button>
+                    <button onClick={()=>setTimelineTab('recommended')} className={`flex-1 min-w-[74px] pb-3 transition-all border-b-2 flex items-center justify-center gap-1 whitespace-nowrap ${timelineTab==='recommended'?'border-purple-600 text-purple-600 dark:text-purple-400 font-bold':'border-transparent text-slate-400'}`} style={timelineTab==='recommended'?getCustomInlineStyle('primaryBorder'):{}}><Icon name="Sparkles" size={12}/>おすすめ</button>
+                    <button onClick={()=>setTimelineTab('following')} className={`flex-1 min-w-[92px] pb-3 transition-all border-b-2 flex items-center justify-center gap-1 whitespace-nowrap ${timelineTab==='following'?'border-purple-600 text-purple-600 dark:text-purple-400 font-bold':'border-transparent text-slate-400'}`} style={timelineTab==='following'?getCustomInlineStyle('primaryBorder'):{}}><Icon name="Heart" size={12}/>フォロー中 ({myFollowingList.length})</button>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* 検索フォーム + 鍵垢公開範囲 */}
               <div className={`p-3 border-b shrink-0 z-10 ${styles.headerClass} bg-slate-50/50 dark:bg-slate-905_opacity/10`} style={getCustomInlineStyle('card')}>
@@ -13972,58 +14007,6 @@ export default function App() {
         />
       )}
 
-      {isKeepModalOpen && (
-        <div className="fixed inset-0 bg-black/85 flex flex-col items-center justify-center z-[250] p-4 animate-fadeIn">
-          <div className={`p-6 rounded-3xl w-full max-w-md shadow-2xl flex flex-col max-h-[90dvh] border ${styles.bgCard} ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
-            <div className={`flex justify-between items-center border-b pb-3 mb-4 shrink-0 ${styles.borderMain}`}>
-              <h3 className="font-extrabold text-base flex items-center gap-2 text-green-500"><Icon name="BookOpen" /> Keep (保存済み)</h3>
-              <div className="flex items-center gap-2">
-                <button onClick={() => { setKeeps([]); safeStorage.removeItem('wase_keeps'); showToast("Keepをすべて削除しました"); }} className="text-xs text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 bg-transparent border-0 cursor-pointer">すべて削除</button>
-                <button onClick={() => setIsKeepModalOpen(false)} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"><Icon name="X" /></button>
-              </div>
-            </div>
-            
-            <div className="flex-1 overflow-y-auto space-y-3 pr-2 min-h-0">
-              {keeps.length === 0 ? (
-                <div className="text-center py-10 text-slate-400 text-xs font-bold w-full">保存されたアイテムはありません</div>
-              ) : (
-                keeps.map((m: any, i: number) => (
-                  <div key={`keep_${m.id}_${i}`} className={`p-4 rounded-2xl flex flex-col gap-2 border ${styles.borderMain} ${styles.bgCardInner}`}>
-                    <div className="flex justify-between items-center w-full">
-                      <div className="flex items-center gap-2">
-                        {renderAvatarBox(m.u, !!m.isAnonymous, "w-6 h-6 text-[8px]")}
-                        <span className="text-xs font-bold opacity-80">@{m.isAnonymous ? '匿名' : m.u}</span>
-                      </div>
-                      <span className="text-[10px] opacity-60 font-mono">{new Date(m.time).toLocaleString('ja-JP', { month:'short', day:'numeric', hour:'2-digit', minute:'2-digit' })}</span>
-                    </div>
-                    {m.img && (
-                      <div className="mt-1">
-                        <img src={m.img} className="max-w-full h-auto max-h-32 rounded-lg object-contain" referrerPolicy="no-referrer" />
-                      </div>
-                    )}
-                    {m.t && (
-                      <div className="text-sm font-medium whitespace-pre-wrap mt-1">
-                        {m.isSticker && isSingleEmoji(m.t) ? <span className="text-3xl">{m.t}</span> : m.t}
-                      </div>
-                    )}
-                    <div className="flex justify-end mt-2 pt-2 border-t border-slate-500/20">
-                       <button onClick={() => {
-                          const newKeeps = keeps.filter(k => k.id !== m.id);
-                          setKeeps(newKeeps);
-                          safeStorage.setItem('wase_keeps', JSON.stringify(newKeeps));
-                          showToast("削除しました");
-                       }} className="text-xs text-rose-500 hover:text-rose-600 bg-transparent border-0 cursor-pointer font-bold flex items-center gap-1">
-                         <Icon name="Trash2" size={12} /> 削除
-                       </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
       {isSettingsOpen && (
         <div className="fixed inset-0 bg-black/85 flex items-center justify-center z-[250] p-4 animate-fadeIn">
           <div className={`p-6 rounded-3xl w-full max-w-md shadow-2xl flex flex-col max-h-[90dvh] border ${styles.bgCard} ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
@@ -15031,25 +15014,6 @@ export default function App() {
                 >
                   <Icon name="Bookmark" size={14} className={findExistingBookmark('message', m.id) ? "text-amber-400 fill-current" : "text-amber-400"} />
                   <span>{findExistingBookmark('message', m.id) ? 'ブックマーク整理・リスト追加' : 'ブックマーク / リストに保存'}</span>
-                </button>
-
-                <button
-                  onClick={() => {
-                    if (!keeps.find(k => k.id === m.id)) {
-                      const decryptedKeep = { ...m, t: previewText || m.t, ...(previewImg ? { img: previewImg } : {}) };
-                      const newKeeps = [decryptedKeep, ...keeps];
-                      setKeeps(newKeeps);
-                      safeStorage.setItem('wase_keeps', JSON.stringify(newKeeps));
-                      showToast("Keepに保存しました 🍦");
-                    } else {
-                      showToast("すでにKeepに保存されています");
-                    }
-                    closeContextMenu();
-                  }}
-                  className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-zinc-200 hover:text-white flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
-                >
-                  <Icon name="BookOpen" size={14} className="text-zinc-400" />
-                  <span>ノート・Keepに保存</span>
                 </button>
               </div>
 
