@@ -549,9 +549,9 @@ export function generateRecoveryPassphrase(): string {
   return chars.match(/.{1,4}/g)?.join('-') || chars;
 }
 
-// Deterministic per-account wrapping secret for frictionless automatic multi-device sync
-// Protected in Firestore by strictly owner-only security rules (e2ee_key_vaults/{userId})
-export async function deriveAutoVaultPassphrase(userId: string): Promise<string> {
+// [LEGACY ONLY - DO NOT USE FOR ENCRYPTION]
+// Previously used deterministic secret; kept solely to detect & migrate/purge legacy vaults.
+export async function deriveLegacyAutoVaultPassphrase(userId: string): Promise<string> {
   const data = new TextEncoder().encode(`wasechat-auto-e2ee-vault-secret-v1:${userId}`);
   const digest = await crypto.subtle.digest('SHA-256', data);
   return bytesToBase64Url(new Uint8Array(digest));
@@ -598,6 +598,11 @@ export async function encryptKeyVaultForCloud(params: {
   const cleanPass = (passphrase || '').trim();
   if (cleanPass.length < 8) {
     return { ok: false, error: 'バックアップ用パスフレーズは8文字以上で設定してください' };
+  }
+  // Enforce true zero-knowledge: strictly forbid using any code-derived deterministic passphrase
+  const legacyPass = await deriveLegacyAutoVaultPassphrase(userId);
+  if (cleanPass === legacyPass) {
+    return { ok: false, error: '推測可能な自動パスフレーズでの暗号化は禁止されています' };
   }
   if (!userId || !ownerUid || !keyPair?.privJwk || !keyPair?.pubJwk || !keyPair?.pubB64) {
     return { ok: false, error: '暗号化する秘密鍵が見つかりません' };
