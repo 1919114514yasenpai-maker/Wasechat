@@ -162,7 +162,7 @@ service cloud.firestore {
 
     function isValidMessage(data) {
       return data.keys().hasAll(['id', 'u', 't', 'time', 'roomId']) &&
-             data.keys().hasOnly(['id', 'u', 't', 'time', 'roomId', 'img', 'isSticker', 'isAnonymous', 'reactions', 'participants', 'participantUids', 'pollId', 'giftId']) &&
+             data.keys().hasOnly(['id', 'u', 't', 'time', 'roomId', 'img', 'isSticker', 'isAnonymous', 'reactions', 'participants', 'participantUids', 'pollId', 'giftId', 'editedAt']) &&
              data.id is string && data.id.size() <= 128 && data.id.matches('^msg_[a-zA-Z0-9_\\-]+$') &&
              data.u is string && data.u.size() >= 1 && data.u.size() <= 48 && data.u.matches('^[a-zA-Z0-9_\\-]+$') &&
              data.t is string && data.t.size() <= 1000 &&
@@ -175,12 +175,13 @@ service cloud.firestore {
              (!('participants' in data) || (data.participants is list && data.participants.size() >= 1 && data.participants.size() <= 20 && data.participants[0] is string)) &&
              (!('participantUids' in data) || (data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 20 && data.participantUids[0] is string)) &&
              (!('pollId' in data) || (data.pollId is string && data.pollId.size() <= 128 && data.pollId.matches('^poll_[a-zA-Z0-9_\\-]+$'))) &&
-             (!('giftId' in data) || (data.giftId is string && data.giftId.size() <= 128 && data.giftId.matches('^gift_[a-zA-Z0-9_\\-]+$')));
+             (!('giftId' in data) || (data.giftId is string && data.giftId.size() <= 128 && data.giftId.matches('^gift_[a-zA-Z0-9_\\-]+$'))) &&
+             (!('editedAt' in data) || (data.editedAt is number && data.editedAt >= 0));
     }
 
     function isValidTweet(data) {
       return data.keys().hasAll(['id', 'u', 't', 'time']) &&
-             data.keys().hasOnly(['id', 'u', 't', 'time', 'img', 'isSticker', 'isAnonymous', 'likes', 'visibility']) &&
+             data.keys().hasOnly(['id', 'u', 't', 'time', 'img', 'isSticker', 'isAnonymous', 'likes', 'visibility', 'editedAt']) &&
              data.id is string && data.id.size() <= 128 && data.id.matches('^tweet_[a-zA-Z0-9_\\-]+$') &&
              data.u is string && data.u.size() >= 1 && data.u.size() <= 48 && data.u.matches('^[a-zA-Z0-9_\\-]+$') &&
              data.t is string && data.t.size() <= 200 &&
@@ -189,18 +190,20 @@ service cloud.firestore {
              (!('isSticker' in data) || data.isSticker is bool) &&
              (!('isAnonymous' in data) || data.isAnonymous is bool) &&
              (!('likes' in data) || (data.likes is map && data.likes.size() <= 2000)) &&
-             (!('visibility' in data) || (data.visibility in ['public', 'mutual', 'followers', 'following']));
+             (!('visibility' in data) || (data.visibility in ['public', 'mutual', 'followers', 'following'])) &&
+             (!('editedAt' in data) || (data.editedAt is number && data.editedAt >= 0));
     }
 
     function isValidReply(data) {
       return data.keys().hasAll(['id', 'tweetId', 'u', 't', 'time']) &&
-             data.keys().hasOnly(['id', 'tweetId', 'u', 't', 'time', 'isAnonymous']) &&
+             data.keys().hasOnly(['id', 'tweetId', 'u', 't', 'time', 'isAnonymous', 'editedAt']) &&
              data.id is string && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
              data.tweetId is string && data.tweetId.size() <= 128 &&
              data.u is string && data.u.size() >= 1 && data.u.size() <= 48 && data.u.matches('^[a-zA-Z0-9_\\-]+$') &&
              data.t is string && data.t.size() >= 1 && data.t.size() <= 500 &&
              data.time is number &&
-             (!('isAnonymous' in data) || data.isAnonymous is bool);
+             (!('isAnonymous' in data) || data.isAnonymous is bool) &&
+             (!('editedAt' in data) || (data.editedAt is number && data.editedAt >= 0));
     }
 
     function isValidRoom(data) {
@@ -230,14 +233,15 @@ service cloud.firestore {
 
     function isValidBlog(data) {
       return data.keys().hasAll(['title', 'content', 'u', 'time']) &&
-             data.keys().hasOnly(['title', 'content', 'listName', 'likes', 'comments', 'time', 'u']) &&
+             data.keys().hasOnly(['title', 'content', 'listName', 'likes', 'comments', 'time', 'u', 'editedAt']) &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
              data.content is string && data.content.size() >= 1 && data.content.size() <= 30000 &&
              data.u is string && data.u.size() <= 48 &&
              data.time is number &&
              (!('listName' in data) || data.listName == null || (data.listName is string && data.listName.size() <= 64)) &&
              (!('likes' in data) || (data.likes is map && data.likes.size() <= 2000)) &&
-             (!('comments' in data) || (data.comments is list && data.comments.size() <= 500));
+             (!('comments' in data) || (data.comments is list && data.comments.size() <= 500)) &&
+             (!('editedAt' in data) || (data.editedAt is number && data.editedAt >= 0));
     }
 
     function isValidFriend(data) {
@@ -612,6 +616,12 @@ service cloud.firestore {
                          (!('giftId' in incoming()) || incoming().roomId.matches('^(dm|pri)_.*'));
         allow update: if isSignedIn() && isValidId(msgId) && isValidMessage(incoming()) && (
           isAdmin(appId) ||
+          (ownsCustomId(appId, existing().u) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['t', 'editedAt']) &&
+           incoming().id == existing().id &&
+           incoming().u == existing().u &&
+           incoming().roomId == existing().roomId &&
+           incoming().time == existing().time) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['reactions']) &&
            incoming().id == existing().id &&
            incoming().u == existing().u &&
@@ -642,7 +652,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && ownsCustomId(appId, incoming().u);
         allow update: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && (
           (incoming().diff(existing()).affectedKeys().hasOnly(['likes'])) ||
-          (ownsCustomId(appId, existing().u) && incoming().diff(existing()).affectedKeys().hasOnly(['t', 'img', 'visibility']) &&
+          (ownsCustomId(appId, existing().u) && incoming().diff(existing()).affectedKeys().hasOnly(['t', 'img', 'visibility', 'editedAt']) &&
            incoming().u == existing().u && incoming().id == existing().id && incoming().time == existing().time) ||
           isAdmin(appId)
         );
@@ -654,6 +664,15 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(replyId);
         allow list: if isSignedIn();
         allow create: if isSignedIn() && isValidId(replyId) && isValidReply(incoming()) && incoming().id == replyId && ownsCustomId(appId, incoming().u);
+        allow update: if isSignedIn() && isValidId(replyId) && isValidReply(incoming()) && (
+          isAdmin(appId) ||
+          (ownsCustomId(appId, existing().u) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['t', 'editedAt']) &&
+           incoming().id == existing().id &&
+           incoming().tweetId == existing().tweetId &&
+           incoming().u == existing().u &&
+           incoming().time == existing().time)
+        );
         allow delete: if isSignedIn() && isValidId(replyId) && (ownsCustomId(appId, existing().u) || isAdmin(appId));
       }
 

@@ -239,7 +239,7 @@ export const RoomMembersModal: React.FC<RoomMembersModalProps> = ({
               const isConnected = connectedSet.has(uid);
               const isSelf = uid === currentUserId;
               const isCreator = Boolean(creatorId && uid === creatorId);
-              const displayName = userDoc?.name && userDoc.name !== uid ? userDoc.name : '';
+              const displayName = '';
 
               return (
                 <button

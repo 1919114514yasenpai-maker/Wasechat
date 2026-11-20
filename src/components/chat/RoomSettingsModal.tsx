@@ -486,7 +486,7 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
                     <div className="flex flex-wrap gap-1.5">
                       {Object.entries(groupRoles || {}).map(([uid, role]) => {
                         if (!role?.label) return null;
-                        const displayName = dbUsers?.[uid]?.name || `@${uid}`;
+                        const displayName = `@${uid}`;
                         return (
                           <div
                             key={uid}
@@ -532,7 +532,7 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
                       >
                         {groupMembers.map((uid) => (
                           <option key={uid} value={uid}>
-                            {dbUsers?.[uid]?.name ? `${dbUsers[uid].name} (@${uid})` : `@${uid}`}
+                            {`@${uid}`}
                           </option>
                         ))}
                       </select>
