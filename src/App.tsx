@@ -639,10 +639,6 @@ export default function App() {
   const [isDesktopSidebarCollapsed, setIsDesktopSidebarCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_sidebar_collapsed') === 'true');
   const [isMenuSectionCollapsed, setIsMenuSectionCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_menu_section_collapsed') === 'true');
   const [isPrivateSectionCollapsed, setIsPrivateSectionCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_private_section_collapsed') === 'true');
-  const [isFriendListCollapsed, setIsFriendListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_friend_list_collapsed') === 'true');
-  const [isPrivateListCollapsed, setIsPrivateListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_private_list_collapsed') === 'true');
-  const [isPublicListCollapsed, setIsPublicListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_public_list_collapsed') === 'true');
-  const [isThreadListCollapsed, setIsThreadListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_thread_list_collapsed') === 'true');
   const [talksHubTab, setTalksHubTab] = useState<'dm' | 'private' | 'public' | 'thread'>('dm');
 
   useEffect(() => {
@@ -11650,37 +11646,36 @@ export default function App() {
 
             return (
               <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-2.5 sm:p-4 md:p-6 pb-2.5 md:pb-6 w-full relative min-h-0">
-                <div className="max-w-5xl mx-auto w-full flex-1 flex flex-col md:flex-row gap-4 md:gap-5 overflow-hidden min-h-0">
-                  <div className={`w-full flex-1 md:flex-none min-h-0 ${isFriendListCollapsed ? 'md:w-16 p-2' : 'md:w-80 p-3.5 sm:p-4'} ${styles.bgCard} border ${styles.borderMain} rounded-2xl flex flex-col shrink-0 z-20 transition-all duration-300`}>
+                <div className="max-w-3xl mx-auto w-full flex-1 flex flex-col overflow-hidden min-h-0">
+                  <div className={`w-full flex-1 min-h-0 p-3.5 sm:p-5 ${styles.bgCard} border ${styles.borderMain} rounded-2xl flex flex-col z-20`}>
                     
-                    {/* Header Row with Collapse Toggle Button */}
-                    <div className="border-b pb-3 mb-3 border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                      {!isFriendListCollapsed ? (
-                        <>
-                          <h3 className="font-extrabold text-sm flex items-center gap-1.5 text-purple-600 dark:text-purple-400">
-                            <Icon name={headerIconName} size={16} /> {headerTitle}
-                          </h3>
-                          <button 
-                            onClick={() => { setIsFriendListCollapsed(true); safeStorage.setItem('wase_friend_list_collapsed', 'true'); }} 
-                            className="hidden md:flex p-1.5 rounded-xl hover:bg-purple-600/10 text-slate-400 hover:text-purple-500 transition cursor-pointer bg-transparent border-0"
-                            title="リストを畳む"
-                          >
-                            <Icon name="PanelLeftClose" size={16} />
-                          </button>
-                        </>
-                      ) : (
-                        <button 
-                          onClick={() => { setIsFriendListCollapsed(false); safeStorage.setItem('wase_friend_list_collapsed', 'false'); }} 
-                          className="w-full flex items-center justify-center p-1 rounded-lg hover:bg-purple-600/10 text-purple-600 dark:text-purple-400 transition cursor-pointer bg-transparent border-0"
-                          title="リストを展開する"
+                    {/* Header Row */}
+                    <div className="border-b pb-3 mb-3 border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                      <h3 className="font-extrabold text-sm sm:text-base flex items-center gap-1.5 text-purple-600 dark:text-purple-400">
+                        <Icon name={headerIconName} size={17} /> {headerTitle}
+                      </h3>
+                      {activeTalksTab === 'public' && (
+                        <button
+                          type="button"
+                          onClick={() => { setRoom('public'); showToast("メイン公開チャットに入室しました！"); }}
+                          className="px-3 py-1.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white rounded-xl text-[11px] font-black shadow-sm border-0 cursor-pointer flex items-center gap-1 shrink-0"
                         >
-                          <Icon name="PanelLeftOpen" size={18} />
+                          <Icon name="MessageSquare" size={12} /> メインに入室
+                        </button>
+                      )}
+                      {activeTalksTab === 'thread' && (
+                        <button
+                          type="button"
+                          onClick={() => { setRoom('public_24h'); showToast("メインスレッドに入室しました！"); }}
+                          className="px-3 py-1.5 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-white rounded-xl text-[11px] font-black shadow-sm border-0 cursor-pointer flex items-center gap-1 shrink-0"
+                        >
+                          <Icon name="Flame" size={12} /> メインに入室
                         </button>
                       )}
                     </div>
 
                     {/* 4-Tab Switcher: DM / 個室 / 公開 / スレッド */}
-                    {!isFriendListCollapsed && !isOfficialUser && (
+                    {!isOfficialUser && (
                       <div className={`grid grid-cols-4 gap-0.5 p-1 rounded-xl border ${styles.borderMain} ${styles.bgInput} mb-3 shrink-0`}>
                         <button
                           type="button"
@@ -11760,8 +11755,7 @@ export default function App() {
                     {/* === TAB 1: DM・友達 === */}
                     {activeTalksTab === 'dm' && (
                       <>
-                        {!isFriendListCollapsed && (
-                          <div className="mb-3 space-y-2">
+                        <div className="mb-3 space-y-2">
                             <div className="flex gap-1.5">
                               <input value={friendIdInput} onChange={e=>setFriendIdInput(e.target.value)} placeholder="相手のID..." className={`flex-1 p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-purple-500`} onKeyDown={e=>{if(e.key==='Enter')handleAddFriend();}} />
                               <button onClick={handleAddFriend} className="px-3 bg-purple-600 hover:bg-purple-750 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0" style={getCustomInlineStyle('primary')}>追加</button>
@@ -11830,9 +11824,8 @@ export default function App() {
                               </div>
                             )}
                           </div>
-                        )}
                         
-                        <div className={`flex-1 overflow-y-auto space-y-1.5 ${isFriendListCollapsed ? 'flex flex-col items-center py-1' : 'pr-1 pb-2'}`}>
+                        <div className="flex-1 overflow-y-auto space-y-1.5 pr-1 pb-2">
                           {(() => {
                             const hiddenFriendsArr = myFriendsArr.filter((fId) => {
                               const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
@@ -11846,8 +11839,7 @@ export default function App() {
 
                             return (
                               <>
-                                {!isFriendListCollapsed && (
-                                  <div className="flex items-center justify-between gap-1.5 mb-2 px-0.5">
+                                <div className="flex items-center justify-between gap-1.5 mb-2 px-0.5">
                                     <div className={`flex-1 grid grid-cols-2 p-0.5 rounded-xl border ${styles.borderMain} ${styles.bgInput}`}>
                                       <button
                                         type="button"
@@ -11872,29 +11864,26 @@ export default function App() {
                                         <Icon name="EyeOff" size={11} />
                                         非表示 ({hiddenFriendsArr.length})
                                       </button>
-                                    </div>
                                   </div>
-                                )}
+                                </div>
 
                                 {myFriendsArr.length === 0 ? (
-                                  !isFriendListCollapsed ? <div className="text-center py-10 text-[10px] text-slate-500 italic">まだ友達がいません。IDを入力して検索・追加しましょう！</div> : null
+                                  <div className="text-center py-10 text-[10px] text-slate-500 italic">まだ友達がいません。IDを入力して検索・追加しましょう！</div>
                                 ) : targetList.length === 0 ? (
-                                  !isFriendListCollapsed ? (
-                                    <div className="text-center py-10 px-3 space-y-2">
-                                      <p className="text-[11px] font-bold text-slate-400">
-                                        {showHiddenDms ? '非表示のトークはありません' : '表示中のトークはありません'}
-                                      </p>
-                                      {!showHiddenDms && hiddenFriendsArr.length > 0 && (
-                                        <button
-                                          type="button"
-                                          onClick={() => setShowHiddenDms(true)}
-                                          className="px-3 py-1.5 rounded-xl bg-slate-500/10 hover:bg-slate-500/20 text-[10px] font-black text-slate-500 dark:text-slate-300 border-0 cursor-pointer transition"
-                                        >
-                                          非表示リスト ({hiddenFriendsArr.length}) を見る
-                                        </button>
-                                      )}
-                                    </div>
-                                  ) : null
+                                  <div className="text-center py-10 px-3 space-y-2">
+                                    <p className="text-[11px] font-bold text-slate-400">
+                                      {showHiddenDms ? '非表示のトークはありません' : '表示中のトークはありません'}
+                                    </p>
+                                    {!showHiddenDms && hiddenFriendsArr.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setShowHiddenDms(true)}
+                                        className="px-3 py-1.5 rounded-xl bg-slate-500/10 hover:bg-slate-500/20 text-[10px] font-black text-slate-500 dark:text-slate-300 border-0 cursor-pointer transition"
+                                      >
+                                        非表示リスト ({hiddenFriendsArr.length}) を見る
+                                      </button>
+                                    )}
+                                  </div>
                                 ) : (
                                   targetList.map(fId => {
                                     const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
@@ -11919,25 +11908,6 @@ export default function App() {
                                       ? '履歴削除済み（タップで再開）'
                                       : 'トークルームに入室';
                                     const friendDisplayName = `@${fId}`;
-
-                                    if (isFriendListCollapsed) {
-                                      return (
-                                        <div 
-                                          key={fId} 
-                                          onClick={() => { setRoom(dmRoomId); showToast(`@${fId} との個別チャットに入室しました！`); }}
-                                          className={`p-1.5 rounded-xl cursor-pointer relative hover:scale-105 transition ${isCurrentActive ? 'ring-2 ring-purple-500' : ''}`}
-                                          title={`@${fId} とチャット`}
-                                        >
-                                          {renderAvatarBox(fId, false, "w-8 h-8 text-[10px]")}
-                                          {isOnline && <span className="w-2 h-2 rounded-full bg-emerald-500 absolute top-1 right-1 border border-black"></span>}
-                                          {unread > 0 && (
-                                            <span className="absolute -top-1 -right-1 bg-rose-600 text-white text-[9px] font-black rounded-full min-w-[16px] h-[16px] flex items-center justify-center px-0.5 shadow border border-slate-900 animate-pulse">
-                                              {unread > 99 ? '99+' : unread}
-                                            </span>
-                                          )}
-                                        </div>
-                                      );
-                                    }
 
                                     return (
                                       <div
@@ -12032,8 +12002,7 @@ export default function App() {
                     {/* === TAB 2: プライベートルーム === */}
                     {activeTalksTab === 'private' && (
                       <>
-                        {!isFriendListCollapsed && (
-                          <div className="space-y-3 mb-3 border-b pb-3 border-slate-200 dark:border-slate-800">
+                        <div className="space-y-3 mb-3 border-b pb-3 border-slate-200 dark:border-slate-800">
                             <div className="space-y-1.5 select-none">
                               <span className="text-[10px] font-black text-purple-500 uppercase block">🔑 IDで入室</span>
                               <div className="flex gap-1.5">
@@ -12091,17 +12060,15 @@ export default function App() {
                               />
                             </div>
                           </div>
-                        )}
 
-                        <div className={`flex-1 overflow-y-auto space-y-2 ${isFriendListCollapsed ? 'flex flex-col items-center py-1' : 'pr-1 pb-2'}`}>
+                        <div className="flex-1 overflow-y-auto space-y-2 pr-1 pb-2">
                           {(() => {
                             const hiddenPriRooms = joinedPrivateRooms.filter((priId) => isRoomHiddenInList(priId));
                             const visiblePriRooms = joinedPrivateRooms.filter((priId) => !isRoomHiddenInList(priId));
                             const targetPriList = showHiddenPrivateRooms ? hiddenPriRooms : visiblePriRooms;
                             return (
                               <>
-                                {!isFriendListCollapsed && (
-                                  <div className={`grid grid-cols-2 p-0.5 rounded-xl border ${styles.borderMain} ${styles.bgInput} mb-1.5`}>
+                                <div className={`grid grid-cols-2 p-0.5 rounded-xl border ${styles.borderMain} ${styles.bgInput} mb-1.5`}>
                                     <button
                                       type="button"
                                       onClick={() => setShowHiddenPrivateRooms(false)}
@@ -12126,16 +12093,13 @@ export default function App() {
                                       非表示 ({hiddenPriRooms.length})
                                     </button>
                                   </div>
-                                )}
 
                                 {joinedPrivateRooms.length === 0 ? (
-                                  !isFriendListCollapsed ? <div className="text-center py-8 text-[10px] text-slate-500 italic">加入済みの部屋はありません。上のフォームからID入力または新規作成して入室しましょう！</div> : null
+                                  <div className="text-center py-8 text-[10px] text-slate-500 italic">加入済みの部屋はありません。上のフォームからID入力または新規作成して入室しましょう！</div>
                                 ) : targetPriList.length === 0 ? (
-                                  !isFriendListCollapsed ? (
-                                    <div className="text-center py-8 text-[11px] font-bold text-slate-400">
-                                      {showHiddenPrivateRooms ? '非表示のルームはありません' : '表示中のルームはありません'}
-                                    </div>
-                                  ) : null
+                                  <div className="text-center py-8 text-[11px] font-bold text-slate-400">
+                                    {showHiddenPrivateRooms ? '非表示のルームはありません' : '表示中のルームはありません'}
+                                  </div>
                                 ) : (
                                   targetPriList.map(priId => {
                                     const roomData = allRoomsList.find(r => r.id === priId);
@@ -12144,20 +12108,6 @@ export default function App() {
                                     const unread = getUnreadCount(priId);
                                     const isHiddenNow = isRoomHiddenInList(priId);
                                     const isGroupAdmin = isUserPrivateRoomAdmin(priId);
-
-                                    if (isFriendListCollapsed) {
-                                      return (
-                                        <div 
-                                          key={priId} 
-                                          onClick={() => { setRoom(priId); showToast(`「${rName}」に入室しました`); }}
-                                          className={`p-2 rounded-xl cursor-pointer relative hover:scale-105 transition flex items-center justify-center ${isCurrentActive ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-600'}`}
-                                          title={`「${rName}」に入室`}
-                                        >
-                                          <Icon name="Lock" size={16} />
-                                          {renderUnreadBadge(unread, "absolute -top-1 -right-1")}
-                                        </div>
-                                      );
-                                    }
 
                                     return (
                                       <div 
@@ -12259,8 +12209,7 @@ export default function App() {
                     {/* === TAB 3: 公開チャット === */}
                     {activeTalksTab === 'public' && (
                       <>
-                        {!isFriendListCollapsed && (
-                          <div className="space-y-3 mb-3 border-b pb-3 border-slate-200 dark:border-slate-800">
+                        <div className="space-y-3 mb-3 border-b pb-3 border-slate-200 dark:border-slate-800">
                             <div className="space-y-1 select-none">
                               <span className="text-[10px] font-black text-teal-500 uppercase block">＋ 新規部屋作成</span>
                               <div className="flex gap-1.5">
@@ -12320,10 +12269,9 @@ export default function App() {
                               )}
                             </div>
                           </div>
-                        )}
 
-                        <div className={`flex-1 overflow-y-auto space-y-2 ${isFriendListCollapsed ? 'flex flex-col items-center py-1' : 'pr-1 pb-2'}`}>
-                          {!isFriendListCollapsed && <span className={`text-[10px] font-black ${styles.textMuted} uppercase px-1 mb-1 block select-none`}>公開チャット部屋一覧</span>}
+                        <div className="flex-1 overflow-y-auto space-y-2 pr-1 pb-2">
+                          <span className={`text-[10px] font-black ${styles.textMuted} uppercase px-1 mb-1 block select-none`}>公開チャット部屋一覧</span>
                           {Object.keys(publicRooms)
                             .filter((key) => {
                               const name = publicRooms[key] || '';
@@ -12333,20 +12281,6 @@ export default function App() {
                               const rName = publicRooms[key];
                               const isCurrentActive = room === key;
                               const unread = getUnreadCount(key);
-
-                              if (isFriendListCollapsed) {
-                                return (
-                                  <div 
-                                    key={key} 
-                                    onClick={() => { setRoom(key); showToast(`「${rName}」に入室しました`); }}
-                                    className={`p-2 rounded-xl cursor-pointer relative hover:scale-105 transition flex items-center justify-center ${isCurrentActive ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-600'}`}
-                                    title={`「${rName}」に入室`}
-                                  >
-                                    <Icon name="Globe" size={16} />
-                                    {renderUnreadBadge(unread, "absolute -top-1 -right-1")}
-                                  </div>
-                                );
-                              }
 
                               return (
                                 <div 
@@ -12385,8 +12319,7 @@ export default function App() {
                     {/* === TAB 4: 公開スレッド === */}
                     {activeTalksTab === 'thread' && (
                       <>
-                        {!isFriendListCollapsed && (
-                          <div className="space-y-3 mb-3 border-b pb-3 border-slate-200 dark:border-slate-800">
+                        <div className="space-y-3 mb-3 border-b pb-3 border-slate-200 dark:border-slate-800">
                             <div className="space-y-1 select-none">
                               <span className="text-[10px] font-black text-teal-500 uppercase block">＋ 新規スレッド作成</span>
                               <div className="flex gap-1.5">
@@ -12446,10 +12379,9 @@ export default function App() {
                               )}
                             </div>
                           </div>
-                        )}
 
-                        <div className={`flex-1 overflow-y-auto space-y-2 ${isFriendListCollapsed ? 'flex flex-col items-center py-1' : 'pr-1 pb-2'}`}>
-                          {!isFriendListCollapsed && <span className={`text-[10px] font-black ${styles.textMuted} uppercase px-1 mb-1 block select-none`}>公開スレッド一覧</span>}
+                        <div className="flex-1 overflow-y-auto space-y-2 pr-1 pb-2">
+                          <span className={`text-[10px] font-black ${styles.textMuted} uppercase px-1 mb-1 block select-none`}>公開スレッド一覧</span>
                           {Object.keys(threadRooms)
                             .filter((key) => {
                               const name = threadRooms[key] || '';
@@ -12459,20 +12391,6 @@ export default function App() {
                               const rName = threadRooms[key];
                               const isCurrentActive = room === key;
                               const unread = getUnreadCount(key);
-
-                              if (isFriendListCollapsed) {
-                                return (
-                                  <div 
-                                    key={key} 
-                                    onClick={() => { setRoom(key); showToast(`「${rName}」に入室しました`); }}
-                                    className={`p-2 rounded-xl cursor-pointer relative hover:scale-105 transition flex items-center justify-center ${isCurrentActive ? 'bg-purple-600 text-white' : 'bg-amber-500/10 text-amber-600'}`}
-                                    title={`「${rName}」に入室`}
-                                  >
-                                    <Icon name="Flame" size={16} />
-                                    {renderUnreadBadge(unread, "absolute -top-1 -right-1")}
-                                  </div>
-                                );
-                              }
 
                               return (
                                 <div 
@@ -12507,57 +12425,6 @@ export default function App() {
                         </div>
                       </>
                     )}
-                  </div>
-
-                  {/* 右パネル: 選択中タブに応じたウェルカム表示 */}
-                  <div className={`hidden md:flex flex-1 ${styles.bgCard} border ${styles.borderMain} rounded-2xl p-6 flex-col items-center justify-center text-center relative overflow-hidden`}>
-                    {isFriendListCollapsed && (
-                      <button 
-                        onClick={() => { setIsFriendListCollapsed(false); safeStorage.setItem('wase_friend_list_collapsed', 'false'); }}
-                        className="hidden md:flex absolute top-4 left-4 p-2 rounded-xl border border-purple-500/30 bg-purple-600/10 hover:bg-purple-600/20 text-purple-600 dark:text-purple-300 text-xs font-black items-center gap-1.5 cursor-pointer transition shadow-sm"
-                        title="リストを展開"
-                      >
-                        <Icon name="PanelLeftOpen" size={16} /> リストを展開
-                      </button>
-                    )}
-                    <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 opacity-[0.03] text-purple-600 pointer-events-none select-none">
-                      <Icon name={activeTalksTab === 'private' ? 'Lock' : activeTalksTab === 'public' ? 'Globe' : activeTalksTab === 'thread' ? 'Flame' : 'MessageCircle'} size={320} />
-                    </div>
-                    <div className={`p-4 rounded-full mb-4 animate-pulse ${activeTalksTab === 'thread' ? 'bg-amber-500/10 text-amber-600' : 'bg-purple-500/10 text-purple-600'}`}>
-                      <Icon name={activeTalksTab === 'private' ? 'Lock' : activeTalksTab === 'public' ? 'Globe' : activeTalksTab === 'thread' ? 'Flame' : 'MessageSquare'} size={32} />
-                    </div>
-                    <h4 className="font-extrabold text-base mb-5">
-                      {activeTalksTab === 'private'
-                        ? 'プライベートルーム（暗号化チャット）'
-                        : activeTalksTab === 'public'
-                        ? '公開チャット（みんなで会話）'
-                        : activeTalksTab === 'thread'
-                        ? '公開スレッド（24時間スレッド）'
-                        : '個別メッセージ（トーク・友達）'}
-                    </h4>
-                    <div className="flex flex-wrap items-center justify-center gap-2.5">
-                      {activeTalksTab === 'dm' && (
-                        <>
-                          <button onClick={() => openFriendQrModal('my_qr')} className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-full text-xs font-black shadow-lg shadow-purple-500/15 select-none border-0 cursor-pointer flex items-center gap-1.5">
-                            <Icon name="QrCode" size={15} /> マイQRを表示
-                          </button>
-                          <button onClick={() => openFriendQrModal('scan')} className={`px-5 py-2.5 rounded-full text-xs font-black border ${styles.borderMain} ${styles.bgInput} hover:border-purple-500 select-none cursor-pointer flex items-center gap-1.5`}>
-                            <Icon name="ScanLine" size={15} className="text-purple-500" /> QRを読み取る
-                          </button>
-                        </>
-                      )}
-                      {activeTalksTab === 'public' && (
-                        <button onClick={() => { setRoom('public'); showToast("メイン公開チャットに入室しました！"); }} className="px-6 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white rounded-full text-xs font-black shadow-lg shadow-purple-500/20 select-none border-0 cursor-pointer flex items-center gap-1.5">
-                          <Icon name="MessageSquare" size={14} /> メイン公開チャットに入室
-                        </button>
-                      )}
-                      {activeTalksTab === 'thread' && (
-                        <button onClick={() => { setRoom('public_24h'); showToast("メインスレッドに入室しました！"); }} className="px-6 py-2.5 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-white rounded-full text-xs font-black shadow-lg shadow-amber-500/20 select-none border-0 cursor-pointer flex items-center gap-1.5">
-                          <Icon name="Flame" size={14} /> メインスレッドに入室
-                        </button>
-                      )}
-                      <button onClick={() => setRoom('timeline')} className="px-5 py-2.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-full text-xs font-black select-none border-0 cursor-pointer">タイムラインに戻る</button>
-                    </div>
                   </div>
                 </div>
               </div>
