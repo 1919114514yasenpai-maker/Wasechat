@@ -643,6 +643,17 @@ export default function App() {
   const [isPrivateListCollapsed, setIsPrivateListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_private_list_collapsed') === 'true');
   const [isPublicListCollapsed, setIsPublicListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_public_list_collapsed') === 'true');
   const [isThreadListCollapsed, setIsThreadListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_thread_list_collapsed') === 'true');
+  const [talksHubTab, setTalksHubTab] = useState<'dm' | 'private' | 'public'>('dm');
+
+  useEffect(() => {
+    if (room === 'public_rooms') {
+      setTalksHubTab('public');
+      setRoom('messages');
+    } else if (room === 'private_rooms') {
+      setTalksHubTab('private');
+      setRoom('messages');
+    }
+  }, [room]);
 
   // 未読メッセージ管理 (ルームIDごとの最終閲覧タイムスタンプ)
   const [roomLastRead, setRoomLastRead] = useState<Record<string, number>>(() => {
@@ -7741,7 +7752,10 @@ export default function App() {
       safeStorage.setItem('wasechat_left_private_rooms', JSON.stringify(next));
       return next;
     });
-    if (room === roomId) setRoom('private_rooms');
+    if (room === roomId) {
+      setTalksHubTab('private');
+      setRoom('messages');
+    }
 
     // 2) Firestoreの members / memberUids から自分を削除し、0人になったらルーム＆メッセージを自動完全削除
     if (isDbReady && loginUser?.id && currentUser?.uid && roomId.startsWith('pri_')) {
@@ -7919,7 +7933,8 @@ export default function App() {
         handleSavePrivateRoomE2eeKey(targetRoomId, null);
       }
       if (room === targetRoomId) {
-        setRoom('private_rooms');
+        setTalksHubTab('private');
+        setRoom('messages');
       }
       showToast(`🗑️ プライベートルーム「${rName}」をFirestoreから完全削除しました`);
     } catch (e: any) {
@@ -7952,7 +7967,8 @@ export default function App() {
       const updatedJoined = joinedPrivateRooms.filter((id) => id !== room);
       setJoinedPrivateRooms(updatedJoined);
       safeStorage.setItem('wasechat_private_rooms', JSON.stringify(updatedJoined));
-      setRoom('private_rooms');
+      setTalksHubTab('private');
+      setRoom('messages');
       showToast('このプライベートルームはグループ管理者によって削除されました');
     }
     prevExistingPriRoomsRef.current = currentPriIds;
@@ -8959,6 +8975,9 @@ export default function App() {
       });
     }
     const unreadDMs = Array.from(myFriendSet).reduce((acc, fId) => acc + getUnreadCount('dm_' + [loginUser?.id || '', fId].sort().join('_')), 0);
+    const isOfficialAccount = Boolean(loginUser && dbUsers[loginUser.id]?.isOfficial);
+    const unreadTalksHub = unreadDMs + (isOfficialAccount ? 0 : unreadPrivate + unreadPublic);
+    const isTalksHubActive = room === 'messages' || room === 'public_rooms' || room === 'private_rooms';
 
     if (isDesktopSidebarCollapsed) {
       return (
@@ -8972,17 +8991,25 @@ export default function App() {
               <Icon name="PanelLeftOpen" size={20} />
             </button>
 
-            {!(loginUser && dbUsers[loginUser.id]?.isOfficial) && (
-              <>
-                <button onClick={() => { setRoom('public_rooms'); setIsMobileSidebarOpen(false); }} className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${room === 'public_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`} title="公開チャットを探す">
-                  <Icon name="Globe" size={18} />
-                  {renderUnreadBadge(unreadPublic, "absolute -top-1 -right-1")}
-                </button>
-                <button onClick={() => { setRoom('thread_rooms'); setIsMobileSidebarOpen(false); }} className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${room === 'thread_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`} title="公開スレッドを探す">
-                  <Icon name="Flame" size={18} />
-                  {renderUnreadBadge(unreadThread, "absolute -top-1 -right-1")}
-                </button>
-              </>
+            <button
+              onClick={() => {
+                if (isOfficialAccount) setTalksHubTab('dm');
+                setRoom('messages');
+                setIsMobileSidebarOpen(false);
+                setSelectedBlog(null);
+              }}
+              className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${isTalksHubActive ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}
+              title={isOfficialAccount ? "トーク・友達" : "トーク・友達（DM・プライベート・公開チャット）"}
+            >
+              <Icon name="MessageSquare" size={18} />
+              {renderUnreadBadge(unreadTalksHub, "absolute -top-1 -right-1")}
+            </button>
+
+            {!isOfficialAccount && (
+              <button onClick={() => { setRoom('thread_rooms'); setIsMobileSidebarOpen(false); setSelectedBlog(null); }} className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${room === 'thread_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`} title="公開スレッドを探す">
+                <Icon name="Flame" size={18} />
+                {renderUnreadBadge(unreadThread, "absolute -top-1 -right-1")}
+              </button>
             )}
 
             {[{i:'timeline',n:'Sparkles',l:'タイムライン'},{i:'reels',n:'Tv',l:'画像リール'},{i:'blog_view',n:'BookOpen',l:'ブログ'},{i:'news',n:'Megaphone',l:'公式ニュース'},{i:'shop',n:'Store',l:'着せ替え・スタンプ'},{i:'notification_test',n:'BellRing',l:'iPad通知テスト'}]
@@ -9006,17 +9033,6 @@ export default function App() {
               })
             }
 
-            {!(loginUser && dbUsers[loginUser.id]?.isOfficial) && (
-              <button onClick={() => { setRoom('private_rooms'); setIsMobileSidebarOpen(false); }} className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${room === 'private_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`} title="プライべートルーム">
-                <Icon name="Lock" size={18} />
-                {renderUnreadBadge(unreadPrivate, "absolute -top-1 -right-1")}
-              </button>
-            )}
-
-            <button onClick={() => { setRoom('messages'); setIsMobileSidebarOpen(false); }} className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${room === 'messages' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`} title="トーク・友達">
-              <Icon name="MessageSquare" size={18} />
-              {renderUnreadBadge(unreadDMs, "absolute -top-1 -right-1")}
-            </button>
             <button onClick={() => { openFriendQrModal('my_qr'); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`} title="QRで友達追加・マイQR"><Icon name="QrCode" size={18} /></button>
             <button onClick={() => { setRoom('timeline'); setTimelineTab('bookmarks'); setIsMobileSidebarOpen(false); setSelectedBlog(null); }} className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${room === 'timeline' && timelineTab === 'bookmarks' ? activeBg + ' text-amber-500 dark:text-amber-400' : linkTextTheme + ' ' + hoverBg}`} title="ブックマーク">
               <Icon name="Bookmark" size={18} />
@@ -9076,7 +9092,7 @@ export default function App() {
           >
             <span className="flex items-center gap-2">
               <span className={`${textMutedTheme} text-[11px] font-black uppercase tracking-wide`}>メニュー</span>
-              {isMenuSectionCollapsed && renderUnreadBadge(unreadPublic + unreadThread)}
+              {isMenuSectionCollapsed && renderUnreadBadge(unreadTalksHub + unreadThread)}
             </span>
             <Icon
               name="ChevronRight"
@@ -9087,17 +9103,32 @@ export default function App() {
 
           <div className={`grid transition-all duration-300 ease-in-out ${isMenuSectionCollapsed ? 'grid-rows-[0fr] opacity-0 pointer-events-none' : 'grid-rows-[1fr] opacity-100'}`}>
             <div className="overflow-hidden min-h-0 space-y-1">
-              {!(loginUser && dbUsers[loginUser.id]?.isOfficial) && (
-                <>
-                  <button onClick={()=>{setRoom('public_rooms');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${room==='public_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}>
-                    <span className="flex items-center gap-2.5 truncate"><Icon name="Globe" /> 公開チャットを探す</span>
-                    {renderUnreadBadge(unreadPublic)}
-                  </button>
-                  <button onClick={()=>{setRoom('thread_rooms');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${room==='thread_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}>
-                    <span className="flex items-center gap-2.5 truncate"><Icon name="Flame" /> 公開スレッドを探す</span>
-                    {renderUnreadBadge(unreadThread)}
-                  </button>
-                </>
+              <button
+                onClick={() => {
+                  if (isOfficialAccount) setTalksHubTab('dm');
+                  setRoom('messages');
+                  setIsMobileSidebarOpen(false);
+                  setSelectedBlog(null);
+                }}
+                className={`w-full p-3 rounded-xl flex items-center justify-between gap-2 transition text-left text-xs font-black ${isTalksHubActive ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0 truncate">
+                  <Icon name="MessageSquare" className="shrink-0" />
+                  <span className="truncate">
+                    トーク・友達
+                    {!isOfficialAccount && (
+                      <span className="ml-1.5 text-[10px] font-bold opacity-65">（DM・個室・公開）</span>
+                    )}
+                  </span>
+                </span>
+                {renderUnreadBadge(unreadTalksHub)}
+              </button>
+
+              {!isOfficialAccount && (
+                <button onClick={()=>{setRoom('thread_rooms');setIsMobileSidebarOpen(false);setSelectedBlog(null);}} className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${room==='thread_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}>
+                  <span className="flex items-center gap-2.5 truncate"><Icon name="Flame" /> 公開スレッドを探す</span>
+                  {renderUnreadBadge(unreadThread)}
+                </button>
               )}
 
               {[{i:'timeline',n:'Sparkles',l:'タイムライン'},{i:'reels',n:'Tv',l:'画像リール'},{i:'blog_view',n:'BookOpen',l:'ブログ'},{i:'news',n:'Megaphone',l:'公式ニュース'},{i:'shop',n:'Store',l:'着せ替え・スタンプ'},{i:'notification_test',n:'BellRing',l:'iPad通知テスト'}].map(m=>{
@@ -9118,7 +9149,7 @@ export default function App() {
                 );
               })}
               
-              {loginUser && dbUsers[loginUser.id]?.isOfficial && (
+              {isOfficialAccount && (
                 <button onClick={()=>{setIsBroadcastModalOpen(true);setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black text-white bg-blue-500 hover:bg-blue-600 shadow-sm mt-2`}><Icon name="Send" /> フォロワーに一斉DM</button>
               )}
             </div>
@@ -9134,11 +9165,10 @@ export default function App() {
               }}
               aria-expanded={!isPrivateSectionCollapsed}
               className={`w-full flex items-center justify-between px-2 py-1.5 rounded-lg transition cursor-pointer bg-transparent border-0 mb-1 ${hoverBg}`}
-              title={isPrivateSectionCollapsed ? "プライベートを展開" : "プライベートを畳む"}
+              title={isPrivateSectionCollapsed ? "その他を展開" : "その他を畳む"}
             >
               <span className="flex items-center gap-2">
-                <span className={`${textMutedTheme} text-[11px] font-black uppercase tracking-wide`}>プライベート</span>
-                {isPrivateSectionCollapsed && renderUnreadBadge(unreadPrivate + unreadDMs)}
+                <span className={`${textMutedTheme} text-[11px] font-black uppercase tracking-wide`}>その他・ツール</span>
               </span>
               <Icon
                 name="ChevronRight"
@@ -9149,57 +9179,6 @@ export default function App() {
 
             <div className={`grid transition-all duration-300 ease-in-out ${isPrivateSectionCollapsed ? 'grid-rows-[0fr] opacity-0 pointer-events-none' : 'grid-rows-[1fr] opacity-100'}`}>
               <div className="overflow-hidden min-h-0 space-y-1">
-                {!(loginUser && dbUsers[loginUser.id]?.isOfficial) && (
-                  <>
-                    <button onClick={()=>{setRoom('private_rooms');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${room==='private_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}>
-                      <span className="flex items-center gap-2.5 truncate"><Icon name="Lock" /> プライベートルーム</span>
-                      {renderUnreadBadge(unreadPrivate)}
-                    </button>
-                    
-                    {(() => {
-                      const visibleSidebarPrivateRooms = joinedPrivateRooms.filter((priId) => !isRoomHiddenInList(priId));
-                      if (visibleSidebarPrivateRooms.length === 0) return null;
-                      return (
-                        <div className="pl-3 pr-1 py-1 space-y-1 mb-2 border-l-2 border-purple-500/20 max-h-32 overflow-y-auto no-scrollbar">
-                          {visibleSidebarPrivateRooms.map(priId => {
-                            const roomData = allRoomsList.find(r => r.id === priId);
-                            const name = roomData?.name || priId;
-                            const isCurrentActive = room === priId;
-                            const priUnread = getUnreadCount(priId);
-                            return (
-                              <div key={priId} className="group flex items-center justify-between w-full">
-                                <button 
-                                  onClick={() => { setRoom(priId); setIsMobileSidebarOpen(false); }} 
-                                  className={`flex-1 p-2 rounded-xl flex gap-2 transition text-left text-xs font-extrabold items-center truncate ${isCurrentActive ? activeBg : linkTextTheme + ' ' + hoverBg}`}
-                                >
-                                  <Icon name="Lock" size={11} className={isCurrentActive ? "text-purple-500 shrink-0" : "text-slate-400 shrink-0"} />
-                                  <span className="truncate flex-1">{name}</span>
-                                  {isRoomMutedForUser(effectiveMutedRooms, priId, muteClockTick) && (
-                                    <Icon name="BellOff" size={11} className="text-rose-400 shrink-0" />
-                                  )}
-                                  {renderUnreadBadge(priUnread)}
-                                </button>
-                                <button 
-                                  onClick={() => handleHideRoom(priId, name)} 
-                                  className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-purple-500 transition bg-transparent border-0 cursor-pointer"
-                                  title="非表示にする"
-                                >
-                                  <Icon name="EyeOff" size={11} />
-                                </button>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      );
-                    })()}
-                  </>
-                )}
-
-                <button onClick={()=>{setRoom('messages');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${room==='messages' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}>
-                  <span className="flex items-center gap-2.5 truncate"><Icon name="MessageSquare" /> トーク・友達</span>
-                  {renderUnreadBadge(unreadDMs)}
-                </button>
-
                 <button onClick={()=>{openFriendQrModal('my_qr');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${linkTextTheme} ${hoverBg}`}><Icon name="QrCode" /> QRで友達追加</button>
                 
                 <button
@@ -9274,10 +9253,18 @@ export default function App() {
               {isChatRoom && (
                 <button 
                   onClick={() => {
-                    if (room.startsWith('pri_')) setRoom('private_rooms');
-                    else if (room.startsWith('dm_')) setRoom('messages');
-                    else if (threadRooms[room]) setRoom('thread_rooms');
-                    else setRoom('public_rooms');
+                    if (room.startsWith('pri_')) {
+                      setTalksHubTab('private');
+                      setRoom('messages');
+                    } else if (room.startsWith('dm_')) {
+                      setTalksHubTab('dm');
+                      setRoom('messages');
+                    } else if (threadRooms[room]) {
+                      setRoom('thread_rooms');
+                    } else {
+                      setTalksHubTab('public');
+                      setRoom('messages');
+                    }
                   }} 
                   className="p-1.5 sm:p-2 rounded-xl border border-purple-500/40 bg-purple-600/15 hover:bg-purple-600/25 text-purple-600 dark:text-purple-300 transition flex items-center justify-center font-bold shrink-0 cursor-pointer"
                   aria-label="一覧に戻る"
@@ -9289,10 +9276,10 @@ export default function App() {
               <button onClick={()=>setIsMobileSidebarOpen(true)} className={`${isChatRoom ? 'hidden' : 'md:hidden flex'} p-1.5 sm:p-2 rounded-xl border border-purple-500 bg-[#7c3aed] hover:bg-purple-700 text-white transition shadow-md items-center justify-center font-bold shrink-0`} style={getCustomInlineStyle('primary')} aria-label="メニュー"><Icon name="Menu" size={17}/></button>
               <div className="font-black text-sm sm:text-[16px] tracking-wide truncate min-w-0">
                 {room==='timeline'?(timelineTab==='bookmarks'?'ブックマーク':'タイムライン')
-                :room==='messages'?'トーク'
-                :room==='public_rooms'?'公開チャットを探す'
+                :room==='messages'?'トーク・友達'
+                :room==='public_rooms'?'トーク・友達'
                 :room==='thread_rooms'?'公開スレッドを探す'
-                :room==='private_rooms'?'プライベートルーム'
+                :room==='private_rooms'?'トーク・友達'
                 :room==='shop'?'ショップ'
                 :room==='news'?'公式ニュース'
                 :room==='sticker_maker'?'自作スタンプスタジオ'
@@ -11625,529 +11612,805 @@ export default function App() {
             </div>
           )}
 
-          {/* トーク・友達ルーム */}
-          {room === 'messages' && (
-            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-2.5 sm:p-4 md:p-6 pb-2.5 md:pb-6 w-full relative min-h-0">
-              <div className="max-w-5xl mx-auto w-full flex-1 flex flex-col md:flex-row gap-4 md:gap-5 overflow-hidden min-h-0">
-                <div className={`w-full flex-1 md:flex-none min-h-0 ${isFriendListCollapsed ? 'md:w-16 p-2' : 'md:w-80 p-3.5 sm:p-4'} ${styles.bgCard} border ${styles.borderMain} rounded-2xl flex flex-col shrink-0 z-20 transition-all duration-300`}>
-                  
-                  {/* Header Row with Collapse Toggle Button */}
-                  <div className="border-b pb-3 mb-3 border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                    {!isFriendListCollapsed ? (
-                      <>
-                        <h3 className="font-extrabold text-sm flex items-center gap-1 text-purple-600 dark:text-purple-400"><Icon name="Users" size={16} /> 友達・トーク一覧</h3>
+          {/* 統合トーク・友達ハブ（DM・プライベート・公開チャット） */}
+          {(room === 'messages' || room === 'public_rooms' || room === 'private_rooms') && (() => {
+            const isOfficialUser = Boolean(loginUser && dbUsers[loginUser.id]?.isOfficial);
+            const activeTalksTab: 'dm' | 'private' | 'public' = isOfficialUser
+              ? 'dm'
+              : room === 'public_rooms'
+              ? 'public'
+              : room === 'private_rooms'
+              ? 'private'
+              : talksHubTab;
+
+            const myFriendsSet = new Set<string>(
+              Array.isArray(dbUsers[loginUser?.id || '']?.friends) ? dbUsers[loginUser?.id || ''].friends : []
+            );
+            allFriends.forEach(f => {
+              if (f.user === loginUser.id) myFriendsSet.add(f.friend);
+              if (f.friend === loginUser.id) myFriendsSet.add(f.user);
+            });
+            const myFriendsArr = Array.from(myFriendsSet);
+            const dmUnreadTotal = myFriendsArr.reduce(
+              (acc, fId) => acc + getUnreadCount('dm_' + [loginUser.id, fId].sort().join('_')),
+              0
+            );
+            const privateUnreadTotal = joinedPrivateRooms.reduce((acc, rId) => acc + getUnreadCount(rId), 0);
+            const publicUnreadTotal = Object.keys(publicRooms).reduce((acc, rId) => acc + getUnreadCount(rId), 0);
+
+            const headerIconName =
+              activeTalksTab === 'private' ? 'Lock' : activeTalksTab === 'public' ? 'Globe' : 'Users';
+            const headerTitle =
+              activeTalksTab === 'private'
+                ? 'プライベートルーム'
+                : activeTalksTab === 'public'
+                ? '公開チャット'
+                : 'トーク・友達';
+
+            return (
+              <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-2.5 sm:p-4 md:p-6 pb-2.5 md:pb-6 w-full relative min-h-0">
+                <div className="max-w-5xl mx-auto w-full flex-1 flex flex-col md:flex-row gap-4 md:gap-5 overflow-hidden min-h-0">
+                  <div className={`w-full flex-1 md:flex-none min-h-0 ${isFriendListCollapsed ? 'md:w-16 p-2' : 'md:w-80 p-3.5 sm:p-4'} ${styles.bgCard} border ${styles.borderMain} rounded-2xl flex flex-col shrink-0 z-20 transition-all duration-300`}>
+                    
+                    {/* Header Row with Collapse Toggle Button */}
+                    <div className="border-b pb-3 mb-3 border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                      {!isFriendListCollapsed ? (
+                        <>
+                          <h3 className="font-extrabold text-sm flex items-center gap-1.5 text-purple-600 dark:text-purple-400">
+                            <Icon name={headerIconName} size={16} /> {headerTitle}
+                          </h3>
+                          <button 
+                            onClick={() => { setIsFriendListCollapsed(true); safeStorage.setItem('wase_friend_list_collapsed', 'true'); }} 
+                            className="hidden md:flex p-1.5 rounded-xl hover:bg-purple-600/10 text-slate-400 hover:text-purple-500 transition cursor-pointer bg-transparent border-0"
+                            title="リストを畳む"
+                          >
+                            <Icon name="PanelLeftClose" size={16} />
+                          </button>
+                        </>
+                      ) : (
                         <button 
-                          onClick={() => { setIsFriendListCollapsed(true); safeStorage.setItem('wase_friend_list_collapsed', 'true'); }} 
-                          className="hidden md:flex p-1.5 rounded-xl hover:bg-purple-600/10 text-slate-400 hover:text-purple-500 transition cursor-pointer"
-                          title="リストを畳む"
+                          onClick={() => { setIsFriendListCollapsed(false); safeStorage.setItem('wase_friend_list_collapsed', 'false'); }} 
+                          className="w-full flex items-center justify-center p-1 rounded-lg hover:bg-purple-600/10 text-purple-600 dark:text-purple-400 transition cursor-pointer bg-transparent border-0"
+                          title="リストを展開する"
                         >
-                          <Icon name="PanelLeftClose" size={16} />
+                          <Icon name="PanelLeftOpen" size={18} />
                         </button>
-                      </>
-                    ) : (
-                      <button 
-                        onClick={() => { setIsFriendListCollapsed(false); safeStorage.setItem('wase_friend_list_collapsed', 'false'); }} 
-                        className="w-full flex items-center justify-center p-1 rounded-lg hover:bg-purple-600/10 text-purple-600 dark:text-purple-400 transition cursor-pointer"
-                        title="リストを展開する"
-                      >
-                        <Icon name="PanelLeftOpen" size={18} />
-                      </button>
-                    )}
-                  </div>
-
-                  {!isFriendListCollapsed && (
-                    <div className="mb-3 space-y-2">
-                      <div className="flex gap-1.5">
-                        <input value={friendIdInput} onChange={e=>setFriendIdInput(e.target.value)} placeholder="相手のID..." className={`flex-1 p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-purple-500`} onKeyDown={e=>{if(e.key==='Enter')handleAddFriend();}} />
-                        <button onClick={handleAddFriend} className="px-3 bg-purple-600 hover:bg-purple-750 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0" style={getCustomInlineStyle('primary')}>追加</button>
-                      </div>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openFriendQrModal('my_qr')}
-                          className={`py-2 px-2.5 rounded-xl border ${styles.borderMain} ${styles.bgInput} hover:border-purple-500 text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition`}
-                        >
-                          <Icon name="QrCode" size={14} className="text-purple-500" />
-                          マイQR
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openFriendQrModal('scan')}
-                          className="py-2 px-2.5 rounded-xl bg-purple-600/15 hover:bg-purple-600/25 border border-purple-500/30 text-purple-600 dark:text-purple-300 text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition"
-                        >
-                          <Icon name="ScanLine" size={14} />
-                          QR読取
-                        </button>
-                      </div>
-
-                      {/* リアルタイムユーザー検索候補 */}
-                      {friendIdInput.trim().length > 0 && (
-                        <div className={`mt-2 p-2 rounded-xl border ${styles.borderMain} max-h-40 overflow-y-auto space-y-1.5 ${styles.bgCardInner} text-xs`}>
-                          <div className="text-[9px] font-black text-slate-400 uppercase px-1 mb-1 flex items-center gap-1"><Icon name="Search" size={10} /> ユーザーの検索結果</div>
-                          {Object.values(dbUsers)
-                            .filter((u: any) => u && u.id && u.id !== loginUser.id && (u.id.toLowerCase().includes(friendIdInput.toLowerCase()) || (u.name && u.name.toLowerCase().includes(friendIdInput.toLowerCase()))))
-                            .map((u: any) => {
-                              const myFriendsSet = new Set<string>();
-                              allFriends.forEach(f => {
-                                if (f.user === loginUser.id) myFriendsSet.add(f.friend);
-                                if (f.friend === loginUser.id) myFriendsSet.add(f.user);
-                              });
-                              const isAlreadyFriend = myFriendsSet.has(u.id);
-
-                              return (
-                                <div key={u.id} className="flex items-center justify-between gap-2 p-1.5 rounded-lg hover:bg-purple-600/10">
-                                  <div className="flex items-center gap-1.5 min-w-0">
-                                    {renderAvatarBox(u.id, false, "w-6 h-6 text-[8px]")}
-                                    <div className="truncate text-left min-w-0 flex-1">
-                                      <div className="font-extrabold text-[11px] flex items-center gap-1 min-w-0">
-                                        <span className="truncate">@{u.id}</span>
-                                        {u.isOfficial && (
-                                          <OfficialBadge verified={isOfficialUserVerified(u)} size={12} />
-                                        )}
-                                      </div>
-                                      <div className="text-[9px] opacity-70 truncate">{u.name || 'ユーザー'}</div>
-                                    </div>
-                                  </div>
-                                  {isAlreadyFriend ? (
-                                    <span className="text-[10px] text-emerald-500 font-bold px-1 select-none shrink-0">友達</span>
-                                  ) : (
-                                    <button
-                                      onClick={async (e) => {
-                                        e.stopPropagation();
-                                        await handleAddFriendById(u.id, false);
-                                      }}
-                                      className="px-2 py-1 bg-purple-600 text-white font-extrabold rounded-lg text-[9px] border-0 cursor-pointer shrink-0"
-                                    >
-                                      追加
-                                    </button>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          {Object.values(dbUsers)
-                            .filter((u: any) => u && u.id && u.id !== loginUser.id && (u.id.toLowerCase().includes(friendIdInput.toLowerCase()) || (u.name && u.name.toLowerCase().includes(friendIdInput.toLowerCase()))))
-                            .length === 0 && (
-                            <div className="text-center py-2 text-[10px] text-slate-400">該当するユーザーはいません</div>
-                          )}
-                        </div>
                       )}
                     </div>
-                  )}
-                  
-                  <div className={`flex-1 overflow-y-auto space-y-1.5 ${isFriendListCollapsed ? 'flex flex-col items-center py-1' : 'pr-1 pb-2'}`}>
-                    {(() => {
-                      const myFriendsSet = new Set<string>();
-                      allFriends.forEach(f => {
-                        if (f.user === loginUser.id) myFriendsSet.add(f.friend);
-                        if (f.friend === loginUser.id) myFriendsSet.add(f.user);
-                      });
-                      const myFriendsArr = Array.from(myFriendsSet);
-                      const hiddenFriendsArr = myFriendsArr.filter((fId) => {
-                        const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
-                        return isRoomHiddenInList(dmRoomId);
-                      });
-                      const visibleFriendsArr = myFriendsArr.filter((fId) => {
-                        const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
-                        return !isRoomHiddenInList(dmRoomId);
-                      });
-                      const targetList = showHiddenDms ? hiddenFriendsArr : visibleFriendsArr;
 
-                      return (
-                        <>
-                          {!isFriendListCollapsed && (
-                            <div className="flex items-center justify-between gap-1.5 mb-2 px-0.5">
-                              <div className={`flex-1 grid grid-cols-2 p-0.5 rounded-xl border ${styles.borderMain} ${styles.bgInput}`}>
-                                <button
-                                  type="button"
-                                  onClick={() => setShowHiddenDms(false)}
-                                  className={`py-1 px-2 rounded-lg text-[10px] font-black transition border-0 cursor-pointer ${
-                                    !showHiddenDms
-                                      ? 'bg-purple-600 text-white shadow-sm'
-                                      : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                                  }`}
+                    {/* 3-Tab Switcher: DM・友達 / プライベート / 公開チャット */}
+                    {!isFriendListCollapsed && !isOfficialUser && (
+                      <div className={`grid grid-cols-3 gap-1 p-1 rounded-xl border ${styles.borderMain} ${styles.bgInput} mb-3 shrink-0`}>
+                        <button
+                          type="button"
+                          onClick={() => { setTalksHubTab('dm'); if (room !== 'messages') setRoom('messages'); }}
+                          className={`py-1.5 px-1.5 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap ${
+                            activeTalksTab === 'dm'
+                              ? 'bg-purple-600 text-white shadow-sm'
+                              : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                          }`}
+                          style={activeTalksTab === 'dm' ? getCustomInlineStyle('primary') : undefined}
+                        >
+                          <Icon name="MessageSquare" size={11} />
+                          <span>DM・友達</span>
+                          {dmUnreadTotal > 0 && (
+                            <span className={`px-1 rounded-full text-[9px] font-black leading-tight ${activeTalksTab === 'dm' ? 'bg-white/25 text-white' : 'bg-rose-500 text-white'}`}>
+                              {dmUnreadTotal > 99 ? '99+' : dmUnreadTotal}
+                            </span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => { setTalksHubTab('private'); if (room !== 'messages') setRoom('messages'); }}
+                          className={`py-1.5 px-1.5 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap ${
+                            activeTalksTab === 'private'
+                              ? 'bg-purple-600 text-white shadow-sm'
+                              : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                          }`}
+                          style={activeTalksTab === 'private' ? getCustomInlineStyle('primary') : undefined}
+                        >
+                          <Icon name="Lock" size={11} />
+                          <span>プライベート</span>
+                          {privateUnreadTotal > 0 && (
+                            <span className={`px-1 rounded-full text-[9px] font-black leading-tight ${activeTalksTab === 'private' ? 'bg-white/25 text-white' : 'bg-rose-500 text-white'}`}>
+                              {privateUnreadTotal > 99 ? '99+' : privateUnreadTotal}
+                            </span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => { setTalksHubTab('public'); if (room !== 'messages') setRoom('messages'); }}
+                          className={`py-1.5 px-1.5 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap ${
+                            activeTalksTab === 'public'
+                              ? 'bg-purple-600 text-white shadow-sm'
+                              : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                          }`}
+                          style={activeTalksTab === 'public' ? getCustomInlineStyle('primary') : undefined}
+                        >
+                          <Icon name="Globe" size={11} />
+                          <span>公開</span>
+                          {publicUnreadTotal > 0 && (
+                            <span className={`px-1 rounded-full text-[9px] font-black leading-tight ${activeTalksTab === 'public' ? 'bg-white/25 text-white' : 'bg-rose-500 text-white'}`}>
+                              {publicUnreadTotal > 99 ? '99+' : publicUnreadTotal}
+                            </span>
+                          )}
+                        </button>
+                      </div>
+                    )}
+
+                    {/* === TAB 1: DM・友達 === */}
+                    {activeTalksTab === 'dm' && (
+                      <>
+                        {!isFriendListCollapsed && (
+                          <div className="mb-3 space-y-2">
+                            <div className="flex gap-1.5">
+                              <input value={friendIdInput} onChange={e=>setFriendIdInput(e.target.value)} placeholder="相手のID..." className={`flex-1 p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-purple-500`} onKeyDown={e=>{if(e.key==='Enter')handleAddFriend();}} />
+                              <button onClick={handleAddFriend} className="px-3 bg-purple-600 hover:bg-purple-750 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0" style={getCustomInlineStyle('primary')}>追加</button>
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openFriendQrModal('my_qr')}
+                                className={`py-2 px-2.5 rounded-xl border ${styles.borderMain} ${styles.bgInput} hover:border-purple-500 text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition`}
+                              >
+                                <Icon name="QrCode" size={14} className="text-purple-500" />
+                                マイQR
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openFriendQrModal('scan')}
+                                className="py-2 px-2.5 rounded-xl bg-purple-600/15 hover:bg-purple-600/25 border border-purple-500/30 text-purple-600 dark:text-purple-300 text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition"
+                              >
+                                <Icon name="ScanLine" size={14} />
+                                QR読取
+                              </button>
+                            </div>
+
+                            {friendIdInput.trim().length > 0 && (
+                              <div className={`mt-2 p-2 rounded-xl border ${styles.borderMain} max-h-40 overflow-y-auto space-y-1.5 ${styles.bgCardInner} text-xs`}>
+                                <div className="text-[9px] font-black text-slate-400 uppercase px-1 mb-1 flex items-center gap-1"><Icon name="Search" size={10} /> ユーザーの検索結果</div>
+                                {Object.values(dbUsers)
+                                  .filter((u: any) => u && u.id && u.id !== loginUser.id && (u.id.toLowerCase().includes(friendIdInput.toLowerCase()) || (u.name && u.name.toLowerCase().includes(friendIdInput.toLowerCase()))))
+                                  .map((u: any) => {
+                                    const isAlreadyFriend = myFriendsSet.has(u.id);
+                                    return (
+                                      <div key={u.id} className="flex items-center justify-between gap-2 p-1.5 rounded-lg hover:bg-purple-600/10">
+                                        <div className="flex items-center gap-1.5 min-w-0">
+                                          {renderAvatarBox(u.id, false, "w-6 h-6 text-[8px]")}
+                                          <div className="truncate text-left min-w-0 flex-1">
+                                            <div className="font-extrabold text-[11px] flex items-center gap-1 min-w-0">
+                                              <span className="truncate">@{u.id}</span>
+                                              {u.isOfficial && (
+                                                <OfficialBadge verified={isOfficialUserVerified(u)} size={12} />
+                                              )}
+                                            </div>
+                                            <div className="text-[9px] opacity-70 truncate">{u.name || 'ユーザー'}</div>
+                                          </div>
+                                        </div>
+                                        {isAlreadyFriend ? (
+                                          <span className="text-[10px] text-emerald-500 font-bold px-1 select-none shrink-0">友達</span>
+                                        ) : (
+                                          <button
+                                            onClick={async (e) => {
+                                              e.stopPropagation();
+                                              await handleAddFriendById(u.id, false);
+                                            }}
+                                            className="px-2 py-1 bg-purple-600 text-white font-extrabold rounded-lg text-[9px] border-0 cursor-pointer shrink-0"
+                                          >
+                                            追加
+                                          </button>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                {Object.values(dbUsers)
+                                  .filter((u: any) => u && u.id && u.id !== loginUser.id && (u.id.toLowerCase().includes(friendIdInput.toLowerCase()) || (u.name && u.name.toLowerCase().includes(friendIdInput.toLowerCase()))))
+                                  .length === 0 && (
+                                  <div className="text-center py-2 text-[10px] text-slate-400">該当するユーザーはいません</div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        
+                        <div className={`flex-1 overflow-y-auto space-y-1.5 ${isFriendListCollapsed ? 'flex flex-col items-center py-1' : 'pr-1 pb-2'}`}>
+                          {(() => {
+                            const hiddenFriendsArr = myFriendsArr.filter((fId) => {
+                              const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
+                              return isRoomHiddenInList(dmRoomId);
+                            });
+                            const visibleFriendsArr = myFriendsArr.filter((fId) => {
+                              const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
+                              return !isRoomHiddenInList(dmRoomId);
+                            });
+                            const targetList = showHiddenDms ? hiddenFriendsArr : visibleFriendsArr;
+
+                            return (
+                              <>
+                                {!isFriendListCollapsed && (
+                                  <div className="flex items-center justify-between gap-1.5 mb-2 px-0.5">
+                                    <div className={`flex-1 grid grid-cols-2 p-0.5 rounded-xl border ${styles.borderMain} ${styles.bgInput}`}>
+                                      <button
+                                        type="button"
+                                        onClick={() => setShowHiddenDms(false)}
+                                        className={`py-1 px-2 rounded-lg text-[10px] font-black transition border-0 cursor-pointer ${
+                                          !showHiddenDms
+                                            ? 'bg-purple-600 text-white shadow-sm'
+                                            : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                                        }`}
+                                      >
+                                        トーク ({visibleFriendsArr.length})
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setShowHiddenDms(true)}
+                                        className={`py-1 px-2 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 ${
+                                          showHiddenDms
+                                            ? 'bg-slate-700 text-white shadow-sm'
+                                            : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                                        }`}
+                                      >
+                                        <Icon name="EyeOff" size={11} />
+                                        非表示 ({hiddenFriendsArr.length})
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {myFriendsArr.length === 0 ? (
+                                  !isFriendListCollapsed ? <div className="text-center py-10 text-[10px] text-slate-500 italic">まだ友達がいません。IDを入力して検索・追加しましょう！</div> : null
+                                ) : targetList.length === 0 ? (
+                                  !isFriendListCollapsed ? (
+                                    <div className="text-center py-10 px-3 space-y-2">
+                                      <p className="text-[11px] font-bold text-slate-400">
+                                        {showHiddenDms ? '非表示のトークはありません' : '表示中のトークはありません'}
+                                      </p>
+                                      {!showHiddenDms && hiddenFriendsArr.length > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setShowHiddenDms(true)}
+                                          className="px-3 py-1.5 rounded-xl bg-slate-500/10 hover:bg-slate-500/20 text-[10px] font-black text-slate-500 dark:text-slate-300 border-0 cursor-pointer transition"
+                                        >
+                                          非表示リスト ({hiddenFriendsArr.length}) を見る
+                                        </button>
+                                      )}
+                                    </div>
+                                  ) : null
+                                ) : (
+                                  targetList.map(fId => {
+                                    const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
+                                    const isCurrentActive = room === dmRoomId;
+                                    const isOnline = dbUsers[fId] && Date.now() - (dbUsers[fId].lastActive || 0) < 5 * 60 * 1000;
+                                    const unread = getUnreadCount(dmRoomId);
+                                    const isHiddenNow = isRoomHiddenInList(dmRoomId);
+                                    const clearedAt = clearedRooms[dmRoomId] || 0;
+                                    const latestMsg = allMessages
+                                      .filter((m) => m && m.roomId === dmRoomId && !deletedDocIds.includes(m.id) && (m.time || 0) > clearedAt)
+                                      .sort((a, b) => (b.time || 0) - (a.time || 0))[0];
+                                    const previewText = latestMsg
+                                      ? (() => {
+                                          const dt = getDisplayMessageText(latestMsg);
+                                          if (dt && dt.startsWith('__custom_emoji__')) return 'オリジナル絵文字';
+                                          if (dt === '__custom_sticker__' || latestMsg.isSticker) return 'スタンプ';
+                                          if (dt) return dt;
+                                          if (latestMsg.img) return '画像';
+                                          return 'メッセージ';
+                                        })()
+                                      : clearedAt > 0
+                                      ? '履歴削除済み（タップで再開）'
+                                      : 'トークルームに入室';
+                                    const friendDisplayName = `@${fId}`;
+
+                                    if (isFriendListCollapsed) {
+                                      return (
+                                        <div 
+                                          key={fId} 
+                                          onClick={() => { setRoom(dmRoomId); showToast(`@${fId} との個別チャットに入室しました！`); }}
+                                          className={`p-1.5 rounded-xl cursor-pointer relative hover:scale-105 transition ${isCurrentActive ? 'ring-2 ring-purple-500' : ''}`}
+                                          title={`@${fId} とチャット`}
+                                        >
+                                          {renderAvatarBox(fId, false, "w-8 h-8 text-[10px]")}
+                                          {isOnline && <span className="w-2 h-2 rounded-full bg-emerald-500 absolute top-1 right-1 border border-black"></span>}
+                                          {unread > 0 && (
+                                            <span className="absolute -top-1 -right-1 bg-rose-600 text-white text-[9px] font-black rounded-full min-w-[16px] h-[16px] flex items-center justify-center px-0.5 shadow border border-slate-900 animate-pulse">
+                                              {unread > 99 ? '99+' : unread}
+                                            </span>
+                                          )}
+                                        </div>
+                                      );
+                                    }
+
+                                    return (
+                                      <div
+                                        key={fId}
+                                        className={`group w-full p-2.5 sm:p-3 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`}
+                                        onClick={() => {
+                                          if (isHiddenNow) handleUnhideRoom(dmRoomId, friendDisplayName);
+                                          setRoom(dmRoomId);
+                                          showToast(`@${fId} との個別チャットに入室しました！`);
+                                        }}
+                                        onContextMenu={(e) => {
+                                          e.preventDefault();
+                                          setChatActionSheetTarget({
+                                            roomId: dmRoomId,
+                                            name: friendDisplayName,
+                                            isHidden: isHiddenNow,
+                                          });
+                                        }}
+                                      >
+                                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                          <div className="relative shrink-0">
+                                            {renderAvatarBox(fId, false, "w-8 h-8 text-[10px]")}
+                                            {isOnline && <span className="w-2 h-2 rounded-full bg-emerald-500 absolute -bottom-0.5 -right-0.5 border border-black"></span>}
+                                          </div>
+                                          <div className="truncate text-left min-w-0 flex-1">
+                                            <div className="flex items-center gap-1.5">
+                                              <UserLabel userId={fId} textClassName="font-extrabold text-xs" />
+                                            </div>
+                                            <p className={`truncate text-[10px] ${styles.textMuted} mt-0.5`}>{previewText}</p>
+                                          </div>
+                                        </div>
+                                        <div className="flex items-center gap-1.5 shrink-0 ml-1">
+                                          {showHiddenDms ? (
+                                            <>
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  handleUnhideRoom(dmRoomId, friendDisplayName);
+                                                }}
+                                                className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-300 text-[10px] font-black border-0 cursor-pointer transition"
+                                                title="再表示"
+                                              >
+                                                再表示
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  setChatDeleteConfirmTarget({ roomId: dmRoomId, name: friendDisplayName });
+                                                }}
+                                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 bg-transparent border-0 cursor-pointer transition"
+                                                title="トークを削除（自分のみ）"
+                                              >
+                                                <Icon name="Trash2" size={13} />
+                                              </button>
+                                            </>
+                                          ) : (
+                                            <>
+                                              {renderUnreadBadge(unread)}
+                                              {isOnline && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shadow-sm animate-pulse"></span>}
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  setChatActionSheetTarget({
+                                                    roomId: dmRoomId,
+                                                    name: friendDisplayName,
+                                                    isHidden: isHiddenNow,
+                                                  });
+                                                }}
+                                                className="px-1.5 py-1 rounded-lg text-slate-400 hover:text-purple-500 hover:bg-purple-500/10 bg-transparent border-0 cursor-pointer text-xs font-black leading-none transition"
+                                                title="非表示・削除メニュー"
+                                                aria-label="トーク操作メニュー"
+                                              >
+                                                ⋯
+                                              </button>
+                                            </>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })
+                                )}
+                              </>
+                            );
+                          })()}
+                        </div>
+                      </>
+                    )}
+
+                    {/* === TAB 2: プライベートルーム === */}
+                    {activeTalksTab === 'private' && (
+                      <>
+                        {!isFriendListCollapsed && (
+                          <div className="space-y-3 mb-3 border-b pb-3 border-slate-200 dark:border-slate-800">
+                            <div className="space-y-1.5 select-none">
+                              <span className="text-[10px] font-black text-purple-500 uppercase block">🔑 IDで入室</span>
+                              <div className="flex gap-1.5">
+                                <input 
+                                  value={joinPrivateId} 
+                                  onChange={e => setJoinPrivateId(e.target.value)} 
+                                  placeholder="部屋のIDまたは名前..." 
+                                  className={`flex-1 p-2 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-purple-500`} 
+                                  onKeyDown={e => { if (e.key === 'Enter') handleJoinPrivateRoom(); }} 
+                                />
+                                <button 
+                                  onClick={handleJoinPrivateRoom} 
+                                  disabled={isPending} 
+                                  className="px-3 bg-purple-600 hover:bg-purple-750 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0 shrink-0"
+                                  style={getCustomInlineStyle('primary')}
                                 >
-                                  トーク ({visibleFriendsArr.length})
+                                  入室
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setShowHiddenDms(true)}
-                                  className={`py-1 px-2 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 ${
-                                    showHiddenDms
-                                      ? 'bg-slate-700 text-white shadow-sm'
-                                      : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                                  }`}
+                              </div>
+                              <input
+                                type="password"
+                                value={joinPrivatePass}
+                                onChange={e => setJoinPrivatePass(e.target.value)}
+                                placeholder="合い言葉（設定されている場合）"
+                                className={`w-full p-2 ${styles.bgInput} rounded-xl text-[11px] font-bold outline-none border focus:border-purple-500`}
+                                onKeyDown={e => { if (e.key === 'Enter') handleJoinPrivateRoom(); }}
+                              />
+                            </div>
+
+                            <div className="space-y-1.5 select-none">
+                              <span className="text-[10px] font-black text-teal-500 uppercase block">＋ 新規部屋作成</span>
+                              <div className="flex gap-1.5">
+                                <input 
+                                  value={newPrivateName} 
+                                  onChange={e => setNewPrivateName(e.target.value)} 
+                                  placeholder="新規部屋の名前..." 
+                                  className={`flex-1 p-2 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-teal-500`} 
+                                  onKeyDown={e => { if (e.key === 'Enter') handleCreatePrivateRoom(); }} 
+                                />
+                                <button 
+                                  onClick={handleCreatePrivateRoom} 
+                                  disabled={isPending} 
+                                  className="px-3 bg-teal-600 hover:bg-teal-700 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0 shrink-0"
                                 >
-                                  <Icon name="EyeOff" size={11} />
-                                  非表示 ({hiddenFriendsArr.length})
+                                  作成
+                                </button>
+                              </div>
+                              <input
+                                type="password"
+                                value={newPrivatePass}
+                                onChange={e => setNewPrivatePass(e.target.value)}
+                                placeholder="合い言葉（任意・SHA3-512暗号保護）"
+                                className={`w-full p-2 ${styles.bgInput} rounded-xl text-[11px] font-bold outline-none border focus:border-teal-500`}
+                                onKeyDown={e => { if (e.key === 'Enter') handleCreatePrivateRoom(); }}
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        <div className={`flex-1 overflow-y-auto space-y-2 ${isFriendListCollapsed ? 'flex flex-col items-center py-1' : 'pr-1 pb-2'}`}>
+                          {(() => {
+                            const hiddenPriRooms = joinedPrivateRooms.filter((priId) => isRoomHiddenInList(priId));
+                            const visiblePriRooms = joinedPrivateRooms.filter((priId) => !isRoomHiddenInList(priId));
+                            const targetPriList = showHiddenPrivateRooms ? hiddenPriRooms : visiblePriRooms;
+                            return (
+                              <>
+                                {!isFriendListCollapsed && (
+                                  <div className={`grid grid-cols-2 p-0.5 rounded-xl border ${styles.borderMain} ${styles.bgInput} mb-1.5`}>
+                                    <button
+                                      type="button"
+                                      onClick={() => setShowHiddenPrivateRooms(false)}
+                                      className={`py-1 px-2 rounded-lg text-[10px] font-black transition border-0 cursor-pointer ${
+                                        !showHiddenPrivateRooms
+                                          ? 'bg-purple-600 text-white shadow-sm'
+                                          : 'bg-transparent text-slate-500 dark:text-slate-400'
+                                      }`}
+                                    >
+                                      参加中 ({visiblePriRooms.length})
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setShowHiddenPrivateRooms(true)}
+                                      className={`py-1 px-2 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 ${
+                                        showHiddenPrivateRooms
+                                          ? 'bg-slate-700 text-white shadow-sm'
+                                          : 'bg-transparent text-slate-500 dark:text-slate-400'
+                                      }`}
+                                    >
+                                      <Icon name="EyeOff" size={11} />
+                                      非表示 ({hiddenPriRooms.length})
+                                    </button>
+                                  </div>
+                                )}
+
+                                {joinedPrivateRooms.length === 0 ? (
+                                  !isFriendListCollapsed ? <div className="text-center py-8 text-[10px] text-slate-500 italic">加入済みの部屋はありません。上のフォームからID入力または新規作成して入室しましょう！</div> : null
+                                ) : targetPriList.length === 0 ? (
+                                  !isFriendListCollapsed ? (
+                                    <div className="text-center py-8 text-[11px] font-bold text-slate-400">
+                                      {showHiddenPrivateRooms ? '非表示のルームはありません' : '表示中のルームはありません'}
+                                    </div>
+                                  ) : null
+                                ) : (
+                                  targetPriList.map(priId => {
+                                    const roomData = allRoomsList.find(r => r.id === priId);
+                                    const rName = roomData?.name || priId;
+                                    const isCurrentActive = room === priId;
+                                    const unread = getUnreadCount(priId);
+                                    const isHiddenNow = isRoomHiddenInList(priId);
+                                    const isGroupAdmin = isUserPrivateRoomAdmin(priId);
+
+                                    if (isFriendListCollapsed) {
+                                      return (
+                                        <div 
+                                          key={priId} 
+                                          onClick={() => { setRoom(priId); showToast(`「${rName}」に入室しました`); }}
+                                          className={`p-2 rounded-xl cursor-pointer relative hover:scale-105 transition flex items-center justify-center ${isCurrentActive ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-600'}`}
+                                          title={`「${rName}」に入室`}
+                                        >
+                                          <Icon name="Lock" size={16} />
+                                          {renderUnreadBadge(unread, "absolute -top-1 -right-1")}
+                                        </div>
+                                      );
+                                    }
+
+                                    return (
+                                      <div 
+                                        key={priId} 
+                                        className={`w-full p-2.5 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`}
+                                        onClick={() => {
+                                          if (isHiddenNow) handleUnhideRoom(priId, rName);
+                                          setRoom(priId);
+                                          showToast(`「${rName}」に入室しました`);
+                                        }}
+                                        onContextMenu={(e) => {
+                                          e.preventDefault();
+                                          setChatActionSheetTarget({
+                                            roomId: priId,
+                                            name: rName,
+                                            isPrivate: true,
+                                            isPrivateAdmin: isGroupAdmin,
+                                            isHidden: isHiddenNow,
+                                          });
+                                        }}
+                                      >
+                                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                                          <span className="p-1.5 bg-purple-500/10 text-purple-600 dark:text-purple-400 rounded-lg shrink-0">
+                                            <Icon name="Lock" size={14} />
+                                          </span>
+                                          <div className="truncate text-left min-w-0 flex-1">
+                                            <div className="flex items-center gap-1.5 min-w-0">
+                                              <span className="font-extrabold text-xs truncate">{rName}</span>
+                                              {isGroupAdmin && (
+                                                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[9px] font-black shrink-0">
+                                                  管理者
+                                                </span>
+                                              )}
+                                            </div>
+                                            <p className={`truncate text-[9px] ${styles.textMuted} mt-0.5`}>
+                                              {clearedRooms[priId] ? '履歴削除済み（タップで再開）' : '暗号化ルームに入室'}
+                                            </p>
+                                          </div>
+                                        </div>
+                                        <div className="flex items-center gap-1 shrink-0 ml-1">
+                                          {showHiddenPrivateRooms ? (
+                                            <>
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  handleUnhideRoom(priId, rName);
+                                                }}
+                                                className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-300 text-[10px] font-black border-0 cursor-pointer transition"
+                                              >
+                                                再表示
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  setChatDeleteConfirmTarget({ roomId: priId, name: rName });
+                                                }}
+                                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 bg-transparent border-0 cursor-pointer transition"
+                                                title="トークを削除（自分のみ）"
+                                              >
+                                                <Icon name="Trash2" size={13} />
+                                              </button>
+                                            </>
+                                          ) : (
+                                            <>
+                                              {renderUnreadBadge(unread)}
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  setChatActionSheetTarget({
+                                                    roomId: priId,
+                                                    name: rName,
+                                                    isPrivate: true,
+                                                    isPrivateAdmin: isGroupAdmin,
+                                                    isHidden: isHiddenNow,
+                                                  });
+                                                }}
+                                                className="px-1.5 py-1 text-slate-400 hover:text-purple-500 transition rounded-lg hover:bg-purple-500/10 bg-transparent border-0 cursor-pointer text-xs font-black leading-none shrink-0"
+                                                title="非表示・削除メニュー"
+                                              >
+                                                ⋯
+                                              </button>
+                                            </>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })
+                                )}
+                              </>
+                            );
+                          })()}
+                        </div>
+                      </>
+                    )}
+
+                    {/* === TAB 3: 公開チャット === */}
+                    {activeTalksTab === 'public' && (
+                      <>
+                        {!isFriendListCollapsed && (
+                          <div className="space-y-3 mb-3 border-b pb-3 border-slate-200 dark:border-slate-800">
+                            <div className="space-y-1 select-none">
+                              <span className="text-[10px] font-black text-teal-500 uppercase block">＋ 新規部屋作成</span>
+                              <div className="flex gap-1.5">
+                                <input 
+                                  value={newRoomNameInput} 
+                                  onChange={e => setNewRoomNameInput(e.target.value)} 
+                                  placeholder="部屋の名前を入力..." 
+                                  className={`flex-1 p-2 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-teal-500`} 
+                                  onKeyDown={async (e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      const name = newRoomNameInput.trim();
+                                      if (!name) return;
+                                      try {
+                                        const newId = 'room_' + Date.now();
+                                        await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), creator: loginUser.id, time: Date.now() });
+                                        setNewRoomNameInput('');
+                                        showToast(`「${name}」を作成しました！`);
+                                      } catch (err) { showToast("作成に失敗しました"); }
+                                    }
+                                  }} 
+                                />
+                                <button 
+                                  onClick={async () => {
+                                    const name = newRoomNameInput.trim();
+                                    if (!name) return;
+                                    try {
+                                      const newId = 'room_' + Date.now();
+                                      await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), creator: loginUser.id, time: Date.now() });
+                                      setNewRoomNameInput('');
+                                      showToast(`「${name}」を作成しました！`);
+                                    } catch (err) { showToast("作成に失敗しました"); }
+                                  }}
+                                  disabled={isPending} 
+                                  className="px-3 bg-teal-600 hover:bg-teal-700 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0 shrink-0"
+                                >
+                                  作成
                                 </button>
                               </div>
                             </div>
-                          )}
 
-                          {myFriendsArr.length === 0 ? (
-                            !isFriendListCollapsed ? <div className="text-center py-10 text-[10px] text-slate-500 italic">まだ友達がいません。IDを入力して検索・追加しましょう！</div> : null
-                          ) : targetList.length === 0 ? (
-                            !isFriendListCollapsed ? (
-                              <div className="text-center py-10 px-3 space-y-2">
-                                <p className="text-[11px] font-bold text-slate-400">
-                                  {showHiddenDms ? '非表示のトークはありません' : '表示中のトークはありません'}
-                                </p>
-                                {!showHiddenDms && hiddenFriendsArr.length > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setShowHiddenDms(true)}
-                                    className="px-3 py-1.5 rounded-xl bg-slate-500/10 hover:bg-slate-500/20 text-[10px] font-black text-slate-500 dark:text-slate-300 border-0 cursor-pointer transition"
-                                  >
-                                    非表示リスト ({hiddenFriendsArr.length}) を見る
-                                  </button>
-                                )}
-                              </div>
-                            ) : null
-                          ) : (
-                            targetList.map(fId => {
-                              const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
-                              const isCurrentActive = room === dmRoomId;
-                              const isOnline = dbUsers[fId] && Date.now() - (dbUsers[fId].lastActive || 0) < 5 * 60 * 1000;
-                              const unread = getUnreadCount(dmRoomId);
-                              const isHiddenNow = isRoomHiddenInList(dmRoomId);
-                              const clearedAt = clearedRooms[dmRoomId] || 0;
-                              const latestMsg = allMessages
-                                .filter((m) => m && m.roomId === dmRoomId && !deletedDocIds.includes(m.id) && (m.time || 0) > clearedAt)
-                                .sort((a, b) => (b.time || 0) - (a.time || 0))[0];
-                              const previewText = latestMsg
-                                ? (() => {
-                                    const dt = getDisplayMessageText(latestMsg);
-                                    if (dt && dt.startsWith('__custom_emoji__')) return 'オリジナル絵文字';
-                                    if (dt === '__custom_sticker__' || latestMsg.isSticker) return 'スタンプ';
-                                    if (dt) return dt;
-                                    if (latestMsg.img) return '画像';
-                                    return 'メッセージ';
-                                  })()
-                                : clearedAt > 0
-                                ? '履歴削除済み（タップで再開）'
-                                : 'トークルームに入室';
-                              const friendDisplayName = `@${fId}`;
+                            <div className="relative flex items-center select-none pt-1">
+                              <span className="absolute left-2.5 text-slate-400"><Icon name="Search" size={13} /></span>
+                              <input
+                                value={roomSearchQuery}
+                                onChange={(e) => setRoomSearchQuery(e.target.value)}
+                                placeholder="部屋を検索..."
+                                className={`w-full pl-8 pr-7 py-1.5 text-xs font-bold rounded-xl outline-none border transition-all ${styles.bgInput} focus:border-purple-500`}
+                              />
+                              {roomSearchQuery && (
+                                <button
+                                  onClick={() => setRoomSearchQuery("")}
+                                  className="absolute right-2 text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer p-0.5"
+                                >
+                                  <Icon name="X" size={11} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        <div className={`flex-1 overflow-y-auto space-y-2 ${isFriendListCollapsed ? 'flex flex-col items-center py-1' : 'pr-1 pb-2'}`}>
+                          {!isFriendListCollapsed && <span className={`text-[10px] font-black ${styles.textMuted} uppercase px-1 mb-1 block select-none`}>公開チャット部屋一覧</span>}
+                          {Object.keys(publicRooms)
+                            .filter((key) => {
+                              const name = publicRooms[key] || '';
+                              return name.toLowerCase().includes(roomSearchQuery.toLowerCase());
+                            })
+                            .map(key => {
+                              const rName = publicRooms[key];
+                              const isCurrentActive = room === key;
+                              const unread = getUnreadCount(key);
 
                               if (isFriendListCollapsed) {
                                 return (
                                   <div 
-                                    key={fId} 
-                                    onClick={() => { setRoom(dmRoomId); showToast(`@${fId} との個別チャットに入室しました！`); }}
-                                    className={`p-1.5 rounded-xl cursor-pointer relative hover:scale-105 transition ${isCurrentActive ? 'ring-2 ring-purple-500' : ''}`}
-                                    title={`@${fId} とチャット`}
+                                    key={key} 
+                                    onClick={() => { setRoom(key); showToast(`「${rName}」に入室しました`); }}
+                                    className={`p-2 rounded-xl cursor-pointer relative hover:scale-105 transition flex items-center justify-center ${isCurrentActive ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-600'}`}
+                                    title={`「${rName}」に入室`}
                                   >
-                                    {renderAvatarBox(fId, false, "w-8 h-8 text-[10px]")}
-                                    {isOnline && <span className="w-2 h-2 rounded-full bg-emerald-500 absolute top-1 right-1 border border-black"></span>}
-                                    {unread > 0 && (
-                                      <span className="absolute -top-1 -right-1 bg-rose-600 text-white text-[9px] font-black rounded-full min-w-[16px] h-[16px] flex items-center justify-center px-0.5 shadow border border-slate-900 animate-pulse">
-                                        {unread > 99 ? '99+' : unread}
-                                      </span>
-                                    )}
+                                    <Icon name="Globe" size={16} />
+                                    {renderUnreadBadge(unread, "absolute -top-1 -right-1")}
                                   </div>
                                 );
                               }
 
                               return (
-                                <div
-                                  key={fId}
-                                  className={`group w-full p-2.5 sm:p-3 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`}
-                                  onClick={() => {
-                                    if (isHiddenNow) handleUnhideRoom(dmRoomId, friendDisplayName);
-                                    setRoom(dmRoomId);
-                                    showToast(`@${fId} との個別チャットに入室しました！`);
-                                  }}
-                                  onContextMenu={(e) => {
-                                    e.preventDefault();
-                                    setChatActionSheetTarget({
-                                      roomId: dmRoomId,
-                                      name: friendDisplayName,
-                                      isHidden: isHiddenNow,
-                                    });
-                                  }}
+                                <div 
+                                  key={key} 
+                                  className={`w-full p-2.5 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`}
+                                  onClick={() => { setRoom(key); showToast(`「${rName}」に入室しました`); }}
                                 >
-                                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                                    <div className="relative shrink-0">
-                                      {renderAvatarBox(fId, false, "w-8 h-8 text-[10px]")}
-                                      {isOnline && <span className="w-2 h-2 rounded-full bg-emerald-500 absolute -bottom-0.5 -right-0.5 border border-black"></span>}
-                                    </div>
+                                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                                    <span className="p-1.5 bg-purple-500/10 text-purple-600 dark:text-purple-400 rounded-lg shrink-0">
+                                      <Icon name="MessageSquare" size={14} />
+                                    </span>
                                     <div className="truncate text-left min-w-0 flex-1">
-                                      <div className="flex items-center gap-1.5">
-                                        <UserLabel userId={fId} textClassName="font-extrabold text-xs" />
+                                      <div className="font-extrabold text-xs truncate flex items-center gap-1.5">
+                                        <span className="truncate">{rName}</span>
+                                        {key === 'public' && <span className="text-[8px] bg-purple-500/20 text-purple-400 px-1 py-0.5 rounded font-black shrink-0">MAIN</span>}
                                       </div>
-                                      <p className={`truncate text-[10px] ${styles.textMuted} mt-0.5`}>{previewText}</p>
+                                      <p className={`truncate text-[9px] ${styles.textMuted} mt-0.5`}>公開チャットに入室</p>
                                     </div>
                                   </div>
                                   <div className="flex items-center gap-1.5 shrink-0 ml-1">
-                                    {showHiddenDms ? (
-                                      <>
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            handleUnhideRoom(dmRoomId, friendDisplayName);
-                                          }}
-                                          className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-300 text-[10px] font-black border-0 cursor-pointer transition"
-                                          title="再表示"
-                                        >
-                                          再表示
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setChatDeleteConfirmTarget({ roomId: dmRoomId, name: friendDisplayName });
-                                          }}
-                                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 bg-transparent border-0 cursor-pointer transition"
-                                          title="トークを削除（自分のみ）"
-                                        >
-                                          <Icon name="Trash2" size={13} />
-                                        </button>
-                                      </>
-                                    ) : (
-                                      <>
-                                        {renderUnreadBadge(unread)}
-                                        {isOnline && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shadow-sm animate-pulse"></span>}
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setChatActionSheetTarget({
-                                              roomId: dmRoomId,
-                                              name: friendDisplayName,
-                                              isHidden: isHiddenNow,
-                                            });
-                                          }}
-                                          className="px-1.5 py-1 rounded-lg text-slate-400 hover:text-purple-500 hover:bg-purple-500/10 bg-transparent border-0 cursor-pointer text-xs font-black leading-none transition"
-                                          title="非表示・削除メニュー"
-                                          aria-label="トーク操作メニュー"
-                                        >
-                                          ⋯
-                                        </button>
-                                      </>
-                                    )}
+                                    {renderUnreadBadge(unread)}
+                                    <button 
+                                      onClick={(e) => { e.stopPropagation(); setRoom(key); showToast(`「${rName}」に入室しました`); }} 
+                                      className="px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-lg text-[10px] transition border-0 cursor-pointer shrink-0"
+                                    >
+                                      入室
+                                    </button>
                                   </div>
                                 </div>
                               );
-                            })
-                          )}
-                        </>
-                      );
-                    })()}
-                  </div>
-                </div>
-
-                <div className={`hidden md:flex flex-1 ${styles.bgCard} border ${styles.borderMain} rounded-2xl p-6 flex-col items-center justify-center text-center relative overflow-hidden`}>
-                  {isFriendListCollapsed && (
-                    <button 
-                      onClick={() => { setIsFriendListCollapsed(false); safeStorage.setItem('wase_friend_list_collapsed', 'false'); }}
-                      className="hidden md:flex absolute top-4 left-4 p-2 rounded-xl border border-purple-500/30 bg-purple-600/10 hover:bg-purple-600/20 text-purple-600 dark:text-purple-300 text-xs font-black items-center gap-1.5 cursor-pointer transition shadow-sm"
-                      title="友達リストを展開"
-                    >
-                      <Icon name="PanelLeftOpen" size={16} /> 友達リストを展開
-                    </button>
-                  )}
-                  <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 opacity-[0.03] text-purple-600 pointer-events-none select-none">
-                    <Icon name="MessageCircle" size={320} />
-                  </div>
-                  <div className="p-4 bg-purple-500/10 rounded-full text-purple-600 mb-4 animate-pulse"><Icon name="MessageSquare" size={32} /></div>
-                  <h4 className="font-extrabold text-base mb-5">個別メッセージ（トーク）</h4>
-                  <div className="flex flex-wrap items-center justify-center gap-2.5">
-                    <button onClick={() => openFriendQrModal('my_qr')} className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-full text-xs font-black shadow-lg shadow-purple-500/15 select-none border-0 cursor-pointer flex items-center gap-1.5">
-                      <Icon name="QrCode" size={15} /> マイQRを表示
-                    </button>
-                    <button onClick={() => openFriendQrModal('scan')} className={`px-5 py-2.5 rounded-full text-xs font-black border ${styles.borderMain} ${styles.bgInput} hover:border-purple-500 select-none cursor-pointer flex items-center gap-1.5`}>
-                      <Icon name="ScanLine" size={15} className="text-purple-500" /> QRを読み取る
-                    </button>
-                    <button onClick={() => setRoom('timeline')} className="px-5 py-2.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-full text-xs font-black select-none border-0 cursor-pointer">タイムラインに戻る</button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* 公開チャットを探す（独立全画面） */}
-          {room === 'public_rooms' && (
-            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-2.5 sm:p-4 md:p-6 pb-2.5 md:pb-6 w-full relative min-h-0">
-              <div className="max-w-5xl mx-auto w-full flex-1 flex flex-col md:flex-row gap-4 md:gap-5 overflow-hidden min-h-0">
-                {/* 左パネル: 公開チャット部屋管理 & 一覧 */}
-                <div className={`w-full flex-1 md:flex-none min-h-0 ${isPublicListCollapsed ? 'md:w-16 p-2' : 'md:w-80 p-3.5 sm:p-4'} ${styles.bgCard} border ${styles.borderMain} rounded-2xl flex flex-col shrink-0 z-20 transition-all duration-300`}>
-                  
-                  {/* ヘッダー */}
-                  <div className="border-b pb-3 mb-3 border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                    {!isPublicListCollapsed ? (
-                      <>
-                        <h3 className="font-extrabold text-sm flex items-center gap-1.5 text-purple-600 dark:text-purple-400"><Icon name="Globe" size={16} /> 公開チャット</h3>
-                        <button 
-                          onClick={() => { setIsPublicListCollapsed(true); safeStorage.setItem('wase_public_list_collapsed', 'true'); }} 
-                          className="hidden md:flex p-1.5 rounded-xl hover:bg-purple-600/10 text-slate-400 hover:text-purple-500 transition cursor-pointer border-0 bg-transparent"
-                          title="リストを畳む"
-                        >
-                          <Icon name="PanelLeftClose" size={16} />
-                        </button>
+                            })}
+                        </div>
                       </>
-                    ) : (
-                      <button 
-                        onClick={() => { setIsPublicListCollapsed(false); safeStorage.setItem('wase_public_list_collapsed', 'false'); }} 
-                        className="w-full flex items-center justify-center p-1 rounded-lg hover:bg-purple-600/10 text-purple-600 dark:text-purple-400 transition cursor-pointer border-0 bg-transparent"
-                        title="リストを展開する"
-                      >
-                        <Icon name="PanelLeftOpen" size={18} />
-                      </button>
                     )}
                   </div>
 
-                  {!isPublicListCollapsed && (
-                    <div className="space-y-3 mb-3 border-b pb-3 border-slate-200 dark:border-slate-800">
-                      {/* 新規部屋作成 */}
-                      <div className="space-y-1 select-none">
-                        <span className="text-[10px] font-black text-teal-500 uppercase block">＋ 新規部屋作成</span>
-                        <div className="flex gap-1.5">
-                          <input 
-                            value={newRoomNameInput} 
-                            onChange={e => setNewRoomNameInput(e.target.value)} 
-                            placeholder="部屋の名前を入力..." 
-                            className={`flex-1 p-2 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-teal-500`} 
-                            onKeyDown={async (e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                const name = newRoomNameInput.trim();
-                                if (!name) return;
-                                try {
-                                  const newId = 'room_' + Date.now();
-                                  await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), creator: loginUser.id, time: Date.now() });
-                                  setNewRoomNameInput('');
-                                  showToast(`「${name}」を作成しました！`);
-                                } catch (err) { showToast("作成に失敗しました"); }
-                              }
-                            }} 
-                          />
-                          <button 
-                            onClick={async () => {
-                              const name = newRoomNameInput.trim();
-                              if (!name) return;
-                              try {
-                                const newId = 'room_' + Date.now();
-                                await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), creator: loginUser.id, time: Date.now() });
-                                setNewRoomNameInput('');
-                                showToast(`「${name}」を作成しました！`);
-                              } catch (err) { showToast("作成に失敗しました"); }
-                            }}
-                            disabled={isPending} 
-                            className="px-3 bg-teal-600 hover:bg-teal-700 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0 shrink-0"
-                          >
-                            作成
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* 部屋検索入力 */}
-                      <div className="relative flex items-center select-none pt-1">
-                        <span className="absolute left-2.5 text-slate-400"><Icon name="Search" size={13} /></span>
-                        <input
-                          value={roomSearchQuery}
-                          onChange={(e) => setRoomSearchQuery(e.target.value)}
-                          placeholder="部屋を検索..."
-                          className={`w-full pl-8 pr-7 py-1.5 text-xs font-bold rounded-xl outline-none border transition-all ${styles.bgInput} focus:border-purple-500`}
-                        />
-                        {roomSearchQuery && (
-                          <button
-                            onClick={() => setRoomSearchQuery("")}
-                            className="absolute right-2 text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer p-0.5"
-                          >
-                            <Icon name="X" size={11} />
-                          </button>
-                        )}
-                      </div>
+                  {/* 右パネル: 選択中タブに応じたウェルカム表示 */}
+                  <div className={`hidden md:flex flex-1 ${styles.bgCard} border ${styles.borderMain} rounded-2xl p-6 flex-col items-center justify-center text-center relative overflow-hidden`}>
+                    {isFriendListCollapsed && (
+                      <button 
+                        onClick={() => { setIsFriendListCollapsed(false); safeStorage.setItem('wase_friend_list_collapsed', 'false'); }}
+                        className="hidden md:flex absolute top-4 left-4 p-2 rounded-xl border border-purple-500/30 bg-purple-600/10 hover:bg-purple-600/20 text-purple-600 dark:text-purple-300 text-xs font-black items-center gap-1.5 cursor-pointer transition shadow-sm"
+                        title="リストを展開"
+                      >
+                        <Icon name="PanelLeftOpen" size={16} /> リストを展開
+                      </button>
+                    )}
+                    <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 opacity-[0.03] text-purple-600 pointer-events-none select-none">
+                      <Icon name={activeTalksTab === 'private' ? 'Lock' : activeTalksTab === 'public' ? 'Globe' : 'MessageCircle'} size={320} />
                     </div>
-                  )}
-
-                  {/* 公開部屋一覧 */}
-                  <div className="flex-1 overflow-y-auto space-y-2 pr-1">
-                    {!isPublicListCollapsed && <span className={`text-[10px] font-black ${styles.textMuted} uppercase px-1 mb-1 block select-none`}>公開チャット部屋一覧</span>}
-                    {Object.keys(publicRooms)
-                      .filter((key) => {
-                        const name = publicRooms[key] || '';
-                        return name.toLowerCase().includes(roomSearchQuery.toLowerCase());
-                      })
-                      .map(key => {
-                        const rName = publicRooms[key];
-                        const isCurrentActive = room === key;
-                        const unread = getUnreadCount(key);
-
-                        if (isPublicListCollapsed) {
-                          return (
-                            <div 
-                              key={key} 
-                              onClick={() => { setRoom(key); showToast(`「${rName}」に入室しました`); }}
-                              className={`p-2 rounded-xl cursor-pointer relative hover:scale-105 transition flex items-center justify-center ${isCurrentActive ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-600'}`}
-                              title={`「${rName}」に入室`}
-                            >
-                              <Icon name="Globe" size={16} />
-                              {renderUnreadBadge(unread, "absolute -top-1 -right-1")}
-                            </div>
-                          );
-                        }
-
-                        return (
-                          <div 
-                            key={key} 
-                            className={`w-full p-2.5 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`}
-                            onClick={() => { setRoom(key); showToast(`「${rName}」に入室しました`); }}
-                          >
-                            <div className="flex items-center gap-2 min-w-0 flex-1">
-                              <span className="p-1.5 bg-purple-500/10 text-purple-600 dark:text-purple-400 rounded-lg shrink-0">
-                                <Icon name="MessageSquare" size={14} />
-                              </span>
-                              <div className="truncate text-left min-w-0 flex-1">
-                                <div className="font-extrabold text-xs truncate flex items-center gap-1.5">
-                                  <span className="truncate">{rName}</span>
-                                  {key === 'public' && <span className="text-[8px] bg-purple-500/20 text-purple-400 px-1 py-0.5 rounded font-black shrink-0">MAIN</span>}
-                                </div>
-                                <p className={`truncate text-[9px] ${styles.textMuted} mt-0.5`}>公開チャットに入室</p>
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0 ml-1">
-                              {renderUnreadBadge(unread)}
-                              <button 
-                                onClick={(e) => { e.stopPropagation(); setRoom(key); showToast(`「${rName}」に入室しました`); }} 
-                                className="px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-lg text-[10px] transition border-0 cursor-pointer shrink-0"
-                              >
-                                入室
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                  </div>
-                </div>
-
-                {/* 右パネル: 案内 */}
-                <div className={`hidden md:flex flex-1 ${styles.bgCard} border ${styles.borderMain} rounded-2xl p-6 flex-col items-center justify-center text-center relative overflow-hidden`}>
-                  {isPublicListCollapsed && (
-                    <button 
-                      onClick={() => { setIsPublicListCollapsed(false); safeStorage.setItem('wase_public_list_collapsed', 'false'); }}
-                      className="hidden md:flex absolute top-4 left-4 p-2 rounded-xl border border-purple-500/30 bg-purple-600/10 hover:bg-purple-600/20 text-purple-600 dark:text-purple-300 text-xs font-black items-center gap-1.5 cursor-pointer transition shadow-sm"
-                      title="ルームリストを展開"
-                    >
-                      <Icon name="PanelLeftOpen" size={16} /> ルームリストを展開
-                    </button>
-                  )}
-                  <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 opacity-[0.03] text-purple-600 pointer-events-none select-none">
-                    <Icon name="Globe" size={320} />
-                  </div>
-                  <div className="p-4 bg-purple-500/10 rounded-full text-purple-600 mb-4 animate-pulse"><Icon name="Globe" size={32} /></div>
-                  <div className="flex flex-wrap items-center justify-center gap-3">
-                    <button onClick={() => { setRoom('public'); showToast("メイン公開チャットに入室しました！"); }} className="px-6 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white rounded-full text-xs font-black shadow-lg shadow-purple-500/20 select-none border-0 cursor-pointer flex items-center gap-1.5">
-                      <Icon name="MessageSquare" size={14} /> メイン公開チャットに入室
-                    </button>
-                    <button onClick={() => setRoom('timeline')} className="px-5 py-2.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-full text-xs font-black select-none border-0 cursor-pointer">
-                      タイムラインに戻る
-                    </button>
+                    <div className="p-4 bg-purple-500/10 rounded-full text-purple-600 mb-4 animate-pulse">
+                      <Icon name={activeTalksTab === 'private' ? 'Lock' : activeTalksTab === 'public' ? 'Globe' : 'MessageSquare'} size={32} />
+                    </div>
+                    <h4 className="font-extrabold text-base mb-5">
+                      {activeTalksTab === 'private'
+                        ? 'プライベートルーム（暗号化チャット）'
+                        : activeTalksTab === 'public'
+                        ? '公開チャット（みんなで会話）'
+                        : '個別メッセージ（トーク・友達）'}
+                    </h4>
+                    <div className="flex flex-wrap items-center justify-center gap-2.5">
+                      {activeTalksTab === 'dm' && (
+                        <>
+                          <button onClick={() => openFriendQrModal('my_qr')} className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-full text-xs font-black shadow-lg shadow-purple-500/15 select-none border-0 cursor-pointer flex items-center gap-1.5">
+                            <Icon name="QrCode" size={15} /> マイQRを表示
+                          </button>
+                          <button onClick={() => openFriendQrModal('scan')} className={`px-5 py-2.5 rounded-full text-xs font-black border ${styles.borderMain} ${styles.bgInput} hover:border-purple-500 select-none cursor-pointer flex items-center gap-1.5`}>
+                            <Icon name="ScanLine" size={15} className="text-purple-500" /> QRを読み取る
+                          </button>
+                        </>
+                      )}
+                      {activeTalksTab === 'public' && (
+                        <button onClick={() => { setRoom('public'); showToast("メイン公開チャットに入室しました！"); }} className="px-6 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white rounded-full text-xs font-black shadow-lg shadow-purple-500/20 select-none border-0 cursor-pointer flex items-center gap-1.5">
+                          <Icon name="MessageSquare" size={14} /> メイン公開チャットに入室
+                        </button>
+                      )}
+                      <button onClick={() => setRoom('timeline')} className="px-5 py-2.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-full text-xs font-black select-none border-0 cursor-pointer">タイムラインに戻る</button>
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* 公開スレッドを探す（独立全画面） */}
           {room === 'thread_rooms' && (
@@ -12329,285 +12592,6 @@ export default function App() {
                       タイムラインに戻る
                     </button>
                   </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* プライべートルーム（DM風独立画面） */}
-          {room === 'private_rooms' && (
-            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-2.5 sm:p-4 md:p-6 pb-2.5 md:pb-6 w-full relative min-h-0">
-              <div className="max-w-5xl mx-auto w-full flex-1 flex flex-col md:flex-row gap-4 md:gap-5 overflow-hidden min-h-0">
-                {/* 左パネル: ルーム管理 & 加入済み一覧 */}
-                <div className={`w-full flex-1 md:flex-none min-h-0 ${isPrivateListCollapsed ? 'md:w-16 p-2' : 'md:w-80 p-3.5 sm:p-4'} ${styles.bgCard} border ${styles.borderMain} rounded-2xl flex flex-col shrink-0 z-20 transition-all duration-300`}>
-                  
-                  {/* ヘッダー */}
-                  <div className="border-b pb-3 mb-3 border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                    {!isPrivateListCollapsed ? (
-                      <>
-                        <h3 className="font-extrabold text-sm flex items-center gap-1.5 text-purple-600 dark:text-purple-400"><Icon name="Lock" size={16} /> プライベートルーム</h3>
-                        <button 
-                          onClick={() => { setIsPrivateListCollapsed(true); safeStorage.setItem('wase_private_list_collapsed', 'true'); }} 
-                          className="hidden md:flex p-1.5 rounded-xl hover:bg-purple-600/10 text-slate-400 hover:text-purple-500 transition cursor-pointer"
-                          title="リストを畳む"
-                        >
-                          <Icon name="PanelLeftClose" size={16} />
-                        </button>
-                      </>
-                    ) : (
-                      <button 
-                        onClick={() => { setIsPrivateListCollapsed(false); safeStorage.setItem('wase_private_list_collapsed', 'false'); }} 
-                        className="w-full flex items-center justify-center p-1 rounded-lg hover:bg-purple-600/10 text-purple-600 dark:text-purple-400 transition cursor-pointer"
-                        title="リストを展開する"
-                      >
-                        <Icon name="PanelLeftOpen" size={18} />
-                      </button>
-                    )}
-                  </div>
-
-                  {!isPrivateListCollapsed && (
-                    <div className="space-y-3 mb-3 border-b pb-3 border-slate-200 dark:border-slate-800">
-                      {/* IDで入室 */}
-                      <div className="space-y-1.5 select-none">
-                        <span className="text-[10px] font-black text-purple-500 uppercase block">🔑 IDで入室</span>
-                        <div className="flex gap-1.5">
-                          <input 
-                            value={joinPrivateId} 
-                            onChange={e => setJoinPrivateId(e.target.value)} 
-                            placeholder="部屋のIDまたは名前..." 
-                            className={`flex-1 p-2 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-purple-500`} 
-                            onKeyDown={e => { if (e.key === 'Enter') handleJoinPrivateRoom(); }} 
-                          />
-                          <button 
-                            onClick={handleJoinPrivateRoom} 
-                            disabled={isPending} 
-                            className="px-3 bg-purple-600 hover:bg-purple-750 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0 shrink-0"
-                            style={getCustomInlineStyle('primary')}
-                          >
-                            入室
-                          </button>
-                        </div>
-                        <input
-                          type="password"
-                          value={joinPrivatePass}
-                          onChange={e => setJoinPrivatePass(e.target.value)}
-                          placeholder="合い言葉（設定されている場合）"
-                          className={`w-full p-2 ${styles.bgInput} rounded-xl text-[11px] font-bold outline-none border focus:border-purple-500`}
-                          onKeyDown={e => { if (e.key === 'Enter') handleJoinPrivateRoom(); }}
-                        />
-                      </div>
-
-                      {/* 新規部屋を作成 */}
-                      <div className="space-y-1.5 select-none">
-                        <span className="text-[10px] font-black text-teal-500 uppercase block">＋ 新規部屋作成</span>
-                        <div className="flex gap-1.5">
-                          <input 
-                            value={newPrivateName} 
-                            onChange={e => setNewPrivateName(e.target.value)} 
-                            placeholder="新規部屋の名前..." 
-                            className={`flex-1 p-2 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-teal-500`} 
-                            onKeyDown={e => { if (e.key === 'Enter') handleCreatePrivateRoom(); }} 
-                          />
-                          <button 
-                            onClick={handleCreatePrivateRoom} 
-                            disabled={isPending} 
-                            className="px-3 bg-teal-600 hover:bg-teal-700 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0 shrink-0"
-                          >
-                            作成
-                          </button>
-                        </div>
-                        <input
-                          type="password"
-                          value={newPrivatePass}
-                          onChange={e => setNewPrivatePass(e.target.value)}
-                          placeholder="合い言葉（任意・SHA3-512暗号保護）"
-                          className={`w-full p-2 ${styles.bgInput} rounded-xl text-[11px] font-bold outline-none border focus:border-teal-500`}
-                          onKeyDown={e => { if (e.key === 'Enter') handleCreatePrivateRoom(); }}
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {/* 参加中一覧 */}
-                  <div className="flex-1 overflow-y-auto space-y-2 pr-1">
-                    {(() => {
-                      const hiddenPriRooms = joinedPrivateRooms.filter((priId) => isRoomHiddenInList(priId));
-                      const visiblePriRooms = joinedPrivateRooms.filter((priId) => !isRoomHiddenInList(priId));
-                      const targetPriList = showHiddenPrivateRooms ? hiddenPriRooms : visiblePriRooms;
-                      return (
-                        <>
-                          {!isPrivateListCollapsed && (
-                            <div className={`grid grid-cols-2 p-0.5 rounded-xl border ${styles.borderMain} ${styles.bgInput} mb-1.5`}>
-                              <button
-                                type="button"
-                                onClick={() => setShowHiddenPrivateRooms(false)}
-                                className={`py-1 px-2 rounded-lg text-[10px] font-black transition border-0 cursor-pointer ${
-                                  !showHiddenPrivateRooms
-                                    ? 'bg-purple-600 text-white shadow-sm'
-                                    : 'bg-transparent text-slate-500 dark:text-slate-400'
-                                }`}
-                              >
-                                参加中 ({visiblePriRooms.length})
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setShowHiddenPrivateRooms(true)}
-                                className={`py-1 px-2 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 ${
-                                  showHiddenPrivateRooms
-                                    ? 'bg-slate-700 text-white shadow-sm'
-                                    : 'bg-transparent text-slate-500 dark:text-slate-400'
-                                }`}
-                              >
-                                <Icon name="EyeOff" size={11} />
-                                非表示 ({hiddenPriRooms.length})
-                              </button>
-                            </div>
-                          )}
-
-                          {joinedPrivateRooms.length === 0 ? (
-                            !isPrivateListCollapsed ? <div className="text-center py-8 text-[10px] text-slate-500 italic">加入済みの部屋はありません。上のフォームからID入力または新規作成して入室しましょう！</div> : null
-                          ) : targetPriList.length === 0 ? (
-                            !isPrivateListCollapsed ? (
-                              <div className="text-center py-8 text-[11px] font-bold text-slate-400">
-                                {showHiddenPrivateRooms ? '非表示のルームはありません' : '表示中のルームはありません'}
-                              </div>
-                            ) : null
-                          ) : (
-                            targetPriList.map(priId => {
-                              const roomData = allRoomsList.find(r => r.id === priId);
-                              const rName = roomData?.name || priId;
-                              const isCurrentActive = room === priId;
-                              const unread = getUnreadCount(priId);
-                              const isHiddenNow = isRoomHiddenInList(priId);
-                              const isGroupAdmin = isUserPrivateRoomAdmin(priId);
-
-                              if (isPrivateListCollapsed) {
-                                return (
-                                  <div 
-                                    key={priId} 
-                                    onClick={() => { setRoom(priId); showToast(`「${rName}」に入室しました`); }}
-                                    className={`p-2 rounded-xl cursor-pointer relative hover:scale-105 transition flex items-center justify-center ${isCurrentActive ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-600'}`}
-                                    title={`「${rName}」に入室`}
-                                  >
-                                    <Icon name="Lock" size={16} />
-                                    {renderUnreadBadge(unread, "absolute -top-1 -right-1")}
-                                  </div>
-                                );
-                              }
-
-                              return (
-                                <div 
-                                  key={priId} 
-                                  className={`w-full p-2.5 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`}
-                                  onClick={() => {
-                                    if (isHiddenNow) handleUnhideRoom(priId, rName);
-                                    setRoom(priId);
-                                    showToast(`「${rName}」に入室しました`);
-                                  }}
-                                  onContextMenu={(e) => {
-                                    e.preventDefault();
-                                    setChatActionSheetTarget({
-                                      roomId: priId,
-                                      name: rName,
-                                      isPrivate: true,
-                                      isPrivateAdmin: isGroupAdmin,
-                                      isHidden: isHiddenNow,
-                                    });
-                                  }}
-                                >
-                                  <div className="flex items-center gap-2 min-w-0 flex-1">
-                                    <span className="p-1.5 bg-purple-500/10 text-purple-600 dark:text-purple-400 rounded-lg shrink-0">
-                                      <Icon name="Lock" size={14} />
-                                    </span>
-                                    <div className="truncate text-left min-w-0 flex-1">
-                                      <div className="flex items-center gap-1.5 min-w-0">
-                                        <span className="font-extrabold text-xs truncate">{rName}</span>
-                                        {isGroupAdmin && (
-                                          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[9px] font-black shrink-0">
-                                            管理者
-                                          </span>
-                                        )}
-                                      </div>
-                                      <p className={`truncate text-[9px] ${styles.textMuted} mt-0.5`}>
-                                        {clearedRooms[priId] ? '履歴削除済み（タップで再開）' : '暗号化ルームに入室'}
-                                      </p>
-                                    </div>
-                                  </div>
-                                  <div className="flex items-center gap-1 shrink-0 ml-1">
-                                    {showHiddenPrivateRooms ? (
-                                      <>
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            handleUnhideRoom(priId, rName);
-                                          }}
-                                          className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-300 text-[10px] font-black border-0 cursor-pointer transition"
-                                        >
-                                          再表示
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setChatDeleteConfirmTarget({ roomId: priId, name: rName });
-                                          }}
-                                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 bg-transparent border-0 cursor-pointer transition"
-                                          title="トークを削除（自分のみ）"
-                                        >
-                                          <Icon name="Trash2" size={13} />
-                                        </button>
-                                      </>
-                                    ) : (
-                                      <>
-                                        {renderUnreadBadge(unread)}
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setChatActionSheetTarget({
-                                              roomId: priId,
-                                              name: rName,
-                                              isPrivate: true,
-                                              isPrivateAdmin: isGroupAdmin,
-                                              isHidden: isHiddenNow,
-                                            });
-                                          }}
-                                          className="px-1.5 py-1 text-slate-400 hover:text-purple-500 transition rounded-lg hover:bg-purple-500/10 bg-transparent border-0 cursor-pointer text-xs font-black leading-none shrink-0"
-                                          title="非表示・削除メニュー"
-                                        >
-                                          ⋯
-                                        </button>
-                                      </>
-                                    )}
-                                  </div>
-                                </div>
-                              );
-                            })
-                          )}
-                        </>
-                      );
-                    })()}
-                  </div>
-                </div>
-
-                {/* 右パネル: 部屋選択未完了時のウェルカム表示 */}
-                <div className={`hidden md:flex flex-1 ${styles.bgCard} border ${styles.borderMain} rounded-2xl p-6 flex-col items-center justify-center text-center relative overflow-hidden`}>
-                  {isPrivateListCollapsed && (
-                    <button 
-                      onClick={() => { setIsPrivateListCollapsed(false); safeStorage.setItem('wase_private_list_collapsed', 'false'); }}
-                      className="hidden md:flex absolute top-4 left-4 p-2 rounded-xl border border-purple-500/30 bg-purple-600/10 hover:bg-purple-600/20 text-purple-600 dark:text-purple-300 text-xs font-black items-center gap-1.5 cursor-pointer transition shadow-sm"
-                      title="ルームリストを展開"
-                    >
-                      <Icon name="PanelLeftOpen" size={16} /> ルームリストを展開
-                    </button>
-                  )}
-                  <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 opacity-[0.03] text-purple-600 pointer-events-none select-none">
-                    <Icon name="Lock" size={320} />
-                  </div>
-                  <div className="p-4 bg-purple-500/10 rounded-full text-purple-600 mb-4 animate-pulse"><Icon name="Lock" size={32} /></div>
-                  <h4 className="font-extrabold text-base mb-5">プライベートルーム（暗号化チャット）</h4>
-                  <button onClick={() => setRoom('timeline')} className="px-6 py-2.5 bg-purple-600 hover:bg-purple-750 text-white rounded-full text-xs font-black shadow-lg shadow-purple-500/10 select-none">タイムラインに戻る</button>
                 </div>
               </div>
             </div>
@@ -13148,65 +13132,97 @@ export default function App() {
         )}
 
         {/* Dedicated Smartphone Bottom Navigation Bar (In-flow shrink-0, hidden inside chat rooms) */}
-        {!isChatRoom && (
-          <nav 
-            className={`md:hidden shrink-0 z-40 border-t ${styles.headerClass} shadow-[0_-4px_16px_rgba(0,0,0,0.06)] dark:shadow-[0_-4px_20px_rgba(0,0,0,0.35)] pb-[max(0.25rem,env(safe-area-inset-bottom,0px))]`}
-            style={getCustomInlineStyle('card')}
-          >
-            <div className="h-14 grid grid-cols-5 items-center px-1">
-              {/* 1. Home / Timeline */}
-              <button 
-                type="button"
-                onClick={() => { setRoom('timeline'); if (timelineTab === 'bookmarks') setTimelineTab('all'); setSelectedBlog(null); }}
-                className={`flex flex-col items-center justify-center gap-0.5 h-full bg-transparent border-0 cursor-pointer ${room === 'timeline' && timelineTab !== 'bookmarks' ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
-              >
-                <Icon name="Home" size={20} />
-                <span className="text-[10px] leading-tight">ホーム</span>
-              </button>
+        {!isChatRoom && (() => {
+          const mobileFriendSet = new Set<string>(
+            Array.isArray(dbUsers[loginUser?.id || '']?.friends) ? dbUsers[loginUser?.id || ''].friends : []
+          );
+          if (loginUser?.id && Array.isArray(allFriends)) {
+            allFriends.forEach((f: any) => {
+              if (f?.user === loginUser.id && f?.friend) mobileFriendSet.add(f.friend);
+              if (f?.friend === loginUser.id && f?.user) mobileFriendSet.add(f.user);
+            });
+          }
+          const isMobileOfficial = Boolean(loginUser && dbUsers[loginUser.id]?.isOfficial);
+          const mobileDmUnread = Array.from(mobileFriendSet).reduce(
+            (acc, fId) => acc + getUnreadCount('dm_' + [loginUser?.id || '', fId].sort().join('_')),
+            0
+          );
+          const mobilePrivateUnread = isMobileOfficial
+            ? 0
+            : joinedPrivateRooms.reduce((acc, rId) => acc + getUnreadCount(rId), 0);
+          const mobilePublicUnread = isMobileOfficial
+            ? 0
+            : Object.keys(publicRooms).reduce((acc, rId) => acc + getUnreadCount(rId), 0);
+          const mobileTalksTotalUnread = mobileDmUnread + mobilePrivateUnread + mobilePublicUnread;
+          const isMobileTalksActive = room === 'messages' || room === 'public_rooms' || room === 'private_rooms';
 
-              {/* 2. Talk / DM */}
-              <button 
-                type="button"
-                onClick={() => { setRoom('messages'); setSelectedBlog(null); }}
-                className={`flex flex-col items-center justify-center gap-0.5 h-full relative bg-transparent border-0 cursor-pointer ${room === 'messages' ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
-              >
-                <Icon name="MessageCircle" size={20} />
-                <span className="text-[10px] leading-tight">トーク</span>
-              </button>
+          return (
+            <nav 
+              className={`md:hidden shrink-0 z-40 border-t ${styles.headerClass} shadow-[0_-4px_16px_rgba(0,0,0,0.06)] dark:shadow-[0_-4px_20px_rgba(0,0,0,0.35)] pb-[max(0.25rem,env(safe-area-inset-bottom,0px))]`}
+              style={getCustomInlineStyle('card')}
+            >
+              <div className="h-14 grid grid-cols-5 items-center px-1">
+                {/* 1. Home / Timeline */}
+                <button 
+                  type="button"
+                  onClick={() => { setRoom('timeline'); if (timelineTab === 'bookmarks') setTimelineTab('all'); setSelectedBlog(null); }}
+                  className={`flex flex-col items-center justify-center gap-0.5 h-full bg-transparent border-0 cursor-pointer ${room === 'timeline' && timelineTab !== 'bookmarks' ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
+                >
+                  <Icon name="Home" size={20} />
+                  <span className="text-[10px] leading-tight">ホーム</span>
+                </button>
 
-              {/* 3. Private Rooms (Groups) */}
-              <button 
-                type="button"
-                onClick={() => { setRoom('private_rooms'); setSelectedBlog(null); }}
-                className={`flex flex-col items-center justify-center gap-0.5 h-full relative bg-transparent border-0 cursor-pointer ${room === 'private_rooms' ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
-              >
-                <Icon name="Lock" size={20} />
-                <span className="text-[10px] leading-tight">グループ</span>
-              </button>
+                {/* 2. Unified Talks Hub (DM・プライベート・公開) */}
+                <button 
+                  type="button"
+                  onClick={() => { setRoom('messages'); setSelectedBlog(null); }}
+                  className={`flex flex-col items-center justify-center gap-0.5 h-full relative bg-transparent border-0 cursor-pointer ${isMobileTalksActive ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
+                >
+                  <div className="relative">
+                    <Icon name="MessageSquare" size={20} />
+                    {mobileTalksTotalUnread > 0 && (
+                      <span className="absolute -top-1.5 -right-2.5 bg-rose-600 text-white text-[9px] font-black rounded-full min-w-[16px] h-[16px] flex items-center justify-center px-1 shadow-sm">
+                        {mobileTalksTotalUnread > 99 ? '99+' : mobileTalksTotalUnread}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[10px] leading-tight">トーク</span>
+                </button>
 
-              {/* 4. Public Rooms */}
-              <button 
-                type="button"
-                onClick={() => { setRoom('public_rooms'); setSelectedBlog(null); }}
-                className={`flex flex-col items-center justify-center gap-0.5 h-full bg-transparent border-0 cursor-pointer ${room === 'public_rooms' || room === 'thread_rooms' ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
-              >
-                <Icon name="Globe" size={20} />
-                <span className="text-[10px] leading-tight">公開</span>
-              </button>
+                {/* 3. Reels */}
+                <button 
+                  type="button"
+                  onClick={() => { setRoom('reels'); setSelectedBlog(null); }}
+                  className={`flex flex-col items-center justify-center gap-0.5 h-full bg-transparent border-0 cursor-pointer ${room === 'reels' ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
+                >
+                  <Icon name="Tv" size={20} />
+                  <span className="text-[10px] leading-tight">リール</span>
+                </button>
 
-              {/* 5. Menu Drawer */}
-              <button 
-                type="button"
-                onClick={() => setIsMobileSidebarOpen(true)}
-                className="flex flex-col items-center justify-center gap-0.5 h-full bg-transparent border-0 cursor-pointer text-slate-500 dark:text-slate-400 font-medium"
-                aria-label="メニューを開く"
-              >
-                <Icon name="Menu" size={20} />
-                <span className="text-[10px] leading-tight">メニュー</span>
-              </button>
-            </div>
-          </nav>
-        )}
+                {/* 4. Blog */}
+                <button 
+                  type="button"
+                  onClick={() => { setRoom('blog_view'); setSelectedBlog(null); }}
+                  className={`flex flex-col items-center justify-center gap-0.5 h-full bg-transparent border-0 cursor-pointer ${room === 'blog_view' ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
+                >
+                  <Icon name="BookOpen" size={20} />
+                  <span className="text-[10px] leading-tight">ブログ</span>
+                </button>
+
+                {/* 5. Menu Drawer */}
+                <button 
+                  type="button"
+                  onClick={() => setIsMobileSidebarOpen(true)}
+                  className="flex flex-col items-center justify-center gap-0.5 h-full bg-transparent border-0 cursor-pointer text-slate-500 dark:text-slate-400 font-medium"
+                  aria-label="メニューを開く"
+                >
+                  <Icon name="Menu" size={20} />
+                  <span className="text-[10px] leading-tight">メニュー</span>
+                </button>
+              </div>
+            </nav>
+          );
+        })()}
       </div>
 
       {isMobileSidebarOpen && (
@@ -13912,8 +13928,8 @@ export default function App() {
             <div className={`flex justify-between items-center border-b pb-3 ${styles.borderMain}`}>
               <h3 className="font-black text-sm flex items-center gap-2 text-purple-600 dark:text-purple-400"><Icon name="Lock" size={18} /> プライベートルーム</h3>
               <div className="flex items-center gap-2">
-                <button onClick={() => { setRoom('private_rooms'); setIsPrivateMode(false); }} className="text-xs bg-purple-600/10 hover:bg-purple-600/20 text-purple-600 dark:text-purple-300 font-extrabold px-3 py-1 rounded-xl transition border border-purple-500/20 cursor-pointer">
-                  フル画面（DM風）で開く
+                <button onClick={() => { setTalksHubTab('private'); setRoom('messages'); setIsPrivateMode(false); }} className="text-xs bg-purple-600/10 hover:bg-purple-600/20 text-purple-600 dark:text-purple-300 font-extrabold px-3 py-1 rounded-xl transition border border-purple-500/20 cursor-pointer">
+                  トーク画面（プライベート）で開く
                 </button>
                 <button onClick={()=>setIsPrivateMode(false)} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer p-1"><Icon name="X" size={18} /></button>
               </div>
