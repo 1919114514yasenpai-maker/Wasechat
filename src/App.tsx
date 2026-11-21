@@ -116,8 +116,10 @@ import OfficialBadge, { isOfficialUserVerified } from './components/common/Offic
 import TimelinePrivacyModal, {
   TimelineLockBadge,
   TIMELINE_VISIBILITY_OPTIONS,
+  canViewByVisibility,
   canViewTweet,
   canViewUserTimeline,
+  getEffectiveTweetVisibility,
   getFollowerIds,
   getFollowingIds,
   getMutualFollowIds,
@@ -843,6 +845,7 @@ export default function App() {
   const [e2eeVaultPassphrase, setE2eeVaultPassphrase] = useState<string>('');
   const [showE2eeVaultPass, setShowE2eeVaultPass] = useState<boolean>(false);
   const [e2eeVaultBusy, setE2eeVaultBusy] = useState<boolean>(false);
+  const [isMandatoryE2eeModalOpen, setIsMandatoryE2eeModalOpen] = useState<boolean>(false);
   const [tweets, setTweets] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_tweets'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
   const [blogs, setBlogs] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_blogs'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
   const [allReplies, setAllReplies] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_all_replies'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
@@ -995,21 +998,24 @@ export default function App() {
   const [isBroadcastModalOpen, setIsBroadcastModalOpen] = useState(false);
   const [isTweetFormOpen, setIsTweetFormOpen] = useState(false); 
   const [isTweetStickerMenuOpen, setIsTweetStickerMenuOpen] = useState(false);
+  const [tweetPostVisibility, setTweetPostVisibility] = useState<TimelineVisibility>('public');
+  const [tweetPrivacyTarget, setTweetPrivacyTarget] = useState<'composer' | any | null>(null);
 
   const handlePostTweetSticker = async (sticker: string) => {
     if (!loginUser) return;
     setIsTweetStickerMenuOpen(false);
     setIsPending(true);
     const tweetId = generateSecureId('tweet');
+    const resolvedVisibility: TimelineVisibility = isAnonymousPost ? 'public' : tweetPostVisibility;
     const isImgSticker = typeof sticker === 'string' && (sticker.startsWith('data:image/') || sticker.startsWith('http://') || sticker.startsWith('https://'));
     let newTweet: any;
     if (isImgSticker) {
       const compactSticker = sticker.startsWith('data:image/')
         ? await compressStickerForLimit(sticker, 92000)
         : sticker;
-      newTweet = { id: tweetId, u: loginUser.id, t: '__custom_sticker__', img: compactSticker, isSticker: true, time: Date.now(), isAnonymous: isAnonymousPost };
+      newTweet = { id: tweetId, u: loginUser.id, t: '__custom_sticker__', img: compactSticker, isSticker: true, time: Date.now(), isAnonymous: isAnonymousPost, visibility: resolvedVisibility };
     } else {
-      newTweet = { id: tweetId, u: loginUser.id, t: sticker, isSticker: true, time: Date.now(), isAnonymous: isAnonymousPost };
+      newTweet = { id: tweetId, u: loginUser.id, t: sticker, isSticker: true, time: Date.now(), isAnonymous: isAnonymousPost, visibility: resolvedVisibility };
     }
     try { 
       await fb.setDoc(getDocRef('timeline', newTweet.id), newTweet);
@@ -1327,6 +1333,11 @@ export default function App() {
 
   const currentFbUid = fb.auth.currentUser?.uid || currentUser?.uid || '';
   const activeUserAuthRecord = loginUser?.id ? (dbUsers?.[loginUser.id] || loginUser) : null;
+  useEffect(() => {
+    if (isTweetFormOpen) {
+      setTweetPostVisibility(getUserTimelineVisibility(activeUserAuthRecord));
+    }
+  }, [isTweetFormOpen]);
   const activeKnownUids = activeUserAuthRecord
     ? Array.from(
         new Set([
@@ -3145,6 +3156,16 @@ export default function App() {
     };
   }, [isDbReady, loginUser?.id, currentUser?.uid, hasActiveFirebaseOwnership, myE2eeKeyPair?.pubB64]);
 
+  // ログイン時に鍵（ゼロ知識バックアップ）が未設定の人に強制設定モーダルを表示
+  useEffect(() => {
+    if (isDbReady && loginUser?.id && e2eeCloudVaultChecked && e2eeAutoSyncStatus === 'local_only') {
+      const seen = safeStorage.getItem('wase_mandatory_e2ee_seen_' + loginUser.id);
+      if (!seen) {
+        setIsMandatoryE2eeModalOpen(true);
+      }
+    }
+  }, [isDbReady, loginUser?.id, e2eeCloudVaultChecked, e2eeAutoSyncStatus]);
+
   // 自分のECDH公開鍵をFirestoreのusersドキュメントへ自動同期
   // ※別端末のクラウド鍵ボールトが存在し未復元の場合は、元の公開鍵を上書きしない
   const e2eePubSyncedRef = useRef<string>('');
@@ -3453,6 +3474,7 @@ export default function App() {
       setE2eeCloudVault(enc.record);
       setE2eeCloudVaultChecked(true);
       setE2eeAutoSyncStatus('zero_knowledge_synced');
+      setIsMandatoryE2eeModalOpen(false);
       e2eePubSyncedRef.current = '';
       showToast('🔐 ゼロ知識暗号化でバックアップしました！ソースコードやサーバーからは一切解読できません');
     } catch (err: any) {
@@ -6688,7 +6710,7 @@ export default function App() {
       setEditPostText(getDisplayMessageText(target.item) || '');
     } else if (target.kind === 'tweet') {
       setEditPostText(target.item.t || '');
-      setEditPostVisibility((target.item.visibility || 'public') as any);
+      setEditPostVisibility(getEffectiveTweetVisibility(target.item, dbUsers));
     } else if (target.kind === 'reply') {
       setEditPostText(target.item.t || '');
     } else if (target.kind === 'blog') {
@@ -6865,7 +6887,12 @@ export default function App() {
     
     setIsPending(true); 
     const tweetId = generateSecureId('tweet');
-    const newTweet: any = { id: tweetId, u: loginUser.id, t: textToPost, time: Date.now(), isAnonymous: isAnonymousPost };
+    const resolvedVisibility: TimelineVisibility = isAnonymousPost
+      ? 'public'
+      : isRT
+      ? getUserTimelineVisibility(activeUserAuthRecord)
+      : tweetPostVisibility;
+    const newTweet: any = { id: tweetId, u: loginUser.id, t: textToPost, time: Date.now(), isAnonymous: isAnonymousPost, visibility: resolvedVisibility };
     if (!overrideText && selectedImage) {
       const safeImg = sanitizeImageSrc(selectedImage);
       if (safeImg) newTweet.img = safeImg;
@@ -6885,7 +6912,13 @@ export default function App() {
       setSelectedImage(null); 
       setIsTweetFormOpen(false); 
     } 
-    showToast(isRT ? "リツイートしました！" : "投稿しました！"); 
+    showToast(
+      isRT
+        ? "リツイートしました！"
+        : resolvedVisibility !== 'public'
+        ? `🔒 鍵付き（${getTimelineVisibilityMeta(resolvedVisibility).shortLabel}）で投稿しました！`
+        : "🌐 全体公開で投稿しました！"
+    ); 
 
     try { 
       const tlKey = await deriveSharedScopeAesKey('timeline');
@@ -6900,7 +6933,9 @@ export default function App() {
       if (encTweetImg.value) tweetDocToSave.img = encTweetImg.value;
       await fb.setDoc(getDocRef('timeline', newTweet.id), tweetDocToSave); 
       if (!isRT) {
-        const mentionedIds = extractMentionUserIds(textToPost);
+        const mentionedIds = extractMentionUserIds(textToPost).filter((targetId) =>
+          canViewByVisibility(resolvedVisibility, loginUser.id, targetId, dbUsers)
+        );
         if (mentionedIds.length > 0) {
           dispatchInboxNotifications({
             recipientIds: mentionedIds,
@@ -8100,6 +8135,31 @@ export default function App() {
     }
   };
 
+  const handleUpdateTweetVisibility = async (tweet: any, nextVis: TimelineVisibility) => {
+    if (!loginUser?.id || !tweet?.id) return;
+    if (!ensureUidOwnershipForWrite('投稿の公開範囲変更')) return;
+    setIsPending(true);
+    try {
+      await fb.upd(getDocRef('timeline', tweet.id), { visibility: nextVis });
+      const updatedTweets = tweets.map((tw) =>
+        tw.id === tweet.id ? { ...tw, visibility: nextVis } : tw
+      );
+      setTweets(updatedTweets);
+      safeStorage.setItem('wase_tweets', JSON.stringify(updatedTweets));
+      const meta = getTimelineVisibilityMeta(nextVis);
+      showToast(
+        meta.isLocked
+          ? `🔒 この投稿を鍵付き（${meta.shortLabel}）に変更しました`
+          : '🌐 この投稿を全体公開に変更しました'
+      );
+      setTweetPrivacyTarget(null);
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, '投稿の公開範囲変更に失敗しました。'));
+    } finally {
+      setIsPending(false);
+    }
+  };
+
   const handleToggleFollow = async (targetId: string) => {
     if (!loginUser?.id || !targetId || targetId === loginUser.id) return;
     if (!ensureUidOwnershipForWrite('フォロー操作')) return;
@@ -8423,7 +8483,28 @@ export default function App() {
             <div onClick={()=>!isAnon && setProfileTarget(t.u)} className={`flex items-start gap-3.5 min-w-0 ${!isAnon ? 'cursor-pointer' : ''}`}>
               {renderAvatarBox(t.u, isAnon, "w-11 h-11 text-sm")}
               <div className="min-w-0">
-                <div className="flex items-center gap-1.5 flex-wrap"><UserLabel userId={isAnon?'匿名':t.u} textClassName={`font-bold text-sm text-slate-800 dark:text-white`}/></div>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <UserLabel userId={isAnon?'匿名':t.u} textClassName={`font-bold text-sm text-slate-800 dark:text-white`}/>
+                  {!isAnon && (() => {
+                    const postVis = getEffectiveTweetVisibility(t, dbUsers);
+                    if (!isMe && postVis === 'public') return null;
+                    return (
+                      <TimelineLockBadge
+                        visibility={postVis}
+                        size={10}
+                        showLabel
+                        onClick={
+                          isMe
+                            ? (e) => {
+                                e.stopPropagation();
+                                setTweetPrivacyTarget(t);
+                              }
+                            : undefined
+                        }
+                      />
+                    );
+                  })()}
+                </div>
                 <div className={`text-[11px] ${styles.textMuted} mt-1 font-medium`}>{new Date(t.time).toLocaleString('ja-JP')}</div>
               </div>
             </div>
@@ -9477,6 +9558,7 @@ export default function App() {
                     visibility={getUserTimelineVisibility(activeUserAuthRecord)}
                     size={12}
                     showLabel
+                    labelPrefix="既定: "
                     onClick={() => setIsPrivacyModalOpen(true)}
                   />
                 </div>
@@ -9943,8 +10025,8 @@ export default function App() {
                                       {!t.isAnonymous && dbUsers?.[t.u]?.isOfficial && (
                                         <OfficialBadge verified={isOfficialUserVerified(dbUsers[t.u])} size={14} />
                                       )}
-                                      {!t.isAnonymous && isLockedAccount(dbUsers?.[t.u]) && (
-                                        <TimelineLockBadge visibility={getUserTimelineVisibility(dbUsers?.[t.u])} size={11} />
+                                      {!t.isAnonymous && getEffectiveTweetVisibility(t, dbUsers) !== 'public' && (
+                                        <TimelineLockBadge visibility={getEffectiveTweetVisibility(t, dbUsers)} size={11} />
                                       )}
                                     </div>
                                     <div className="text-[10px] font-mono opacity-80">{new Date(t.time).toLocaleString('ja-JP')}</div>
@@ -13219,6 +13301,53 @@ export default function App() {
               </div>
             </div>
             {selectedImage && <div className="relative inline-block ml-16 mb-4 mt-2"><img src={selectedImage} className="max-h-28 rounded-xl"/><button onClick={()=>setSelectedImage(null)} className="absolute -top-2 -right-2 bg-red-500 text-white p-1 rounded-full"><Icon name="X" size={10}/></button></div>}
+            {!isAnonymousPost ? (
+              <div className={`mt-3 px-3 py-2.5 rounded-2xl border ${styles.borderMain} ${styles.bgCardInner} space-y-1.5`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-black text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                    <Icon name={tweetPostVisibility === 'public' ? 'Globe' : 'Lock'} size={13} className={tweetPostVisibility === 'public' ? 'text-purple-500' : 'text-amber-500'} />
+                    この投稿の公開範囲
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTweetPrivacyTarget('composer')}
+                    className="text-[10px] font-bold text-purple-600 dark:text-purple-400 hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                  >
+                    人数・詳細を見る
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {TIMELINE_VISIBILITY_OPTIONS.map((opt) => {
+                    const isSelected = tweetPostVisibility === opt.id;
+                    const shortButtonLabel = opt.id === 'public' ? '全体公開' : `鍵(${opt.shortLabel.replace('のみ', '')})`;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setTweetPostVisibility(opt.id)}
+                        className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black border transition cursor-pointer flex items-center justify-center gap-1 ${
+                          isSelected
+                            ? opt.isLocked
+                              ? 'bg-amber-500 text-white border-amber-500 shadow-sm'
+                              : 'bg-purple-600 text-white border-purple-600 shadow-sm'
+                            : theme === 'dark'
+                            ? 'bg-slate-900/60 border-slate-700 text-slate-300 hover:border-purple-400'
+                            : 'bg-white border-slate-200 text-slate-600 hover:border-purple-400'
+                        }`}
+                        style={isSelected && !opt.isLocked ? getCustomInlineStyle('primary') : undefined}
+                      >
+                        <Icon name={opt.isLocked ? 'Lock' : 'Globe'} size={11} />
+                        <span className="truncate">{shortButtonLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="mt-3 text-[11px] font-bold text-slate-400 flex items-center gap-1.5 px-1">
+                <Icon name="Globe" size={12} /> 匿名投稿は常に全体公開になります
+              </div>
+            )}
             <div className={`border-t ${styles.borderMain} my-4`}></div>
             <div className="flex justify-between items-center relative">
               {isTweetStickerMenuOpen && (
@@ -13240,10 +13369,10 @@ export default function App() {
                 <button onClick={()=>setIsAnonymousPost(!isAnonymousPost)} className={`flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-bold whitespace-nowrap ${isAnonymousPost?'bg-purple-600 text-white shadow-sm':(theme==='dark'?'bg-[#1a2333] text-slate-400 hover:bg-[#232f44]':'bg-slate-100 text-slate-600 hover:bg-slate-200')}`} style={isAnonymousPost?getCustomInlineStyle('primary'):{}}><Icon name="EyeOff" size={13}/> 匿名にする</button>
                 {!isAnonymousPost && (
                   <TimelineLockBadge
-                    visibility={getUserTimelineVisibility(activeUserAuthRecord)}
+                    visibility={tweetPostVisibility}
                     size={12}
                     showLabel
-                    onClick={() => setIsPrivacyModalOpen(true)}
+                    onClick={() => setTweetPrivacyTarget('composer')}
                   />
                 )}
               </div>
@@ -14451,6 +14580,7 @@ export default function App() {
       {loginUser && (
         <TimelinePrivacyModal
           isOpen={isPrivacyModalOpen}
+          mode="account"
           currentVisibility={getUserTimelineVisibility(activeUserAuthRecord)}
           followingCount={getFollowingIds(loginUser.id, dbUsers).length}
           followersCount={getFollowerIds(loginUser.id, dbUsers).length}
@@ -14458,6 +14588,34 @@ export default function App() {
           isBusy={isPending}
           onSelectVisibility={handleUpdateTimelineVisibility}
           onClose={() => setIsPrivacyModalOpen(false)}
+          styles={styles}
+          primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+        />
+      )}
+
+      {loginUser && (
+        <TimelinePrivacyModal
+          isOpen={Boolean(tweetPrivacyTarget)}
+          mode="tweet"
+          title={tweetPrivacyTarget === 'composer' ? 'この投稿の公開範囲を選択' : 'この投稿の公開範囲を変更'}
+          currentVisibility={
+            tweetPrivacyTarget === 'composer'
+              ? tweetPostVisibility
+              : getEffectiveTweetVisibility(tweetPrivacyTarget, dbUsers)
+          }
+          followingCount={getFollowingIds(loginUser.id, dbUsers).length}
+          followersCount={getFollowerIds(loginUser.id, dbUsers).length}
+          mutualCount={getMutualFollowIds(loginUser.id, dbUsers).length}
+          isBusy={isPending}
+          onSelectVisibility={async (nextVis) => {
+            if (tweetPrivacyTarget === 'composer') {
+              setTweetPostVisibility(nextVis);
+              setTweetPrivacyTarget(null);
+            } else if (tweetPrivacyTarget) {
+              await handleUpdateTweetVisibility(tweetPrivacyTarget, nextVis);
+            }
+          }}
+          onClose={() => setTweetPrivacyTarget(null)}
           styles={styles}
           primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
         />
@@ -15906,6 +16064,119 @@ export default function App() {
             }
           />
         </Suspense>
+      )}
+
+      {/* LINE風 トーク操作アクションシート（非表示 / 再表示 / 自分のみ削除） */}
+      {isMandatoryE2eeModalOpen && loginUser && (
+        <div className="fixed inset-0 z-[150] bg-black/75 backdrop-blur-md flex items-center justify-center p-4 animate-fadeIn">
+          <div
+            className={`w-full max-w-md rounded-3xl border shadow-2xl p-6 space-y-4 ${styles.bgCard} ${styles.borderMain}`}
+            style={getCustomInlineStyle('card')}
+          >
+            <div className="flex items-center gap-3 border-b pb-3 border-emerald-500/25">
+              <div className="p-2.5 rounded-2xl bg-emerald-500/15 text-emerald-500 shrink-0">
+                <Icon name="ShieldCheck" size={24} />
+              </div>
+              <div>
+                <h3 className="text-sm font-black text-emerald-700 dark:text-emerald-300">
+                  E2EEゼロ知識暗号化・秘密鍵の初期設定
+                </h3>
+                <p className="text-[10px] font-bold text-slate-400 mt-0.5">
+                  @{loginUser.id} のセキュリティ保護（必須）
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-3 text-xs font-medium leading-relaxed text-slate-600 dark:text-slate-300">
+              <p>
+                Wasechatでは、あなたの大切なDMやプライベートメッセージをエンドツーエンド暗号化（E2EE）で完全保護しています。
+              </p>
+              <p>
+                ブラウザデータの削除や機種変更時にもメッセージを読めるよう、<strong>あなた専用の復元パスフレーズ（8文字以上）</strong>を設定してクラウドにゼロ知識バックアップを行ってください。（サーバーやソースコードからは一切解読できません）
+              </p>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleBackupKeyVaultToCloud();
+              }}
+              className="space-y-3 pt-1"
+            >
+              <input
+                type="text"
+                name="username"
+                autoComplete="username"
+                value={`wasechat-e2ee:${loginUser.id}`}
+                readOnly
+                tabIndex={-1}
+                aria-hidden="true"
+                className="hidden"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-extrabold text-slate-700 dark:text-slate-200">
+                  復元パスフレーズ（8文字以上）
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const gen = generateRecoveryPassphrase();
+                    setE2eeVaultPassphrase(gen);
+                    setShowE2eeVaultPass(true);
+                    handleCopyE2eeText(gen, 'ゼロ知識リカバリーパスフレーズ');
+                  }}
+                  className="text-[10.5px] font-black text-purple-600 dark:text-purple-400 hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                >
+                  ランダム生成＆コピー
+                </button>
+              </div>
+              <div className="flex gap-1.5">
+                <input
+                  type={showE2eeVaultPass ? 'text' : 'password'}
+                  name="e2ee-vault-passphrase"
+                  autoComplete="new-password"
+                  value={e2eeVaultPassphrase}
+                  onChange={(e) => setE2eeVaultPassphrase(e.target.value)}
+                  placeholder="8文字以上のパスフレーズを入力..."
+                  className={`flex-1 min-w-0 px-3.5 py-2.5 rounded-xl text-xs font-mono border outline-none ${
+                    theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowE2eeVaultPass((v) => !v)}
+                  className={`px-3 py-2.5 rounded-xl text-xs font-bold border cursor-pointer shrink-0 ${
+                    theme === 'dark' ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  {showE2eeVaultPass ? '隠す' : '表示'}
+                </button>
+              </div>
+
+              <div className="pt-2 space-y-2">
+                <button
+                  type="submit"
+                  disabled={e2eeVaultBusy || e2eeVaultPassphrase.trim().length < 8}
+                  className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-black border-0 cursor-pointer transition shadow-md flex items-center justify-center gap-2"
+                >
+                  <Icon name="ShieldCheck" size={16} />
+                  {e2eeVaultBusy ? '暗号化して保存中...' : 'このパスフレーズで暗号化して開始'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    safeStorage.setItem('wase_mandatory_e2ee_seen_' + loginUser.id, '1');
+                    setIsMandatoryE2eeModalOpen(false);
+                    showToast('⚠️ 端末内のみの保管で開始しました（設定画面からいつでもバックアップできます）');
+                  }}
+                  className="w-full py-2 px-3 rounded-xl bg-transparent hover:bg-slate-500/10 text-slate-500 dark:text-slate-400 text-[11px] font-bold border-0 cursor-pointer transition"
+                >
+                  今回はこの端末内のみで開始（スキップ）
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
       {/* LINE風 トーク操作アクションシート（非表示 / 再表示 / 自分のみ削除） */}
