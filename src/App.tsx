@@ -643,7 +643,7 @@ export default function App() {
   const [isPrivateListCollapsed, setIsPrivateListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_private_list_collapsed') === 'true');
   const [isPublicListCollapsed, setIsPublicListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_public_list_collapsed') === 'true');
   const [isThreadListCollapsed, setIsThreadListCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_thread_list_collapsed') === 'true');
-  const [talksHubTab, setTalksHubTab] = useState<'dm' | 'private' | 'public'>('dm');
+  const [talksHubTab, setTalksHubTab] = useState<'dm' | 'private' | 'public' | 'thread'>('dm');
 
   useEffect(() => {
     if (room === 'public_rooms') {
@@ -651,6 +651,9 @@ export default function App() {
       setRoom('messages');
     } else if (room === 'private_rooms') {
       setTalksHubTab('private');
+      setRoom('messages');
+    } else if (room === 'thread_rooms') {
+      setTalksHubTab('thread');
       setRoom('messages');
     }
   }, [room]);
@@ -8976,8 +8979,8 @@ export default function App() {
     }
     const unreadDMs = Array.from(myFriendSet).reduce((acc, fId) => acc + getUnreadCount('dm_' + [loginUser?.id || '', fId].sort().join('_')), 0);
     const isOfficialAccount = Boolean(loginUser && dbUsers[loginUser.id]?.isOfficial);
-    const unreadTalksHub = unreadDMs + (isOfficialAccount ? 0 : unreadPrivate + unreadPublic);
-    const isTalksHubActive = room === 'messages' || room === 'public_rooms' || room === 'private_rooms';
+    const unreadTalksHub = unreadDMs + (isOfficialAccount ? 0 : unreadPrivate + unreadPublic + unreadThread);
+    const isTalksHubActive = room === 'messages' || room === 'public_rooms' || room === 'private_rooms' || room === 'thread_rooms';
 
     if (isDesktopSidebarCollapsed) {
       return (
@@ -8999,18 +9002,11 @@ export default function App() {
                 setSelectedBlog(null);
               }}
               className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${isTalksHubActive ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}
-              title={isOfficialAccount ? "トーク・友達" : "トーク・友達（DM・プライベート・公開チャット）"}
+              title={isOfficialAccount ? "トーク・友達" : "トーク・友達（DM・個室・公開・スレッド）"}
             >
               <Icon name="MessageSquare" size={18} />
               {renderUnreadBadge(unreadTalksHub, "absolute -top-1 -right-1")}
             </button>
-
-            {!isOfficialAccount && (
-              <button onClick={() => { setRoom('thread_rooms'); setIsMobileSidebarOpen(false); setSelectedBlog(null); }} className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${room === 'thread_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`} title="公開スレッドを探す">
-                <Icon name="Flame" size={18} />
-                {renderUnreadBadge(unreadThread, "absolute -top-1 -right-1")}
-              </button>
-            )}
 
             {[{i:'timeline',n:'Sparkles',l:'タイムライン'},{i:'reels',n:'Tv',l:'画像リール'},{i:'blog_view',n:'BookOpen',l:'ブログ'},{i:'news',n:'Megaphone',l:'公式ニュース'},{i:'shop',n:'Store',l:'着せ替え・スタンプ'},{i:'notification_test',n:'BellRing',l:'iPad通知テスト'}]
               .map(m => {
@@ -9092,7 +9088,7 @@ export default function App() {
           >
             <span className="flex items-center gap-2">
               <span className={`${textMutedTheme} text-[11px] font-black uppercase tracking-wide`}>メニュー</span>
-              {isMenuSectionCollapsed && renderUnreadBadge(unreadTalksHub + unreadThread)}
+              {isMenuSectionCollapsed && renderUnreadBadge(unreadTalksHub)}
             </span>
             <Icon
               name="ChevronRight"
@@ -9117,19 +9113,12 @@ export default function App() {
                   <span className="truncate">
                     トーク・友達
                     {!isOfficialAccount && (
-                      <span className="ml-1.5 text-[10px] font-bold opacity-65">（DM・個室・公開）</span>
+                      <span className="ml-1 text-[9.5px] font-bold opacity-65">（DM・個室・公開・スレ）</span>
                     )}
                   </span>
                 </span>
                 {renderUnreadBadge(unreadTalksHub)}
               </button>
-
-              {!isOfficialAccount && (
-                <button onClick={()=>{setRoom('thread_rooms');setIsMobileSidebarOpen(false);setSelectedBlog(null);}} className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${room==='thread_rooms' ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}>
-                  <span className="flex items-center gap-2.5 truncate"><Icon name="Flame" /> 公開スレッドを探す</span>
-                  {renderUnreadBadge(unreadThread)}
-                </button>
-              )}
 
               {[{i:'timeline',n:'Sparkles',l:'タイムライン'},{i:'reels',n:'Tv',l:'画像リール'},{i:'blog_view',n:'BookOpen',l:'ブログ'},{i:'news',n:'Megaphone',l:'公式ニュース'},{i:'shop',n:'Store',l:'着せ替え・スタンプ'},{i:'notification_test',n:'BellRing',l:'iPad通知テスト'}].map(m=>{
                 const isActive = m.i === 'timeline' ? (room === 'timeline' && timelineTab !== 'bookmarks') : room === m.i;
@@ -9260,7 +9249,8 @@ export default function App() {
                       setTalksHubTab('dm');
                       setRoom('messages');
                     } else if (threadRooms[room]) {
-                      setRoom('thread_rooms');
+                      setTalksHubTab('thread');
+                      setRoom('messages');
                     } else {
                       setTalksHubTab('public');
                       setRoom('messages');
@@ -9278,7 +9268,7 @@ export default function App() {
                 {room==='timeline'?(timelineTab==='bookmarks'?'ブックマーク':'タイムライン')
                 :room==='messages'?'トーク・友達'
                 :room==='public_rooms'?'トーク・友達'
-                :room==='thread_rooms'?'公開スレッドを探す'
+                :room==='thread_rooms'?'トーク・友達'
                 :room==='private_rooms'?'トーク・友達'
                 :room==='shop'?'ショップ'
                 :room==='news'?'公式ニュース'
@@ -11612,15 +11602,17 @@ export default function App() {
             </div>
           )}
 
-          {/* 統合トーク・友達ハブ（DM・プライベート・公開チャット） */}
-          {(room === 'messages' || room === 'public_rooms' || room === 'private_rooms') && (() => {
+          {/* 統合トーク・友達ハブ（DM・プライベート・公開チャット・公開スレッド） */}
+          {(room === 'messages' || room === 'public_rooms' || room === 'private_rooms' || room === 'thread_rooms') && (() => {
             const isOfficialUser = Boolean(loginUser && dbUsers[loginUser.id]?.isOfficial);
-            const activeTalksTab: 'dm' | 'private' | 'public' = isOfficialUser
+            const activeTalksTab: 'dm' | 'private' | 'public' | 'thread' = isOfficialUser
               ? 'dm'
               : room === 'public_rooms'
               ? 'public'
               : room === 'private_rooms'
               ? 'private'
+              : room === 'thread_rooms'
+              ? 'thread'
               : talksHubTab;
 
             const myFriendsSet = new Set<string>(
@@ -11637,14 +11629,23 @@ export default function App() {
             );
             const privateUnreadTotal = joinedPrivateRooms.reduce((acc, rId) => acc + getUnreadCount(rId), 0);
             const publicUnreadTotal = Object.keys(publicRooms).reduce((acc, rId) => acc + getUnreadCount(rId), 0);
+            const threadUnreadTotal = Object.keys(threadRooms).reduce((acc, rId) => acc + getUnreadCount(rId), 0);
 
             const headerIconName =
-              activeTalksTab === 'private' ? 'Lock' : activeTalksTab === 'public' ? 'Globe' : 'Users';
+              activeTalksTab === 'private'
+                ? 'Lock'
+                : activeTalksTab === 'public'
+                ? 'Globe'
+                : activeTalksTab === 'thread'
+                ? 'Flame'
+                : 'Users';
             const headerTitle =
               activeTalksTab === 'private'
                 ? 'プライベートルーム'
                 : activeTalksTab === 'public'
                 ? '公開チャット'
+                : activeTalksTab === 'thread'
+                ? '公開スレッド'
                 : 'トーク・友達';
 
             return (
@@ -11678,13 +11679,13 @@ export default function App() {
                       )}
                     </div>
 
-                    {/* 3-Tab Switcher: DM・友達 / プライベート / 公開チャット */}
+                    {/* 4-Tab Switcher: DM / 個室 / 公開 / スレッド */}
                     {!isFriendListCollapsed && !isOfficialUser && (
-                      <div className={`grid grid-cols-3 gap-1 p-1 rounded-xl border ${styles.borderMain} ${styles.bgInput} mb-3 shrink-0`}>
+                      <div className={`grid grid-cols-4 gap-0.5 p-1 rounded-xl border ${styles.borderMain} ${styles.bgInput} mb-3 shrink-0`}>
                         <button
                           type="button"
                           onClick={() => { setTalksHubTab('dm'); if (room !== 'messages') setRoom('messages'); }}
-                          className={`py-1.5 px-1.5 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap ${
+                          className={`py-1.5 px-1 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap ${
                             activeTalksTab === 'dm'
                               ? 'bg-purple-600 text-white shadow-sm'
                               : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -11692,7 +11693,7 @@ export default function App() {
                           style={activeTalksTab === 'dm' ? getCustomInlineStyle('primary') : undefined}
                         >
                           <Icon name="MessageSquare" size={11} />
-                          <span>DM・友達</span>
+                          <span>DM</span>
                           {dmUnreadTotal > 0 && (
                             <span className={`px-1 rounded-full text-[9px] font-black leading-tight ${activeTalksTab === 'dm' ? 'bg-white/25 text-white' : 'bg-rose-500 text-white'}`}>
                               {dmUnreadTotal > 99 ? '99+' : dmUnreadTotal}
@@ -11702,7 +11703,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => { setTalksHubTab('private'); if (room !== 'messages') setRoom('messages'); }}
-                          className={`py-1.5 px-1.5 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap ${
+                          className={`py-1.5 px-1 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap ${
                             activeTalksTab === 'private'
                               ? 'bg-purple-600 text-white shadow-sm'
                               : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -11710,7 +11711,7 @@ export default function App() {
                           style={activeTalksTab === 'private' ? getCustomInlineStyle('primary') : undefined}
                         >
                           <Icon name="Lock" size={11} />
-                          <span>プライベート</span>
+                          <span>個室</span>
                           {privateUnreadTotal > 0 && (
                             <span className={`px-1 rounded-full text-[9px] font-black leading-tight ${activeTalksTab === 'private' ? 'bg-white/25 text-white' : 'bg-rose-500 text-white'}`}>
                               {privateUnreadTotal > 99 ? '99+' : privateUnreadTotal}
@@ -11720,7 +11721,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => { setTalksHubTab('public'); if (room !== 'messages') setRoom('messages'); }}
-                          className={`py-1.5 px-1.5 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap ${
+                          className={`py-1.5 px-1 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap ${
                             activeTalksTab === 'public'
                               ? 'bg-purple-600 text-white shadow-sm'
                               : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -11732,6 +11733,24 @@ export default function App() {
                           {publicUnreadTotal > 0 && (
                             <span className={`px-1 rounded-full text-[9px] font-black leading-tight ${activeTalksTab === 'public' ? 'bg-white/25 text-white' : 'bg-rose-500 text-white'}`}>
                               {publicUnreadTotal > 99 ? '99+' : publicUnreadTotal}
+                            </span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => { setTalksHubTab('thread'); if (room !== 'messages') setRoom('messages'); }}
+                          className={`py-1.5 px-1 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap ${
+                            activeTalksTab === 'thread'
+                              ? 'bg-purple-600 text-white shadow-sm'
+                              : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                          }`}
+                          style={activeTalksTab === 'thread' ? getCustomInlineStyle('primary') : undefined}
+                        >
+                          <Icon name="Flame" size={11} />
+                          <span>スレッド</span>
+                          {threadUnreadTotal > 0 && (
+                            <span className={`px-1 rounded-full text-[9px] font-black leading-tight ${activeTalksTab === 'thread' ? 'bg-white/25 text-white' : 'bg-rose-500 text-white'}`}>
+                              {threadUnreadTotal > 99 ? '99+' : threadUnreadTotal}
                             </span>
                           )}
                         </button>
@@ -12362,6 +12381,132 @@ export default function App() {
                         </div>
                       </>
                     )}
+
+                    {/* === TAB 4: 公開スレッド === */}
+                    {activeTalksTab === 'thread' && (
+                      <>
+                        {!isFriendListCollapsed && (
+                          <div className="space-y-3 mb-3 border-b pb-3 border-slate-200 dark:border-slate-800">
+                            <div className="space-y-1 select-none">
+                              <span className="text-[10px] font-black text-teal-500 uppercase block">＋ 新規スレッド作成</span>
+                              <div className="flex gap-1.5">
+                                <input 
+                                  value={newRoomNameInput} 
+                                  onChange={e => setNewRoomNameInput(e.target.value)} 
+                                  placeholder="スレッドの名前を入力..." 
+                                  className={`flex-1 p-2 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-teal-500`} 
+                                  onKeyDown={async (e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      const name = newRoomNameInput.trim();
+                                      if (!name) return;
+                                      try {
+                                        const newId = 'room_' + Date.now();
+                                        await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), isThread: true, creator: loginUser.id, time: Date.now() });
+                                        setNewRoomNameInput('');
+                                        showToast(`「${name}」を作成しました！`);
+                                      } catch (err) { showToast("作成に失敗しました"); }
+                                    }
+                                  }} 
+                                />
+                                <button 
+                                  onClick={async () => {
+                                    const name = newRoomNameInput.trim();
+                                    if (!name) return;
+                                    try {
+                                      const newId = 'room_' + Date.now();
+                                      await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), isThread: true, creator: loginUser.id, time: Date.now() });
+                                      setNewRoomNameInput('');
+                                      showToast(`「${name}」を作成しました！`);
+                                    } catch (err) { showToast("作成に失敗しました"); }
+                                  }}
+                                  disabled={isPending} 
+                                  className="px-3 bg-teal-600 hover:bg-teal-700 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0 shrink-0"
+                                >
+                                  作成
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="relative flex items-center select-none pt-1">
+                              <span className="absolute left-2.5 text-slate-400"><Icon name="Search" size={13} /></span>
+                              <input
+                                value={roomSearchQuery}
+                                onChange={(e) => setRoomSearchQuery(e.target.value)}
+                                placeholder="スレッドを検索..."
+                                className={`w-full pl-8 pr-7 py-1.5 text-xs font-bold rounded-xl outline-none border transition-all ${styles.bgInput} focus:border-purple-500`}
+                              />
+                              {roomSearchQuery && (
+                                <button
+                                  onClick={() => setRoomSearchQuery("")}
+                                  className="absolute right-2 text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer p-0.5"
+                                >
+                                  <Icon name="X" size={11} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        <div className={`flex-1 overflow-y-auto space-y-2 ${isFriendListCollapsed ? 'flex flex-col items-center py-1' : 'pr-1 pb-2'}`}>
+                          {!isFriendListCollapsed && <span className={`text-[10px] font-black ${styles.textMuted} uppercase px-1 mb-1 block select-none`}>公開スレッド一覧</span>}
+                          {Object.keys(threadRooms)
+                            .filter((key) => {
+                              const name = threadRooms[key] || '';
+                              return name.toLowerCase().includes(roomSearchQuery.toLowerCase());
+                            })
+                            .map(key => {
+                              const rName = threadRooms[key];
+                              const isCurrentActive = room === key;
+                              const unread = getUnreadCount(key);
+
+                              if (isFriendListCollapsed) {
+                                return (
+                                  <div 
+                                    key={key} 
+                                    onClick={() => { setRoom(key); showToast(`「${rName}」に入室しました`); }}
+                                    className={`p-2 rounded-xl cursor-pointer relative hover:scale-105 transition flex items-center justify-center ${isCurrentActive ? 'bg-purple-600 text-white' : 'bg-amber-500/10 text-amber-600'}`}
+                                    title={`「${rName}」に入室`}
+                                  >
+                                    <Icon name="Flame" size={16} />
+                                    {renderUnreadBadge(unread, "absolute -top-1 -right-1")}
+                                  </div>
+                                );
+                              }
+
+                              return (
+                                <div 
+                                  key={key} 
+                                  className={`w-full p-2.5 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`}
+                                  onClick={() => { setRoom(key); showToast(`「${rName}」に入室しました`); }}
+                                >
+                                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                                    <span className="p-1.5 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-lg shrink-0">
+                                      <Icon name="Hash" size={14} />
+                                    </span>
+                                    <div className="truncate text-left min-w-0 flex-1">
+                                      <div className="font-extrabold text-xs truncate flex items-center gap-1.5">
+                                        <span className="truncate">{rName}</span>
+                                        {key === 'public_24h' && <span className="text-[8px] bg-amber-500/20 text-amber-400 px-1 py-0.5 rounded font-black shrink-0">MAIN</span>}
+                                      </div>
+                                      <p className={`truncate text-[9px] ${styles.textMuted} mt-0.5`}>スレッドに入室</p>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0 ml-1">
+                                    {renderUnreadBadge(unread)}
+                                    <button 
+                                      onClick={(e) => { e.stopPropagation(); setRoom(key); showToast(`「${rName}」に入室しました`); }} 
+                                      className="px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-lg text-[10px] transition border-0 cursor-pointer shrink-0"
+                                    >
+                                      入室
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                        </div>
+                      </>
+                    )}
                   </div>
 
                   {/* 右パネル: 選択中タブに応じたウェルカム表示 */}
@@ -12376,16 +12521,18 @@ export default function App() {
                       </button>
                     )}
                     <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 opacity-[0.03] text-purple-600 pointer-events-none select-none">
-                      <Icon name={activeTalksTab === 'private' ? 'Lock' : activeTalksTab === 'public' ? 'Globe' : 'MessageCircle'} size={320} />
+                      <Icon name={activeTalksTab === 'private' ? 'Lock' : activeTalksTab === 'public' ? 'Globe' : activeTalksTab === 'thread' ? 'Flame' : 'MessageCircle'} size={320} />
                     </div>
-                    <div className="p-4 bg-purple-500/10 rounded-full text-purple-600 mb-4 animate-pulse">
-                      <Icon name={activeTalksTab === 'private' ? 'Lock' : activeTalksTab === 'public' ? 'Globe' : 'MessageSquare'} size={32} />
+                    <div className={`p-4 rounded-full mb-4 animate-pulse ${activeTalksTab === 'thread' ? 'bg-amber-500/10 text-amber-600' : 'bg-purple-500/10 text-purple-600'}`}>
+                      <Icon name={activeTalksTab === 'private' ? 'Lock' : activeTalksTab === 'public' ? 'Globe' : activeTalksTab === 'thread' ? 'Flame' : 'MessageSquare'} size={32} />
                     </div>
                     <h4 className="font-extrabold text-base mb-5">
                       {activeTalksTab === 'private'
                         ? 'プライベートルーム（暗号化チャット）'
                         : activeTalksTab === 'public'
                         ? '公開チャット（みんなで会話）'
+                        : activeTalksTab === 'thread'
+                        ? '公開スレッド（24時間スレッド）'
                         : '個別メッセージ（トーク・友達）'}
                     </h4>
                     <div className="flex flex-wrap items-center justify-center gap-2.5">
@@ -12404,6 +12551,11 @@ export default function App() {
                           <Icon name="MessageSquare" size={14} /> メイン公開チャットに入室
                         </button>
                       )}
+                      {activeTalksTab === 'thread' && (
+                        <button onClick={() => { setRoom('public_24h'); showToast("メインスレッドに入室しました！"); }} className="px-6 py-2.5 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-white rounded-full text-xs font-black shadow-lg shadow-amber-500/20 select-none border-0 cursor-pointer flex items-center gap-1.5">
+                          <Icon name="Flame" size={14} /> メインスレッドに入室
+                        </button>
+                      )}
                       <button onClick={() => setRoom('timeline')} className="px-5 py-2.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-full text-xs font-black select-none border-0 cursor-pointer">タイムラインに戻る</button>
                     </div>
                   </div>
@@ -12411,191 +12563,6 @@ export default function App() {
               </div>
             );
           })()}
-
-          {/* 公開スレッドを探す（独立全画面） */}
-          {room === 'thread_rooms' && (
-            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-2.5 sm:p-4 md:p-6 pb-2.5 md:pb-6 w-full relative min-h-0">
-              <div className="max-w-5xl mx-auto w-full flex-1 flex flex-col md:flex-row gap-4 md:gap-5 overflow-hidden min-h-0">
-                {/* 左パネル: 公開スレッド管理 & 一覧 */}
-                <div className={`w-full flex-1 md:flex-none min-h-0 ${isThreadListCollapsed ? 'md:w-16 p-2' : 'md:w-80 p-3.5 sm:p-4'} ${styles.bgCard} border ${styles.borderMain} rounded-2xl flex flex-col shrink-0 z-20 transition-all duration-300`}>
-                  
-                  {/* ヘッダー */}
-                  <div className="border-b pb-3 mb-3 border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                    {!isThreadListCollapsed ? (
-                      <>
-                        <h3 className="font-extrabold text-sm flex items-center gap-1.5 text-purple-600 dark:text-purple-400"><Icon name="Flame" size={16} /> 公開スレッド</h3>
-                        <button 
-                          onClick={() => { setIsThreadListCollapsed(true); safeStorage.setItem('wase_thread_list_collapsed', 'true'); }} 
-                          className="hidden md:flex p-1.5 rounded-xl hover:bg-purple-600/10 text-slate-400 hover:text-purple-500 transition cursor-pointer border-0 bg-transparent"
-                          title="リストを畳む"
-                        >
-                          <Icon name="PanelLeftClose" size={16} />
-                        </button>
-                      </>
-                    ) : (
-                      <button 
-                        onClick={() => { setIsThreadListCollapsed(false); safeStorage.setItem('wase_thread_list_collapsed', 'false'); }} 
-                        className="w-full flex items-center justify-center p-1 rounded-lg hover:bg-purple-600/10 text-purple-600 dark:text-purple-400 transition cursor-pointer border-0 bg-transparent"
-                        title="リストを展開する"
-                      >
-                        <Icon name="PanelLeftOpen" size={18} />
-                      </button>
-                    )}
-                  </div>
-
-                  {!isThreadListCollapsed && (
-                    <div className="space-y-3 mb-3 border-b pb-3 border-slate-200 dark:border-slate-800">
-                      {/* 新規スレッド作成 */}
-                      <div className="space-y-1 select-none">
-                        <span className="text-[10px] font-black text-teal-500 uppercase block">＋ 新規スレッド作成</span>
-                        <div className="flex gap-1.5">
-                          <input 
-                            value={newRoomNameInput} 
-                            onChange={e => setNewRoomNameInput(e.target.value)} 
-                            placeholder="スレッドの名前を入力..." 
-                            className={`flex-1 p-2 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-teal-500`} 
-                            onKeyDown={async (e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                const name = newRoomNameInput.trim();
-                                if (!name) return;
-                                try {
-                                  const newId = 'room_' + Date.now();
-                                  await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), isThread: true, creator: loginUser.id, time: Date.now() });
-                                  setNewRoomNameInput('');
-                                  showToast(`「${name}」を作成しました！`);
-                                } catch (err) { showToast("作成に失敗しました"); }
-                              }
-                            }} 
-                          />
-                          <button 
-                            onClick={async () => {
-                              const name = newRoomNameInput.trim();
-                              if (!name) return;
-                              try {
-                                const newId = 'room_' + Date.now();
-                                await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), isThread: true, creator: loginUser.id, time: Date.now() });
-                                setNewRoomNameInput('');
-                                showToast(`「${name}」を作成しました！`);
-                              } catch (err) { showToast("作成に失敗しました"); }
-                            }}
-                            disabled={isPending} 
-                            className="px-3 bg-teal-600 hover:bg-teal-700 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0 shrink-0"
-                          >
-                            作成
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* スレッド検索入力 */}
-                      <div className="relative flex items-center select-none pt-1">
-                        <span className="absolute left-2.5 text-slate-400"><Icon name="Search" size={13} /></span>
-                        <input
-                          value={roomSearchQuery}
-                          onChange={(e) => setRoomSearchQuery(e.target.value)}
-                          placeholder="スレッドを検索..."
-                          className={`w-full pl-8 pr-7 py-1.5 text-xs font-bold rounded-xl outline-none border transition-all ${styles.bgInput} focus:border-purple-500`}
-                        />
-                        {roomSearchQuery && (
-                          <button
-                            onClick={() => setRoomSearchQuery("")}
-                            className="absolute right-2 text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer p-0.5"
-                          >
-                            <Icon name="X" size={11} />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* 公開スレッド一覧 */}
-                  <div className="flex-1 overflow-y-auto space-y-2 pr-1">
-                    {!isThreadListCollapsed && <span className={`text-[10px] font-black ${styles.textMuted} uppercase px-1 mb-1 block select-none`}>公開スレッド一覧</span>}
-                    {Object.keys(threadRooms)
-                      .filter((key) => {
-                        const name = threadRooms[key] || '';
-                        return name.toLowerCase().includes(roomSearchQuery.toLowerCase());
-                      })
-                      .map(key => {
-                        const rName = threadRooms[key];
-                        const isCurrentActive = room === key;
-                        const unread = getUnreadCount(key);
-
-                        if (isThreadListCollapsed) {
-                          return (
-                            <div 
-                              key={key} 
-                              onClick={() => { setRoom(key); showToast(`「${rName}」に入室しました`); }}
-                              className={`p-2 rounded-xl cursor-pointer relative hover:scale-105 transition flex items-center justify-center ${isCurrentActive ? 'bg-purple-600 text-white' : 'bg-purple-500/10 text-purple-600'}`}
-                              title={`「${rName}」に入室`}
-                            >
-                              <Icon name="Flame" size={16} />
-                              {renderUnreadBadge(unread, "absolute -top-1 -right-1")}
-                            </div>
-                          );
-                        }
-
-                        return (
-                          <div 
-                            key={key} 
-                            className={`w-full p-2.5 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`}
-                            onClick={() => { setRoom(key); showToast(`「${rName}」に入室しました`); }}
-                          >
-                            <div className="flex items-center gap-2 min-w-0 flex-1">
-                              <span className="p-1.5 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-lg shrink-0">
-                                <Icon name="Hash" size={14} />
-                              </span>
-                              <div className="truncate text-left min-w-0 flex-1">
-                                <div className="font-extrabold text-xs truncate flex items-center gap-1.5">
-                                  <span className="truncate">{rName}</span>
-                                  {key === 'public_24h' && <span className="text-[8px] bg-amber-500/20 text-amber-400 px-1 py-0.5 rounded font-black shrink-0">MAIN</span>}
-                                </div>
-                                <p className={`truncate text-[9px] ${styles.textMuted} mt-0.5`}>スレッドに入室</p>
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0 ml-1">
-                              {renderUnreadBadge(unread)}
-                              <button 
-                                onClick={(e) => { e.stopPropagation(); setRoom(key); showToast(`「${rName}」に入室しました`); }} 
-                                className="px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-lg text-[10px] transition border-0 cursor-pointer shrink-0"
-                              >
-                                入室
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                  </div>
-                </div>
-
-                {/* 右パネル: 案内 */}
-                <div className={`hidden md:flex flex-1 ${styles.bgCard} border ${styles.borderMain} rounded-2xl p-6 flex-col items-center justify-center text-center relative overflow-hidden`}>
-                  {isThreadListCollapsed && (
-                    <button 
-                      onClick={() => { setIsThreadListCollapsed(false); safeStorage.setItem('wase_thread_list_collapsed', 'false'); }}
-                      className="hidden md:flex absolute top-4 left-4 p-2 rounded-xl border border-purple-500/30 bg-purple-600/10 hover:bg-purple-600/20 text-purple-600 dark:text-purple-300 text-xs font-black items-center gap-1.5 cursor-pointer transition shadow-sm"
-                      title="スレッドリストを展開"
-                    >
-                      <Icon name="PanelLeftOpen" size={16} /> スレッドリストを展開
-                    </button>
-                  )}
-                  <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 opacity-[0.03] text-purple-600 pointer-events-none select-none">
-                    <Icon name="Flame" size={320} />
-                  </div>
-                  <div className="p-4 bg-amber-500/10 rounded-full text-amber-600 mb-4 animate-pulse"><Icon name="Flame" size={32} /></div>
-                  <h4 className="font-extrabold text-base mb-5">公開スレッド（24時間スレッド）</h4>
-                  <div className="flex flex-wrap items-center justify-center gap-3">
-                    <button onClick={() => { setRoom('public_24h'); showToast("メインスレッドに入室しました！"); }} className="px-6 py-2.5 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-white rounded-full text-xs font-black shadow-lg shadow-amber-500/20 select-none border-0 cursor-pointer flex items-center gap-1.5">
-                      <Icon name="Flame" size={14} /> メインスレッドに入室
-                    </button>
-                    <button onClick={() => setRoom('timeline')} className="px-5 py-2.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-full text-xs font-black select-none border-0 cursor-pointer">
-                      タイムラインに戻る
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
 
           {/* 管理者設定 */}
           {room === 'admin_settings' && isAdmin && (
@@ -13153,8 +13120,11 @@ export default function App() {
           const mobilePublicUnread = isMobileOfficial
             ? 0
             : Object.keys(publicRooms).reduce((acc, rId) => acc + getUnreadCount(rId), 0);
-          const mobileTalksTotalUnread = mobileDmUnread + mobilePrivateUnread + mobilePublicUnread;
-          const isMobileTalksActive = room === 'messages' || room === 'public_rooms' || room === 'private_rooms';
+          const mobileThreadUnread = isMobileOfficial
+            ? 0
+            : Object.keys(threadRooms).reduce((acc, rId) => acc + getUnreadCount(rId), 0);
+          const mobileTalksTotalUnread = mobileDmUnread + mobilePrivateUnread + mobilePublicUnread + mobileThreadUnread;
+          const isMobileTalksActive = room === 'messages' || room === 'public_rooms' || room === 'private_rooms' || room === 'thread_rooms';
 
           return (
             <nav 
