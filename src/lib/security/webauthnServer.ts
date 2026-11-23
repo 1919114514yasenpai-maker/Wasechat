@@ -506,15 +506,15 @@ function decodeFirestoreValue(val: any): any {
   return undefined;
 }
 
-async function fetchFirestorePublicDocWithToken(
-  projectId: string,
-  bearerToken: string,
+async function fetchFirestorePublicDoc(
+  sa: FirebaseServiceAccount,
   collectionName: string,
   docId: string
 ): Promise<Record<string, any> | null> {
-  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/artifacts/${FIREBASE_APP_ID}/public/data/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
+  const token = await getGoogleDatastoreAccessToken(sa);
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(sa.projectId)}/databases/(default)/documents/artifacts/${FIREBASE_APP_ID}/public/data/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
   const resp = await fetch(url, {
-    headers: { Authorization: `Bearer ${bearerToken}` }
+    headers: { Authorization: `Bearer ${token}` }
   });
   if (resp.status === 404) return null;
   if (!resp.ok) {
@@ -527,43 +527,6 @@ async function fetchFirestorePublicDocWithToken(
     out[k] = decodeFirestoreValue(v);
   }
   return out;
-}
-
-async function fetchFirestorePublicDoc(
-  sa: FirebaseServiceAccount,
-  collectionName: string,
-  docId: string
-): Promise<Record<string, any> | null> {
-  const token = await getGoogleDatastoreAccessToken(sa);
-  return fetchFirestorePublicDocWithToken(sa.projectId, token, collectionName, docId);
-}
-
-export async function verifyPasskeyAgainstFirestoreWithBearerToken(params: {
-  projectId?: string;
-  idToken: string;
-  userId: string;
-  credentialId: string;
-}): Promise<{
-  authoritativePasskey: any;
-}> {
-  const { projectId = 'wasechat-c6d1f', idToken, userId, credentialId } = params;
-  if (!/^[a-zA-Z0-9_\-]{1,48}$/.test(userId)) {
-    throw new Error('不正なWasechat IDです');
-  }
-  const banDoc = await fetchFirestorePublicDocWithToken(projectId, idToken, 'bans', userId).catch(() => null);
-  if (banDoc?.banned === true) {
-    throw new Error('このアカウントは現在利用制限されています');
-  }
-  const userDoc = await fetchFirestorePublicDocWithToken(projectId, idToken, 'users', userId);
-  if (!userDoc) {
-    throw new Error('対象ユーザーがFirestoreに見つかりません');
-  }
-  const passkeys = Array.isArray(userDoc.passkeys) ? userDoc.passkeys : [];
-  const authoritativePasskey = passkeys.find((p: any) => p && p.id === credentialId);
-  if (!authoritativePasskey || !authoritativePasskey.publicKey) {
-    throw new Error('Firestore上の登録済みパスキーが見つかりません');
-  }
-  return { authoritativePasskey };
 }
 
 export async function verifyPasskeyAgainstFirestoreAndMintToken(params: {

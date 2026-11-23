@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Icon from '../common/Icon';
 import { type ModalStyles } from '../chat/PollsGiftsModals';
-import { sanitizeImageSrc } from '../../lib/security/quantumCrypto';
 
 export type BookmarkTargetType = 'tweet' | 'message';
 
@@ -238,9 +237,9 @@ export const BookmarkPickerModal: React.FC<BookmarkPickerModalProps> = ({
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {/* 対象プレビュー */}
           <div className={`${styles.bgCardInner} border ${styles.borderMain} rounded-2xl p-3 flex gap-3 items-start`}>
-            {sanitizeImageSrc(liveBookmark.previewImg) && (
+            {liveBookmark.previewImg && (
               <img
-                src={sanitizeImageSrc(liveBookmark.previewImg)!}
+                src={liveBookmark.previewImg}
                 alt=""
                 className="w-12 h-12 rounded-xl object-cover shrink-0 border border-black/10"
                 referrerPolicy="no-referrer"
@@ -920,9 +919,9 @@ export const RoomBookmarksDrawer: React.FC<RoomBookmarksDrawerProps> = ({
                   </div>
 
                   <div className="flex gap-3 items-start">
-                    {sanitizeImageSrc(b.previewImg) && (
+                    {b.previewImg && (
                       <img
-                        src={sanitizeImageSrc(b.previewImg)!}
+                        src={b.previewImg}
                         alt=""
                         className="w-14 h-14 rounded-xl object-cover shrink-0 border border-black/10"
                         referrerPolicy="no-referrer"

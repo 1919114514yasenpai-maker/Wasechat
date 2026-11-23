@@ -1215,7 +1215,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
                     {activeApplications.filter(a => a.applicantId === loginUser?.id || a.u === loginUser?.id).map(app => (
                       <div key={app.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 rounded-2xl shadow-sm flex items-center gap-3">
                         <div className="w-12 h-12 shrink-0 checkerboard-bg rounded-lg border flex items-center justify-center p-1">
-                          {sanitizeImageSrc(app.imageUrl) && <img src={sanitizeImageSrc(app.imageUrl)!} className="max-w-full max-h-full object-contain" referrerPolicy="no-referrer" />}
+                          <img src={app.imageUrl} className="max-w-full max-h-full object-contain" />
                         </div>
                         <div className="flex-1 min-w-0 flex flex-col justify-center">
                           <div className="flex items-center gap-1.5 mb-1">
@@ -1294,7 +1294,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
                   {myStickers.map((sticker) => (
                     <div key={sticker.id} className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-xl p-2.5 shadow-sm flex flex-col justify-between group relative">
                       <div className="aspect-square checkerboard-bg rounded-lg overflow-hidden flex items-center justify-center p-1.5 border border-slate-105 dark:border-slate-800 relative">
-                        {sanitizeImageSrc(sticker.imageUrl) && <img src={sanitizeImageSrc(sticker.imageUrl)!} className={`${sticker.isCustomEmoji ? 'w-14 h-14' : 'max-w-full max-h-full'} object-contain drop-shadow`} referrerPolicy="no-referrer" />}
+                        <img src={sticker.imageUrl} className={`${sticker.isCustomEmoji ? 'w-14 h-14' : 'max-w-full max-h-full'} object-contain drop-shadow`} />
                         {sticker.isCustomEmoji && (
                           <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-amber-400 text-slate-900 text-[9px] font-black">
                             絵文字{sticker.emojiName ? ` :${sticker.emojiName}:` : ''}
@@ -1372,7 +1372,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
                           </>
                         )}
 
-                        {item.type === 'photo' && sanitizeImageSrc(item.content) && <img src={sanitizeImageSrc(item.content)!} className="w-full h-full object-contain pointer-events-none" referrerPolicy="no-referrer" />}
+                        {item.type === 'photo' && <img src={item.content} className="w-full h-full object-contain pointer-events-none" />}
                         {item.type === 'text' && (
                           <div 
                             style={{ 
@@ -1760,7 +1760,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
                                 packCoverIndex === idx ? 'border-green-505 ring-2 ring-green-550/20 scale-105' : 'border-transparent opacity-60'
                               }`}
                             >
-                              {sanitizeImageSrc(s.imageUrl) && <img src={sanitizeImageSrc(s.imageUrl)!} className="w-full h-full object-contain" referrerPolicy="no-referrer" />}
+                              <img src={s.imageUrl} className="w-full h-full object-contain" />
                             </button>
                           ))}
                       </div>
@@ -1811,7 +1811,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
                         }`}
                       >
                         <div className="aspect-square checkerboard-bg rounded-lg overflow-hidden flex items-center justify-center p-1.5 border border-slate-205 dark:border-slate-800">
-                          {sanitizeImageSrc(s.imageUrl) && <img src={sanitizeImageSrc(s.imageUrl)!} className="max-w-full max-h-full object-contain" referrerPolicy="no-referrer" />}
+                          <img src={s.imageUrl} className="max-w-full max-h-full object-contain" />
                         </div>
                         {isSelected && (
                           <div className="absolute top-3 right-3 w-5 h-5 bg-green-500 rounded-full flex items-center justify-center text-white text-[10px] shadow-sm animate-bounce">
@@ -2030,7 +2030,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
                   <div key={app.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-2xl shadow-xs flex flex-col md:flex-row gap-4 justify-between">
                     <div className="flex gap-3 min-w-0">
                       <div className="w-20 h-20 shrink-0 checkerboard-bg rounded-xl flex items-center justify-center p-1 border border-slate-200 dark:border-slate-800">
-                        {sanitizeImageSrc(app.imageUrl) && <img src={sanitizeImageSrc(app.imageUrl)!} className="max-w-full max-h-full object-contain" referrerPolicy="no-referrer" />}
+                        <img src={app.imageUrl} className="max-w-full max-h-full object-contain" />
                       </div>
 
                       <div className="min-w-0 space-y-1">
@@ -2047,7 +2047,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
                             <div className="flex flex-wrap gap-1 bg-slate-50 dark:bg-slate-950 p-1.5 rounded-lg border border-slate-100 dark:border-slate-800">
                               {app.items.map((url: string, i: number) => (
                                 <div key={i} className="w-8 h-8 checkerboard-bg rounded border overflow-hidden p-0.5 shrink-0 flex items-center justify-center">
-                                  {sanitizeImageSrc(url) && <img src={sanitizeImageSrc(url)!} className="max-w-full max-h-full object-contain" referrerPolicy="no-referrer" />}
+                                  <img src={url} className="max-w-full max-h-full object-contain" />
                                 </div>
                               ))}
                             </div>
