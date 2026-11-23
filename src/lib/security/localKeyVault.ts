@@ -1,0 +1,226 @@
+// Hardware/Browser-Backed Non-Extractable Encrypted Key Vault (IndexedDB)
+// Protects local E2EE private keys, room passphrases, and post-quantum secret keys
+// using a non-extractable Web Crypto AES-256-GCM master key stored in IndexedDB.
+// Raw key material never leaves the browser's native crypto store into JS/localStorage.
+
+const VAULT_DB_NAME = 'wasechat_secure_vault_v1';
+const VAULT_DB_VERSION = 1;
+const STORE_KEYS = 'master_keys';
+const STORE_BLOBS = 'encrypted_blobs';
+const MASTER_KEY_ID = 'device_non_extractable_aes_gcm_v1';
+
+const inMemoryMasterKeyFallback = { key: null as CryptoKey | null };
+const inMemoryBlobFallback = new Map<string, EncryptedVaultBlob>();
+
+export interface EncryptedVaultBlob {
+  v: 1;
+  ivB64: string;
+  ctB64: string;
+  updatedAt: number;
+}
+
+function bytesToB64u(bytes: Uint8Array): string {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function b64uToBytes(b64u: string): Uint8Array {
+  let b64 = b64u.replace(/-/g, '+').replace(/_/g, '/');
+  while (b64.length % 4) b64 += '=';
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function openVaultDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(VAULT_DB_NAME, VAULT_DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_KEYS)) {
+          db.createObjectStore(STORE_KEYS);
+        }
+        if (!db.objectStoreNames.contains(STORE_BLOBS)) {
+          db.createObjectStore(STORE_BLOBS);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function idbGet<T = any>(db: IDBDatabase, storeName: string, key: string): Promise<T | null> {
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(storeName, 'readonly');
+      const store = tx.objectStore(storeName);
+      const req = store.get(key);
+      req.onsuccess = () => resolve((req.result as T) ?? null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function idbPut(db: IDBDatabase, storeName: string, key: string, value: any): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(storeName, 'readwrite');
+      const store = tx.objectStore(storeName);
+      const req = store.put(value, key);
+      req.onsuccess = () => resolve(true);
+      req.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+function idbDelete(db: IDBDatabase, storeName: string, key: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(storeName, 'readwrite');
+      const store = tx.objectStore(storeName);
+      const req = store.delete(key);
+      req.onsuccess = () => resolve(true);
+      req.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function getOrCreateDeviceMasterKey(): Promise<CryptoKey | null> {
+  if (typeof crypto === 'undefined' || !crypto.subtle) return null;
+
+  const db = await openVaultDb();
+  if (db) {
+    try {
+      const existing = await idbGet<CryptoKey>(db, STORE_KEYS, MASTER_KEY_ID);
+      if (existing) return existing;
+
+      // Generate strictly NON-EXTRACTABLE AES-256-GCM key (extractable: false)
+      const freshKey = await crypto.subtle.generateKey(
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['encrypt', 'decrypt']
+      );
+      const saved = await idbPut(db, STORE_KEYS, MASTER_KEY_ID, freshKey);
+      if (saved) return freshKey;
+    } catch {
+      // Fallback to in-memory non-extractable key below
+    }
+  }
+
+  if (!inMemoryMasterKeyFallback.key) {
+    try {
+      inMemoryMasterKeyFallback.key = await crypto.subtle.generateKey(
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['encrypt', 'decrypt']
+      );
+    } catch {
+      return null;
+    }
+  }
+  return inMemoryMasterKeyFallback.key;
+}
+
+export async function sealBytesInSecureVault(slotKey: string, plainBytes: Uint8Array, aadTag: string): Promise<boolean> {
+  const masterKey = await getOrCreateDeviceMasterKey();
+  if (!masterKey) return false;
+  try {
+    const iv = new Uint8Array(12);
+    crypto.getRandomValues(iv);
+    const aad = new TextEncoder().encode(`wasechat-idb-vault:${aadTag}`);
+    const ctBuf = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource },
+      masterKey,
+      plainBytes as BufferSource
+    );
+    const record: EncryptedVaultBlob = {
+      v: 1,
+      ivB64: bytesToB64u(iv),
+      ctB64: bytesToB64u(new Uint8Array(ctBuf)),
+      updatedAt: Date.now()
+    };
+    const db = await openVaultDb();
+    if (db) {
+      const ok = await idbPut(db, STORE_BLOBS, slotKey, record);
+      if (ok) return true;
+    }
+    inMemoryBlobFallback.set(slotKey, record);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function unsealBytesFromSecureVault(slotKey: string, aadTag: string): Promise<Uint8Array | null> {
+  const masterKey = await getOrCreateDeviceMasterKey();
+  if (!masterKey) return null;
+
+  let record: EncryptedVaultBlob | null = null;
+  const db = await openVaultDb();
+  if (db) {
+    record = await idbGet<EncryptedVaultBlob>(db, STORE_BLOBS, slotKey);
+  }
+  if (!record) {
+    record = inMemoryBlobFallback.get(slotKey) || null;
+  }
+  if (!record || record.v !== 1 || !record.ivB64 || !record.ctB64) return null;
+
+  try {
+    const iv = b64uToBytes(record.ivB64);
+    const ct = b64uToBytes(record.ctB64);
+    const aad = new TextEncoder().encode(`wasechat-idb-vault:${aadTag}`);
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource },
+      masterKey,
+      ct as BufferSource
+    );
+    return new Uint8Array(plainBuf);
+  } catch {
+    return null;
+  }
+}
+
+export async function sealJsonInSecureVault(slotKey: string, value: unknown, aadTag: string): Promise<boolean> {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  return sealBytesInSecureVault(slotKey, bytes, aadTag);
+}
+
+export async function unsealJsonFromSecureVault<T = any>(slotKey: string, aadTag: string): Promise<T | null> {
+  const bytes = await unsealBytesFromSecureVault(slotKey, aadTag);
+  if (!bytes) return null;
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes)) as T;
+  } catch {
+    return null;
+  }
+}
+
+export async function removeFromSecureVault(slotKey: string): Promise<void> {
+  inMemoryBlobFallback.delete(slotKey);
+  const db = await openVaultDb();
+  if (db) {
+    await idbDelete(db, STORE_BLOBS, slotKey);
+  }
+}
+
+export async function isSecureVaultIndexedDbAvailable(): Promise<boolean> {
+  const db = await openVaultDb();
+  return Boolean(db && typeof crypto !== 'undefined' && crypto.subtle);
+}

@@ -34,11 +34,17 @@ self.addEventListener('push', (event) => {
       ? data.tag.trim()
       : 'wasechat-' + hashPushKey(String(data.title || '') + '|' + String(data.body || '')) + '-' + timeBucket;
 
-  const rawRoomId = typeof data.roomId === 'string' && data.roomId.trim() ? data.roomId.trim() : '';
-  const targetUrl =
-    (typeof data.url === 'string' && data.url.trim())
-      ? data.url.trim()
-      : (rawRoomId ? '/?room=' + encodeURIComponent(rawRoomId) : '/');
+  const rawRoomId = typeof data.roomId === 'string' && /^[a-zA-Z0-9_\-]{1,128}$/.test(data.roomId.trim()) ? data.roomId.trim() : '';
+  const rawUrl = typeof data.url === 'string' ? data.url.trim() : '';
+  let targetUrl = rawRoomId ? '/?room=' + encodeURIComponent(rawRoomId) : '/';
+  if (rawUrl && rawUrl.startsWith('/') && !rawUrl.startsWith('//') && !rawUrl.includes('\\')) {
+    try {
+      const checked = new URL(rawUrl, self.location.origin);
+      if (checked.origin === self.location.origin) {
+        targetUrl = checked.pathname + checked.search + checked.hash;
+      }
+    } catch {}
+  }
 
   const isTestPush =
     Boolean(data.isTest) ||
@@ -102,14 +108,23 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
   const notifData = (event.notification && event.notification.data) || {};
-  let roomId = typeof notifData.roomId === 'string' ? notifData.roomId.trim() : '';
-  let targetUrl = typeof notifData.url === 'string' && notifData.url.trim() ? notifData.url.trim() : '/';
+  let roomId = typeof notifData.roomId === 'string' && /^[a-zA-Z0-9_\-]{1,128}$/.test(notifData.roomId.trim()) ? notifData.roomId.trim() : '';
+  const rawTarget = typeof notifData.url === 'string' ? notifData.url.trim() : '/';
+  let targetUrl = '/';
+  if (rawTarget.startsWith('/') && !rawTarget.startsWith('//') && !rawTarget.includes('\\')) {
+    try {
+      const checked = new URL(rawTarget, self.location.origin);
+      if (checked.origin === self.location.origin) {
+        targetUrl = checked.pathname + checked.search + checked.hash;
+      }
+    } catch {}
+  }
 
   if (!roomId && targetUrl) {
     try {
       const parsed = new URL(targetUrl, self.location.origin);
       const qRoom = parsed.searchParams.get('room');
-      if (qRoom) roomId = qRoom.trim();
+      if (qRoom && /^[a-zA-Z0-9_\-]{1,128}$/.test(qRoom.trim())) roomId = qRoom.trim();
     } catch {}
   }
   if (roomId && targetUrl === '/') {

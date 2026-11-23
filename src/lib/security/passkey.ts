@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { fb } from '../../firebase/firebase';
 import { safeStorage } from '../storage/storage';
 import {
   generateAndStorePqPasskeyIdentity,
@@ -89,10 +90,18 @@ export function removeLocalPasskey(credentialId: string) {
   removePqPasskeyIdentity(credentialId);
 }
 
-async function postPasskeyApi<T = any>(path: string, body: Record<string, any>): Promise<T> {
+async function postPasskeyApi<T = any>(
+  path: string,
+  body: Record<string, any>,
+  idToken?: string
+): Promise<T> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (idToken) {
+    headers['Authorization'] = `Bearer ${idToken}`;
+  }
   const res = await fetch(`${CLOUDFLARE_PASSKEY_BASE}${path}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(body)
   });
   const data = await res.json().catch(() => ({}));
@@ -348,26 +357,38 @@ export async function authenticatePasskey(
   }
 
   // 3. Cloudflare / WebAuthn バックエンドでFIDO2署名（＋あれば耐量子ML-DSA-65署名）を検証
-  const verifyResp = await postPasskeyApi<any>('/login/verify', {
-    challengeToken: optionsResp.challengeToken,
-    origin: window.location.origin,
-    userId: matchedUserId,
-    publicKey: matchedPublicKey,
-    algorithm: matchedAlgorithm,
-    pqPublicKey: pqSignature ? matchedPqPublicKey : undefined,
-    pqSignature,
-    credential: {
-      id: credentialId,
-      rawId: credentialId,
-      type: assertion.type,
-      response: {
-        clientDataJSON: bufferToBase64Url(assertionRes.clientDataJSON),
-        authenticatorData: bufferToBase64Url(assertionRes.authenticatorData),
-        signature: bufferToBase64Url(assertionRes.signature),
-        userHandle: assertionRes.userHandle ? bufferToBase64Url(assertionRes.userHandle) : null
-      }
+  // サーバー側でFirestore上の権威ある公開鍵と独立照合するためFirebase IDトークンを付与
+  let idToken: string | undefined;
+  try {
+    if (!fb.auth.currentUser) {
+      await fb.signAnon(fb.auth).catch(() => null);
     }
-  });
+    if (fb.auth.currentUser) {
+      idToken = await fb.auth.currentUser.getIdToken();
+    }
+  } catch {}
+
+  const verifyResp = await postPasskeyApi<any>(
+    '/login/verify',
+    {
+      challengeToken: optionsResp.challengeToken,
+      origin: window.location.origin,
+      userId: matchedUserId,
+      pqSignature,
+      credential: {
+        id: credentialId,
+        rawId: credentialId,
+        type: assertion.type,
+        response: {
+          clientDataJSON: bufferToBase64Url(assertionRes.clientDataJSON),
+          authenticatorData: bufferToBase64Url(assertionRes.authenticatorData),
+          signature: bufferToBase64Url(assertionRes.signature),
+          userHandle: assertionRes.userHandle ? bufferToBase64Url(assertionRes.userHandle) : null
+        }
+      }
+    },
+    idToken
+  );
 
   if (!verifyResp?.verified || !verifyResp?.signatureVerified) {
     throw new Error('パスキーの暗号署名検証に失敗しました。');

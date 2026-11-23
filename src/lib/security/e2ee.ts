@@ -6,11 +6,20 @@
 // - AES-256-GCM authenticated encryption for message text & images
 
 import { safeStorage } from '../storage/storage';
+import {
+  sealJsonInSecureVault,
+  unsealJsonFromSecureVault
+} from './localKeyVault';
 
 export const E2EE_TEXT_PREFIX = 'e2ee:v1:';
 export const E2EE_IMAGE_PREFIX = 'e2eeimg:v1:';
 const USER_KEYPAIR_STORAGE_PREFIX = 'wase_e2ee_kp_v1_';
 const ROOM_KEYS_STORAGE_PREFIX = 'wase_e2ee_room_keys_v1_';
+const IDB_USER_KEYPAIR_PREFIX = 'e2ee_kp:';
+const IDB_ROOM_KEYS_PREFIX = 'e2ee_rooms:';
+
+const memoryKeyPairCache = new Map<string, StoredE2eeKeyPair>();
+const memoryRoomKeysCache = new Map<string, Record<string, string>>();
 
 export interface StoredE2eeKeyPair {
   v: 1;
@@ -66,17 +75,40 @@ export function extractUserE2eePubKey(userRecord: any): string {
 
 export async function getOrCreateUserE2eeKeyPair(userId: string): Promise<StoredE2eeKeyPair | null> {
   if (!userId || !isE2eeSupported()) return null;
+  const memCached = memoryKeyPairCache.get(userId);
+  if (memCached?.pubB64 && memCached?.privJwk && memCached?.pubJwk) {
+    return memCached;
+  }
+
+  const idbSlot = `${IDB_USER_KEYPAIR_PREFIX}${userId}`;
   const storageKey = USER_KEYPAIR_STORAGE_PREFIX + userId;
+
+  // 1. Check encrypted IndexedDB vault first
+  try {
+    const sealed = await unsealJsonFromSecureVault<StoredE2eeKeyPair>(idbSlot, userId);
+    if (sealed && sealed.v === 1 && sealed.pubB64 && sealed.privJwk && sealed.pubJwk) {
+      memoryKeyPairCache.set(userId, sealed);
+      // Ensure any stale legacy plaintext copy is scrubbed
+      safeStorage.removeItem(storageKey);
+      return sealed;
+    }
+  } catch {}
+
+  // 2. Migrate any legacy plaintext localStorage keypair into encrypted IndexedDB vault and scrub localStorage
   try {
     const saved = safeStorage.getItem(storageKey);
     if (saved) {
       const parsed = JSON.parse(saved) as StoredE2eeKeyPair;
       if (parsed && parsed.v === 1 && parsed.pubB64 && parsed.privJwk && parsed.pubJwk) {
+        memoryKeyPairCache.set(userId, parsed);
+        await sealJsonInSecureVault(idbSlot, parsed, userId);
+        safeStorage.removeItem(storageKey);
         return parsed;
       }
     }
   } catch {}
 
+  // 3. Generate fresh ECDH P-256 keypair and store strictly in encrypted IndexedDB vault + memory
   try {
     const kp = await crypto.subtle.generateKey(
       { name: 'ECDH', namedCurve: 'P-256' },
@@ -96,7 +128,9 @@ export async function getOrCreateUserE2eeKeyPair(userId: string): Promise<Stored
       privJwk,
       createdAt: Date.now(),
     };
-    safeStorage.setItem(storageKey, JSON.stringify(record));
+    memoryKeyPairCache.set(userId, record);
+    await sealJsonInSecureVault(idbSlot, record, userId);
+    safeStorage.removeItem(storageKey);
     return record;
   } catch (err) {
     console.warn('Failed to generate E2EE keypair:', err);
@@ -107,9 +141,11 @@ export async function getOrCreateUserE2eeKeyPair(userId: string): Promise<Stored
 export function exportUserE2eeBackup(userId: string): string | null {
   if (!userId) return null;
   try {
-    const saved = safeStorage.getItem(USER_KEYPAIR_STORAGE_PREFIX + userId);
-    if (!saved) return null;
-    const parsed = JSON.parse(saved) as StoredE2eeKeyPair;
+    let parsed: StoredE2eeKeyPair | null = memoryKeyPairCache.get(userId) || null;
+    if (!parsed) {
+      const saved = safeStorage.getItem(USER_KEYPAIR_STORAGE_PREFIX + userId);
+      if (saved) parsed = JSON.parse(saved) as StoredE2eeKeyPair;
+    }
     if (!parsed?.privJwk || !parsed?.pubB64) return null;
     const payload = JSON.stringify({
       v: 1,
@@ -157,21 +193,58 @@ export async function importUserE2eeBackup(
       privJwk: parsed.privJwk,
       createdAt: Date.now(),
     };
-    safeStorage.setItem(USER_KEYPAIR_STORAGE_PREFIX + userId, JSON.stringify(record));
+    memoryKeyPairCache.set(userId, record);
+    await sealJsonInSecureVault(`${IDB_USER_KEYPAIR_PREFIX}${userId}`, record, userId);
+    safeStorage.removeItem(USER_KEYPAIR_STORAGE_PREFIX + userId);
     return { ok: true, pubB64: record.pubB64 };
   } catch {
     return { ok: false, error: 'バックアップコードの読み込みに失敗しました' };
   }
 }
 
-// Per-room private E2EE passphrases stored locally per user
+// Per-room private E2EE passphrases protected in IndexedDB encrypted vault + memory cache
+export async function hydratePrivateRoomE2eeKeys(userId: string): Promise<Record<string, string>> {
+  if (!userId) return {};
+  const idbSlot = `${IDB_ROOM_KEYS_PREFIX}${userId}`;
+  const legacyKey = ROOM_KEYS_STORAGE_PREFIX + userId;
+  let merged: Record<string, string> = {};
+
+  try {
+    const sealed = await unsealJsonFromSecureVault<Record<string, string>>(idbSlot, `rooms:${userId}`);
+    if (sealed && typeof sealed === 'object') {
+      merged = { ...sealed };
+    }
+  } catch {}
+
+  try {
+    const legacyRaw = safeStorage.getItem(legacyKey);
+    if (legacyRaw) {
+      const legacyParsed = JSON.parse(legacyRaw);
+      if (legacyParsed && typeof legacyParsed === 'object') {
+        merged = { ...legacyParsed, ...merged };
+        await sealJsonInSecureVault(idbSlot, merged, `rooms:${userId}`);
+      }
+      safeStorage.removeItem(legacyKey);
+    }
+  } catch {}
+
+  memoryRoomKeysCache.set(userId, merged);
+  return { ...merged };
+}
+
 export function loadPrivateRoomE2eeKeys(userId: string): Record<string, string> {
   if (!userId) return {};
+  const cached = memoryRoomKeysCache.get(userId);
+  if (cached) return { ...cached };
   try {
     const raw = safeStorage.getItem(ROOM_KEYS_STORAGE_PREFIX + userId);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    if (parsed && typeof parsed === 'object') {
+      memoryRoomKeysCache.set(userId, parsed);
+      return { ...parsed };
+    }
+    return {};
   } catch {
     return {};
   }
@@ -184,10 +257,10 @@ export function savePrivateRoomE2eeKey(userId: string, roomId: string, secret: s
   } else {
     current[roomId] = secret.trim();
   }
-  try {
-    safeStorage.setItem(ROOM_KEYS_STORAGE_PREFIX + userId, JSON.stringify(current));
-  } catch {}
-  return current;
+  memoryRoomKeysCache.set(userId, current);
+  safeStorage.removeItem(ROOM_KEYS_STORAGE_PREFIX + userId);
+  void sealJsonInSecureVault(`${IDB_ROOM_KEYS_PREFIX}${userId}`, current, `rooms:${userId}`);
+  return { ...current };
 }
 
 export function generateRandomRoomPassphrase(): string {
@@ -707,15 +780,18 @@ export async function decryptKeyVaultFromCloud(params: {
       privJwk: parsed.privJwk,
       createdAt: Date.now(),
     };
-    safeStorage.setItem(USER_KEYPAIR_STORAGE_PREFIX + userId, JSON.stringify(keyPair));
+    memoryKeyPairCache.set(userId, keyPair);
+    await sealJsonInSecureVault(`${IDB_USER_KEYPAIR_PREFIX}${userId}`, keyPair, userId);
+    safeStorage.removeItem(USER_KEYPAIR_STORAGE_PREFIX + userId);
 
+    const existingRooms = await hydratePrivateRoomE2eeKeys(userId);
     const mergedRoomKeys: Record<string, string> = {
-      ...loadPrivateRoomE2eeKeys(userId),
+      ...existingRooms,
       ...(parsed.roomKeys && typeof parsed.roomKeys === 'object' ? parsed.roomKeys : {}),
     };
-    try {
-      safeStorage.setItem(ROOM_KEYS_STORAGE_PREFIX + userId, JSON.stringify(mergedRoomKeys));
-    } catch {}
+    memoryRoomKeysCache.set(userId, mergedRoomKeys);
+    await sealJsonInSecureVault(`${IDB_ROOM_KEYS_PREFIX}${userId}`, mergedRoomKeys, `rooms:${userId}`);
+    safeStorage.removeItem(ROOM_KEYS_STORAGE_PREFIX + userId);
 
     derivedKeyCache.clear();
     return { ok: true, keyPair, roomKeys: mergedRoomKeys };

@@ -39,6 +39,7 @@ import {
   exportUserE2eeBackup,
   importUserE2eeBackup,
   loadPrivateRoomE2eeKeys,
+  hydratePrivateRoomE2eeKeys,
   savePrivateRoomE2eeKey,
   generateRandomRoomPassphrase,
   deriveDmAesKey,
@@ -60,6 +61,7 @@ import {
   type StoredE2eeKeyPair,
   type E2eeKeyVaultRecord,
 } from './lib/security/e2ee';
+import { isSecureVaultIndexedDbAvailable } from './lib/security/localKeyVault';
 import {
   isRoomMutedForUser,
   pruneExpiredMutedRooms,
@@ -669,7 +671,38 @@ export default function App() {
   const [savedPasskeys, setSavedPasskeys] = useState<PasskeyInfo[]>(() => getLocalPasskeys());
   const [passkeyAttachmentMode, setPasskeyAttachmentMode] = useState<PasskeyAttachmentMode>('all');
   const [hybridKemReady, setHybridKemReady] = useState(false);
-  const authFailureRef = useRef<{ count: number; lockedUntil: number }>({ count: 0, lockedUntil: 0 });
+  const loadPersistedAuthLockout = (): { count: number; lockedUntil: number } => {
+    try {
+      const raw = safeStorage.getItem('wase_auth_lockout_v1');
+      if (!raw) return { count: 0, lockedUntil: 0 };
+      const res = unsealLocalJson<{ count?: number; lockedUntil?: number }>(raw);
+      if (res.valid && res.data && typeof res.data.count === 'number' && typeof res.data.lockedUntil === 'number') {
+        return { count: res.data.count, lockedUntil: res.data.lockedUntil };
+      }
+      if (res.tampered) {
+        return { count: 5, lockedUntil: Date.now() + 60000 };
+      }
+    } catch {}
+    return { count: 0, lockedUntil: 0 };
+  };
+  const authFailureRef = useRef<{ count: number; lockedUntil: number }>(loadPersistedAuthLockout());
+  const persistAuthLockout = (next: { count: number; lockedUntil: number }) => {
+    authFailureRef.current = next;
+    try {
+      if (next.count === 0 && next.lockedUntil === 0) {
+        safeStorage.removeItem('wase_auth_lockout_v1');
+      } else {
+        safeStorage.setItem('wase_auth_lockout_v1', sealLocalJson(next));
+      }
+    } catch {}
+  };
+  const [pendingExternalLink, setPendingExternalLink] = useState<{
+    url: string;
+    displayText: string;
+    hostname: string;
+    isPunycode: boolean;
+    spoofedDomainWarning: string | null;
+  } | null>(null);
 
   useEffect(() => {
     isPasskeySupported().then(supported => setIsPasskeyAvail(supported));
@@ -1298,13 +1331,21 @@ export default function App() {
     const handleSuccess = async () => {
       const today = new Date().toDateString();
       const lastShareDate = safeStorage.getItem('wase_last_share_date');
-      if (today !== lastShareDate) {
+      const lastBonusMs = typeof loginUser?.lastShareBonusAt?.toMillis === 'function'
+        ? loginUser.lastShareBonusAt.toMillis()
+        : 0;
+      const withinCooldown = lastBonusMs > 0 && (Date.now() - lastBonusMs) < 20 * 60 * 60 * 1000;
+      if (today !== lastShareDate && loginUser?.lastShareBonusTime !== today && !withinCooldown) {
         safeStorage.setItem('wase_last_share_date', today);
         if (loginUser) {
           const newCoins = (loginUser.coins || 0) + 100;
           try {
-            await fb.upd(getDocRef('users', loginUser.id), { coins: newCoins });
-            setLoginUser({ ...loginUser, coins: newCoins });
+            await fb.upd(getDocRef('users', loginUser.id), {
+              coins: newCoins,
+              lastShareBonusTime: today,
+              lastShareBonusAt: fb.serverTimestamp(),
+            });
+            setLoginUser({ ...loginUser, coins: newCoins, lastShareBonusTime: today });
             showToast('シェアありがとうございます！ボーナス100コインが付与されました！🎉');
           } catch(e) {
             console.warn(e);
@@ -2052,9 +2093,10 @@ export default function App() {
   }, [room, allMessages.length, loginUser]);
 
   useEffect(() => {
-    const bg = activeCustomTheme 
-      ? (theme === 'dark' ? activeCustomTheme.themeConfig.bgDark : activeCustomTheme.themeConfig.bgLight)
-      : (theme === 'dark' ? '#080c14' : '#f1f5f9');
+    const fallbackBg = theme === 'dark' ? '#080c14' : '#f1f5f9';
+    const bg = activeCustomTheme
+      ? sanitizeCssColor(theme === 'dark' ? activeCustomTheme.themeConfig?.bgDark : activeCustomTheme.themeConfig?.bgLight, fallbackBg)
+      : fallbackBg;
     document.body.style.backgroundColor = bg;
     document.documentElement.style.backgroundColor = bg;
     const rootEl = document.getElementById('root');
@@ -2907,9 +2949,8 @@ export default function App() {
 
   const handleDeleteBlogComment = async (blogId: string, currentComments: any[], commentId: string) => {
     const targetBlog = blogs.find((b: any) => b.id === blogId) || selectedBlog;
-    const targetComment = (currentComments || []).find((c: any) => c.id === commentId);
-    if (!isAdmin && targetComment?.u !== loginUser?.id && targetBlog?.u !== loginUser?.id) {
-      showToast("コメントの削除は投稿者または管理者のみ実行できます");
+    if (!isAdmin && targetBlog?.u !== loginUser?.id) {
+      showToast("コメントの削除はブログ投稿者または管理者のみ実行できます");
       return;
     }
     if (!confirm("コメントを完全に削除しますか？")) return;
@@ -2980,10 +3021,15 @@ export default function App() {
       const today = new Date().toLocaleDateString('ja-JP');
       const bonusKey = `${loginUser.id}_${today}`;
       const localClaimedDate = safeStorage.getItem(`wase_news_bonus_date_${loginUser.id}`);
+      const lastNewsBonusMs = typeof loginUser?.lastNewsBonusAt?.toMillis === 'function'
+        ? loginUser.lastNewsBonusAt.toMillis()
+        : 0;
+      const withinCooldown = lastNewsBonusMs > 0 && (Date.now() - lastNewsBonusMs) < 20 * 60 * 60 * 1000;
       if (
         newsBonusClaimedRef.current !== bonusKey &&
         localClaimedDate !== today &&
-        loginUser.lastNewsBonusTime !== today
+        loginUser.lastNewsBonusTime !== today &&
+        !withinCooldown
       ) {
         newsBonusClaimedRef.current = bonusKey;
         safeStorage.setItem(`wase_news_bonus_date_${loginUser.id}`, today);
@@ -2993,18 +3039,26 @@ export default function App() {
         setLoginUser(nextUser);
 
         try {
-          safeStorage.setItem('wase_login_user', sealLocalJson(nextUser));
+          const cleanNext = { ...nextUser };
+          delete cleanNext.pass;
+          delete cleanNext.secretQuestion;
+          delete cleanNext.secretAnswer;
+          delete cleanNext.masterKey;
+          safeStorage.setItem('wase_login_user', sealLocalJson(cleanNext));
           const s = safeStorage.getItem('wase_db_users');
           if (s) {
             const dict = JSON.parse(s);
-            dict[nextUser.id] = nextUser;
+            dict[nextUser.id] = sanitizePublicUserRecord(nextUser);
             safeStorage.setItem('wase_db_users', JSON.stringify(dict));
           }
         } catch(e){}
 
         if (hasActiveFirebaseOwnership) {
-          fb.upd(getDocRef('users', loginUser.id), { coins: nextCoins })
-            .catch(() => {});
+          fb.upd(getDocRef('users', loginUser.id), {
+            coins: nextCoins,
+            lastNewsBonusTime: today,
+            lastNewsBonusAt: fb.serverTimestamp(),
+          }).catch(() => {});
         }
 
         showToast("ニュース閲覧ボーナス！ 🪙 10コインを獲得しました🎉");
@@ -3013,24 +3067,35 @@ export default function App() {
   }, [room, loginUser?.id, hasActiveFirebaseOwnership]);
 
   const styles = {
-    bgMain: activeCustomTheme ? (theme === 'dark' ? `bg-[${activeCustomTheme.themeConfig.bgDark}] text-[${activeCustomTheme.themeConfig.textDark}]` : `bg-[${activeCustomTheme.themeConfig.bgLight}] text-[${activeCustomTheme.themeConfig.textLight}]`) : (theme === 'dark' ? 'bg-[#080c14] text-slate-100' : 'bg-[#f1f5f9] text-slate-800'),
-    bgCard: activeCustomTheme ? (theme === 'dark' ? `bg-[${activeCustomTheme.themeConfig.headerDark}] text-[${activeCustomTheme.themeConfig.textDark}] border-[#232f42]/40` : `bg-[${activeCustomTheme.themeConfig.headerLight}] text-[${activeCustomTheme.themeConfig.textLight}] border-slate-200 shadow-sm`) : (theme === 'dark' ? 'bg-[#101622] border-[#1d273a] text-slate-100' : 'bg-white border-slate-200 text-slate-800 shadow-sm'),
+    bgMain: theme === 'dark' ? 'bg-[#080c14] text-slate-100' : 'bg-[#f1f5f9] text-slate-800',
+    bgCard: theme === 'dark' ? 'bg-[#101622] border-[#1d273a] text-slate-100' : 'bg-white border-slate-200 text-slate-800 shadow-sm',
     bgCardInner: theme === 'dark' ? 'bg-[#0a0f1d] border-[#1d273a]' : 'bg-slate-50 border-slate-200 shadow-inner',
     bgInput: theme === 'dark' ? 'bg-[#0a0f1d] border-[#1d273a] text-white' : 'bg-white border-slate-300 text-slate-900',
     textMuted: theme === 'dark' ? 'text-slate-400' : 'text-slate-500',
     borderMain: theme === 'dark' ? 'border-[#1d273a]' : 'border-slate-200',
     sidebarClass: theme === 'dark' ? 'bg-[#0a0f1d] border-[#1d273a] text-white' : 'bg-white border-slate-200 text-slate-800',
-    headerClass: activeCustomTheme ? (theme === 'dark' ? `bg-[${activeCustomTheme.themeConfig.headerDark}] text-[${activeCustomTheme.themeConfig.textDark}] border-[#232f42]/50` : `bg-[${activeCustomTheme.themeConfig.headerLight}] text-[${activeCustomTheme.themeConfig.textLight}] border-slate-200`) : (theme === 'dark' ? 'bg-[#101622] border-[#1d273a] text-slate-100' : 'bg-white border-slate-200 text-slate-800'),
+    headerClass: theme === 'dark' ? 'bg-[#101622] border-[#1d273a] text-slate-100' : 'bg-white border-slate-200 text-slate-800',
   };
 
   const getCustomInlineStyle = (type: string) => {
     if (!activeCustomTheme) return {};
-    const config = activeCustomTheme.themeConfig;
-    if (type === 'primary') return { backgroundColor: config.primary };
-    if (type === 'primaryText') return { color: config.primary };
-    if (type === 'primaryBorder') return { borderColor: config.primary };
-    if (type === 'bg') return { backgroundColor: theme === 'dark' ? config.bgDark : config.bgLight, color: theme === 'dark' ? config.textDark : config.textLight };
-    if (type === 'card') return { backgroundColor: theme === 'dark' ? config.headerDark : config.headerLight, color: theme === 'dark' ? config.textDark : config.textLight };
+    const config = activeCustomTheme.themeConfig || {};
+    const safePrimary = sanitizeCssColor(config.primary, '#7c3aed');
+    if (type === 'primary') return { backgroundColor: safePrimary };
+    if (type === 'primaryText') return { color: safePrimary };
+    if (type === 'primaryBorder') return { borderColor: safePrimary };
+    if (type === 'bg') {
+      return {
+        backgroundColor: sanitizeCssColor(theme === 'dark' ? config.bgDark : config.bgLight, theme === 'dark' ? '#080c14' : '#f1f5f9'),
+        color: sanitizeCssColor(theme === 'dark' ? config.textDark : config.textLight, theme === 'dark' ? '#f8fafc' : '#1e293b')
+      };
+    }
+    if (type === 'card') {
+      return {
+        backgroundColor: sanitizeCssColor(theme === 'dark' ? config.headerDark : config.headerLight, theme === 'dark' ? '#101622' : '#ffffff'),
+        color: sanitizeCssColor(theme === 'dark' ? config.textDark : config.textLight, theme === 'dark' ? '#f8fafc' : '#1e293b')
+      };
+    }
     return {};
   };
 
@@ -3054,9 +3119,17 @@ export default function App() {
     let cancelled = false;
     setPrivateRoomE2eeKeys(loadPrivateRoomE2eeKeys(loginUser.id));
     (async () => {
-      const kp = await getOrCreateUserE2eeKeyPair(loginUser.id);
-      if (!cancelled && kp) {
-        setMyE2eeKeyPair(kp);
+      const [hydratedRooms, kp] = await Promise.all([
+        hydratePrivateRoomE2eeKeys(loginUser.id),
+        getOrCreateUserE2eeKeyPair(loginUser.id),
+      ]);
+      if (!cancelled) {
+        if (hydratedRooms && Object.keys(hydratedRooms).length > 0) {
+          setPrivateRoomE2eeKeys((prev) => ({ ...hydratedRooms, ...prev }));
+        }
+        if (kp) {
+          setMyE2eeKeyPair(kp);
+        }
       }
     })();
     return () => {
@@ -3788,15 +3861,15 @@ export default function App() {
                       }
                       if (!masterKey || !checkAnswer(resetMasterKey, masterKey)) {
                         const nextCount = authFailureRef.current.count + 1;
-                        authFailureRef.current = {
+                        persistAuthLockout({
                           count: nextCount,
                           lockedUntil: nextCount >= 5 ? Date.now() + 30000 : 0
-                        };
+                        });
                         setUiError(nextCount >= 5
                           ? '試行回数が上限に達しました。30秒後に再試行してください。'
                           : 'マスターキーが無効です');
                       } else {
-                        authFailureRef.current = { count: 0, lockedUntil: 0 };
+                        persistAuthLockout({ count: 0, lockedUntil: 0 });
                         try {
                           if (hasSecrets) {
                             await fb.upd(getDocRef('users_secrets', resetPassId.trim()), { pass: hashNewInput(resetPassNewPass), masterKey: fb.delField() });
@@ -3907,15 +3980,15 @@ export default function App() {
                           }
                           if (!checkAnswer(resetPassAnswer, ans)) {
                             const nextCount = authFailureRef.current.count + 1;
-                            authFailureRef.current = {
+                            persistAuthLockout({
                               count: nextCount,
                               lockedUntil: nextCount >= 5 ? Date.now() + 30000 : 0
-                            };
+                            });
                             setUiError(nextCount >= 5
                               ? '試行回数が上限に達しました。30秒後に再試行してください。'
                               : '秘密の回答が間違っています');
                           } else {
-                            authFailureRef.current = { count: 0, lockedUntil: 0 };
+                            persistAuthLockout({ count: 0, lockedUntil: 0 });
                             try {
                               if (hasSecrets) {
                                 await fb.upd(getDocRef('users_secrets', resetPassId.trim()), { pass: hashNewInput(resetPassNewPass) });
@@ -4312,6 +4385,9 @@ export default function App() {
         ? specificAllowIds
         : undefined;
       let resolvedUserDocFromLookup: any = null;
+      if (!fb.auth.currentUser) {
+        await fb.signAnon(fb.auth).catch(() => null);
+      }
 
       const res = await authenticatePasskey(allowIds, async (credentialId, decodedUserHandle) => {
         const findInList = (users: any[]) => {
@@ -5744,7 +5820,23 @@ export default function App() {
   };
 
   const resolveDmParticipants = (roomId: string) => {
-    if (!roomId || !roomId.startsWith('dm_') || !loginUser?.id) return {};
+    if (!roomId || !loginUser?.id) return {};
+    if (roomId.startsWith('pri_') && roomId !== 'private_rooms') {
+      const priRoom = allRoomsList.find((r) => r.id === roomId);
+      const memberResolvedUids = Array.isArray(priRoom?.members)
+        ? priRoom.members.flatMap((mId: string) => resolveUserUids(mId))
+        : [];
+      const uidSet = new Set<string>([
+        ...(currentUser?.uid ? [currentUser.uid] : []),
+        ...(fb.auth.currentUser?.uid ? [fb.auth.currentUser.uid] : []),
+        ...(loginUser.authUid ? [loginUser.authUid] : []),
+        ...(Array.isArray(loginUser.authUids) ? loginUser.authUids : []),
+        ...(Array.isArray(priRoom?.memberUids) ? priRoom.memberUids : []),
+        ...memberResolvedUids,
+      ].filter(Boolean));
+      return uidSet.size > 0 ? { participantUids: Array.from(uidSet).slice(0, 200) } : {};
+    }
+    if (!roomId.startsWith('dm_')) return {};
     const matchedFriend = allFriends.find((f) => {
       const fId = f.user === loginUser.id ? f.friend : f.user;
       return 'dm_' + [loginUser.id, fId].sort().join('_') === roomId;
@@ -7323,7 +7415,7 @@ export default function App() {
               ...(uidSet.size > 0 ? { participantUids: Array.from(uidSet).slice(0, 20) } : {}),
             };
           })()
-        : {};
+        : resolveDmParticipants(targetRoomId);
       const msgDoc: any = {
         id: msgId,
         roomId: targetRoomId,
@@ -8338,6 +8430,49 @@ export default function App() {
     return true;
   });
 
+  const openExternalLinkWithConfirm = (rawUrl: string, displayText: string) => {
+    const safeUrl = sanitizeSafeUrl(rawUrl);
+    if (!safeUrl) {
+      showToast('安全性が確認できないリンクをブロックしました');
+      return;
+    }
+    try {
+      const parsed = new URL(safeUrl);
+      const hostname = parsed.hostname;
+      if (typeof window !== 'undefined' && parsed.origin === window.location.origin) {
+        const a = document.createElement('a');
+        a.href = safeUrl;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.click();
+        return;
+      }
+      const lowerHost = hostname.toLowerCase();
+      const isPunycode = lowerHost.split('.').some((lbl) => lbl.startsWith('xn--')) || /[^\x00-\x7F]/.test(lowerHost);
+      let spoofedDomainWarning: string | null = null;
+      const trimmedLabel = String(displayText || '').trim();
+      if (trimmedLabel && trimmedLabel !== safeUrl) {
+        const labelDomainMatch = trimmedLabel.match(/(?:https?:\/\/)?([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)/i);
+        if (labelDomainMatch?.[1]) {
+          const claimedHost = labelDomainMatch[1].toLowerCase().replace(/^www\./, '');
+          const actualHostClean = lowerHost.replace(/^www\./, '');
+          if (claimedHost !== actualHostClean && !actualHostClean.endsWith(`.${claimedHost}`)) {
+            spoofedDomainWarning = `表示文字のドメイン「${labelDomainMatch[1]}」と実際の遷移先「${hostname}」が一致しません。偽装リンクにご注意ください。`;
+          }
+        }
+      }
+      setPendingExternalLink({
+        url: safeUrl,
+        displayText: trimmedLabel || safeUrl,
+        hostname,
+        isPunycode,
+        spoofedDomainWarning,
+      });
+    } catch {
+      showToast('URL形式が不正なためブロックしました');
+    }
+  };
+
   const renderTextWithLinksAndTags = (text: string, inverse: boolean = false) => {
     if (!text) return "";
     const sanitizedText = sanitizeMessageText(text);
@@ -8349,11 +8484,11 @@ export default function App() {
       if (part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s]+)\)/)) {
         const match = part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s]+)\)/);
         const safeUrl = match ? sanitizeSafeUrl(match[2]) : null;
-        if(match && safeUrl) return <a key={i} href={safeUrl} target="_blank" rel="noopener noreferrer" className={inverse ? "text-white underline break-all font-semibold" : "text-blue-500 hover:underline break-all font-semibold"} style={inverse ? undefined : getCustomInlineStyle('primaryText')}>{match[1]}</a>;
+        if(match && safeUrl) return <a key={i} href={safeUrl} rel="noopener noreferrer" onClick={(e) => { e.preventDefault(); e.stopPropagation(); openExternalLinkWithConfirm(safeUrl, match[1]); }} className={inverse ? "text-white underline break-all font-semibold cursor-pointer" : "text-blue-500 hover:underline break-all font-semibold cursor-pointer"} style={inverse ? undefined : getCustomInlineStyle('primaryText')}>{match[1]}</a>;
       }
       if (part.match(/^https?:\/\/[^\s]+/)) {
         const safeUrl = sanitizeSafeUrl(part);
-        if (safeUrl) return <a key={i} href={safeUrl} target="_blank" rel="noopener noreferrer" className={inverse ? "text-white underline break-all font-semibold" : "text-blue-500 hover:underline break-all font-semibold"} style={inverse ? undefined : getCustomInlineStyle('primaryText')}>{part}</a>;
+        if (safeUrl) return <a key={i} href={safeUrl} rel="noopener noreferrer" onClick={(e) => { e.preventDefault(); e.stopPropagation(); openExternalLinkWithConfirm(safeUrl, part); }} className={inverse ? "text-white underline break-all font-semibold cursor-pointer" : "text-blue-500 hover:underline break-all font-semibold cursor-pointer"} style={inverse ? undefined : getCustomInlineStyle('primaryText')}>{part}</a>;
       }
       if (part.match(/^#/)) return <button key={i} type="button" onClick={(e)=>{e.stopPropagation(); setSelectedHashTag(part); showToast(`タグ「${part}」で絞り込みました`);}} className={`hover:underline cursor-pointer bg-transparent border-0 p-0 inline-block font-bold ${inverse ? 'text-white/95 underline' : 'text-cyan-600'}`} style={inverse ? undefined : (getCustomInlineStyle('primaryText')||{})}>{part}</button>;
       if (part.match(/^@[a-zA-Z0-9_\-]{1,48}$/)) {
@@ -10687,7 +10822,7 @@ export default function App() {
                                     onClick={() => handleSendStickerMessage(ce.imageUrl, { isCustomEmoji: true, label: ce.emojiName })}
                                     className="aspect-square flex flex-col items-center justify-center hover:bg-black/10 dark:hover:bg-white/10 rounded-xl p-1 border-0 bg-transparent cursor-pointer transition"
                                   >
-                                    <img src={ce.imageUrl} loading="lazy" decoding="async" className="w-9 h-9 object-contain rounded" />
+                                    {sanitizeImageSrc(ce.imageUrl) && <img src={sanitizeImageSrc(ce.imageUrl)!} loading="lazy" decoding="async" className="w-9 h-9 object-contain rounded" referrerPolicy="no-referrer" />}
                                   </button>
                                 ))}
                               </div>
@@ -10701,7 +10836,7 @@ export default function App() {
                                   onClick={() => handleSendStickerMessage(cs.imageUrl, { isCustomEmoji: false })}
                                   className="aspect-square flex items-center justify-center hover:bg-black/10 dark:hover:bg-white/10 rounded-xl p-1 border-0 bg-transparent cursor-pointer"
                                 >
-                                  <img src={cs.imageUrl} loading="lazy" decoding="async" className="max-h-[58px] object-contain rounded-lg" />
+                                  {sanitizeImageSrc(cs.imageUrl) && <img src={sanitizeImageSrc(cs.imageUrl)!} loading="lazy" decoding="async" className="max-h-[58px] object-contain rounded-lg" referrerPolicy="no-referrer" />}
                                 </button>
                               ))}
                             </div>
@@ -10713,7 +10848,7 @@ export default function App() {
                                   onClick={() => handleSendStickerMessage(item)}
                                   className="aspect-square flex items-center justify-center hover:bg-black/10 rounded-xl text-2xl border-0 bg-transparent cursor-pointer"
                                 >
-                                  {item.startsWith('data:') ? <img src={item} loading="lazy" decoding="async" className="max-h-[60px] object-contain rounded-lg" /> : item}
+                                  {item.startsWith('data:') && sanitizeImageSrc(item) ? <img src={sanitizeImageSrc(item)!} loading="lazy" decoding="async" className="max-h-[60px] object-contain rounded-lg" referrerPolicy="no-referrer" /> : (item.startsWith('data:') ? '🚫' : item)}
                                 </button>
                               ))}
                             </div>
@@ -10748,9 +10883,9 @@ export default function App() {
                       </button>
                     </div>
                   )}
-                  {chatSelectedImage && (
+                  {sanitizeImageSrc(chatSelectedImage) && (
                     <div className="absolute bottom-full mb-3 left-2 sm:left-4 p-2 rounded-2xl bg-black/80 flex items-center gap-2 z-[45] shadow-lg">
-                      <img src={chatSelectedImage} className="max-h-16 rounded-lg pointer-events-none" />
+                      <img src={sanitizeImageSrc(chatSelectedImage)!} className="max-h-16 rounded-lg pointer-events-none" referrerPolicy="no-referrer" />
                       <button onClick={()=>setChatSelectedImage(null)} className="p-1 bg-rose-500 text-white rounded-full hover:bg-rose-600 border-0 cursor-pointer flex"><Icon name="X" size={10} /></button>
                     </div>
                   )}
@@ -10993,7 +11128,7 @@ export default function App() {
                                   </div>
                                   <div className="font-medium whitespace-pre-wrap">{c.text}</div>
                                 </div>
-                                {(loginUser?.id === c.u || loginUser?.id === selectedBlog.u || isAdmin) && (
+                                {(loginUser?.id === selectedBlog.u || isAdmin) && (
                                   <button onClick={() => handleDeleteBlogComment(selectedBlog.id, selectedBlog.comments, c.id)} className="p-1.5 text-slate-400 hover:text-rose-500 opacity-0 group-hover/blogcomment:opacity-100 transition-opacity bg-transparent border-0 cursor-pointer" title="コメントを完全削除">
                                     <Icon name="Trash2" size={14} />
                                   </button>
@@ -11190,7 +11325,7 @@ export default function App() {
                             <div className="grid grid-cols-6 gap-2 bg-black/5 dark:bg-white/5 p-2 rounded-xl select-none items-center justify-center">
                               {pack.items.slice(0, 6).map((x: string, i: number) => (
                                 <span key={i} className="text-center text-lg flex items-center justify-center h-8 w-8 mx-auto">
-                                  {x.startsWith('data:') ? <img src={x} className="max-h-full max-w-full object-contain rounded" referrerPolicy="no-referrer" /> : x}
+                                  {x.startsWith('data:') && sanitizeImageSrc(x) ? <img src={sanitizeImageSrc(x)!} className="max-h-full max-w-full object-contain rounded" referrerPolicy="no-referrer" /> : (x.startsWith('data:') ? '🚫' : x)}
                                 </span>
                               ))}
                             </div>
@@ -11209,8 +11344,8 @@ export default function App() {
                             <div>
                               <div className="flex items-center justify-between mb-3">
                                 <div className="flex items-center gap-3">
-                                  {pack.imageUrl ? (
-                                    <img src={pack.imageUrl} className="w-8 h-8 object-contain rounded-lg border border-slate-200 dark:border-slate-800" />
+                                  {sanitizeImageSrc(pack.imageUrl) ? (
+                                    <img src={sanitizeImageSrc(pack.imageUrl)!} className="w-8 h-8 object-contain rounded-lg border border-slate-200 dark:border-slate-800" referrerPolicy="no-referrer" />
                                   ) : (
                                     <span className="text-3xl select-none">{pack.icon || "😀"}</span>
                                   )}
@@ -11255,7 +11390,7 @@ export default function App() {
                               <div className="grid grid-cols-6 gap-2 bg-black/5 dark:bg-white/5 p-2 rounded-xl select-none items-center justify-center">
                                 {pack.items.slice(0, 6).map((x: string, i: number) => (
                                   <span key={i} className="text-center text-lg flex items-center justify-center h-8 w-8 mx-auto">
-                                    {x.startsWith('data:') ? <img src={x} className="max-h-full max-w-full object-contain rounded" referrerPolicy="no-referrer" /> : x}
+                                    {x.startsWith('data:') && sanitizeImageSrc(x) ? <img src={sanitizeImageSrc(x)!} className="max-h-full max-w-full object-contain rounded" referrerPolicy="no-referrer" /> : (x.startsWith('data:') ? '🚫' : x)}
                                   </span>
                                 ))}
                               </div>
@@ -11284,10 +11419,10 @@ export default function App() {
                             <div>
                               <div className="flex items-center justify-between mb-3">
                                 <div className="flex items-center gap-3">
-                                  {themeItem.imageUrl ? (
-                                    <img src={themeItem.imageUrl} className="w-8 h-8 rounded-full border border-slate-200 dark:border-slate-800 object-cover" />
+                                  {sanitizeImageSrc(themeItem.imageUrl) ? (
+                                    <img src={sanitizeImageSrc(themeItem.imageUrl)!} className="w-8 h-8 rounded-full border border-slate-200 dark:border-slate-800 object-cover" referrerPolicy="no-referrer" />
                                   ) : (
-                                    <span className="text-3xl select-none" style={{ color: themeItem.themeConfig?.primary }}>{themeItem.icon || "🎨"}</span>
+                                    <span className="text-3xl select-none" style={{ color: sanitizeCssColor(themeItem.themeConfig?.primary, '#7c3aed') }}>{themeItem.icon || "🎨"}</span>
                                   )}
                                   <div>
                                     <h4 className="font-bold text-sm">{themeItem.name}</h4>
@@ -13153,7 +13288,7 @@ export default function App() {
                 </div>
               </div>
             </div>
-            {selectedImage && <div className="relative inline-block ml-16 mb-4 mt-2"><img src={selectedImage} className="max-h-28 rounded-xl"/><button onClick={()=>setSelectedImage(null)} className="absolute -top-2 -right-2 bg-red-500 text-white p-1 rounded-full"><Icon name="X" size={10}/></button></div>}
+            {sanitizeImageSrc(selectedImage) && <div className="relative inline-block ml-16 mb-4 mt-2"><img src={sanitizeImageSrc(selectedImage)!} className="max-h-28 rounded-xl" referrerPolicy="no-referrer"/><button onClick={()=>setSelectedImage(null)} className="absolute -top-2 -right-2 bg-red-500 text-white p-1 rounded-full"><Icon name="X" size={10}/></button></div>}
             {!isAnonymousPost ? (
               <div className={`mt-3 px-3 py-2.5 rounded-2xl border ${styles.borderMain} ${styles.bgCardInner} space-y-1.5`}>
                 <div className="flex items-center justify-between gap-2">
@@ -13212,7 +13347,7 @@ export default function App() {
                     })}
                   </div>
                   <div className="flex-1 overflow-y-auto p-3 grid grid-cols-4 gap-2">
-                      {([{id:'basic_emoji',icon:'😀',price:0,items:['😀','😂','😎','😍','😭','😡','👍','🙏','🎉','💡','🔥','👀']}, ...shopStickerPacks].find(p=>p.id===activeStickerTab)?.items || []).map((item:string,i:number) => <button key={i} onClick={()=>handlePostTweetSticker(item)} className="aspect-square flex items-center justify-center hover:bg-black/10 rounded-xl text-2xl">{item.startsWith('data:')?<img src={item} className="max-h-[60px] object-contain rounded-lg"/>:item}</button>)}
+                      {([{id:'basic_emoji',icon:'😀',price:0,items:['😀','😂','😎','😍','😭','😡','👍','🙏','🎉','💡','🔥','👀']}, ...shopStickerPacks].find(p=>p.id===activeStickerTab)?.items || []).map((item:string,i:number) => <button key={i} onClick={()=>handlePostTweetSticker(item)} className="aspect-square flex items-center justify-center hover:bg-black/10 rounded-xl text-2xl">{item.startsWith('data:') && sanitizeImageSrc(item)?<img src={sanitizeImageSrc(item)!} className="max-h-[60px] object-contain rounded-lg" referrerPolicy="no-referrer"/>:(item.startsWith('data:')?'🚫':item)}</button>)}
                   </div>
                 </div>
               )}
@@ -13907,8 +14042,8 @@ export default function App() {
 
               {/* 中央ディスプレイ：テキスト & 画像 */}
               <div className="flex-1 flex flex-col items-center justify-center p-6 relative">
-                {currentStory.img && (
-                  <img src={currentStory.img} className="absolute inset-0 w-full h-full object-contain pointer-events-none" referrerPolicy="no-referrer" />
+                {sanitizeImageSrc(currentStory.img) && (
+                  <img src={sanitizeImageSrc(currentStory.img)!} className="absolute inset-0 w-full h-full object-contain pointer-events-none" referrerPolicy="no-referrer" />
                 )}
                 {currentStory.t && (
                   <div className={`relative z-10 text-center p-6 max-w-xs rounded-2xl ${currentStory.img ? 'bg-black/60 backdrop-blur-sm text-white border border-white/10 shadow-lg' : 'text-slate-100 font-bold text-lg leading-relaxed'}`}>
@@ -13943,8 +14078,8 @@ export default function App() {
                 maxLength={60} 
               />
               
-              {storyImage && (
-                <div className="relative inline-block"><img src={storyImage} className="max-h-24 rounded-xl"/><button onClick={()=>setStoryImage(null)} className="absolute -top-2 -right-2 bg-red-500 text-white p-1 rounded-full border-0 cursor-pointer"><Icon name="X" size={10}/></button></div>
+              {sanitizeImageSrc(storyImage) && (
+                <div className="relative inline-block"><img src={sanitizeImageSrc(storyImage)!} className="max-h-24 rounded-xl" referrerPolicy="no-referrer"/><button onClick={()=>setStoryImage(null)} className="absolute -top-2 -right-2 bg-red-500 text-white p-1 rounded-full border-0 cursor-pointer"><Icon name="X" size={10}/></button></div>
               )}
               
               <div className="flex justify-between items-center border-t pt-4 border-slate-200 dark:border-slate-800/80">
@@ -14369,7 +14504,9 @@ export default function App() {
             
             {/* 左側：大画面画像 */}
             <div className="flex-1 bg-black/95 flex items-center justify-center max-h-[50dvh] md:max-h-full col-span-2">
-              <img src={selectedReelTweet.img} onClick={() => setZoomedImage(selectedReelTweet.img)} className="max-w-full max-h-full object-contain cursor-zoom-in hover:scale-[1.01] transition duration-300" referrerPolicy="no-referrer" />
+              {sanitizeImageSrc(selectedReelTweet.img) && (
+                <img src={sanitizeImageSrc(selectedReelTweet.img)!} onClick={() => setZoomedImage(sanitizeImageSrc(selectedReelTweet.img))} className="max-w-full max-h-full object-contain cursor-zoom-in hover:scale-[1.01] transition duration-300" referrerPolicy="no-referrer" />
+              )}
             </div>
 
             {/* 右側：ツイート詳細と返信 */}
@@ -14900,6 +15037,15 @@ export default function App() {
                                 : '🛡️ 秘密鍵はこの端末内のみで生成・管理されます。他端末と共有したい場合のみ独自パスフレーズでゼロ知識バックアップできます。'}
                   </div>
 
+                  <div className={`text-[10.5px] font-bold px-2.5 py-2 rounded-xl border leading-relaxed ${theme === 'dark' ? 'bg-slate-900/60 border-slate-700/70 text-slate-300' : 'bg-white border-slate-200 text-slate-600'}`}>
+                    <div>
+                      端末鍵保護: {isSecureVaultIndexedDbAvailable() ? 'ブラウザ保護領域（非抽出AES-GCM鍵・IndexedDB暗号化保管）' : 'セッション限定メモリ保護'}
+                    </div>
+                    <div className="mt-0.5 text-slate-500 dark:text-slate-400">
+                      通信・URL防御: 外部リンク確認ガード・偽装ドメイン警告・CSP保護 有効
+                    </div>
+                  </div>
+
                   {e2eeAutoSyncStatus === 'legacy_auto_detected' && e2eeCloudVault && (
                     <button
                       type="button"
@@ -15415,8 +15561,8 @@ export default function App() {
                   ? 'bg-purple-600 text-white rounded-tr-[4px] self-end ml-12' 
                   : 'bg-zinc-800 text-zinc-100 rounded-tl-[4px] self-start mr-12'
               }`} style={isMe ? getCustomInlineStyle('primary') : {}}>
-                {previewImg && (
-                  <img src={previewImg} className="max-w-full max-h-40 object-contain rounded-xl mb-2" referrerPolicy="no-referrer" />
+                {sanitizeImageSrc(previewImg) && (
+                  <img src={sanitizeImageSrc(previewImg)!} className="max-w-full max-h-40 object-contain rounded-xl mb-2" referrerPolicy="no-referrer" />
                 )}
                 {m.isSticker ? (
                   previewText.startsWith('data:') && sanitizeImageSrc(previewText) ? (
@@ -15668,6 +15814,111 @@ export default function App() {
               >
                 {isPending ? '保存中...' : '変更を保存'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 外部リンク遷移前の安全確認モーダル */}
+      {pendingExternalLink && (
+        <div
+          className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-end sm:items-center justify-center z-[10600] p-0 sm:p-4 animate-fadeIn"
+          onClick={() => setPendingExternalLink(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full sm:max-w-md ${styles.bgCard} border ${styles.borderMain} rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden transition-all`}
+            style={getCustomInlineStyle('card')}
+          >
+            <div className="sm:hidden w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mt-2.5 mb-0.5" />
+            <div className={`px-5 py-3.5 border-b ${styles.borderMain} flex items-center justify-between gap-2`}>
+              <div className="flex items-center gap-2 min-w-0">
+                <Icon
+                  name={pendingExternalLink.spoofedDomainWarning || pendingExternalLink.isPunycode ? 'AlertTriangle' : 'ShieldCheck'}
+                  size={18}
+                  className={pendingExternalLink.spoofedDomainWarning || pendingExternalLink.isPunycode ? 'text-amber-500 shrink-0' : 'text-purple-500 shrink-0'}
+                />
+                <h3 className="font-black text-sm truncate">外部サイトへ移動しますか？</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingExternalLink(null)}
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 bg-transparent border-0 cursor-pointer"
+                aria-label="閉じる"
+              >
+                <Icon name="X" size={18} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5">
+              {(pendingExternalLink.spoofedDomainWarning || pendingExternalLink.isPunycode) && (
+                <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs font-bold leading-relaxed space-y-1">
+                  {pendingExternalLink.spoofedDomainWarning && (
+                    <div className="flex items-start gap-2">
+                      <Icon name="AlertTriangle" size={15} className="shrink-0 mt-0.5 text-amber-500" />
+                      <span>{pendingExternalLink.spoofedDomainWarning}</span>
+                    </div>
+                  )}
+                  {pendingExternalLink.isPunycode && (
+                    <div className="flex items-start gap-2">
+                      <Icon name="AlertTriangle" size={15} className="shrink-0 mt-0.5 text-amber-500" />
+                      <span>国際化ドメイン（Punycode）が含まれています。類似ドメインによるなりすましにご注意ください。</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className={`${styles.bgCardInner} border ${styles.borderMain} rounded-2xl p-3.5 space-y-2`}>
+                <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                  接続先ドメイン · 確認
+                </div>
+                <div className="font-mono font-black text-sm break-all text-slate-900 dark:text-white">
+                  {pendingExternalLink.hostname}
+                </div>
+                <div className="pt-1 border-t border-slate-200/70 dark:border-slate-700/60">
+                  <div className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400 mb-0.5">
+                    実際のURL
+                  </div>
+                  <div className="font-mono text-[11px] break-all text-slate-700 dark:text-slate-300 max-h-24 overflow-y-auto">
+                    {pendingExternalLink.url}
+                  </div>
+                </div>
+                {pendingExternalLink.displayText !== pendingExternalLink.url && (
+                  <div className="pt-1 border-t border-slate-200/70 dark:border-slate-700/60">
+                    <div className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400 mb-0.5">
+                      リンク表示テキスト
+                    </div>
+                    <div className="text-xs font-semibold break-all text-slate-700 dark:text-slate-200">
+                      {pendingExternalLink.displayText}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <p className={`text-[11px] font-bold ${styles.textMuted} leading-relaxed`}>
+                不審なログイン要求やパスワード入力を求めるページには情報を入力しないでください。
+              </p>
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPendingExternalLink(null)}
+                  className={`min-h-[44px] px-4 rounded-xl text-xs font-black border ${styles.borderMain} ${styles.bgInput} hover:opacity-80 cursor-pointer transition`}
+                >
+                  キャンセル
+                </button>
+                <a
+                  href={pendingExternalLink.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setPendingExternalLink(null)}
+                  className="min-h-[44px] px-4 rounded-xl text-xs font-black bg-purple-600 hover:bg-purple-700 text-white no-underline flex items-center justify-center gap-1.5 shadow-sm transition"
+                  style={getCustomInlineStyle('primary')}
+                >
+                  <Icon name="ExternalLink" size={14} />
+                  <span>安全に開く</span>
+                </a>
+              </div>
             </div>
           </div>
         </div>

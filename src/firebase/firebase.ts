@@ -15,7 +15,7 @@ import {
   linkWithPopup,
   linkWithCredential
 } from "firebase/auth";
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, addDoc, getDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, limit, limitToLast, documentId, getDocFromServer, increment, where, getDocs, deleteField, arrayUnion, runTransaction } from "firebase/firestore";
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, addDoc, getDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, limit, limitToLast, documentId, getDocFromServer, increment, where, getDocs, deleteField, arrayUnion, runTransaction, serverTimestamp } from "firebase/firestore";
 
 const firebaseConfig = {
   apiKey: "AIzaSyCK8yqjpDPz1J-yRusOWTNOy9Ve9NFj8uI",
@@ -237,6 +237,7 @@ export const fb = {
   },
   arrayUnion,
   delField: deleteField,
+  serverTimestamp,
   handleError: handleFirestoreError,
   Op: OperationType
 };

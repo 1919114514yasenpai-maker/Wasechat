@@ -22,6 +22,7 @@ import {
   verifyClientDataAndRp,
   verifyFirebaseIdToken,
   verifyPasskeyAgainstFirestoreAndMintToken,
+  verifyPasskeyAgainstFirestoreWithBearerToken,
   verifyPqSignature,
   verifyWebAuthnAssertionSignature
 } from "./src/lib/security/webauthnServer.ts";
@@ -44,13 +45,43 @@ function isTrustedServerOrigin(origin: string): boolean {
   return false;
 }
 
-// Security headers on API responses (keep HTML routes iframe-compatible for AI Studio preview)
+// Security headers on API & HTML responses (preserve AI Studio preview iframe compatibility)
+const PASSKEY_CONNECT_ORIGIN = (() => {
+  const raw = (process.env.CLOUDFLARE_PASSKEY_URL || "").trim();
+  if (!raw) return "";
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return "";
+  }
+})();
+
+const HTML_CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com https://accounts.google.com",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' data: https://fonts.gstatic.com",
+  "img-src 'self' data: blob: https:",
+  `connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://accounts.google.com https://www.googleapis.com${PASSKEY_CONNECT_ORIGIN ? ` ${PASSKEY_CONNECT_ORIGIN}` : ""}`,
+  "frame-src 'self' https://accounts.google.com https://wasechat-c6d1f.firebaseapp.com https://*.firebaseapp.com",
+  "worker-src 'self' blob:",
+  "manifest-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.googleusercontent.com https://*.usercontent.goog"
+].join("; ");
+
 app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(self), microphone=(), geolocation=(), payment=(), usb=()");
   if (req.path.startsWith("/api/")) {
     res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+  } else {
+    res.setHeader("Content-Security-Policy", HTML_CONTENT_SECURITY_POLICY);
   }
   next();
 });
@@ -75,17 +106,32 @@ app.use((req, res, next) => {
   next();
 });
 
-// Per-IP in-memory rate limiting for API abuse prevention
+// Proxy-hardened in-memory rate limiting for API abuse prevention
 const apiRateLimits = new Map<string, { count: number; resetAt: number }>();
-function checkApiRateLimit(req: any, bucket: string, maxReq: number, windowMs = 60_000): boolean {
+function resolveRateLimitIp(req: any): string {
+  const sockIp = String(req.socket?.remoteAddress || req.ip || "unknown").trim();
+  const xffParts = String(req.headers["x-forwarded-for"] || "")
+    .split(",")
+    .map((part: string) => part.trim())
+    .filter(Boolean);
+  if (xffParts.length >= 2) {
+    return xffParts[xffParts.length - 2];
+  }
+  if (xffParts.length === 1) {
+    return `${sockIp}:${xffParts[0]}`;
+  }
+  return sockIp;
+}
+
+function checkApiRateLimit(req: any, bucket: string, maxReq: number, windowMs = 60_000, subjectKey = ""): boolean {
   const now = Date.now();
   if (apiRateLimits.size > 4000) {
     for (const [k, v] of apiRateLimits.entries()) {
       if (now > v.resetAt) apiRateLimits.delete(k);
     }
   }
-  const ip = String(req.headers["x-forwarded-for"] || req.ip || "unknown").split(",")[0].trim();
-  const key = `${bucket}:${ip}`;
+  const ip = resolveRateLimitIp(req);
+  const key = subjectKey ? `${bucket}:${ip}:${subjectKey}` : `${bucket}:${ip}`;
   const cur = apiRateLimits.get(key);
   if (!cur || now > cur.resetAt) {
     apiRateLimits.set(key, { count: 1, resetAt: now + windowMs });
@@ -246,6 +292,12 @@ const passkeyUserFailures = new Map<string, { count: number; lockedUntil: number
 app.use("/api/passkey", (req: any, res: any, next: any) => {
   if (!checkApiRateLimit(req, "passkey", 30)) {
     return res.status(429).json({ error: "パスキーAPIのレート制限に達しました。1分後に再試行してください。" });
+  }
+  const bodyUserId = typeof req.body?.userId === "string" ? req.body.userId.trim() : "";
+  if (bodyUserId && /^[a-zA-Z0-9_\-]{1,48}$/.test(bodyUserId)) {
+    if (!checkApiRateLimit(req, "passkey_user", 12, 60_000, bodyUserId)) {
+      return res.status(429).json({ error: "このユーザー宛のパスキー試行が上限に達しました。1分後に再試行してください。" });
+    }
   }
   next();
 });
@@ -490,7 +542,9 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
     if (proxied) return res.status(proxied.status).json(proxied.data);
 
     const { challengeToken, credential, userId, pqSignature } = req.body || {};
-    let { publicKey, algorithm, pqPublicKey } = req.body || {};
+    let publicKey: string | undefined;
+    let algorithm: number | undefined;
+    let pqPublicKey: string | undefined;
     const trimmedUserId = typeof userId === "string" ? userId.trim() : "";
     const now = Date.now();
     if (trimmedUserId) {
@@ -529,9 +583,13 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
       return res.status(400).json({ error: "クレデンシャルIDの整合性チェックに失敗しました" });
     }
 
+    if (!trimmedUserId || !/^[a-zA-Z0-9_\-]{1,48}$/.test(trimmedUserId)) {
+      return res.status(400).json({ error: "ユーザーIDが特定できないためパスキー検証を実行できません" });
+    }
+
     const sa = parseFirebaseServiceAccount(process.env as any);
     let customTokenTargetUid = "";
-    if (sa && trimmedUserId) {
+    if (sa) {
       const authz = await verifyPasskeyAgainstFirestoreAndMintToken({
         sa,
         userId: trimmedUserId,
@@ -539,9 +597,30 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
         pqVerified: false
       });
       publicKey = authz.authoritativePasskey.publicKey;
-      algorithm = authz.authoritativePasskey.algorithm ?? algorithm;
+      algorithm = authz.authoritativePasskey.algorithm;
       pqPublicKey = authz.authoritativePasskey.pqPublicKey || undefined;
       customTokenTargetUid = authz.targetUid;
+    } else {
+      const authHeader = String(req.headers.authorization || "").trim();
+      if (!authHeader.toLowerCase().startsWith("bearer ")) {
+        recordFailure();
+        return res.status(401).json({ error: "パスキーの権威検証には認証トークンが必要です" });
+      }
+      const bearerToken = authHeader.slice(7).trim();
+      try {
+        await verifyFirebaseIdToken(bearerToken, "wasechat-c6d1f");
+        const authz = await verifyPasskeyAgainstFirestoreWithBearerToken({
+          idToken: bearerToken,
+          userId: trimmedUserId,
+          credentialId: credential.id
+        });
+        publicKey = authz.authoritativePasskey.publicKey;
+        algorithm = authz.authoritativePasskey.algorithm;
+        pqPublicKey = authz.authoritativePasskey.pqPublicKey || undefined;
+      } catch (lookupErr: any) {
+        recordFailure();
+        return res.status(401).json({ error: lookupErr?.message || "Firestore上のパスキー公開鍵検証に失敗しました" });
+      }
     }
 
     if (!publicKey || typeof publicKey !== "string") {

@@ -10,10 +10,22 @@ import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js';
 import { sha3_512 } from '@noble/hashes/sha3.js';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { safeStorage } from '../storage/storage';
+import {
+  sealBytesInSecureVault,
+  unsealBytesFromSecureVault,
+  sealJsonInSecureVault,
+  unsealJsonFromSecureVault,
+  removeFromSecureVault
+} from './localKeyVault';
 
 const PQ_PASSKEY_VAULT_PREFIX = 'wase_pq_sk_v1_';
 const DEVICE_SEAL_KEY = 'wase_device_seal_v1';
 const HYBRID_KEM_KEY = 'wase_pq_kem_v1';
+const IDB_PQ_PASSKEY_PREFIX = 'pq_sk:';
+const IDB_HYBRID_KEM_SLOT = 'pq_kem:default';
+
+let ephemeralFallbackSealKey: Uint8Array | null = null;
+const cachedPqPasskeyIds = new Set<string>();
 
 function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
@@ -84,7 +96,7 @@ export function constantTimeStringEqual(a: string, b: string): boolean {
 
 // ---------------------------------------------------------------------------
 // 2. Anti-Tampering Session Seal (SHA3-512 Keyed MAC for localStorage)
-// Prevents DevTools tampering of `wase_login_user` (isAdmin/role/coins/id)
+// Prevents casual DevTools tampering of `wase_login_user`
 // ---------------------------------------------------------------------------
 function getOrCreateDeviceSealKey(): Uint8Array {
   try {
@@ -96,7 +108,10 @@ function getOrCreateDeviceSealKey(): Uint8Array {
     safeStorage.setItem(DEVICE_SEAL_KEY, bytesToHex(fresh));
     return fresh;
   } catch {
-    return sha3_512(new TextEncoder().encode('wasechat-ephemeral-seal-fallback'));
+    if (!ephemeralFallbackSealKey) {
+      ephemeralFallbackSealKey = randomBytes(32);
+    }
+    return ephemeralFallbackSealKey;
   }
 }
 
@@ -135,10 +150,10 @@ export function unsealLocalJson<T = any>(raw: string | null): { valid: boolean; 
 }
 
 // ---------------------------------------------------------------------------
-// 3. NIST FIPS 204 ML-DSA-65 Device Keypair & AES-256-GCM Encrypted Vault
+// 3. NIST FIPS 204 ML-DSA-65 Device Keypair & Non-Extractable IndexedDB Vault
 // Used for Hybrid Post-Quantum Passkeys (WebAuthn FIDO2 + ML-DSA-65)
 // ---------------------------------------------------------------------------
-async function getVaultAesKey(): Promise<CryptoKey> {
+async function getLegacyVaultAesKey(): Promise<CryptoKey> {
   const sealKey = getOrCreateDeviceSealKey();
   const keyMaterial = sha3_512(new Uint8Array([...sealKey, ...new TextEncoder().encode('wase_pq_vault_aes256')])).slice(0, 32);
   return crypto.subtle.importKey('raw', keyMaterial as BufferSource, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
@@ -149,23 +164,13 @@ export async function generateAndStorePqPasskeyIdentity(credentialId: string): P
   pqAlgorithm: 'ML-DSA-65';
 }> {
   const { publicKey, secretKey } = ml_dsa65.keygen();
-  const aesKey = await getVaultAesKey();
-  const iv = randomBytes(12);
-  const aad = new TextEncoder().encode(`wase-pq-sk:${credentialId}`);
-  const ciphertext = new Uint8Array(
-    await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource }, aesKey, secretKey as BufferSource)
-  );
-  // Zero out raw secretKey in memory
-  secretKey.fill(0);
-
-  safeStorage.setItem(
-    `${PQ_PASSKEY_VAULT_PREFIX}${credentialId}`,
-    JSON.stringify({
-      alg: 'ML-DSA-65',
-      iv: toBase64Url(iv),
-      ct: toBase64Url(ciphertext)
-    })
-  );
+  try {
+    await sealBytesInSecureVault(`${IDB_PQ_PASSKEY_PREFIX}${credentialId}`, secretKey, `pq-sk:${credentialId}`);
+    cachedPqPasskeyIds.add(credentialId);
+    safeStorage.removeItem(`${PQ_PASSKEY_VAULT_PREFIX}${credentialId}`);
+  } finally {
+    secretKey.fill(0);
+  }
 
   return {
     pqPublicKey: toBase64Url(publicKey),
@@ -174,17 +179,24 @@ export async function generateAndStorePqPasskeyIdentity(credentialId: string): P
 }
 
 export async function signWithPqPasskeyIdentity(credentialId: string, message: string): Promise<string | null> {
-  const raw = safeStorage.getItem(`${PQ_PASSKEY_VAULT_PREFIX}${credentialId}`);
-  if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw);
-    const aesKey = await getVaultAesKey();
-    const iv = fromBase64Url(parsed.iv);
-    const ct = fromBase64Url(parsed.ct);
-    const aad = new TextEncoder().encode(`wase-pq-sk:${credentialId}`);
-    const secretKey = new Uint8Array(
-      await crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource }, aesKey, ct as BufferSource)
-    );
+    let secretKey = await unsealBytesFromSecureVault(`${IDB_PQ_PASSKEY_PREFIX}${credentialId}`, `pq-sk:${credentialId}`);
+    if (!secretKey) {
+      // One-time transparent migration from legacy localStorage entry
+      const legacyRaw = safeStorage.getItem(`${PQ_PASSKEY_VAULT_PREFIX}${credentialId}`);
+      if (!legacyRaw) return null;
+      const parsed = JSON.parse(legacyRaw);
+      const legacyAes = await getLegacyVaultAesKey();
+      const iv = fromBase64Url(parsed.iv);
+      const ct = fromBase64Url(parsed.ct);
+      const aad = new TextEncoder().encode(`wase-pq-sk:${credentialId}`);
+      secretKey = new Uint8Array(
+        await crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource }, legacyAes, ct as BufferSource)
+      );
+      await sealBytesInSecureVault(`${IDB_PQ_PASSKEY_PREFIX}${credentialId}`, secretKey, `pq-sk:${credentialId}`);
+      safeStorage.removeItem(`${PQ_PASSKEY_VAULT_PREFIX}${credentialId}`);
+    }
+    cachedPqPasskeyIds.add(credentialId);
     try {
       const sig = ml_dsa65.sign(new TextEncoder().encode(message), secretKey);
       return toBase64Url(sig);
@@ -198,11 +210,13 @@ export async function signWithPqPasskeyIdentity(credentialId: string, message: s
 }
 
 export function removePqPasskeyIdentity(credentialId: string): void {
+  cachedPqPasskeyIds.delete(credentialId);
   safeStorage.removeItem(`${PQ_PASSKEY_VAULT_PREFIX}${credentialId}`);
+  void removeFromSecureVault(`${IDB_PQ_PASSKEY_PREFIX}${credentialId}`);
 }
 
 export function hasLocalPqPasskeyIdentity(credentialId: string): boolean {
-  return Boolean(safeStorage.getItem(`${PQ_PASSKEY_VAULT_PREFIX}${credentialId}`));
+  return cachedPqPasskeyIds.has(credentialId) || Boolean(safeStorage.getItem(`${PQ_PASSKEY_VAULT_PREFIX}${credentialId}`));
 }
 
 // ---------------------------------------------------------------------------
@@ -210,34 +224,43 @@ export function hasLocalPqPasskeyIdentity(credentialId: string): boolean {
 // Harvest-Now-Decrypt-Later resistant encryption for local/E2EE secrets
 // ---------------------------------------------------------------------------
 export async function getOrCreateHybridKemKeypair(): Promise<{ publicKey: string; algorithm: 'ML-KEM-768+X25519' }> {
-  const existing = safeStorage.getItem(HYBRID_KEM_KEY);
-  if (existing) {
+  const existingSecure = await unsealJsonFromSecureVault<{ pk: string; skB64: string }>(IDB_HYBRID_KEM_SLOT, 'hybrid-kem');
+  if (existingSecure?.pk && existingSecure?.skB64) {
+    return { publicKey: existingSecure.pk, algorithm: 'ML-KEM-768+X25519' };
+  }
+
+  const legacyRaw = safeStorage.getItem(HYBRID_KEM_KEY);
+  if (legacyRaw) {
     try {
-      const parsed = JSON.parse(existing);
+      const parsed = JSON.parse(legacyRaw);
       if (parsed.pk && parsed.iv && parsed.ct) {
-        return { publicKey: parsed.pk, algorithm: 'ML-KEM-768+X25519' };
+        const legacyAes = await getLegacyVaultAesKey();
+        const skBytes = new Uint8Array(
+          await crypto.subtle.decrypt(
+            { name: 'AES-GCM', iv: fromBase64Url(parsed.iv) as BufferSource },
+            legacyAes,
+            fromBase64Url(parsed.ct) as BufferSource
+          )
+        );
+        try {
+          await sealJsonInSecureVault(IDB_HYBRID_KEM_SLOT, { pk: parsed.pk, skB64: toBase64Url(skBytes) }, 'hybrid-kem');
+          safeStorage.removeItem(HYBRID_KEM_KEY);
+          return { publicKey: parsed.pk, algorithm: 'ML-KEM-768+X25519' };
+        } finally {
+          skBytes.fill(0);
+        }
       }
     } catch {}
   }
 
   const { publicKey, secretKey } = ml_kem768_x25519.keygen();
-  const aesKey = await getVaultAesKey();
-  const iv = randomBytes(12);
-  const ciphertext = new Uint8Array(
-    await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv as BufferSource }, aesKey, secretKey as BufferSource)
-  );
-  secretKey.fill(0);
-
   const pkB64 = toBase64Url(publicKey);
-  safeStorage.setItem(
-    HYBRID_KEM_KEY,
-    JSON.stringify({
-      alg: 'ML-KEM-768+X25519',
-      pk: pkB64,
-      iv: toBase64Url(iv),
-      ct: toBase64Url(ciphertext)
-    })
-  );
+  try {
+    await sealJsonInSecureVault(IDB_HYBRID_KEM_SLOT, { pk: pkB64, skB64: toBase64Url(secretKey) }, 'hybrid-kem');
+    safeStorage.removeItem(HYBRID_KEM_KEY);
+  } finally {
+    secretKey.fill(0);
+  }
   return { publicKey: pkB64, algorithm: 'ML-KEM-768+X25519' };
 }
 
@@ -265,17 +288,27 @@ export async function pqHybridEncrypt(recipientPublicKeyB64: string, plaintext: 
 export async function pqHybridDecrypt(envelopeJson: string): Promise<string> {
   const env = JSON.parse(envelopeJson);
   if (env?.v !== 'pqc-hybrid-v1') throw new Error('未対応の暗号化フォーマットです');
-  const stored = safeStorage.getItem(HYBRID_KEM_KEY);
-  if (!stored) throw new Error('復号用の耐量子秘密鍵が見つかりません');
-  const parsedKey = JSON.parse(stored);
-  const vaultAes = await getVaultAesKey();
-  const sk = new Uint8Array(
-    await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: fromBase64Url(parsedKey.iv) as BufferSource },
-      vaultAes,
-      fromBase64Url(parsedKey.ct) as BufferSource
-    )
-  );
+
+  let sk: Uint8Array | null = null;
+  const secureEntry = await unsealJsonFromSecureVault<{ pk: string; skB64: string }>(IDB_HYBRID_KEM_SLOT, 'hybrid-kem');
+  if (secureEntry?.skB64) {
+    sk = fromBase64Url(secureEntry.skB64);
+  } else {
+    const legacyStored = safeStorage.getItem(HYBRID_KEM_KEY);
+    if (!legacyStored) throw new Error('復号用の耐量子秘密鍵が見つかりません');
+    const parsedKey = JSON.parse(legacyStored);
+    const legacyAes = await getLegacyVaultAesKey();
+    sk = new Uint8Array(
+      await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: fromBase64Url(parsedKey.iv) as BufferSource },
+        legacyAes,
+        fromBase64Url(parsedKey.ct) as BufferSource
+      )
+    );
+    await sealJsonInSecureVault(IDB_HYBRID_KEM_SLOT, { pk: parsedKey.pk, skB64: toBase64Url(sk) }, 'hybrid-kem');
+    safeStorage.removeItem(HYBRID_KEM_KEY);
+  }
+
   try {
     const sharedSecret = ml_kem768_x25519.decapsulate(fromBase64Url(env.kemCt), sk);
     const aesRaw = sha3_512(new Uint8Array([...sharedSecret, ...new TextEncoder().encode('wase-hybrid-e2ee-v1')])).slice(0, 32);
