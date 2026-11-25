@@ -1,9 +1,29 @@
 import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
-import { fb } from './firebase/firebase';
+import { fb, testConnection } from './firebase/firebase';
 import Icon from './components/common/Icon';
-import { ImageLightboxModal } from './components/common/ImageLightboxModal';
-import { saveLocalHdImage } from './lib/media/imageRestore';
 import { safeStorage } from './lib/storage/storage';
+import {
+  getNetworkConnection,
+  isSlowConnectionInfo,
+  hasSufficientSpeedForVerification,
+  scheduleIdleTask,
+} from './lib/network/speedGate';
+const ImageLightboxModal = React.lazy(() =>
+  import('./components/common/ImageLightboxModal').then((m) => ({ default: m.ImageLightboxModal }))
+);
+const AppSettingsModal = React.lazy(() => import('./components/settings/AppSettingsModal'));
+const AdminControlPanel = React.lazy(() => import('./components/admin/AdminControlPanel'));
+const ShopView = React.lazy(() => import('./components/social/ShopView'));
+const BlogWriteView = React.lazy(() =>
+  import('./components/social/BlogAndNewsViews').then((m) => ({ default: m.BlogWriteView }))
+);
+const BlogView = React.lazy(() =>
+  import('./components/social/BlogAndNewsViews').then((m) => ({ default: m.BlogView }))
+);
+const NewsView = React.lazy(() =>
+  import('./components/social/BlogAndNewsViews').then((m) => ({ default: m.NewsView }))
+);
+const NotificationTestView = React.lazy(() => import('./components/settings/NotificationTestView'));
 import { safeCookie } from './lib/storage/cookie';
 import { 
   isPasskeySupported, 
@@ -74,21 +94,21 @@ const WaseStickerMaker = React.lazy(() => import('./components/studio/WaseSticke
 const FriendQrModal = React.lazy(() => import('./components/social/FriendQrModal'));
 const RoomSettingsModal = React.lazy(() => import('./components/chat/RoomSettingsModal'));
 const RoomMembersModal = React.lazy(() => import('./components/chat/RoomMembersModal'));
+const PollEmbedCard = React.lazy(() => import('./components/chat/PollsGiftsModals').then((m) => ({ default: m.PollEmbedCard })));
+const GiftEmbedCard = React.lazy(() => import('./components/chat/PollsGiftsModals').then((m) => ({ default: m.GiftEmbedCard })));
+const PollComposerModal = React.lazy(() => import('./components/chat/PollsGiftsModals').then((m) => ({ default: m.PollComposerModal })));
+const CoinGiftModal = React.lazy(() => import('./components/chat/PollsGiftsModals').then((m) => ({ default: m.CoinGiftModal })));
 import {
-  PollEmbedCard,
-  GiftEmbedCard,
-  PollComposerModal,
-  CoinGiftModal,
   type PollItem,
   type CoinGiftItem,
   type CreatePollInput,
   type SendGiftInput,
 } from './components/chat/PollsGiftsModals';
+const BookmarkPickerModal = React.lazy(() => import('./components/social/BookmarkModals').then((m) => ({ default: m.BookmarkPickerModal })));
+const BookmarkListEditModal = React.lazy(() => import('./components/social/BookmarkModals').then((m) => ({ default: m.BookmarkListEditModal })));
+const RoomBookmarksDrawer = React.lazy(() => import('./components/social/BookmarkModals').then((m) => ({ default: m.RoomBookmarksDrawer })));
+const ShareBookmarkListModal = React.lazy(() => import('./components/social/BookmarkModals').then((m) => ({ default: m.ShareBookmarkListModal })));
 import {
-  BookmarkPickerModal,
-  BookmarkListEditModal,
-  RoomBookmarksDrawer,
-  ShareBookmarkListModal,
   computeBookmarkDocId,
   formatBookmarkShareText,
   MAX_BOOKMARKS,
@@ -98,10 +118,10 @@ import {
   type BookmarkListItem,
   type BookmarkTargetType,
   type ShareTargetRoomOption,
-} from './components/social/BookmarkModals';
+} from './lib/social/bookmarkHelpers';
+const MentionSuggestOverlay = React.lazy(() => import('./components/chat/MentionsInboxModals').then((m) => ({ default: m.MentionSuggestOverlay })));
+const NotificationInboxModal = React.lazy(() => import('./components/chat/MentionsInboxModals').then((m) => ({ default: m.NotificationInboxModal })));
 import {
-  MentionSuggestOverlay,
-  NotificationInboxModal,
   extractMentionUserIds,
   textMentionsUser,
   getActiveMentionQuery,
@@ -111,9 +131,10 @@ import {
   type InboxNotificationItem,
   type InboxNotificationType,
   type MentionCandidate,
-} from './components/chat/MentionsInboxModals';
+} from './lib/chat/mentionHelpers';
 import OfficialBadge, { isOfficialUserVerified } from './components/common/OfficialBadge';
-import TimelinePrivacyModal, {
+const TimelinePrivacyModal = React.lazy(() => import('./components/social/TimelinePrivacyModal'));
+import {
   TimelineLockBadge,
   TIMELINE_VISIBILITY_OPTIONS,
   canViewByVisibility,
@@ -127,7 +148,7 @@ import TimelinePrivacyModal, {
   getUserTimelineVisibility,
   isLockedAccount,
   type TimelineVisibility,
-} from './components/social/TimelinePrivacyModal';
+} from './lib/social/timelinePrivacyHelpers';
 
 const ADMIN_USERS = ["Mutsu_0120", "Mutsu_0120sub", "wasechat_develop",];
 const appId = 'c_68da442d1d346823_migration_html-842';
@@ -162,12 +183,19 @@ const detectInitialLowDataMode = (): boolean => {
     if (saved === 'true') return true;
     if (saved === 'false') return false;
     const conn = (navigator as any)?.connection || (navigator as any)?.mozConnection || (navigator as any)?.webkitConnection;
-    if (conn) {
-      if (conn.saveData === true) return true;
-      if (conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g') return true;
-    }
+    if (isSlowConnectionInfo(conn)) return true;
   } catch {}
   return false;
+};
+
+const estimateDataUrlKb = (src?: string | null): number | null => {
+  if (!src || typeof src !== 'string') return null;
+  if (src.startsWith('data:')) {
+    const commaIdx = src.indexOf(',');
+    const b64Len = commaIdx >= 0 ? src.length - commaIdx - 1 : src.length;
+    return Math.max(1, Math.round((b64Len * 0.75) / 1024));
+  }
+  return null;
 };
 
 const stripHeavyInlineImages = <T extends Record<string, any>>(items: T[], maxCount: number): T[] => {
@@ -200,6 +228,36 @@ const persistListLight = (key: string, items: any[], maxCount: number, storage: 
   } catch {}
 };
 
+const persistUsersLight = (safeDict: Record<string, any>, storage: { setItem: (k: string, v: string) => void }) => {
+  try {
+    const lightDict: Record<string, any> = {};
+    Object.keys(safeDict || {}).forEach((k) => {
+      const u = safeDict[k];
+      if (!u || typeof u !== 'object') return;
+      if (typeof u.avatarUrl === 'string' && u.avatarUrl.startsWith('data:') && u.avatarUrl.length > 4096) {
+        lightDict[k] = { ...u, avatarUrl: '' };
+      } else {
+        lightDict[k] = u;
+      }
+    });
+    storage.setItem('wase_db_users', JSON.stringify(lightDict));
+  } catch {}
+};
+
+let cachedSupportsWebp: boolean | null = null;
+const supportsWebpEncoding = (): boolean => {
+  if (cachedSupportsWebp !== null) return cachedSupportsWebp;
+  try {
+    const c = document.createElement('canvas');
+    c.width = 2;
+    c.height = 2;
+    cachedSupportsWebp = c.toDataURL('image/webp').startsWith('data:image/webp');
+  } catch {
+    cachedSupportsWebp = false;
+  }
+  return cachedSupportsWebp;
+};
+
 const compressImage = (base64Str: string, isLowData = false): Promise<string> => {
   return new Promise((resolve) => {
     const img = new Image();
@@ -208,8 +266,8 @@ const compressImage = (base64Str: string, isLowData = false): Promise<string> =>
       const canvas = document.createElement("canvas");
       let width = img.width;
       let height = img.height;
-      const MAX_WIDTH = isLowData ? 520 : 720;
-      const MAX_HEIGHT = isLowData ? 520 : 720;
+      const MAX_WIDTH = isLowData ? 480 : 720;
+      const MAX_HEIGHT = isLowData ? 480 : 720;
 
       if (width > height) {
         if (width > MAX_WIDTH) {
@@ -226,10 +284,25 @@ const compressImage = (base64Str: string, isLowData = false): Promise<string> =>
       canvas.width = width;
       canvas.height = height;
       const ctx = canvas.getContext("2d");
-      ctx?.drawImage(img, 0, 0, width, height);
-      const compressed = canvas.toDataURL("image/jpeg", isLowData ? 0.5 : 0.62);
-      // 端末側のIndexedDBに高画質原本をベストエフォート保存（復元時に利用）
-      saveLocalHdImage(compressed, base64Str).catch(() => {});
+      if (ctx) {
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = isLowData ? 'medium' : 'high';
+        ctx.drawImage(img, 0, 0, width, height);
+      }
+      const mime = supportsWebpEncoding() ? 'image/webp' : 'image/jpeg';
+      const quality = isLowData ? 0.48 : 0.62;
+      let compressed = canvas.toDataURL(mime, quality);
+      if (mime === 'image/webp' && compressed.length > base64Str.length) {
+        compressed = canvas.toDataURL('image/jpeg', quality);
+      }
+      // 端末側のIndexedDBに高画質原本をアイドル時にベストエフォート保存（軽量モード時はスキップ）
+      if (!isLowData) {
+        setTimeout(() => {
+          import('./lib/media/imageRestore')
+            .then((m) => m.saveLocalHdImage(compressed, base64Str))
+            .catch(() => {});
+        }, 400);
+      }
       resolve(compressed);
     };
     img.onerror = () => {
@@ -502,7 +575,7 @@ const UserAvatarComponent = ({ userId, sizeClass = "w-11 h-11 text-sm font-extra
   if (safeAvatar) {
     return (
       <div className={`${sizeClass} rounded-full overflow-hidden flex items-center justify-center shrink-0 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800`}>
-        <img src={safeAvatar} alt={userId} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+        <img src={safeAvatar} alt={userId} loading="lazy" decoding="async" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
       </div>
     );
   }
@@ -615,6 +688,10 @@ const renderPolicyText = (text: string) => {
 
 export default function App() {
   const [isDbReady, setIsDbReady] = useState(false);
+  const [bootTier2Ready, setBootTier2Ready] = useState(false);
+  const [initialLoadSettled, setInitialLoadSettled] = useState(false);
+  const [measuredBootLatencyMs, setMeasuredBootLatencyMs] = useState<number | null>(null);
+  const [speedVerifyTrigger, setSpeedVerifyTrigger] = useState(0);
   const [firebaseStatus, setFirebaseStatus] = useState("connecting");
   const [firebaseError, setFirebaseError] = useState("");
   const [currentUser, setCurrentUser] = useState<any>(null);
@@ -673,10 +750,8 @@ export default function App() {
 
   useEffect(() => {
     isPasskeySupported().then(supported => setIsPasskeyAvail(supported));
-    getOrCreateHybridKemKeypair()
-      .then(() => setHybridKemReady(true))
-      .catch(() => setHybridKemReady(false));
   }, []);
+
 
   // ログインユーザーセッションおよびテーマ設定の耐量子改ざん検知シール付き同期
   useEffect(() => {
@@ -838,6 +913,7 @@ export default function App() {
 
   const [allMessages, setAllMessages] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_all_messages'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
   const [lowDataMode, setLowDataMode] = useState<boolean>(() => detectInitialLowDataMode());
+  const [timelineLimitBoost, setTimelineLimitBoost] = useState<number>(0);
   const [revealedImageIds, setRevealedImageIds] = useState<Record<string, boolean>>({});
   const [chatSearchQuery, setChatSearchQuery] = useState<string>('');
   const [isMobileChatSearchOpen, setIsMobileChatSearchOpen] = useState<boolean>(false);
@@ -885,8 +961,8 @@ export default function App() {
   });
   const [newsList, setNewsList] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_news_list'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr.filter(Boolean) : DEFAULT_NEWS_LIST; } catch(e) { return DEFAULT_NEWS_LIST; } });
   
-  const [policyTerms, setPolicyTerms] = useState<string>(() => safeStorage.getItem('wase_policy_terms') || DEFAULT_TERMS);
-  const [policyPrivacy, setPolicyPrivacy] = useState<string>(() => safeStorage.getItem('wase_policy_privacy') || DEFAULT_PRIVACY);
+  const [policyTerms, setPolicyTerms] = useState<string>(() => safeStorage.getItem('wase_policy_terms') || '');
+  const [policyPrivacy, setPolicyPrivacy] = useState<string>(() => safeStorage.getItem('wase_policy_privacy') || '');
   const [activePolicyDoc, setActivePolicyDoc] = useState<'privacy' | 'terms' | null>(() => {
     try {
       const p = window.location.pathname.replace(/\/+$/, '');
@@ -898,8 +974,8 @@ export default function App() {
   const [adminTermsInput, setAdminTermsInput] = useState<string>('');
   const [adminPrivacyInput, setAdminPrivacyInput] = useState<string>('');
   
-  const [shopStickerPacks, setShopStickerPacks] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_shop_stickers'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr : DEFAULT_STICKERS; } catch(e) { return DEFAULT_STICKERS; } });
-  const [shopThemes, setShopThemes] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_shop_themes'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr : DEFAULT_THEMES; } catch(e) { return DEFAULT_THEMES; } });
+  const [shopStickerPacks, setShopStickerPacks] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_shop_stickers'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
+  const [shopThemes, setShopThemes] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_shop_themes'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
   const [shopTab, setShopTab] = useState('stickers');
 
   const [polls, setPolls] = useState<PollItem[]>([]);
@@ -973,6 +1049,17 @@ export default function App() {
   
   // Google / Email / Passkey 認証 & 引き継ぎ用 State
   const [authTab, setAuthTab] = useState<'google' | 'email' | 'passkey'>('google');
+
+  // パスキータブを開いている未ログイン時のみ耐量子KEM鍵を先行準備（通常起動時は負荷軽減のため読込後の速度判定後に実施）
+  useEffect(() => {
+    if (loginUser || hybridKemReady || authTab !== 'passkey') return;
+    const timer = setTimeout(() => {
+      getOrCreateHybridKemKeypair()
+        .then(() => setHybridKemReady(true))
+        .catch(() => setHybridKemReady(false));
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [loginUser, hybridKemReady, authTab]);
   const [emailInput, setEmailInput] = useState('');
   const [emailPassInput, setEmailPassInput] = useState('');
   const [isEmailRegister, setIsEmailRegister] = useState(false);
@@ -1248,7 +1335,7 @@ export default function App() {
   const [dismissedAvatarResetAt, setDismissedAvatarResetAt] = useState<number>(0);
   const [notifPermission, setNotifPermission] = useState(typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'default');
 
-  // ページフォーカス時や定期的に通知権限の変更をチェックする
+  // ページフォーカス・権限イベント・設定画面表示時に通知権限をチェックする（1秒ポーリング廃止）
   useEffect(() => {
     if (typeof window === 'undefined' || !('Notification' in window)) return;
     const updatePermission = () => {
@@ -1257,13 +1344,27 @@ export default function App() {
     updatePermission();
     window.addEventListener('focus', updatePermission);
     document.addEventListener('visibilitychange', updatePermission);
-    const interval = setInterval(updatePermission, 1000);
+    let permStatus: PermissionStatus | null = null;
+    if (navigator.permissions?.query) {
+      navigator.permissions.query({ name: 'notifications' as PermissionName }).then((status) => {
+        permStatus = status;
+        status.addEventListener('change', updatePermission);
+      }).catch(() => {});
+    }
     return () => {
       window.removeEventListener('focus', updatePermission);
       document.removeEventListener('visibilitychange', updatePermission);
-      clearInterval(interval);
+      if (permStatus) {
+        try { permStatus.removeEventListener('change', updatePermission); } catch {}
+      }
     };
   }, []);
+
+  useEffect(() => {
+    if ((isSettingsOpen || room === 'notification_test') && typeof window !== 'undefined' && 'Notification' in window) {
+      setNotifPermission(Notification.permission);
+    }
+  }, [isSettingsOpen, room]);
 
   // 画面リサイズ時にモバイル用サイドバーを安全に閉じる
   const [windowWidth, setWindowWidth] = useState(typeof window !== 'undefined' ? window.innerWidth : 1024);
@@ -1447,9 +1548,13 @@ export default function App() {
   useEffect(() => {
     if (loginUser && hasActiveFirebaseOwnership) {
       const updatePresence = () => fb.upd(getDocRef('users', loginUser.id), { lastActive: Date.now() }).catch(()=>{});
-      updatePresence();
+      // 起動直後の書き込みRPCとsnapshotエコーを避けるため初回更新を3.5秒遅延
+      const bootTimer = setTimeout(updatePresence, 3500);
       const interval = setInterval(updatePresence, 3 * 60 * 1000); // 3 minutes
-      return () => clearInterval(interval);
+      return () => {
+        clearTimeout(bootTimer);
+        clearInterval(interval);
+      };
     }
   }, [loginUser?.id, hasActiveFirebaseOwnership]);
 
@@ -1473,13 +1578,14 @@ export default function App() {
         }).catch(() => {});
       }
     };
-    updateLastRead(true);
+    const bootTimer = setTimeout(() => updateLastRead(true), 2500);
     const interval = setInterval(() => updateLastRead(false), 20 * 1000);
     const onVisChange = () => {
       if (document.visibilityState === 'visible') updateLastRead(true);
     };
     document.addEventListener('visibilitychange', onVisChange);
     return () => {
+      clearTimeout(bootTimer);
       clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisChange);
     };
@@ -2152,6 +2258,201 @@ export default function App() {
     }
   }, [isSettingsOpen]);
 
+  // 回線状態の変化・低速通信（通信制限）の自動検知 ＋ 速度回復時の遅延再検証トリガー
+  const timelineFetchStartRef = useRef<number>(Date.now());
+  const slowNetPromptedRef = useRef<boolean>(false);
+  const loginUserRef = useRef<any>(loginUser);
+  useEffect(() => { loginUserRef.current = loginUser; }, [loginUser]);
+  const myE2eeKeyPairRef = useRef<StoredE2eeKeyPair | null>(myE2eeKeyPair);
+  useEffect(() => { myE2eeKeyPairRef.current = myE2eeKeyPair; }, [myE2eeKeyPair]);
+  const postLoadVerifyDoneKeyRef = useRef<string>('');
+  const lastPostLoadVerifyAttemptRef = useRef<number>(0);
+
+  useEffect(() => {
+    const conn = getNetworkConnection();
+    const triggerIfRecovered = () => {
+      if (initialLoadSettled && !postLoadVerifyDoneKeyRef.current) {
+        const check = hasSufficientSpeedForVerification({
+          lowDataMode,
+          measuredLatencyMs: measuredBootLatencyMs,
+        });
+        if (check.ok) {
+          setSpeedVerifyTrigger((n) => n + 1);
+        }
+      }
+    };
+    const onConnChange = () => {
+      try {
+        const explicitPref = safeStorage.getItem('wase_low_data_mode');
+        if (explicitPref !== 'false' && isSlowConnectionInfo(conn)) {
+          setLowDataMode((prev) => {
+            if (!prev) {
+              showToast('📡 回線が低速なため「軽量・通信節約モード」を自動ONにしました');
+            }
+            return true;
+          });
+        } else {
+          triggerIfRecovered();
+        }
+      } catch {}
+    };
+    const onOnline = () => {
+      triggerIfRecovered();
+    };
+    if (conn && typeof conn.addEventListener === 'function') {
+      conn.addEventListener('change', onConnChange);
+    }
+    window.addEventListener('online', onOnline);
+    return () => {
+      try { conn?.removeEventListener?.('change', onConnChange); } catch {}
+      window.removeEventListener('online', onOnline);
+    };
+  }, [initialLoadSettled, lowDataMode, measuredBootLatencyMs]);
+
+  // 初回ロード完了のフォールバック判定（オフライン/キャッシュヒット時でも読み込み後に遷移）
+  useEffect(() => {
+    if (!isDbReady || !currentUser) {
+      setInitialLoadSettled(false);
+      postLoadVerifyDoneKeyRef.current = '';
+      return;
+    }
+    const timer = setTimeout(() => {
+      setInitialLoadSettled(true);
+    }, 2800);
+    return () => clearTimeout(timer);
+  }, [isDbReady, currentUser?.uid]);
+
+  // 読み込み完了後：通信速度が十分な場合のみサーバー状態・E2EE鍵・認証を再検証する
+  useEffect(() => {
+    if (!initialLoadSettled || !isDbReady || !currentUser?.uid) return;
+    const verifyKey = `${currentUser.uid}:${loginUser?.id || 'guest'}`;
+    if (postLoadVerifyDoneKeyRef.current === verifyKey) return;
+
+    const speedCheck = hasSufficientSpeedForVerification({
+      lowDataMode,
+      measuredLatencyMs: measuredBootLatencyMs,
+    });
+    if (!speedCheck.ok) return;
+
+    const now = Date.now();
+    if (now - lastPostLoadVerifyAttemptRef.current < 15000) return;
+
+    let cancelled = false;
+    const cancelIdle = scheduleIdleTask(() => {
+      if (cancelled) return;
+      lastPostLoadVerifyAttemptRef.current = Date.now();
+
+      (async () => {
+        try {
+          const ping = await testConnection();
+          if (cancelled) return;
+          if (typeof ping.latencyMs === 'number') {
+            setMeasuredBootLatencyMs(ping.latencyMs);
+          }
+          if (!ping.ok || ping.offline || (typeof ping.latencyMs === 'number' && ping.latencyMs >= 2600)) {
+            return;
+          }
+
+          const activeLogin = loginUserRef.current;
+          if (activeLogin?.id) {
+            const [userServerSnap, banServerSnap] = await Promise.all([
+              fb.getDocFromServer(getDocRef('users', activeLogin.id)).catch(() => null),
+              fb.getDocFromServer(getDocRef('bans', activeLogin.id)).catch(() => null),
+            ]);
+            if (cancelled) return;
+
+            if (banServerSnap && banServerSnap.exists?.() && banServerSnap.data()?.banned) {
+              setBanList((prev) => (prev.includes(activeLogin.id) ? prev : [...prev, activeLogin.id]));
+              setLoginUser(null);
+              safeStorage.removeItem('wase_login_user');
+              setRoom('timeline');
+              showToast('このアカウントは現在制限されています');
+              postLoadVerifyDoneKeyRef.current = verifyKey;
+              return;
+            }
+
+            if (userServerSnap && userServerSnap.exists?.()) {
+              const freshUser: any = { id: userServerSnap.id, ...userServerSnap.data() };
+              delete freshUser.pass;
+              delete freshUser.secretQuestion;
+              delete freshUser.secretAnswer;
+              delete freshUser.masterKey;
+              setDbUsers((prev: any) => ({ ...(prev || {}), [freshUser.id]: freshUser }));
+              setLoginUser((prev: any) => {
+                if (!prev || prev.id !== freshUser.id) return prev;
+                if (freshUser.pinnedTweet !== undefined) setPinnedTweetId(freshUser.pinnedTweet || null);
+                return freshUser;
+              });
+            }
+
+            const kp = myE2eeKeyPairRef.current;
+            if (hasActiveFirebaseOwnership && kp?.pubB64) {
+              const vaultServerSnap: any = await fb.getDocFromServer(getDocRef('e2ee_key_vaults', activeLogin.id)).catch(() => null);
+              if (cancelled) return;
+              if (vaultServerSnap && vaultServerSnap.exists?.()) {
+                const vaultData = vaultServerSnap.data() as E2eeKeyVaultRecord;
+                if (vaultData?.ciphertextB64) {
+                  setE2eeCloudVault(vaultData);
+                  const lastReverifyAt = Number(safeStorage.getItem(`wase_vault_reverified_at_${activeLogin.id}`) || 0);
+                  if (Date.now() - lastReverifyAt > 15 * 60 * 1000) {
+                    const legacyPass = await deriveLegacyAutoVaultPassphrase(activeLogin.id);
+                    const legacyDec = await decryptKeyVaultFromCloud({
+                      userId: activeLogin.id,
+                      vault: vaultData,
+                      passphrase: legacyPass,
+                    });
+                    if (cancelled) return;
+                    safeStorage.setItem(`wase_vault_reverified_at_${activeLogin.id}`, String(Date.now()));
+                    if (legacyDec.ok && legacyDec.keyPair) {
+                      setE2eeAutoSyncStatus('legacy_auto_detected');
+                    } else if (vaultData.pubB64 === kp.pubB64) {
+                      setE2eeAutoSyncStatus('zero_knowledge_synced');
+                    } else {
+                      setE2eeAutoSyncStatus('needs_passphrase');
+                    }
+                  } else if (vaultData.pubB64 === kp.pubB64) {
+                    setE2eeAutoSyncStatus((prev) => (prev === 'legacy_auto_detected' ? prev : 'zero_knowledge_synced'));
+                  } else {
+                    setE2eeAutoSyncStatus('needs_passphrase');
+                  }
+                  setE2eeCloudVaultChecked(true);
+                }
+              } else if (vaultServerSnap && vaultServerSnap.exists && !vaultServerSnap.exists()) {
+                setE2eeCloudVault(null);
+                setE2eeAutoSyncStatus('local_only');
+                setE2eeCloudVaultChecked(true);
+              }
+            }
+          }
+
+          if (!hybridKemReady) {
+            getOrCreateHybridKemKeypair()
+              .then(() => { if (!cancelled) setHybridKemReady(true); })
+              .catch(() => {});
+          }
+
+          postLoadVerifyDoneKeyRef.current = verifyKey;
+        } catch {}
+      })();
+    }, 1400);
+
+    return () => {
+      cancelled = true;
+      cancelIdle();
+    };
+  }, [initialLoadSettled, isDbReady, currentUser?.uid, loginUser?.id, hasActiveFirebaseOwnership, lowDataMode, measuredBootLatencyMs, speedVerifyTrigger, hybridKemReady]);
+
+  // Tier-2 補助コレクションはタイムライン/認証の初期通信を優先するため450ms遅延して開始
+  useEffect(() => {
+    if (!isDbReady || !currentUser) {
+      setBootTier2Ready(false);
+      return;
+    }
+    const timer = setTimeout(() => setBootTier2Ready(true), 450);
+    return () => clearTimeout(timer);
+  }, [isDbReady, currentUser]);
+
+  // Tier-1 基本コレクション購読（usersキャッシュ有りの場合はTL優先のため180ms後回し）
   useEffect(() => {
     if (!isDbReady || !currentUser) return;
     const oS = (c:string, cb:(arr:any[], dict?:any)=>void) => fb.onSnap(getColRef(c), (snap:any) => { 
@@ -2177,108 +2478,45 @@ export default function App() {
       cb(list, dict); 
     }, (err:any) => {
       console.warn("oS Warning/Fallback:", c, err);
-      // フォールバック: キャッシュデータを活用し、致命的クラッシュを防ぐ
     });
 
-    const oQ = (q:any, cb:(arr:any[])=>void, qName: string) => fb.onSnap(q, (snap:any) => { 
-      const list:any[]=[]; 
-      let localDeleted:string[]=[]; 
-      try { 
-        const s = safeStorage.getItem('wase_deleted_docs'); 
-        if (s) { const parsed = JSON.parse(s); if (Array.isArray(parsed)) localDeleted = parsed; } 
-      } catch(e){} 
-      snap.forEach((doc:any) => { 
-        if (localDeleted.includes(doc.id)) return; 
-        list.push({id:doc.id, ...doc.data()});
-      }); 
-      cb(list); 
-    }, (err:any) => {
-      console.warn("oQ Warning/Fallback:", qName, err);
-    });
-    
-    const tQ = fb.query(getColRef('timeline'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 20 : 30));
-    const bQ = fb.query(getColRef('blogs'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 10 : 15));
-    const mQ = fb.query(getColRef('messages'), fb.where('roomId', '==', 'public'), fb.orderBy(fb.documentId()), fb.limitToLast(lowDataMode ? 30 : 50));
-    const rQ = fb.query(getColRef('replies'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 25 : 35));
-    const sQ = fb.query(getColRef('stories'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 10 : 15));
-
-    const u1 = oQ(tQ, (list) => { 
-      (async () => {
-        const k = await deriveSharedScopeAesKey('timeline');
-        const decList = k
-          ? await Promise.all(list.map((item) => decryptRecordFields(k, item, ['t'], ['img'], 'timeline')))
-          : list;
-        setTweets(decList);
-        persistListLight('wase_tweets', decList, 30, safeStorage);
-      })();
-    }, 'timeline');
-    const u1_s = oQ(sQ, (list) => {
-      (async () => {
-        const k = await deriveSharedScopeAesKey('stories');
-        const decList = k
-          ? await Promise.all(list.map((item) => decryptRecordFields(k, item, ['t'], ['img'], 'stories')))
-          : list;
-        setStories(decList);
-        persistListLight('wase_stories', decList, 15, safeStorage);
-      })();
-    }, 'stories');
-    const ub = oQ(bQ, (list) => {
-      (async () => {
-        const k = await deriveSharedScopeAesKey('blogs');
-        const decList = k
-          ? await Promise.all(list.map((item) => decryptRecordFields(k, item, ['title', 'content'], [], 'blogs')))
-          : list;
-        setBlogs(decList);
-        persistListLight('wase_blogs', decList, 15, safeStorage);
-      })();
-    }, 'blogs');
-    const u2 = oQ(mQ, list => {
-      setAllMessages(prev => {
-        const merged = [...list, ...prev.filter(m => m.roomId !== 'public')];
-        const unique = Array.from(new Map(merged.map(item => [item.id, item])).values());
-        persistMessagesLight(unique, safeStorage);
-        return unique;
-      });
-    }, 'public_messages');
-    const u3 = oQ(rQ, list => {
-      (async () => {
-        const k = await deriveSharedScopeAesKey('replies');
-        const decList = k
-          ? await Promise.all(list.map((item) => decryptRecordFields(k, item, ['t'], [], 'replies')))
-          : list;
-        setAllReplies(decList);
-        persistListLight('wase_all_replies', decList, 35, safeStorage);
-      })();
-    }, 'replies');
-    
-    const u4 = oS('users', (list, dict) => {
-      setDbUsers(dict);
-      const safeDict: any = {};
-      Object.keys(dict).forEach((k) => {
-        safeDict[k] = sanitizePublicUserRecord(dict[k]);
-      });
-      if (typeof window !== 'undefined') {
-        (window as any).wase_db_users = safeDict;
-      }
-      safeStorage.setItem('wase_db_users', JSON.stringify(safeDict));
-      setLoginUser((prev:any) => {
-        if(prev && dict[prev.id]) {
-          const fresh = { ...dict[prev.id] };
-          delete fresh.pass;
-          delete fresh.secretQuestion;
-          delete fresh.secretAnswer;
-          delete fresh.masterKey;
-          setPinnedTweetId(fresh.pinnedTweet || null);
-          return fresh;
+    let cancelUsersPersist: (() => void) | null = null;
+    let u4: () => void = () => {};
+    let u4Timer: any = null;
+    const startUsersSub = () => {
+      u4 = oS('users', (list, dict) => {
+        setDbUsers(dict);
+        const safeDict: any = {};
+        Object.keys(dict).forEach((k) => {
+          safeDict[k] = sanitizePublicUserRecord(dict[k]);
+        });
+        if (typeof window !== 'undefined') {
+          (window as any).wase_db_users = safeDict;
         }
-        return prev;
+        if (cancelUsersPersist) cancelUsersPersist();
+        cancelUsersPersist = scheduleIdleTask(() => {
+          persistUsersLight(safeDict, safeStorage);
+        }, 600);
+        setLoginUser((prev:any) => {
+          if(prev && dict[prev.id]) {
+            const fresh = { ...dict[prev.id] };
+            delete fresh.pass;
+            delete fresh.secretQuestion;
+            delete fresh.secretAnswer;
+            delete fresh.masterKey;
+            setPinnedTweetId(fresh.pinnedTweet || null);
+            return fresh;
+          }
+          return prev;
+        });
       });
-    });
-    const u6 = oS('news', list => { 
-      list.sort((a,b)=>(b.time||0)-(a.time||0)); 
-      setNewsList(list); 
-      safeStorage.setItem('wase_news_list', JSON.stringify(list));
-    });
+    };
+    const hasCachedUsers = Object.keys(dbUsersRef.current || {}).length > 0;
+    if (hasCachedUsers) {
+      u4Timer = setTimeout(startUsersSub, 180);
+    } else {
+      startUsersSub();
+    }
 
     // bans は管理者のみコレクション全件を監視。一般ユーザーは自身のIDのBANドキュメントのみを監視。
     let u7: () => void = () => {};
@@ -2290,7 +2528,7 @@ export default function App() {
       )
     );
     if (isAdminUser) {
-      u7 = oS('bans', (list, dict) => { 
+      u7 = oS('bans', (list) => { 
         const bans:any[]=[]; 
         list.forEach(d=>{if(d.banned)bans.push(d.id)}); 
         setBanList(bans); 
@@ -2312,7 +2550,7 @@ export default function App() {
 
     const u8 = oS('rooms', list => { 
       const dict:any={'public':'公開チャット部屋'}; 
-      const tDict:any={'public_24h':'スレッド'};
+      const tDict:any={'public_24h':'スレッド'}; 
       setAllRoomsList(list);
       list.forEach(d=>{
         if (!d.isPrivate) {
@@ -2324,32 +2562,259 @@ export default function App() {
       setThreadRooms(tDict);
       safeStorage.setItem('wase_public_rooms', JSON.stringify(dict));
     });
-    const u9 = oS('shop_stickers', list => setShopStickerPacks(list));
-    const u10 = oS('shop_themes', list => setShopThemes(list));
-    const u11 = oS('policy', list => {
-      const doc = list.find(d => d.id === 'terms_and_privacy');
-      if (doc) {
-        setPolicyTerms(doc.terms || DEFAULT_TERMS);
-        setPolicyPrivacy(doc.privacy || DEFAULT_PRIVACY);
-        safeStorage.setItem('wase_policy_terms', doc.terms || DEFAULT_TERMS);
-        safeStorage.setItem('wase_policy_privacy', doc.privacy || DEFAULT_PRIVACY);
-      } else {
-        setPolicyTerms(DEFAULT_TERMS);
-        setPolicyPrivacy(DEFAULT_PRIVACY);
-        safeStorage.setItem('wase_policy_terms', DEFAULT_TERMS);
-        safeStorage.setItem('wase_policy_privacy', DEFAULT_PRIVACY);
-      }
-    });
 
-    return () => { [u1,u1_s,ub,u2,u3,u4,u6,u7,u8,u9,u10,u11].forEach(f=>f()); };
+    return () => {
+      if (u4Timer) clearTimeout(u4Timer);
+      if (cancelUsersPersist) cancelUsersPersist();
+      [u4,u7,u8].forEach(f=>f());
+    };
   }, [isDbReady, currentUser, loginUser?.id, loginUser?.role, isAdmin]);
 
-  // Dynamic subscription for friends (queries restricted to current user to satisfy rules)
+  // Tier-2 補助コレクション購読（stories, replies, news, policy は450ms後に遅延購読し初回描画・TLを高速化）
+  useEffect(() => {
+    if (!isDbReady || !currentUser || !bootTier2Ready) return;
+
+    const oQ = (q:any, cb:(arr:any[])=>void, qName: string) => fb.onSnap(q, (snap:any) => { 
+      const list:any[]=[]; 
+      let localDeleted:string[]=[]; 
+      try { 
+        const s = safeStorage.getItem('wase_deleted_docs'); 
+        if (s) { const parsed = JSON.parse(s); if (Array.isArray(parsed)) localDeleted = parsed; } 
+      } catch(e){} 
+      snap.forEach((doc:any) => { 
+        if (localDeleted.includes(doc.id)) return; 
+        list.push({id:doc.id, ...doc.data()});
+      }); 
+      cb(list); 
+    }, (err:any) => {
+      console.warn("oQ Warning/Fallback:", qName, err);
+    });
+
+    const rQ = fb.query(getColRef('replies'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 15 : 35));
+    const sQ = fb.query(getColRef('stories'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 6 : 15));
+    const nQ = fb.query(getColRef('news'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 6 : 20));
+
+    const u1_s = oQ(sQ, (list) => {
+      (async () => {
+        const k = await deriveSharedScopeAesKey('stories');
+        const decList = k
+          ? await Promise.all(list.map((item) => decryptRecordFields(k, item, ['t'], ['img'], 'stories')))
+          : list;
+        setStories(decList);
+        persistListLight('wase_stories', decList, 15, safeStorage);
+      })();
+    }, 'stories');
+
+    const u3 = oQ(rQ, list => {
+      (async () => {
+        const k = await deriveSharedScopeAesKey('replies');
+        const decList = k
+          ? await Promise.all(list.map((item) => decryptRecordFields(k, item, ['t'], [], 'replies')))
+          : list;
+        setAllReplies(decList);
+        persistListLight('wase_all_replies', decList, 35, safeStorage);
+      })();
+    }, 'replies');
+
+    const u6 = oQ(nQ, list => { 
+      list.sort((a,b)=>(b.time||0)-(a.time||0)); 
+      setNewsList(list); 
+      safeStorage.setItem('wase_news_list', JSON.stringify(list));
+    }, 'news');
+
+    // policyは常時リアルタイム購読せず、キャッシュ鮮度に応じて単発取得する（通信量削減）
+    try {
+      const lastPolicyFetch = Number(safeStorage.getItem('wase_policy_fetched_at') || 0);
+      const hasCachedPolicy = Boolean(safeStorage.getItem('wase_policy_terms'));
+      const policyTtl = lowDataMode ? 6 * 60 * 60 * 1000 : 30 * 60 * 1000;
+      if (!hasCachedPolicy || Date.now() - lastPolicyFetch > policyTtl) {
+        fb.getDoc(getDocRef('policy', 'terms_and_privacy')).then(async (docSnap: any) => {
+          if (docSnap && docSnap.exists()) {
+            const d = docSnap.data() || {};
+            let termsVal = d.terms || '';
+            let privacyVal = d.privacy || '';
+            if (!termsVal || !privacyVal) {
+              const defs = await import('./lib/constants/appDefaults');
+              if (!termsVal) termsVal = defs.DEFAULT_TERMS;
+              if (!privacyVal) privacyVal = defs.DEFAULT_PRIVACY;
+            }
+            setPolicyTerms(termsVal);
+            setPolicyPrivacy(privacyVal);
+            safeStorage.setItem('wase_policy_terms', termsVal);
+            safeStorage.setItem('wase_policy_privacy', privacyVal);
+            safeStorage.setItem('wase_policy_fetched_at', String(Date.now()));
+          }
+        }).catch(() => {});
+      }
+    } catch {}
+
+    return () => { [u1_s, u3, u6].forEach(f => f()); };
+  }, [isDbReady, currentUser, bootTier2Ready, lowDataMode]);
+
+  // タイムライン専用購読（もっと読み込む・低速回線検知・実測速度記録に対応）
+  useEffect(() => {
+    if (!isDbReady || !currentUser) return;
+    timelineFetchStartRef.current = Date.now();
+    const limitCount = (lowDataMode ? 12 : 25) + timelineLimitBoost;
+    const tQ = fb.query(getColRef('timeline'), fb.orderBy('time', 'desc'), fb.limit(limitCount));
+    const unsubTimeline = fb.onSnap(tQ, (snap: any) => {
+      const elapsed = Date.now() - timelineFetchStartRef.current;
+      if (!snap?.metadata?.fromCache) {
+        setMeasuredBootLatencyMs((prev) => (prev === null ? elapsed : prev));
+        setInitialLoadSettled(true);
+      }
+      if (!snap?.metadata?.fromCache && !slowNetPromptedRef.current && elapsed > 3200) {
+        slowNetPromptedRef.current = true;
+        try {
+          if (safeStorage.getItem('wase_low_data_mode') === null) {
+            setLowDataMode((prev) => {
+              if (!prev) {
+                showToast('📡 通信が低速なため「軽量・通信節約モード」を自動ONにしました');
+              }
+              return true;
+            });
+          }
+        } catch {}
+      }
+      const list: any[] = [];
+      let localDeleted: string[] = [];
+      try {
+        const s = safeStorage.getItem('wase_deleted_docs');
+        if (s) { const parsed = JSON.parse(s); if (Array.isArray(parsed)) localDeleted = parsed; }
+      } catch {}
+      snap.forEach((doc: any) => {
+        if (!localDeleted.includes(doc.id)) list.push({ id: doc.id, ...doc.data() });
+      });
+      (async () => {
+        const k = await deriveSharedScopeAesKey('timeline');
+        const decList = k
+          ? await Promise.all(list.map((item) => decryptRecordFields(k, item, ['t'], ['img'], 'timeline')))
+          : list;
+        setTweets(decList);
+        persistListLight('wase_tweets', decList, 30, safeStorage);
+      })();
+    }, (err: any) => {
+      console.warn('Timeline sub warning:', err);
+      setInitialLoadSettled(true);
+    });
+    return () => unsubTimeline();
+  }, [isDbReady, currentUser, lowDataMode, timelineLimitBoost]);
+
+  // ブログは「ブログ」画面を開いている時だけ購読する（初回起動時の大容量通信を削減）
+  useEffect(() => {
+    if (!isDbReady || !currentUser || room !== 'blog_view') return;
+    const bQ = fb.query(getColRef('blogs'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 8 : 15));
+    const unsubBlogs = fb.onSnap(bQ, (snap: any) => {
+      const list: any[] = [];
+      let localDeleted: string[] = [];
+      try {
+        const s = safeStorage.getItem('wase_deleted_docs');
+        if (s) { const parsed = JSON.parse(s); if (Array.isArray(parsed)) localDeleted = parsed; }
+      } catch {}
+      snap.forEach((doc: any) => {
+        if (!localDeleted.includes(doc.id)) list.push({ id: doc.id, ...doc.data() });
+      });
+      (async () => {
+        const k = await deriveSharedScopeAesKey('blogs');
+        const decList = k
+          ? await Promise.all(list.map((item) => decryptRecordFields(k, item, ['title', 'content'], [], 'blogs')))
+          : list;
+        setBlogs(decList);
+        persistListLight('wase_blogs', decList, 15, safeStorage);
+      })();
+    }, (err: any) => {
+      console.warn('Blogs sub warning:', err);
+    });
+    return () => unsubBlogs();
+  }, [isDbReady, currentUser, room, lowDataMode]);
+
+  // ショップのスタンプ・着せ替えはショップ/スタジオ/スタンプ選択/設定を開いた時だけ購読しキャッシュする
+  useEffect(() => {
+    if (!isDbReady || !currentUser) return;
+    const needsShopData =
+      room === 'shop' ||
+      room === 'sticker_maker' ||
+      isStickerMenuOpen ||
+      isTweetStickerMenuOpen ||
+      isSettingsOpen;
+    if (!needsShopData) return;
+
+    const uStickers = fb.onSnap(getColRef('shop_stickers'), (snap: any) => {
+      const list: any[] = [];
+      snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() }));
+      setShopStickerPacks(list);
+      try { persistListLight('wase_shop_stickers', list, 40, safeStorage); } catch {}
+    }, () => {});
+
+    const uThemes = fb.onSnap(getColRef('shop_themes'), (snap: any) => {
+      const list: any[] = [];
+      snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() }));
+      setShopThemes(list);
+      try { safeStorage.setItem('wase_shop_themes', JSON.stringify(list)); } catch {}
+    }, () => {});
+
+    return () => {
+      uStickers();
+      uThemes();
+    };
+  }, [isDbReady, currentUser, room, isStickerMenuOpen, isTweetStickerMenuOpen, isSettingsOpen]);
+
+  // スタンプ選択や規約モーダルを開いた際のみ初期定数チャンクを動的ロード
+  useEffect(() => {
+    if (!(activePolicyDoc || room === 'admin_settings') || (policyTerms && policyPrivacy)) return;
+    import('./lib/constants/appDefaults').then((defs) => {
+      setPolicyTerms((prev) => prev || defs.DEFAULT_TERMS);
+      setPolicyPrivacy((prev) => prev || defs.DEFAULT_PRIVACY);
+    }).catch(() => {});
+  }, [activePolicyDoc, room, policyTerms, policyPrivacy]);
+
+  useEffect(() => {
+    if (!(isStickerMenuOpen || isTweetStickerMenuOpen) || shopStickerPacks.length > 0) return;
+    import('./lib/constants/appDefaults').then((defs) => {
+      setShopStickerPacks((prev) => (prev.length > 0 ? prev : defs.DEFAULT_STICKERS));
+    }).catch(() => {});
+  }, [isStickerMenuOpen, isTweetStickerMenuOpen, shopStickerPacks.length]);
+
+  // 公開メインチャット('public')は実際に開いている時、またはトーク一覧表示中(非軽量時のみ最新3件)だけ購読する
+  useEffect(() => {
+    if (!isDbReady || !currentUser) return;
+    if (room !== 'public' && (lowDataMode || room !== 'messages')) return;
+    const countLimit = room === 'public' ? (lowDataMode ? 25 : 50) : 3;
+    const mQ = fb.query(
+      getColRef('messages'),
+      fb.where('roomId', '==', 'public'),
+      fb.orderBy(fb.documentId()),
+      fb.limitToLast(countLimit)
+    );
+    const uPublic = fb.onSnap(mQ, (snap: any) => {
+      const list: any[] = [];
+      let localDeleted: string[] = [];
+      try {
+        const s = safeStorage.getItem('wase_deleted_docs');
+        if (s) { const parsed = JSON.parse(s); if (Array.isArray(parsed)) localDeleted = parsed; }
+      } catch {}
+      snap.forEach((doc: any) => {
+        if (!localDeleted.includes(doc.id)) list.push({ id: doc.id, ...doc.data() });
+      });
+      setAllMessages((prev) => {
+        const merged = [...list, ...prev.filter((m) => m.roomId !== 'public')];
+        const unique = Array.from(new Map(merged.map((item) => [item.id, item])).values());
+        persistMessagesLight(unique, safeStorage);
+        return unique;
+      });
+    }, (err: any) => {
+      console.warn('Public messages sub warning:', err);
+    });
+    return () => uPublic();
+  }, [isDbReady, currentUser, room, lowDataMode]);
+
+  // Dynamic subscription for friends (Tier-2 遅延開始)
   useEffect(() => {
     if (!isDbReady || !currentUser || !loginUser) {
       setAllFriends([]);
       return;
     }
+    if (!bootTier2Ready) return;
 
     let list1: any[] = [];
     let list2: any[] = [];
@@ -2386,9 +2851,9 @@ export default function App() {
       unsub1();
       unsub2();
     };
-  }, [isDbReady, currentUser, loginUser?.id]);
+  }, [isDbReady, currentUser, loginUser?.id, bootTier2Ready]);
 
-  // Dynamic subscriptions for Real-Time Polls & Escrowed Coin Gifts (no composite indexes required)
+  // Dynamic subscriptions for Real-Time Polls & Escrowed Coin Gifts (Tier-2 遅延開始)
   useEffect(() => {
     const uid = fb.auth.currentUser?.uid || currentUser?.uid;
     if (!isDbReady || !currentUser || !loginUser?.id || !uid) {
@@ -2396,6 +2861,7 @@ export default function App() {
       setCoinGifts([]);
       return;
     }
+    if (!bootTier2Ready) return;
 
     let myPolls: PollItem[] = [];
     let participantPolls: PollItem[] = [];
@@ -2487,9 +2953,9 @@ export default function App() {
       unsubSentGifts();
       unsubRecvGifts();
     };
-  }, [isDbReady, currentUser?.uid, loginUser?.id]);
+  }, [isDbReady, currentUser?.uid, loginUser?.id, bootTier2Ready]);
 
-  // Dynamic subscriptions for owner-isolated Bookmarks & Curated Lists (free for all users)
+  // Dynamic subscriptions for owner-isolated Bookmarks & Curated Lists (Tier-2 遅延開始)
   useEffect(() => {
     const uid = fb.auth.currentUser?.uid || currentUser?.uid;
     if (!isDbReady || !currentUser || !loginUser?.id || !uid) {
@@ -2512,6 +2978,8 @@ export default function App() {
         if (Array.isArray(parsedLists)) setBookmarkLists(parsedLists);
       }
     } catch {}
+
+    if (!bootTier2Ready) return;
 
     const unsubBookmarks = fb.onSnap(
       fb.query(getColRef('bookmarks'), fb.where('ownerUid', '==', uid), fb.limit(MAX_BOOKMARKS)),
@@ -2550,9 +3018,9 @@ export default function App() {
       unsubBookmarks();
       unsubLists();
     };
-  }, [isDbReady, currentUser?.uid, loginUser?.id]);
+  }, [isDbReady, currentUser?.uid, loginUser?.id, bootTier2Ready]);
 
-  // Real-time subscription for recipient-isolated Dedicated Notification Inbox (@mentions, replies, likes)
+  // Real-time subscription for recipient-isolated Dedicated Notification Inbox (Tier-2 遅延開始)
   useEffect(() => {
     const uid = fb.auth.currentUser?.uid || currentUser?.uid;
     if (!isDbReady || !currentUser || !loginUser?.id || !uid) {
@@ -2569,6 +3037,8 @@ export default function App() {
         if (Array.isArray(parsed)) setInboxNotifications(parsed);
       }
     } catch {}
+
+    if (!bootTier2Ready) return;
 
     const unsubInbox = fb.onSnap(
       fb.query(
@@ -2607,7 +3077,7 @@ export default function App() {
     );
 
     return () => unsubInbox();
-  }, [isDbReady, currentUser?.uid, loginUser?.id]);
+  }, [isDbReady, currentUser?.uid, loginUser?.id, bootTier2Ready]);
 
   useEffect(() => {
     if (!focusedTweetId || room !== 'timeline') return;
@@ -2677,7 +3147,7 @@ export default function App() {
       getColRef('messages'),
       fb.where('roomId', '==', room),
       fb.orderBy(fb.documentId()),
-      fb.limitToLast(lowDataMode ? 40 : 65)
+      fb.limitToLast(lowDataMode ? 25 : 65)
     );
 
     const unsub = fb.onSnap(q, (snap: any) => {
@@ -2698,21 +3168,21 @@ export default function App() {
     return () => unsub();
   }, [isDbReady, currentUser, loginUser?.id, room, lowDataMode]);
 
-  // Dynamic subscription for DM notifications for offline/background conversations
+  // Dynamic subscription for DM notifications for offline/background conversations (Tier-2 遅延開始)
   useEffect(() => {
-    if (!isDbReady || !currentUser || !loginUser) return;
+    if (!isDbReady || !currentUser || !loginUser || !bootTier2Ready) return;
 
     const unsubs: (() => void)[] = [];
     const uid = fb.auth.currentUser?.uid || currentUser?.uid || '';
 
-    // 1. Participant-scoped DM listener (also catches non-friend/follower DMs)
+    // 1. Participant-scoped DM listener (single stream covering modern DMs)
     if (uid) {
       try {
         const dmPartQ = fb.query(
           getColRef('messages'),
           fb.where('participantUids', 'array-contains', uid),
           fb.orderBy(fb.documentId()),
-          fb.limitToLast(lowDataMode ? 20 : 35)
+          fb.limitToLast(lowDataMode ? 10 : 25)
         );
         const unsubPart = fb.onSnap(dmPartQ, (snap: any) => {
           const list: any[] = [];
@@ -2733,47 +3203,50 @@ export default function App() {
       } catch {}
     }
 
-    // 2. Per-friend DM room listeners (covers legacy messages without participantUids)
-    (allFriends || []).forEach(f => {
-      const fId = f.user === loginUser.id ? f.friend : f.user;
-      if (!fId || fId === loginUser.id) return;
-      const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
-      
-      if (room === dmRoomId) return;
+    // 2. Legacy per-friend DM listeners: in lowDataMode only attach on Talk Hub with limitToLast(1)
+    if (!lowDataMode || room === 'messages') {
+      (allFriends || []).forEach(f => {
+        const fId = f.user === loginUser.id ? f.friend : f.user;
+        if (!fId || fId === loginUser.id) return;
+        const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
+        
+        if (room === dmRoomId) return;
 
-      const q = fb.query(
-        getColRef('messages'),
-        fb.where('roomId', '==', dmRoomId),
-        fb.orderBy(fb.documentId()),
-        fb.limitToLast(lowDataMode ? 8 : 15)
-      );
+        const q = fb.query(
+          getColRef('messages'),
+          fb.where('roomId', '==', dmRoomId),
+          fb.orderBy(fb.documentId()),
+          fb.limitToLast(lowDataMode ? 1 : 3)
+        );
 
-      const unsub = fb.onSnap(q, (snap: any) => {
-        const list: any[] = [];
-        snap.forEach((doc: any) => {
-          list.push({ id: doc.id, ...doc.data() });
+        const unsub = fb.onSnap(q, (snap: any) => {
+          const list: any[] = [];
+          snap.forEach((doc: any) => {
+            list.push({ id: doc.id, ...doc.data() });
+          });
+          setAllMessages(prev => {
+            const merged = [...list, ...prev.filter(m => m.roomId !== dmRoomId)];
+            const unique = Array.from(new Map(merged.map(item => [item.id, item])).values());
+            persistMessagesLight(unique, safeStorage);
+            return unique;
+          });
+        }, (err: any) => {
+          console.warn("DM room sub error:", dmRoomId, err);
         });
-        setAllMessages(prev => {
-          const merged = [...list, ...prev.filter(m => m.roomId !== dmRoomId)];
-          const unique = Array.from(new Map(merged.map(item => [item.id, item])).values());
-          persistMessagesLight(unique, safeStorage);
-          return unique;
-        });
-      }, (err: any) => {
-        console.warn("DM room sub error:", dmRoomId, err);
+
+        unsubs.push(unsub);
       });
-
-      unsubs.push(unsub);
-    });
+    }
 
     return () => {
       unsubs.forEach(fn => fn());
     };
-  }, [isDbReady, currentUser?.uid, loginUser?.id, allFriends, room, lowDataMode]);
+  }, [isDbReady, currentUser?.uid, loginUser?.id, allFriends, room, lowDataMode, bootTier2Ready]);
 
-  // Dynamic background subscription for joined Private Rooms (pri_...)
+  // Dynamic background subscription for joined Private Rooms (pri_...) (Tier-2 遅延開始)
   useEffect(() => {
-    if (!isDbReady || !currentUser || !loginUser || !Array.isArray(joinedPrivateRooms) || joinedPrivateRooms.length === 0) return;
+    if (!isDbReady || !currentUser || !loginUser || !bootTier2Ready || !Array.isArray(joinedPrivateRooms) || joinedPrivateRooms.length === 0) return;
+    if (lowDataMode && room !== 'messages') return;
 
     const unsubs: (() => void)[] = [];
     Array.from(new Set(joinedPrivateRooms)).forEach(priRoomId => {
@@ -2783,7 +3256,7 @@ export default function App() {
         getColRef('messages'),
         fb.where('roomId', '==', priRoomId),
         fb.orderBy(fb.documentId()),
-        fb.limitToLast(lowDataMode ? 8 : 15)
+        fb.limitToLast(lowDataMode ? 1 : 3)
       );
 
       const unsub = fb.onSnap(q, (snap: any) => {
@@ -2807,7 +3280,7 @@ export default function App() {
     return () => {
       unsubs.forEach(fn => fn());
     };
-  }, [isDbReady, currentUser?.uid, loginUser?.id, joinedPrivateRooms, room, lowDataMode]);
+  }, [isDbReady, currentUser?.uid, loginUser?.id, joinedPrivateRooms, room, lowDataMode, bootTier2Ready]);
 
   useEffect(() => {
     const isSuperAdmin = loginUser && ['Mutsu_0120', 'Mutsu_0120sub', 'wasechat_develop'].includes(loginUser.id);
@@ -2924,8 +3397,8 @@ export default function App() {
   };
 
   useEffect(() => {
-    setAdminTermsInput(policyTerms || DEFAULT_TERMS);
-    setAdminPrivacyInput(policyPrivacy || DEFAULT_PRIVACY);
+    setAdminTermsInput(policyTerms);
+    setAdminPrivacyInput(policyPrivacy);
   }, [policyTerms, policyPrivacy]);
 
   useEffect(() => {
@@ -2944,7 +3417,7 @@ export default function App() {
   useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [allMessages, room]);
   useEffect(() => { setSelectedHashTag(''); setReplyingToMsg(null); }, [room]);
 
-  // 24時間経過したスレッドメッセージとストーリーの自動削除
+  // 24時間経過したスレッドメッセージとストーリーの自動削除（初回は起動3秒後に遅延実行）
   useEffect(() => {
     const cleanup = () => {
       setAllMessages(prev => {
@@ -2970,9 +3443,12 @@ export default function App() {
       });
     };
 
-    cleanup(); // 初回実行
+    const bootTimer = setTimeout(cleanup, 3000);
     const interval = setInterval(cleanup, 60000); // 1分ごとにチェック
-    return () => clearInterval(interval);
+    return () => {
+      clearTimeout(bootTimer);
+      clearInterval(interval);
+    };
   }, [threadRooms]);
 
   useEffect(() => {
@@ -3064,10 +3540,10 @@ export default function App() {
     };
   }, [loginUser?.id]);
 
-  // WaseStickerMakerで作った自作絵文字・マイスタンプをチャットでもリアルタイム同期
+  // WaseStickerMakerで作った自作絵文字・マイスタンプをチャットでもリアルタイム同期 (Tier-2 遅延開始)
   useEffect(() => {
     const uid = fb.auth.currentUser?.uid || currentUser?.uid;
-    if (!isDbReady || !loginUser?.id || !uid) return;
+    if (!isDbReady || !loginUser?.id || !uid || !bootTier2Ready) return;
     try {
       const colRef = fb.col(fb.db, 'artifacts', appId, 'public', 'data', `my_stickers_${uid}`);
       const unsub = fb.onSnap(
@@ -3088,9 +3564,9 @@ export default function App() {
       );
       return () => unsub();
     } catch {}
-  }, [isDbReady, loginUser?.id, currentUser?.uid]);
+  }, [isDbReady, loginUser?.id, currentUser?.uid, bootTier2Ready]);
 
-  // ログイン時に本人限定DBの暗号化秘密鍵ボールトを確認（ゼロ知識保護：コード由来の自動暗号化・自動アップロードは一切行わない）
+  // ログイン時に本人限定DBの暗号化秘密鍵ボールトを確認（ゼロ知識保護：初回起動をブロックしないよう遅延＆検証キャッシュ）
   const e2eeAutoSyncedUserRef = useRef<string>('');
   useEffect(() => {
     if (!isDbReady || !loginUser?.id || !currentUser?.uid || !hasActiveFirebaseOwnership || !myE2eeKeyPair?.pubB64) {
@@ -3109,7 +3585,7 @@ export default function App() {
     let cancelled = false;
     setE2eeAutoSyncStatus('syncing');
 
-    (async () => {
+    const runVaultCheck = async () => {
       try {
         const snap: any = await fb.getDoc(getDocRef('e2ee_key_vaults', loginUser.id));
         if (cancelled) return;
@@ -3118,7 +3594,22 @@ export default function App() {
           const vaultData = snap.data() as E2eeKeyVaultRecord;
           if (vaultData && vaultData.ciphertextB64) {
             setE2eeCloudVault(vaultData);
-            // 旧自動同期パスフレーズで開くか検証のみ実施（存在する場合は移行・削除を強く案内）
+            const vaultSig = `${vaultData.updatedAt || 0}:${vaultData.pubB64 || ''}:${String(vaultData.ciphertextB64).slice(0, 12)}`;
+            const legacyCacheKey = `wase_vault_legacy_chk_${loginUser.id}`;
+            const cachedCheck = safeStorage.getItem(legacyCacheKey);
+
+            // 既にこのボールトが旧自動同期ではないと確認済みなら、25万回のPBKDF2を再実行しない
+            if (cachedCheck === vaultSig) {
+              if (vaultData.pubB64 && vaultData.pubB64 === myE2eeKeyPair.pubB64) {
+                setE2eeAutoSyncStatus('zero_knowledge_synced');
+              } else {
+                setE2eeAutoSyncStatus('needs_passphrase');
+              }
+              if (!cancelled) setE2eeCloudVaultChecked(true);
+              return;
+            }
+
+            // 初回または更新時のみ旧自動同期パスフレーズ検証を実施
             const legacyPass = await deriveLegacyAutoVaultPassphrase(loginUser.id);
             const legacyDec = await decryptKeyVaultFromCloud({
               userId: loginUser.id,
@@ -3137,10 +3628,13 @@ export default function App() {
                 setPrivateRoomE2eeKeys(legacyDec.roomKeys);
               }
               setE2eeAutoSyncStatus('legacy_auto_detected');
-            } else if (vaultData.pubB64 && vaultData.pubB64 === myE2eeKeyPair.pubB64) {
-              setE2eeAutoSyncStatus('zero_knowledge_synced');
             } else {
-              setE2eeAutoSyncStatus('needs_passphrase');
+              try { safeStorage.setItem(legacyCacheKey, vaultSig); } catch {}
+              if (vaultData.pubB64 && vaultData.pubB64 === myE2eeKeyPair.pubB64) {
+                setE2eeAutoSyncStatus('zero_knowledge_synced');
+              } else {
+                setE2eeAutoSyncStatus('needs_passphrase');
+              }
             }
             if (!cancelled) setE2eeCloudVaultChecked(true);
             return;
@@ -3159,10 +3653,15 @@ export default function App() {
         setE2eeAutoSyncStatus(isPerm ? 'rules_pending' : 'local_only');
         setE2eeCloudVaultChecked(true);
       }
-    })();
+    };
+
+    const delayTimer = setTimeout(() => {
+      if (!cancelled) void runVaultCheck();
+    }, 1200);
 
     return () => {
       cancelled = true;
+      clearTimeout(delayTimer);
     };
   }, [isDbReady, loginUser?.id, currentUser?.uid, hasActiveFirebaseOwnership, myE2eeKeyPair?.pubB64]);
 
@@ -3354,18 +3853,28 @@ export default function App() {
     return { img: null, legacyWeak: false };
   };
 
-  // 受信・保存済みE2EEメッセージの自動復号
+  // 受信・保存済みE2EEメッセージの自動復号（現在開いているルームを最優先し、他ルームはTier-2起動後に処理）
   useEffect(() => {
     if (!loginUser?.id || !isE2eeSupported()) return;
-    const encryptedTargets = allMessages.filter(
+    const baseTargets = allMessages.filter(
       (m) => m && m.id && (isE2eeText(m.t) || isE2eeImage(m.img))
     );
-    if (encryptedTargets.length === 0) return;
+    if (baseTargets.length === 0) return;
+
+    const prioritizedTargets = !bootTier2Ready
+      ? baseTargets.filter((m) => m.roomId === room)
+      : [...baseTargets].sort((a, b) => {
+          const aCur = a.roomId === room ? 0 : 1;
+          const bCur = b.roomId === room ? 0 : 1;
+          return aCur - bCur;
+        });
+    if (prioritizedTargets.length === 0) return;
 
     let cancelled = false;
     (async () => {
       const updates: Record<string, { t?: string; img?: string; failed?: boolean; legacyWeak?: boolean }> = {};
-      for (const m of encryptedTargets) {
+      for (const m of prioritizedTargets) {
+        if (cancelled) break;
         const existing = decryptedMessages[m.id];
         if (existing && !existing.failed) continue;
         let plainText: string | undefined = undefined;
@@ -3403,7 +3912,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [allMessages, loginUser?.id, myE2eeKeyPair?.pubB64, privateRoomE2eeKeys, dbUsers]);
+  }, [allMessages, loginUser?.id, myE2eeKeyPair?.pubB64, privateRoomE2eeKeys, dbUsers, room, bootTier2Ready]);
 
   const handleSavePrivateRoomE2eeKey = (targetRoomId: string, secret: string | null) => {
     if (!loginUser?.id) return;
@@ -3722,7 +4231,7 @@ export default function App() {
           </div>
           
           <div className="flex-1 overflow-y-auto py-4 space-y-2.5 pr-1 text-left select-text">
-            {renderPolicyText(activePolicyDoc === 'terms' ? (policyTerms || DEFAULT_TERMS) : (policyPrivacy || DEFAULT_PRIVACY))}
+            {renderPolicyText(activePolicyDoc === 'terms' ? (policyTerms || '利用規約を読み込み中...') : (policyPrivacy || 'プライバシーポリシーを読み込み中...'))}
           </div>
           
           <div className={`flex items-center justify-between gap-2 pt-3 border-t shrink-0 ${styles.borderMain}`}>
@@ -5439,10 +5948,10 @@ export default function App() {
     }
   };
 
-  // 端末のWeb Push購読状態をFirestoreへ自動同期（再起動・別端末ログイン・旧重複購読整理）
+  // 端末のWeb Push購読状態をFirestoreへ自動同期（初回描画を優先しTier-2起動＋1.2秒後に遅延実行）
   const pushAutoSyncedUidRef = useRef<string>('');
   useEffect(() => {
-    if (!isDbReady || !loginUser?.id || !hasActiveFirebaseOwnership) return;
+    if (!isDbReady || !bootTier2Ready || !loginUser?.id || !hasActiveFirebaseOwnership) return;
     if (typeof window === 'undefined' || !('Notification' in window) || Notification.permission !== 'granted') {
       hasActiveWebPushSubRef.current = false;
       return;
@@ -5450,60 +5959,64 @@ export default function App() {
     if (!navigator.serviceWorker) return;
     const syncKey = `${loginUser.id}:${currentFbUid}`;
     if (pushAutoSyncedUidRef.current === syncKey) return;
-    pushAutoSyncedUidRef.current = syncKey;
 
     let cancelled = false;
-    (async () => {
-      try {
-        let reg = await navigator.serviceWorker.getRegistration('/sw.js');
-        if (!reg) {
-          reg = await navigator.serviceWorker.register('/sw.js').catch(() => undefined);
-        }
-        if (!reg || !reg.pushManager || cancelled) return;
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      pushAutoSyncedUidRef.current = syncKey;
+      (async () => {
+        try {
+          let reg = await navigator.serviceWorker.getRegistration('/sw.js');
+          if (!reg) {
+            reg = await navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+          }
+          if (!reg || !reg.pushManager || cancelled) return;
 
-        let browserSub = await reg.pushManager.getSubscription().catch(() => null);
-        if (!browserSub) {
-          browserSub = await reg.pushManager.subscribe({
-            userVisibleOnly: true,
-            applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
-          }).catch(() => null);
-        }
-        if (!browserSub || cancelled) return;
+          let browserSub = await reg.pushManager.getSubscription().catch(() => null);
+          if (!browserSub) {
+            browserSub = await reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
+            }).catch(() => null);
+          }
+          if (!browserSub || cancelled) return;
 
-        const cleanSub = extractCleanSubFromBrowser(browserSub);
-        if (!cleanSub) return;
+          const cleanSub = extractCleanSubFromBrowser(browserSub);
+          if (!cleanSub) return;
 
-        hasActiveWebPushSubRef.current = true;
+          hasActiveWebPushSubRef.current = true;
 
-        const existingData = (dbUsers?.[loginUser.id] || loginUser)?.pushSubscription;
-        const rawDeviceCount = Array.isArray(existingData?.devices) ? existingData.devices.length : 0;
-        const hasUntaggedLegacyDevices =
-          Array.isArray(existingData?.devices) &&
-          existingData.devices.some((d: any) => d && !d.deviceId);
-        const existingSubs = extractValidPushSubscriptions(existingData);
-        const alreadySynced =
-          !hasUntaggedLegacyDevices &&
-          rawDeviceCount <= existingSubs.length &&
-          existingSubs.some(
-            (s) =>
-              s.endpoint === cleanSub.endpoint &&
-              s.keys.p256dh === cleanSub.keys.p256dh &&
-              s.keys.auth === cleanSub.keys.auth &&
-              s.deviceId === cleanSub.deviceId
-          );
-        if (!alreadySynced) {
-          const mergedPushSub = mergeDevicePushSubscription(existingData, cleanSub);
-          await fb.upd(getDocRef('users', loginUser.id), {
-            pushSubscription: mergedPushSub,
-          }).catch(() => {});
-        }
-      } catch {}
-    })();
+          const existingData = (dbUsers?.[loginUser.id] || loginUser)?.pushSubscription;
+          const rawDeviceCount = Array.isArray(existingData?.devices) ? existingData.devices.length : 0;
+          const hasUntaggedLegacyDevices =
+            Array.isArray(existingData?.devices) &&
+            existingData.devices.some((d: any) => d && !d.deviceId);
+          const existingSubs = extractValidPushSubscriptions(existingData);
+          const alreadySynced =
+            !hasUntaggedLegacyDevices &&
+            rawDeviceCount <= existingSubs.length &&
+            existingSubs.some(
+              (s) =>
+                s.endpoint === cleanSub.endpoint &&
+                s.keys.p256dh === cleanSub.keys.p256dh &&
+                s.keys.auth === cleanSub.keys.auth &&
+                s.deviceId === cleanSub.deviceId
+            );
+          if (!alreadySynced) {
+            const mergedPushSub = mergeDevicePushSubscription(existingData, cleanSub);
+            await fb.upd(getDocRef('users', loginUser.id), {
+              pushSubscription: mergedPushSub,
+            }).catch(() => {});
+          }
+        } catch {}
+      })();
+    }, 1200);
 
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [isDbReady, loginUser?.id, hasActiveFirebaseOwnership, currentFbUid, notifPermission]);
+  }, [isDbReady, bootTier2Ready, loginUser?.id, hasActiveFirebaseOwnership, currentFbUid, notifPermission]);
 
   const postPushPayloadWithFailover = async (payload: string, keepalive = false) => {
     const idToken = await fb.auth.currentUser?.getIdToken().catch(() => '');
@@ -8289,26 +8802,6 @@ export default function App() {
     }
   };
 
-  const setupShopInitialSeed = async () => {
-    setIsPending(true);
-    let count = 0;
-    try {
-      for (const t of DEFAULT_THEMES) {
-        await fb.setDoc(getDocRef('shop_themes', t.id), t);
-        count++;
-      }
-      for (const s of DEFAULT_STICKERS) {
-        await fb.setDoc(getDocRef('shop_stickers', s.id), s);
-        count++;
-      }
-      showToast("ショップ＆スタンプの初期シードデータをFirestoreに投入しました！");
-    } catch (err: any) {
-      showToast("シードの書き込みに失敗しました: " + err.message);
-    } finally {
-      setIsPending(false);
-    }
-  };
-
   const myFollowingList = (loginUser?.id && dbUsers[loginUser.id]?.following) ? Object.keys(dbUsers[loginUser.id].following) : [];
   const sortedDbTweets = [...(tweets || [])].sort((a,b)=>{
     if (timelineTab === 'recommended') {
@@ -8537,17 +9030,34 @@ export default function App() {
           ) : (
             <p className={`text-[13px] md:text-sm whitespace-pre-wrap leading-relaxed break-all mb-4 tracking-wide pl-1 text-slate-800 dark:text-slate-200`}>{renderTextWithLinksAndTags(t.t)}</p>
           )}
-          {sanitizeImageSrc(t.img) && (
-            <div 
-              onClick={(e) => { e.stopPropagation(); setZoomedImage(sanitizeImageSrc(t.img)); }} 
-              className={`w-full overflow-hidden rounded-xl border ${styles.borderMain} bg-black/5 mb-4 max-h-[380px] flex items-center justify-center cursor-zoom-in group/zoom relative`}
-            >
-              <img src={sanitizeImageSrc(t.img)!} loading="lazy" decoding="async" className="w-full h-auto max-h-[380px] object-contain rounded-xl transition duration-300 group-hover/zoom:scale-[1.01]" referrerPolicy="no-referrer" />
-              <div className="absolute top-3 right-3 bg-black/60 backdrop-blur-xs text-white p-2 rounded-full opacity-0 group-hover/zoom:opacity-100 transition duration-200 pointer-events-none shadow-md">
-                <Icon name="Maximize2" size={14} />
+          {sanitizeImageSrc(t.img) && (() => {
+            const safeImg = sanitizeImageSrc(t.img)!;
+            const isRevealed = !lowDataMode || !!revealedImageIds[t.id];
+            const kb = estimateDataUrlKb(safeImg);
+            return isRevealed ? (
+              <div 
+                onClick={(e) => { e.stopPropagation(); setZoomedImage(safeImg); }} 
+                className={`w-full overflow-hidden rounded-xl border ${styles.borderMain} bg-black/5 mb-4 max-h-[380px] flex items-center justify-center cursor-zoom-in group/zoom relative`}
+              >
+                <img src={safeImg} loading="lazy" decoding="async" className="w-full h-auto max-h-[380px] object-contain rounded-xl transition duration-300 group-hover/zoom:scale-[1.01]" referrerPolicy="no-referrer" />
+                <div className="absolute top-3 right-3 bg-black/60 backdrop-blur-xs text-white p-2 rounded-full opacity-0 group-hover/zoom:opacity-100 transition duration-200 pointer-events-none shadow-md">
+                  <Icon name="Maximize2" size={14} />
+                </div>
               </div>
-            </div>
-          )}
+            ) : (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRevealedImageIds((prev) => ({ ...prev, [t.id]: true }));
+                }}
+                className={`w-full mb-4 px-4 py-3 rounded-xl border ${styles.borderMain} ${styles.bgCardInner} hover:border-purple-400 text-xs font-black flex items-center justify-center gap-2 text-slate-600 dark:text-slate-300 cursor-pointer transition`}
+              >
+                <Icon name="Image" size={15} className="text-purple-500" />
+                <span>画像を表示（通信節約中{kb ? `・約${kb}KB` : ''}）</span>
+              </button>
+            );
+          })()}
         </div>
 
         <div className={`flex items-center justify-between gap-2 ${styles.textMuted} pt-3.5 border-t ${styles.borderMain} mt-1 text-xs font-semibold`}>
@@ -8625,26 +9135,28 @@ export default function App() {
             ))}
             <div className="relative flex gap-2">
               {mentionContext?.target === t.id && (
-                <MentionSuggestOverlay
-                  query={mentionContext.query}
-                  candidates={mentionCandidates}
-                  placement="top"
-                  renderAvatar={(uid, sizeClass) => renderAvatarBox(uid, false, sizeClass)}
-                  styles={styles}
-                  onSelect={(selectedUid) => {
-                    const currentVal = replyInputs[t.id] || '';
-                    const { nextText, nextCaret } = insertMentionToken(currentVal, selectedUid, mentionContext.caret);
-                    setReplyInputs((p: any) => ({ ...p, [t.id]: nextText }));
-                    setMentionContext(null);
-                    requestAnimationFrame(() => {
-                      const el = replyInputRefs.current[t.id];
-                      if (el) {
-                        el.focus();
-                        el.setSelectionRange(nextCaret, nextCaret);
-                      }
-                    });
-                  }}
-                />
+                <Suspense fallback={null}>
+                  <MentionSuggestOverlay
+                    query={mentionContext.query}
+                    candidates={mentionCandidates}
+                    placement="top"
+                    renderAvatar={(uid, sizeClass) => renderAvatarBox(uid, false, sizeClass)}
+                    styles={styles}
+                    onSelect={(selectedUid) => {
+                      const currentVal = replyInputs[t.id] || '';
+                      const { nextText, nextCaret } = insertMentionToken(currentVal, selectedUid, mentionContext.caret);
+                      setReplyInputs((p: any) => ({ ...p, [t.id]: nextText }));
+                      setMentionContext(null);
+                      requestAnimationFrame(() => {
+                        const el = replyInputRefs.current[t.id];
+                        if (el) {
+                          el.focus();
+                          el.setSelectionRange(nextCaret, nextCaret);
+                        }
+                      });
+                    }}
+                  />
+                </Suspense>
               )}
               <input
                 ref={(el) => { replyInputRefs.current[t.id] = el; }}
@@ -8745,7 +9257,8 @@ export default function App() {
     );
   }
 
-  if(!isDbReady || !loginUser) {
+  // キャッシュ済みログインユーザーがいれば Firebase Auth の完了を待たずに即座に画面を表示する
+  if (!loginUser) {
     return (
       <div className={`w-full h-full ${styles.bgMain} flex flex-col items-center justify-center p-3 overflow-y-auto animate-fadeIn relative`}>
         
@@ -8795,7 +9308,7 @@ export default function App() {
                 className="w-full py-3 bg-white hover:bg-slate-50 text-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-white font-extrabold text-xs rounded-xl shadow-md border border-slate-200 dark:border-slate-700 flex items-center justify-center gap-2 cursor-pointer transition"
               >
                 <GoogleIcon size={18} />
-                {isPending ? "認証中..." : "Googleでログイン / 新規登録"}
+                {isPending ? "認証中..." : (firebaseStatus !== "ready" ? "サーバー接続中..." : "Googleでログイン / 新規登録")}
               </button>
             </div>
           )}
@@ -9929,6 +10442,17 @@ export default function App() {
                       })()}
                       {filteredTweets.filter(t => t.id !== pinnedTweetId).map(t => renderTweetCard(t, false))}
                       {filteredTweets.length===0 && <div className="text-center py-16 text-xs text-slate-400">投稿がありません。</div>}
+                      {tweets.length >= (lowDataMode ? 12 : 25) + timelineLimitBoost && (
+                        <div className="flex justify-center pt-2 pb-4">
+                          <button
+                            type="button"
+                            onClick={() => setTimelineLimitBoost((prev) => prev + 20)}
+                            className={`px-5 py-2.5 rounded-2xl border ${styles.borderMain} ${styles.bgCard} hover:border-purple-500 text-xs font-black text-purple-600 dark:text-purple-400 cursor-pointer transition shadow-sm`}
+                          >
+                            過去の投稿をもっと読み込む（+20件）
+                          </button>
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
@@ -9978,13 +10502,34 @@ export default function App() {
                     return (
                       <div className="snap-container pb-4 space-y-6">
                         {visibleReels.map(t => {
+                        const reelKey = `reel_${t.id}`;
+                        const isReelRevealed = !lowDataMode || !!revealedImageIds[reelKey];
+                        const safeReelImg = sanitizeImageSrc(t.img);
+                        const reelKb = estimateDataUrlKb(safeReelImg);
                         return (
                           <div 
                             key={t.id} 
-                            onClick={() => setSelectedReelTweet(t)}
+                            onClick={() => {
+                              if (!isReelRevealed) {
+                                setRevealedImageIds((prev) => ({ ...prev, [reelKey]: true }));
+                              } else {
+                                setSelectedReelTweet(t);
+                              }
+                            }}
                             className="snap-item relative w-full h-[70dvh] max-h-[800px] min-h-[400px] max-w-lg mx-auto bg-black rounded-3xl overflow-hidden cursor-pointer shadow-lg group hover:ring-2 hover:ring-purple-500 transition-all flex flex-col justify-end"
                           >
-                            {sanitizeImageSrc(t.img) && <img src={sanitizeImageSrc(t.img)!} loading="lazy" decoding="async" className="absolute inset-0 w-full h-full object-contain md:object-cover group-hover:scale-[1.02] transition duration-500" referrerPolicy="no-referrer" />}
+                            {safeReelImg && (
+                              isReelRevealed ? (
+                                <img src={safeReelImg} loading="lazy" decoding="async" className="absolute inset-0 w-full h-full object-contain md:object-cover group-hover:scale-[1.02] transition duration-500" referrerPolicy="no-referrer" />
+                              ) : (
+                                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-900/95 text-slate-200 px-6 text-center">
+                                  <div className="p-3 rounded-2xl bg-purple-500/20 text-purple-300">
+                                    <Icon name="Image" size={28} />
+                                  </div>
+                                  <span className="text-xs font-black">タップして画像を表示（通信節約中{reelKb ? `・約${reelKb}KB` : ''}）</span>
+                                </div>
+                              )
+                            )}
                             
                             {/* 常時表示のグラデーションオーバレイ */}
                             <div className="absolute inset-x-0 bottom-0 top-1/2 bg-gradient-to-t from-black/90 via-black/40 to-transparent pointer-events-none" />
@@ -10324,18 +10869,20 @@ export default function App() {
                                             );
                                           }
                                           return (
-                                            <PollEmbedCard
-                                              poll={linkedPoll}
-                                              currentUid={fb.auth.currentUser?.uid || currentUser?.uid}
-                                              currentUserId={loginUser?.id}
-                                              isAdmin={isAdmin}
-                                              onVote={handleVotePoll}
-                                              onClosePoll={handleClosePoll}
-                                              onOpenUserProfile={(uidTarget) => setProfileTarget(uidTarget)}
-                                              isBusy={isPollGiftBusy}
-                                              styles={styles}
-                                              primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
-                                            />
+                                            <Suspense fallback={null}>
+                                              <PollEmbedCard
+                                                poll={linkedPoll}
+                                                currentUid={fb.auth.currentUser?.uid || currentUser?.uid}
+                                                currentUserId={loginUser?.id}
+                                                isAdmin={isAdmin}
+                                                onVote={handleVotePoll}
+                                                onClosePoll={handleClosePoll}
+                                                onOpenUserProfile={(uidTarget) => setProfileTarget(uidTarget)}
+                                                isBusy={isPollGiftBusy}
+                                                styles={styles}
+                                                primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+                                              />
+                                            </Suspense>
                                           );
                                         })()}
                                         {m.giftId && (() => {
@@ -10348,15 +10895,17 @@ export default function App() {
                                             );
                                           }
                                           return (
-                                            <GiftEmbedCard
-                                              gift={linkedGift}
-                                              currentUserId={loginUser?.id}
-                                              onClaim={handleClaimCoinGift}
-                                              onCancel={handleCancelCoinGift}
-                                              onOpenUserProfile={(uidTarget) => setProfileTarget(uidTarget)}
-                                              isBusy={isPollGiftBusy}
-                                              styles={styles}
-                                            />
+                                            <Suspense fallback={null}>
+                                              <GiftEmbedCard
+                                                gift={linkedGift}
+                                                currentUserId={loginUser?.id}
+                                                onClaim={handleClaimCoinGift}
+                                                onCancel={handleCancelCoinGift}
+                                                onOpenUserProfile={(uidTarget) => setProfileTarget(uidTarget)}
+                                                isBusy={isPollGiftBusy}
+                                                styles={styles}
+                                              />
+                                            </Suspense>
                                           );
                                         })()}
                                       </div>
@@ -10832,25 +11381,27 @@ export default function App() {
                   )}
 
                   {mentionContext?.target === 'chat' && (
-                    <MentionSuggestOverlay
-                      query={mentionContext.query}
-                      candidates={mentionCandidates}
-                      placement="top"
-                      renderAvatar={(uid, sizeClass) => renderAvatarBox(uid, false, sizeClass)}
-                      styles={styles}
-                      onSelect={(selectedUid) => {
-                        const { nextText, nextCaret } = insertMentionToken(input, selectedUid, mentionContext.caret);
-                        setInput(nextText);
-                        setMentionContext(null);
-                        requestAnimationFrame(() => {
-                          const el = chatMessageInputRef.current;
-                          if (el) {
-                            el.focus();
-                            el.setSelectionRange(nextCaret, nextCaret);
-                          }
-                        });
-                      }}
-                    />
+                    <Suspense fallback={null}>
+                      <MentionSuggestOverlay
+                        query={mentionContext.query}
+                        candidates={mentionCandidates}
+                        placement="top"
+                        renderAvatar={(uid, sizeClass) => renderAvatarBox(uid, false, sizeClass)}
+                        styles={styles}
+                        onSelect={(selectedUid) => {
+                          const { nextText, nextCaret } = insertMentionToken(input, selectedUid, mentionContext.caret);
+                          setInput(nextText);
+                          setMentionContext(null);
+                          requestAnimationFrame(() => {
+                            const el = chatMessageInputRef.current;
+                            if (el) {
+                              el.focus();
+                              el.setSelectionRange(nextCaret, nextCaret);
+                            }
+                          });
+                        }}
+                      />
+                    </Suspense>
                   )}
 
                   <input
@@ -10894,467 +11445,93 @@ export default function App() {
           )}
 
           {room === 'blog_write' && (
-            <div className="flex-1 overflow-y-auto p-4 md:p-6 space-y-6">
-              <div className="max-w-2xl mx-auto space-y-4">
-                <h2 className="text-xl font-black flex items-center gap-2"><Icon name="Edit3" /> ブログを書く</h2>
-                <div className={`${styles.bgCard} p-6 rounded-3xl border ${styles.borderMain} space-y-4`}>
-                  <input 
-                    value={blogTitleInput} 
-                    onChange={e => setBlogTitleInput(e.target.value)} 
-                    placeholder="タイトルを入力してください" 
-                    className={`w-full p-4 text-lg font-bold rounded-2xl ${styles.bgInput} outline-none border focus:border-purple-500`}
-                  />
-                  <input 
-                    value={blogListInput} 
-                    onChange={e => setBlogListInput(e.target.value)} 
-                    placeholder="リスト名・シリーズ名（任意）" 
-                    className={`w-full p-3 text-sm font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-purple-500`}
-                  />
-                  <div className="relative">
-                    <textarea 
-                      value={blogContentInput} 
-                      onChange={e => setBlogContentInput(e.target.value)} 
-                      placeholder="内容を自由に書きましょう (最大30,000文字)" 
-                      className={`w-full p-4 min-h-[400px] text-sm leading-relaxed rounded-2xl ${styles.bgInput} outline-none border focus:border-purple-500 resize-none font-medium`}
-                    />
-                    <div className={`absolute bottom-3 right-4 text-[10px] font-mono ${blogContentInput.length > 30000 ? 'text-red-500' : 'text-slate-400'}`}>
-                      {blogContentInput.length.toLocaleString()} / 30,000
-                    </div>
-                  </div>
-                  <button 
-                    onClick={handleBlogSubmit}
-                    disabled={blogContentInput.length > 30000}
-                    className="w-full py-4 bg-purple-600 hover:bg-purple-750 text-white rounded-2xl font-black shadow-lg shadow-purple-500/20 transition-all active:scale-95 disabled:opacity-50 disabled:active:scale-100"
-                  >
-                    ブログを投稿する
-                  </button>
-                </div>
-              </div>
-            </div>
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">読み込み中...</div>}>
+              <BlogWriteView
+                styles={styles}
+                blogTitleInput={blogTitleInput}
+                setBlogTitleInput={setBlogTitleInput}
+                blogListInput={blogListInput}
+                setBlogListInput={setBlogListInput}
+                blogContentInput={blogContentInput}
+                setBlogContentInput={setBlogContentInput}
+                handleBlogSubmit={handleBlogSubmit}
+              />
+            </Suspense>
           )}
 
           {room === 'blog_view' && (
-            <div className="flex-1 overflow-y-auto p-4 md:p-6">
-              <div className="max-w-4xl mx-auto space-y-6">
-                {selectedBlog ? (
-                  <div className="space-y-4 animate-in fade-in slide-in-from-bottom-4 duration-300">
-                    <button onClick={() => setSelectedBlog(null)} className="flex items-center gap-1.5 text-xs font-black text-purple-600 hover:opacity-70 bg-transparent border-0 cursor-pointer">
-                      <Icon name="ArrowLeft" size={14} /> 一覧に戻る
-                    </button>
-                    <div className={`${styles.bgCard} p-8 rounded-3xl border ${styles.borderMain} shadow-sm space-y-6`}>
-                      <div className="space-y-2">
-                        {selectedBlog.listName && <div className="text-[10px] font-black text-purple-600 bg-purple-600/10 inline-block px-2 py-1 rounded-full">{selectedBlog.listName}</div>}
-                        <h1 className="text-3xl font-black leading-tight">{selectedBlog.title}</h1>
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-3 text-xs text-slate-500 font-bold">
-                            <UserAvatarComponent userId={selectedBlog.u} sizeClass="w-6 h-6 text-[8px]" avatarUrl={dbUsers[selectedBlog.u]?.avatarUrl} />
-                            <span>@{selectedBlog.u}</span>
-                            <span>•</span>
-                            <span>{new Date(selectedBlog.time).toLocaleString('ja-JP')}</span>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            {loginUser && loginUser.id === selectedBlog.u && (
-                              <button onClick={() => openEditPostModal({ kind: 'blog', item: selectedBlog })} className="px-3 py-1.5 bg-purple-500/10 text-purple-600 dark:text-purple-400 hover:bg-purple-600 hover:text-white rounded-xl text-[10px] font-black transition border-0 cursor-pointer" title="ブログを編集">編集</button>
-                            )}
-                            {((loginUser && loginUser.id === selectedBlog.u) || isAdmin) && (
-                              <button onClick={() => handleDeleteBlog(selectedBlog.id)} className="px-3 py-1.5 bg-rose-500/10 text-rose-500 hover:bg-rose-500 hover:text-white rounded-xl text-[10px] font-black transition border-0 cursor-pointer" title="ブログをFirestoreから完全削除">削除</button>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="h-[1px] bg-slate-100 dark:bg-slate-800" />
-                      <div className="text-sm leading-8 whitespace-pre-wrap font-medium">
-                        {selectedBlog.content}
-                      </div>
-                      
-                      <div className={`flex items-center justify-start gap-6 ${styles.textMuted} pt-5 border-t ${styles.borderMain} mt-1 text-xs font-semibold`}>
-                        <button onClick={() => handleLikeBlog(selectedBlog.id, selectedBlog.likes)} className={`flex items-center gap-1.5 transition-colors hover:text-pink-400 bg-transparent py-1 ${selectedBlog.likes && loginUser && selectedBlog.likes[loginUser.id] ? 'text-pink-500' : ''}`}>
-                          <Icon name="Heart" size={15} className={selectedBlog.likes && loginUser && selectedBlog.likes[loginUser.id] ? "fill-current" : ""} /> いいね <span className={`${theme==='dark'?'bg-[#1e293b] text-[#38bdf8]':'bg-slate-100 text-purple-700'} text-[10px] px-2 py-0.5 rounded-full min-w-[18px]`}>{Object.keys(selectedBlog.likes || {}).length}</span>
-                        </button>
-                        <button className="flex items-center gap-1.5 transition-colors bg-transparent py-1 pointer-events-none">
-                          <Icon name="MessageSquare" size={15} /> コメント <span className={`${theme==='dark'?'bg-[#1e293b] text-[#38bdf8]':'bg-slate-100 text-purple-700'} text-[10px] px-2 py-0.5 rounded-full min-w-[18px]`}>{selectedBlog.comments?.length || 0}</span>
-                        </button>
-                        <button onClick={() => { handlePostTweet(`♻️ @${selectedBlog.u} のブログをシェア:\n${selectedBlog.title}\n#ブログ`, true, null); showToast("ブログをシェアしました"); }} className="flex items-center gap-1.5 transition-colors hover:text-emerald-500 bg-transparent py-1">
-                          <Icon name="Repeat" size={15} /> シェア
-                        </button>
-                      </div>
-
-                      <div className="space-y-4 pt-6 border-t border-slate-100 dark:border-slate-800">
-                        <h3 className="font-black text-sm">コメント ({selectedBlog.comments?.length || 0})</h3>
-                        <div className="space-y-3">
-                          {(selectedBlog.comments || []).map((c: any) => (
-                            <div key={c.id} className="flex gap-3 text-sm group/blogcomment">
-                              <UserAvatarComponent userId={c.u} sizeClass="w-8 h-8" avatarUrl={dbUsers[c.u]?.avatarUrl} />
-                              <div className="flex-1 flex gap-2 items-start">
-                                <div className={`p-3 rounded-2xl ${styles.bgInput} inline-block`}>
-                                  <div className="font-bold text-[10px] text-slate-500 mb-1 flex items-center gap-2">
-                                    <span>@{c.u}</span>
-                                    {c.time && <span className="text-[9px] text-slate-400 font-normal">{new Date(c.time).toLocaleString('ja-JP')}</span>}
-                                  </div>
-                                  <div className="font-medium whitespace-pre-wrap">{c.text}</div>
-                                </div>
-                                {(loginUser?.id === c.u || loginUser?.id === selectedBlog.u || isAdmin) && (
-                                  <button onClick={() => handleDeleteBlogComment(selectedBlog.id, selectedBlog.comments, c.id)} className="p-1.5 text-slate-400 hover:text-rose-500 opacity-0 group-hover/blogcomment:opacity-100 transition-opacity bg-transparent border-0 cursor-pointer" title="コメントを完全削除">
-                                    <Icon name="Trash2" size={14} />
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                        {loginUser && (
-                          <div className="flex gap-2 mt-4">
-                            <input value={blogCommentInput} onChange={e=>setBlogCommentInput(e.target.value)} placeholder="コメントを追加..." className={`flex-1 p-3 text-xs rounded-xl ${styles.bgInput} outline-none border focus:border-purple-500`} />
-                            <button onClick={()=>handleAddBlogComment(selectedBlog.id, selectedBlog.comments)} className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-black">送信</button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-6">
-                    <div className="flex items-center justify-between">
-                      <h2 className="text-xl font-black flex items-center gap-2"><Icon name="BookOpen" /> ブログ</h2>
-                      <button onClick={() => setRoom('blog_write')} className="p-2.5 bg-purple-600/10 text-purple-600 rounded-xl hover:bg-purple-600/20 transition-colors border-0 cursor-pointer">
-                        <Icon name="Edit3" size={20} />
-                      </button>
-                    </div>
-
-                    <div className="flex flex-col sm:flex-row gap-4">
-                      <div className="flex p-1 bg-slate-100 dark:bg-slate-800/50 rounded-xl">
-                        {[
-                          { id: 'latest', label: '最新' },
-                          { id: 'recommended', label: 'おすすめ' },
-                          { id: 'lists', label: 'リスト' }
-                        ].map(t => (
-                          <button key={t.id} onClick={() => { setBlogTab(t.id as any); setSelectedBlogList(''); }} className={`px-4 py-2 text-xs font-black rounded-lg transition ${blogTab === t.id ? 'bg-white dark:bg-slate-700 shadow-sm text-purple-600 dark:text-purple-400' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}>
-                            {t.label}
-                          </button>
-                        ))}
-                      </div>
-                      <div className="relative flex-1">
-                        <Icon name="Search" size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                        <input value={blogSearchQuery} onChange={e=>setBlogSearchQuery(e.target.value)} placeholder="ブログを検索..." className={`w-full pl-9 pr-4 py-2.5 text-xs font-bold rounded-xl ${styles.bgInput} border focus:border-purple-500 outline-none`} />
-                      </div>
-                    </div>
-
-                    {blogTab === 'lists' && !selectedBlogList ? (
-                      <div className="grid gap-4 sm:grid-cols-2">
-                        {Array.from(new Set(blogs.map(b => b.listName).filter(Boolean))).map((listName: any) => (
-                          <div key={listName} onClick={() => setSelectedBlogList(listName)} className={`${styles.bgCard} p-5 rounded-2xl border ${styles.borderMain} hover:border-purple-400 cursor-pointer transition-all flex items-center justify-between group`}>
-                            <div className="font-black text-sm group-hover:text-purple-600 transition-colors flex items-center gap-2"><Icon name="List" size={16} /> {listName}</div>
-                            <div className="text-[10px] text-slate-500 font-bold bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-full">{blogs.filter(b=>b.listName===listName).length}件</div>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="space-y-4">
-                        {selectedBlogList && (
-                          <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
-                            <h3 className="font-black text-sm text-purple-600">リスト: {selectedBlogList}</h3>
-                            <button onClick={()=>setSelectedBlogList('')} className="text-[10px] text-slate-500 font-bold hover:text-slate-700 bg-transparent border-0 cursor-pointer">← リスト一覧へ</button>
-                          </div>
-                        )}
-                        <div className="grid gap-4 sm:grid-cols-2">
-                          {(() => {
-                            let filteredBlogs = [...blogs];
-                            if (blogSearchQuery) filteredBlogs = filteredBlogs.filter(b => b.title.toLowerCase().includes(blogSearchQuery.toLowerCase()) || b.content.toLowerCase().includes(blogSearchQuery.toLowerCase()));
-                            if (selectedBlogList) filteredBlogs = filteredBlogs.filter(b => b.listName === selectedBlogList);
-                            if (blogTab === 'recommended') filteredBlogs = filteredBlogs.sort((a, b) => Object.keys(b.likes || {}).length - Object.keys(a.likes || {}).length);
-                            return filteredBlogs.length === 0 ? (
-                              <div className="sm:col-span-2 py-20 text-center text-slate-400 font-black text-sm">ブログがありません</div>
-                            ) : (
-                              filteredBlogs.map((blog) => (
-                                <div 
-                                  key={blog.id} 
-                                  onClick={() => setSelectedBlog(blog)}
-                                  className={`${styles.bgCard} p-5 rounded-2xl border ${styles.borderMain} hover:border-purple-400 cursor-pointer transition-all hover:shadow-lg group flex flex-col`}
-                                >
-                                  {blog.listName && <div className="text-[9px] font-black text-purple-500 mb-1">{blog.listName}</div>}
-                                  <h3 className="font-black text-sm mb-3 line-clamp-2 group-hover:text-purple-600 transition-colors">{blog.title}</h3>
-                                  <div className="flex items-center justify-between mt-auto pt-2">
-                                    <div className="flex items-center gap-2 text-[10px] text-slate-500 font-bold">
-                                      <UserAvatarComponent userId={blog.u} sizeClass="w-5 h-5 text-[7px]" avatarUrl={dbUsers[blog.u]?.avatarUrl} />
-                                      <span className="truncate max-w-[80px]">@{blog.u}</span>
-                                    </div>
-                                    <div className="flex items-center gap-3">
-                                      <span className="text-[9px] text-slate-400 font-mono">{new Date(blog.time).toLocaleDateString('ja-JP')}</span>
-                                    </div>
-                                  </div>
-                                  <div className={`flex items-center justify-start gap-5 ${styles.textMuted} pt-3 border-t ${styles.borderMain} mt-3 text-xs font-semibold`}>
-                                     <button onClick={(e) => { e.stopPropagation(); handleLikeBlog(blog.id, blog.likes); }} className={`flex items-center gap-1.5 transition-colors hover:text-pink-400 bg-transparent py-1 ${blog.likes && loginUser && blog.likes[loginUser.id] ? 'text-pink-500' : ''}`}>
-                                       <Icon name="Heart" size={14} className={blog.likes && loginUser && blog.likes[loginUser.id] ? "fill-current" : ""} /> {(Object.keys(blog.likes || {}).length || 0) > 0 && <span>{Object.keys(blog.likes).length}</span>}
-                                     </button>
-                                     <button className="flex items-center gap-1.5 transition-colors bg-transparent py-1 pointer-events-none">
-                                       <Icon name="MessageSquare" size={14} /> {(blog.comments?.length || 0) > 0 && <span>{blog.comments.length}</span>}
-                                     </button>
-                                     <button onClick={(e) => { e.stopPropagation(); handlePostTweet(`♻️ @${blog.u} のブログをシェア:\n${blog.title}\n#ブログ`, true, null); showToast("ブログをシェアしました"); }} className="flex items-center gap-1.5 transition-colors hover:text-emerald-500 bg-transparent py-1">
-                                       <Icon name="Repeat" size={14} />
-                                     </button>
-                                  </div>
-                                </div>
-                              ))
-                            )
-                          })()}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">ブログを読み込み中...</div>}>
+              <BlogView
+                theme={theme}
+                styles={styles}
+                loginUser={loginUser}
+                isAdmin={isAdmin}
+                blogs={blogs}
+                selectedBlog={selectedBlog}
+                setSelectedBlog={setSelectedBlog}
+                blogTab={blogTab}
+                setBlogTab={setBlogTab}
+                selectedBlogList={selectedBlogList}
+                setSelectedBlogList={setSelectedBlogList}
+                blogSearchQuery={blogSearchQuery}
+                setBlogSearchQuery={setBlogSearchQuery}
+                blogCommentInput={blogCommentInput}
+                setBlogCommentInput={setBlogCommentInput}
+                onWriteBlog={() => setRoom('blog_write')}
+                openEditBlog={(blog) => openEditPostModal({ kind: 'blog', item: blog })}
+                handleDeleteBlog={handleDeleteBlog}
+                handleLikeBlog={handleLikeBlog}
+                handleAddBlogComment={handleAddBlogComment}
+                handleDeleteBlogComment={handleDeleteBlogComment}
+                onShareBlogToTweet={(blog) => {
+                  handlePostTweet(`♻️ @${blog.u} のブログをシェア:\n${blog.title}\n#ブログ`, true, null);
+                  showToast("ブログをシェアしました");
+                }}
+                renderAvatar={(uid, sizeClass) => <UserAvatarComponent userId={uid} sizeClass={sizeClass} avatarUrl={dbUsers[uid]?.avatarUrl} />}
+              />
+            </Suspense>
           )}
 
-          {/* 公式ニュース */}
           {room === 'news' && (
-            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-0 md:pb-0 w-full relative min-h-0">
-              <div className="max-w-3xl mx-auto w-full flex-1 flex flex-col overflow-hidden">
-                <div className="flex items-center justify-between mb-4 shrink-0">
-                  <h3 className="text-base font-black flex items-center gap-2 text-purple-600 dark:text-purple-400">
-                    <Icon name="Megaphone" size={20} /> 公式ニュース
-                  </h3>
-                  {isAdmin && (
-                    <button onClick={() => setRoom('admin_settings')} className="text-xs bg-purple-600 hover:bg-purple-750 text-white font-extrabold px-3 py-1.5 rounded-xl shadow flex items-center gap-1 select-none">
-                      <Icon name="Plus" size={12} /> ニュース管理・投稿
-                    </button>
-                  )}
-                </div>
-                
-                <div className="flex-1 overflow-y-auto space-y-4 pr-1">
-                  {newsList.filter((n:any)=>!deletedDocIds.includes(n.id)).length === 0 ? (
-                    <div className="text-center py-20 text-slate-400 text-xs">公式ニュースはありません。</div>
-                  ) : (
-                    newsList.filter((n:any)=>!deletedDocIds.includes(n.id)).map((news: any) => (
-                      <div key={news.id} className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 shadow-sm transition hover:shadow-md animate-fadeIn relative`}>
-                        {isAdmin && (
-                          <button onClick={(e) => {
-                            e.stopPropagation();
-                            setConfirmNewsDeleteTarget(news);
-                          }} className="absolute top-4 right-4 text-slate-400 hover:text-red-500 bg-transparent p-1">
-                            <Icon name="Trash2" size={14} />
-                          </button>
-                        )}
-                        <div className="flex items-center gap-2 mb-2 select-none">
-                          <span className="text-[9px] font-black text-amber-500 bg-amber-500/10 px-2 py-0.5 rounded-full uppercase tracking-wider">運営アナウンス</span>
-                          <span className={`text-[10px] ${styles.textMuted}`}>{new Date(news.time).toLocaleString('ja-JP')}</span>
-                        </div>
-                        <h4 className="font-extrabold text-sm md:text-base mb-2 select-text">{news.title}</h4>
-                        <p className={`text-xs md:text-sm whitespace-pre-wrap leading-relaxed select-text text-slate-700 dark:text-slate-300`}>
-                          {renderTextWithLinksAndTags(news.content)}
-                        </p>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            </div>
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">ニュースを読み込み中...</div>}>
+              <NewsView
+                styles={styles}
+                isAdmin={isAdmin}
+                newsList={newsList}
+                deletedDocIds={deletedDocIds}
+                onOpenAdminSettings={() => setRoom('admin_settings')}
+                onConfirmDeleteNews={(news) => setConfirmNewsDeleteTarget(news)}
+                renderTextWithLinksAndTags={renderTextWithLinksAndTags}
+              />
+            </Suspense>
           )}
 
-          {/* ショップ */}
           {room === 'shop' && (
-            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-0 md:pb-0 w-full relative min-h-0">
-              <div className="max-w-4xl mx-auto w-full flex-1 flex flex-col overflow-hidden">
-                <div className="flex items-center justify-between mb-4 shrink-0 flex-wrap gap-2">
-                  <div>
-                    <h3 className="text-base font-black flex items-center gap-2 text-purple-650 dark:text-purple-450">
-                      <Icon name="Store" size={20} /> スタンプ & きせかえ
-                    </h3>
-                    <p className={`text-[10px] ${styles.textMuted} mt-1 font-bold`}>所持コイン: 🪙 {loginUser.coins || 0} 枚</p>
-                  </div>
-                  <div className="flex gap-2">
-                    <button onClick={() => setShopTab('stickers')} className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1 ${shopTab === 'stickers' ? 'bg-purple-600 text-white font-extrabold' : `${styles.bgCard} border ${styles.borderMain}`}`}>
-                      <Icon name="Smile" size={12} /> スタンプ
-                    </button>
-                    <button onClick={() => setShopTab('themes')} className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1 ${shopTab === 'themes' ? 'bg-purple-650 text-white font-extrabold' : `${styles.bgCard} border ${styles.borderMain}`}`}>
-                      <Icon name="Palette" size={12} /> きせかえ
-                    </button>
-                    <button onClick={() => setRoom('sticker_maker')} className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1 ${styles.bgCard} border ${styles.borderMain} hover:border-purple-500`}>
-                      <Icon name="PlusCircle" size={12} /> 自作する
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex-1 overflow-y-auto space-y-4 pr-1">
-                  {shopTab === 'stickers' ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      {STICKER_PACKS.map(pack => (
-                        <div key={pack.id} className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-4 flex flex-col justify-between`}>
-                          <div>
-                            <div className="flex items-center gap-3 mb-3">
-                              <span className="text-3xl select-none">{pack.icon}</span>
-                              <div>
-                                <h4 className="font-bold text-sm">{pack.name}</h4>
-                                <span className="text-[10px] text-green-500 font-extrabold flex items-center gap-0.5"><Icon name="Check" size={10} /> 無料解放中</span>
-                              </div>
-                            </div>
-                            <div className="grid grid-cols-6 gap-2 bg-black/5 dark:bg-white/5 p-2 rounded-xl select-none items-center justify-center">
-                              {pack.items.slice(0, 6).map((x: string, i: number) => (
-                                <span key={i} className="text-center text-lg flex items-center justify-center h-8 w-8 mx-auto">
-                                  {x.startsWith('data:') ? <img src={x} className="max-h-full max-w-full object-contain rounded" referrerPolicy="no-referrer" /> : x}
-                                </span>
-                              ))}
-                            </div>
-                          </div>
-                          <button className="w-full mt-4 py-2 bg-slate-500/10 text-slate-400 border border-transparent rounded-xl text-xs font-black cursor-not-allowed select-none" disabled>
-                            すべて解放されています
-                          </button>
-                        </div>
-                      ))}
-
-                      {(shopStickerPacks.length > 0 ? shopStickerPacks : DEFAULT_STICKERS).map((pack: any) => {
-                        const isUnlocked = loginUser.unlockedStickers?.[pack.id];
-                        const isCreator = loginUser.id === pack.creator;
-                        return (
-                          <div key={pack.id} className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-4 flex flex-col justify-between`}>
-                            <div>
-                              <div className="flex items-center justify-between mb-3">
-                                <div className="flex items-center gap-3">
-                                  {pack.imageUrl ? (
-                                    <img src={pack.imageUrl} className="w-8 h-8 object-contain rounded-lg border border-slate-200 dark:border-slate-800" />
-                                  ) : (
-                                    <span className="text-3xl select-none">{pack.icon || "😀"}</span>
-                                  )}
-                                  <div>
-                                    <h4 className="font-bold text-sm">{pack.name}</h4>
-                                    <span className="text-[10px] text-amber-500 font-extrabold flex items-center gap-0.5">🪙 {pack.price} コイン</span>
-                                  </div>
-                                </div>
-                                {(isCreator || isAdmin) && pack.creator && (
-                                  <button onClick={async () => {
-                                    if(confirm("公開を停止しますか？")) {
-                                      try {
-                                        setIsPending(true);
-                                        // Delete from shop
-                                        await fb.del(getDocRef('shop_stickers', pack.id));
-                                        
-                                        // Sync status back to corresponding application
-                                        const appId = pack.id.replace('pack_', '');
-                                        try {
-                                          await fb.upd(getDocRef('stamp_applications', appId), { status: 'cancelled' });
-                                        } catch (se) {
-                                          console.warn("Failed to update application status to cancelled", se);
-                                        }
-                                        
-                                        showToast("公開を停止しました");
-                                      } catch(e: any){
-                                        let msg = e?.message || String(e);
-                                        try { const p = JSON.parse(msg); if (p?.error) msg = p.error; } catch {}
-                                        showToast("公開停止エラー: " + msg);
-                                      } finally {
-                                        setIsPending(false);
-                                      }
-                                    }
-                                  }} className="text-rose-500 hover:bg-rose-500/10 p-1.5 rounded-lg shrink-0 transition" title="公開停止"><Icon name="Trash2" size={14}/></button>
-                                )}
-                              </div>
-                              {pack.creator && (
-                                <div className="text-[9px] font-bold text-slate-400 mb-2 truncate">
-                                  作: <UserLabel userId={pack.creator} textClassName="font-bold" />
-                                </div>
-                              )}
-                              <div className="grid grid-cols-6 gap-2 bg-black/5 dark:bg-white/5 p-2 rounded-xl select-none items-center justify-center">
-                                {pack.items.slice(0, 6).map((x: string, i: number) => (
-                                  <span key={i} className="text-center text-lg flex items-center justify-center h-8 w-8 mx-auto">
-                                    {x.startsWith('data:') ? <img src={x} className="max-h-full max-w-full object-contain rounded" referrerPolicy="no-referrer" /> : x}
-                                  </span>
-                                ))}
-                              </div>
-                            </div>
-                            {isUnlocked ? (
-                              <button className="w-full mt-4 py-2 bg-purple-500/10 text-purple-400 border border-purple-500/20 rounded-xl text-xs font-black cursor-not-allowed select-none" disabled>
-                                解放済み
-                              </button>
-                            ) : (
-                              <button onClick={() => handleBuySticker(pack.id, pack.price)} className="w-full mt-4 py-2 bg-purple-650 hover:bg-purple-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1 select-none">
-                                <Icon name="Coins" size={13} /> {pack.price} コインで獲得
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      {(shopThemes.length > 0 ? shopThemes : DEFAULT_THEMES).map((themeItem: any) => {
-                        const isUnlocked = loginUser.unlockedThemes?.[themeItem.id] || false;
-                        const isApplied = activeCustomTheme?.id === themeItem.id;
-                        const isCreator = loginUser.id === themeItem.creator;
-                        return (
-                          <div key={themeItem.id} className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-4 flex flex-col justify-between transition hover:border-purple-500/40 relative overflow-hidden`}>
-                            <div>
-                              <div className="flex items-center justify-between mb-3">
-                                <div className="flex items-center gap-3">
-                                  {themeItem.imageUrl ? (
-                                    <img src={themeItem.imageUrl} className="w-8 h-8 rounded-full border border-slate-200 dark:border-slate-800 object-cover" />
-                                  ) : (
-                                    <span className="text-3xl select-none" style={{ color: themeItem.themeConfig?.primary }}>{themeItem.icon || "🎨"}</span>
-                                  )}
-                                  <div>
-                                    <h4 className="font-bold text-sm">{themeItem.name}</h4>
-                                    <span className="text-[10px] text-amber-500 font-extrabold">🪙 {themeItem.price} コイン</span>
-                                  </div>
-                                </div>
-                                {(isCreator || isAdmin) && themeItem.creator && (
-                                  <button onClick={async () => {
-                                    if(confirm("公開を停止しますか？")) {
-                                      try {
-                                        setIsPending(true);
-                                        // Delete from shop
-                                        await fb.del(getDocRef('shop_themes', themeItem.id));
-                                        
-                                        // Sync status back to corresponding application
-                                        const appId = themeItem.id.replace('theme_', '');
-                                        try {
-                                          await fb.upd(getDocRef('stamp_applications', appId), { status: 'cancelled' });
-                                        } catch (se) {
-                                          console.warn("Failed to update application status to cancelled", se);
-                                        }
-                                        
-                                        showToast("公開を停止しました");
-                                      } catch(e: any){
-                                        let msg = e?.message || String(e);
-                                        try { const p = JSON.parse(msg); if (p?.error) msg = p.error; } catch {}
-                                        showToast("公開停止エラー: " + msg);
-                                      } finally {
-                                        setIsPending(false);
-                                      }
-                                    }
-                                  }} className="text-rose-500 hover:bg-rose-500/10 p-1.5 rounded-lg shrink-0 transition" title="公開停止"><Icon name="Trash2" size={14}/></button>
-                                )}
-                              </div>
-                              {themeItem.creator && (
-                                <div className="text-[9px] font-bold text-slate-400 mb-2 truncate">
-                                  作: <UserLabel userId={themeItem.creator} textClassName="font-bold" />
-                                </div>
-                              )}
-                              <div className="flex items-center gap-1.5 mb-2 select-none">
-                                <div className="w-4 h-4 rounded-full border border-slate-350" style={{ backgroundColor: themeItem.themeConfig?.primary || '#7c3aed' }}></div>
-                                <div className="w-4 h-4 rounded-full border border-slate-350" style={{ backgroundColor: themeItem.themeConfig?.bgDark || '#000000' }}></div>
-                                <div className="w-4 h-4 rounded-full border border-slate-350" style={{ backgroundColor: themeItem.themeConfig?.headerDark || '#1a1a1a' }}></div>
-                              </div>
-                            </div>
-                            
-                            {isApplied ? (
-                              <button className="w-full mt-4 py-2 bg-emerald-500/20 text-emerald-500 border border-emerald-500/30 rounded-xl text-xs font-black cursor-not-allowed flex items-center justify-center gap-1 select-none" disabled>
-                                <Icon name="Check" size={14} /> 適用中
-                              </button>
-                            ) : isUnlocked ? (
-                              <button onClick={() => { setActiveCustomTheme(themeItem); safeStorage.setItem('wasechat_custom_theme', JSON.stringify(themeItem)); showToast(`${themeItem.name}テーマを適用しました！`); }} className="w-full mt-4 py-2 bg-[#7c3aed] hover:bg-[#6d28d9] text-white rounded-xl text-xs font-black flex items-center justify-center gap-1 select-none">
-                                <Icon name="Paintbrush" size={13} /> テーマを適用
-                              </button>
-                            ) : (
-                              <button onClick={() => handleBuyTheme(themeItem.id, themeItem.price, themeItem)} className="w-full mt-4 py-2 bg-purple-650 hover:bg-purple-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1 select-none">
-                                <Icon name="Coins" size={13} /> {themeItem.price} コインで獲得＆適用
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">ショップを読み込み中...</div>}>
+              <ShopView
+                appId={appId}
+                styles={styles}
+                loginUser={loginUser}
+                isAdmin={isAdmin}
+                isPending={isPending}
+                setIsPending={setIsPending}
+                shopTab={shopTab}
+                setShopTab={setShopTab}
+                shopStickerPacks={shopStickerPacks}
+                shopThemes={shopThemes}
+                activeCustomTheme={activeCustomTheme}
+                onApplyCustomTheme={(themeItem) => {
+                  setActiveCustomTheme(themeItem);
+                  safeStorage.setItem('wasechat_custom_theme', JSON.stringify(themeItem));
+                  showToast(`${themeItem.name}テーマを適用しました！`);
+                }}
+                onOpenStickerMaker={() => setRoom('sticker_maker')}
+                handleBuySticker={handleBuySticker}
+                handleBuyTheme={handleBuyTheme}
+                renderUserLabel={(uid) => <UserLabel userId={uid} textClassName="font-bold" />}
+                showToast={showToast}
+              />
+            </Suspense>
           )}
 
           {room === 'sticker_maker' && (
@@ -11374,228 +11551,25 @@ export default function App() {
           )}
 
           {room === 'notification_test' && (
-            <div className="flex-1 overflow-y-auto animate-fadeIn p-4 md:p-6 pb-0 md:pb-0 w-full relative min-h-0 flex flex-col">
-              <div className="max-w-3xl mx-auto w-full space-y-6 flex-1 flex flex-col pb-0">
-                
-                {/* Main Notification Card */}
-                <div className={`${styles.bgCard} border ${styles.borderMain} rounded-3xl p-6 shadow-xl`} style={getCustomInlineStyle('card')}>
-                  <div className="flex items-center gap-3 border-b pb-4 mb-4 border-slate-200 dark:border-slate-800">
-                    <span className="p-3 bg-gradient-to-br from-purple-500 to-indigo-600 rounded-2xl text-white shadow-lg">
-                      <Icon name="BellRing" size={24} />
-                    </span>
-                    <div>
-                      <h2 className="font-black text-lg text-slate-800 dark:text-white">iPad通知センター 連携テスト</h2>
-                    </div>
-                  </div>
-
-                  {/* Status Box */}
-                  <div className={`${styles.bgInput} rounded-2xl p-4 mb-6 border ${styles.borderMain} flex flex-col gap-4`} style={getCustomInlineStyle('bg')}>
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                      <div>
-                        <div className="text-[10px] font-black text-slate-500 uppercase">通知許可ステータス</div>
-                        <div className="flex items-center gap-2 mt-1">
-                          {typeof window !== 'undefined' && 'Notification' in window ? (
-                            notifPermission === 'granted' ? (
-                              <>
-                                <span className="w-2.5 h-2.5 bg-emerald-500 rounded-full animate-pulse" />
-                                <span className="text-emerald-600 dark:text-emerald-400 font-extrabold text-sm">許可されています (テスト通知を受け取り可能です)</span>
-                              </>
-                            ) : notifPermission === 'denied' ? (
-                              <>
-                                <span className="w-2.5 h-2.5 bg-rose-500 rounded-full" />
-                                <span className="text-rose-600 dark:text-rose-400 font-extrabold text-sm">拒否されています (iPadの「設定」アプリ ➔「通知」からWasechatを許可してください)</span>
-                              </>
-                            ) : (
-                              <>
-                                <span className="w-2.5 h-2.5 bg-amber-500 rounded-full animate-ping" />
-                                <span className="text-amber-600 dark:text-amber-400 font-extrabold text-sm">未設定 (通知を許可する必要があります)</span>
-                              </>
-                            )
-                          ) : (
-                            <>
-                              <span className="w-2.5 h-2.5 bg-slate-400 rounded-full" />
-                              <span className="text-slate-500 dark:text-slate-400 font-extrabold text-sm">お使いのブラウザはWeb通知に対応していません</span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex gap-2 flex-wrap sm:flex-nowrap">
-                        {typeof window !== 'undefined' && 'Notification' in window && notifPermission !== 'granted' && (
-                          <button
-                            onClick={async () => {
-                              try {
-                                const res = await requestNotificationPermissionSafely();
-                                setNotifPermission(res);
-                                showToast(`通知権限を「${res}」に設定しました`);
-                                if (res === 'granted') {
-                                  showToast("続いて自動的に24時間バックグラウンド通知の購読処理を開始します... 🚀");
-                                  setTimeout(() => {
-                                    subscribeToWebPush();
-                                  }, 800);
-                                }
-                              } catch (e: any) {
-                                showToast(`エラー: ${e.message}`);
-                              }
-                            }}
-                            className="py-2.5 px-5 bg-purple-600 hover:bg-purple-700 text-white font-extrabold text-xs rounded-xl shadow-md transition shrink-0 cursor-pointer"
-                            style={getCustomInlineStyle('primary')}
-                          >
-                            通知許可をリクエストする
-                          </button>
-                        )}
-                        {typeof window !== 'undefined' && 'Notification' in window && notifPermission === 'granted' && (
-                          <button
-                            onClick={subscribeToWebPush}
-                            className="py-2.5 px-5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs rounded-xl shadow-md transition shrink-0 cursor-pointer"
-                          >
-                            24時間バックグラウンド通知を有効にする
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                  </div>
-
-                  {/* Actions Grid */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 border-t pt-6 border-slate-200 dark:border-slate-800">
-                    
-                    {/* Instant Test Button */}
-                    <button
-                      onClick={async () => {
-                        if (!('Notification' in window)) {
-                          showToast("通知がサポートされていません");
-                          return;
-                        }
-                        if (notifPermission !== 'granted') {
-                          showToast("先に通知許可のリクエストを行ってください！");
-                          return;
-                        }
-                        const t = '💬 @Mutsu_0120 (DM)';
-                        const b = '新着DM: 「こんにちは！通知センターのテスト送信です」';
-                        await showOsNotificationSafely(t, b, 'test_instant_' + Date.now(), { url: '/' });
-                        showToast("DMの即時テスト通知を送信しました！");
-                      }}
-                      className={`p-5 ${styles.bgInput} hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-800 dark:text-white rounded-2xl border ${styles.borderMain} transition flex flex-col items-center justify-center text-center gap-2 cursor-pointer`}
-                      style={getCustomInlineStyle('bg')}
-                    >
-                      <Icon name="Zap" size={28} className="text-amber-500 animate-bounce" />
-                      <span className="font-extrabold text-xs">DM即時通知テスト</span>
-                      <span className="text-[10px] text-slate-550 dark:text-slate-400">アプリを開いた状態で今すぐ確認</span>
-                    </button>
-
-                    {/* 5-sec Timer DM Notification */}
-                    <button
-                      onClick={async () => {
-                        if (!loginUser) {
-                          showToast("ログインしてください！");
-                          return;
-                        }
-                        if (notifPermission !== 'granted') {
-                          showToast("先に通知許可のリクエストを行ってください！");
-                          return;
-                        }
-
-                        let sub: { endpoint: string; keys: { p256dh: string; auth: string } } | null = null;
-                        
-                        // 1. Try to fetch direct active local subscription from the Service Worker for 100% freshness
-                        try {
-                          if (navigator.serviceWorker) {
-                            let reg = await navigator.serviceWorker.getRegistration('/sw.js') || await navigator.serviceWorker.getRegistration();
-                            if (!reg) {
-                              reg = await Promise.race([
-                                navigator.serviceWorker.ready,
-                                new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 1500))
-                              ]);
-                            }
-                            const localSub = reg?.pushManager ? await reg.pushManager.getSubscription() : null;
-                            if (localSub) {
-                              sub = extractCleanSubFromBrowser(localSub);
-                            }
-                          }
-                        } catch (e) {
-                          console.warn("Direct local subscription check bypassed:", e);
-                        }
-
-                        // 2. Fallback to Firestore subscription if local SW wasn't accessible
-                        if (!sub) {
-                          const userSnap = await fb.getDoc(getDocRef('users', loginUser.id));
-                          if (userSnap.exists()) {
-                            const userData: any = userSnap.data();
-                            const savedSubs = extractValidPushSubscriptions(userData?.pushSubscription);
-                            if (savedSubs.length > 0) sub = savedSubs[0];
-                          }
-                        }
-
-                        if (!sub || !sub.endpoint) {
-                          showToast("先に「24時間バックグラウンド通知を有効にする」を完了してください！");
-                          return;
-                        }
-
-                        try {
-                          showToast("🚨 5秒後にサーバーから本物のWeb Pushを送信します。すぐにホーム画面に戻してください！（※タスクキルはしないでください）");
-                          const testPayload = JSON.stringify({
-                            subscription: sub,
-                            title: '💬 @Mutsu_0120 (DM)',
-                            body: '新着DM: 「24時間いつでも届く本物のバックグラウンドプッシュ通知のテスト成功です！🎉」',
-                            tag: 'test_push_' + Date.now(),
-                            url: '/',
-                            delay: 5000
-                          });
-                          postPushPayloadWithFailover(testPayload, true)
-                          .then(async (res) => {
-                            if (!res) {
-                              showToast("❌ プッシュサーバーへ接続できませんでした");
-                              return;
-                            }
-                            if (!res.ok) {
-                              let errorMsg = "";
-                              try {
-                                const text = await res.text();
-                                try {
-                                  const errJson = JSON.parse(text);
-                                  errorMsg = errJson.error || text;
-                                } catch {
-                                  errorMsg = text || `HTTP ${res.status}`;
-                                }
-                              } catch {
-                                errorMsg = res.statusText || `HTTP ${res.status}`;
-                              }
-                              if (res.status === 410 || errorMsg.includes("expired") || errorMsg.includes("gone") || errorMsg.includes("invalid")) {
-                                showToast("❌ 送信失敗: 古いまたは無効な購読です。「24時間バックグラウンド通知を有効にする」をもう一度タップして、最新の鍵で購読を更新してください！ ⚠️");
-                              } else {
-                                showToast(`❌ プッシュ送信エラー: ${errorMsg}`);
-                              }
-                            } else {
-                              console.log("Push test requested successfully");
-                            }
-                          })
-                          .catch(e => {
-                            console.error("Test send push error:", e);
-                            if (String(e.message).includes("Load failed") || String(e.message).includes("Failed to fetch") || String(e.message).includes("network")) {
-                              // Ignore error as user likely backgrounded the app as instructed
-                              console.log("Ignored network error due to app backgrounding");
-                            } else {
-                              showToast(`❌ 送信リクエストエラー: ${e.message}`);
-                            }
-                          });
-                        } catch (e: any) {
-                          console.error("Test send push error:", e);
-                          showToast(`❌ エラー: ${e.message}`);
-                        }
-                      }}
-                      className="p-5 bg-[#7c3aed]/10 hover:bg-[#7c3aed]/20 dark:bg-[#7c3aed]/20 dark:hover:bg-[#7c3aed]/30 text-[#7c3aed] dark:text-purple-300 rounded-2xl border border-purple-500/20 transition flex flex-col items-center justify-center text-center gap-2 cursor-pointer"
-                    >
-                      <Icon name="Timer" size={28} className="text-purple-500 animate-pulse" />
-                      <span className="font-extrabold text-xs">5秒後に疑似DMを受信 (バックグラウンド用)</span>
-                      <span className="text-[10px] text-purple-650 dark:text-purple-400">本物のWeb Push: アプリを閉じてスリープ状態で検証可能</span>
-                    </button>
-
-                  </div>
-                </div>
-
-              </div>
-            </div>
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">読み込み中...</div>}>
+              <NotificationTestView
+                appId={appId}
+                styles={styles}
+                customCardStyle={getCustomInlineStyle('card')}
+                customBgStyle={getCustomInlineStyle('bg')}
+                customPrimaryStyle={getCustomInlineStyle('primary')}
+                loginUser={loginUser}
+                notifPermission={notifPermission}
+                setNotifPermission={setNotifPermission}
+                requestNotificationPermissionSafely={requestNotificationPermissionSafely}
+                subscribeToWebPush={subscribeToWebPush}
+                showOsNotificationSafely={showOsNotificationSafely}
+                extractCleanSubFromBrowser={extractCleanSubFromBrowser}
+                extractValidPushSubscriptions={extractValidPushSubscriptions}
+                postPushPayloadWithFailover={postPushPayloadWithFailover}
+                showToast={showToast}
+              />
+            </Suspense>
           )}
 
           {/* 統合トーク・友達ハブ（DM・プライベート・公開チャット・公開スレッド） */}
@@ -12431,523 +12405,58 @@ export default function App() {
             );
           })()}
 
-          {/* 管理者設定 */}
           {room === 'admin_settings' && isAdmin && (
-            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-0 md:pb-0 w-full relative min-h-0">
-              <div className="max-w-4xl mx-auto w-full flex-1 flex flex-col overflow-hidden select-none">
-                <div className="mb-4">
-                  <h3 className="text-lg font-black flex items-center gap-2 text-amber-500">
-                    <Icon name="Settings" size={22} className="text-amber-500" /> 管理者専用コントロールパネル
-                  </h3>
-                </div>
-
-                <div className="flex-1 overflow-y-auto space-y-6 pr-1">
-                  
-                  {/* システム統計カード */}
-                  <div className={`grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3`}>
-                    <div className={`${styles.bgCard} p-4 rounded-2xl border ${styles.borderMain} text-center`}>
-                      <span className={`text-[10px] uppercase font-black ${styles.textMuted}`}>全登録ユーザー数</span>
-                      <p className="text-xl md:text-2xl font-black mt-1 text-purple-500">{Object.keys(dbUsers).length} 人</p>
-                    </div>
-                    <div className={`${styles.bgCard} p-4 rounded-2xl border ${styles.borderMain} text-center`}>
-                      <span className={`text-[10px] uppercase font-black ${styles.textMuted}`}>つぶやき投稿数</span>
-                      <p className="text-xl md:text-2xl font-black mt-1 text-teal-500">{tweets.length} 件</p>
-                    </div>
-                    <div className={`${styles.bgCard} p-4 rounded-2xl border ${styles.borderMain} text-center`}>
-                      <span className={`text-[10px] uppercase font-black ${styles.textMuted}`}>チャット総書き込み数</span>
-                      <p className="text-xl md:text-2xl font-black mt-1 text-blue-500">{allMessages.length} 件</p>
-                    </div>
-                    <div className={`${styles.bgCard} p-4 rounded-2xl border ${styles.borderMain} text-center`}>
-                      <span className={`text-[10px] uppercase font-black ${styles.textMuted}`}>BANユーザー数</span>
-                      <p className="text-xl md:text-2xl font-black mt-1 text-rose-500">{banList.length} 人</p>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-                    {/* コインの一括配布 & クイックシード */}
-                    <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4`}>
-                      <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-purple-400"><Icon name="Coins" size={16} /> コイン一括配布</h4>
-                      <div className="flex gap-2">
-                        <input value={adminBonusAmount} onChange={e=>setAdminBonusAmount(e.target.value)} type="number" placeholder="額数" className={`w-28 p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-purple-500`} />
-                        <button onClick={handleGiveCoinsToAll} disabled={isPending} className="flex-1 py-2.5 bg-yellow-500 hover:bg-yellow-600 text-white text-xs font-black rounded-xl shadow-md transition flex items-center justify-center gap-1">
-                          <Icon name="Gift" size={14} /> 給付
-                        </button>
-                      </div>
-
-                      {/* クイックデータの初期化 */}
-                      <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
-                        <h4 className="font-extrabold text-[12px] flex items-center gap-1 text-teal-400"><Icon name="Database" size={12} /> ストアシード設定</h4>
-                        <div className="flex gap-2">
-                          <button onClick={setupShopInitialSeed} disabled={isPending} className="w-full py-2 bg-gradient-to-r from-emerald-500 to-teal-600 text-white text-[11px] font-black rounded-xl shadow-sm hover:opacity-90 flex items-center justify-center gap-1">
-                            <Icon name="Sparkles" size={12} /> ショップのデータを投入
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* 管理者専用チャット */}
-                    <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4 flex flex-col justify-between`}>
-                      <div>
-                        <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-indigo-400"><Icon name="MessageSquare" size={16} /> 本部専用シークレットチャット</h4>
-                      </div>
-                      <button onClick={() => { setRoom('pri_admin_chat'); showToast("内部チャット（#pri_admin_chat）に入室しました！"); }} className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black rounded-xl shadow-md transition flex items-center justify-center gap-1 select-none">
-                        <Icon name="Lock" size={13} /> 管理者専用スレッドを開く
-                      </button>
-                    </div>
-
-                    {/* チャットルーム管理 */}
-                    <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4 flex flex-col`}>
-                      <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-rose-400"><Icon name="Trash2" size={16} /> チャットルームの強制削除</h4>
-                      <div className="flex-1 overflow-y-auto max-h-[150px] space-y-2 pr-1">
-                        {allRoomsList.map((r: any) => (
-                          <div key={r.id} className="flex items-center justify-between p-2 rounded-lg bg-slate-100 dark:bg-slate-800/50">
-                            <div className="flex flex-col min-w-0 pr-2">
-                              <span className="text-xs font-bold truncate">{r.name || r.id}</span>
-                              <span className="text-[9px] text-slate-400 font-mono">{r.isPrivate ? 'プライベート' : '公開'}</span>
-                            </div>
-                            <button 
-                              onClick={async () => {
-                                if (confirm(`本当に「${r.name || r.id}」を削除しますか？`)) {
-                                  try {
-                                    setIsPending(true);
-                                    await fb.del(getDocRef('rooms', r.id));
-                                    showToast("ルームを削除しました");
-                                  } catch(e:any) { showToast("削除エラー: " + e.message); }
-                                  finally { setIsPending(false); }
-                                }
-                              }}
-                              disabled={isPending}
-                              className="text-rose-500 hover:bg-rose-500/10 p-1.5 rounded-lg shrink-0 transition"
-                            >
-                              <Icon name="Trash2" size={14} />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* システム管理ユーティリティ */}
-                    <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4`}>
-                      <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-amber-500"><Icon name="ShieldCheck" size={16} /> セキュリティ・保守</h4>
-                      <button 
-                        onClick={async () => {
-                          if (!confirm("全ユーザーのデータベースをスキャンし、レガシーなセキュリティ情報を削除しますか？\n(実行中、多くの書き込みが発生する可能性があります)")) return;
-                          setIsPending(true);
-                          let count = 0;
-                          try {
-                            const uIds = Object.keys(dbUsers);
-                            for (const uId of uIds) {
-                              // Force delete legacy fields in 'users' collection
-                              await fb.upd(getDocRef('users', uId), {
-                                pass: fb.delField(),
-                                secretQuestion: fb.delField(),
-                                secretAnswer: fb.delField(),
-                                masterKey: fb.delField()
-                              }).catch(() => {});
-                              count++;
-                            }
-                            showToast(`清掃完了: ${count} 件のドキュメントをチェックしました。`);
-                          } catch(e:any) {
-                            showToast("エラー: " + e.message);
-                          } finally {
-                            setIsPending(false);
-                          }
-                        }}
-                        disabled={isPending}
-                        className="w-full py-2.5 bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-black rounded-xl shadow-md transition flex items-center justify-center gap-1"
-                      >
-                        <Icon name="Trash2" size={12} /> DB平文パスワード一斉削除
-                      </button>
-                    </div>
-
-                    {/* BAN管理 */}
-                    <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4`}>
-                      <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-rose-450"><Icon name="ShieldAlert" size={16} /> 制限・BANコントロール</h4>
-                      <div className="flex gap-2">
-                        <input
-                          value={banUserIdInput}
-                          onChange={e => setBanUserIdInput(e.target.value)}
-                          onKeyDown={async (e) => {
-                            if (e.key === 'Enter' && banUserIdInput.trim() && !isPending) {
-                              const ok = await handleAddBan(banUserIdInput, true);
-                              if (ok) setBanUserIdInput('');
-                            }
-                          }}
-                          placeholder="BANするユーザーID (例: user_123)"
-                          className={`flex-1 p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-rose-500`}
-                        />
-                        <button
-                          onClick={async () => {
-                            if (!banUserIdInput.trim()) return;
-                            const ok = await handleAddBan(banUserIdInput, true);
-                            if (ok) setBanUserIdInput('');
-                          }}
-                          disabled={isPending || !banUserIdInput.trim()}
-                          className="px-4 py-2.5 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-black rounded-xl shadow-md flex items-center gap-1 border-0 cursor-pointer"
-                        >
-                          <Icon name="UserX" size={13} /> BAN
-                        </button>
-                      </div>
-                      
-                      <div className="border-t border-slate-200 dark:border-slate-800 pt-3">
-                        <span className="text-[10px] font-bold text-slate-400 block mb-2">現在BANされている制限ユーザー一覧</span>
-                        <div className="space-y-1.5 max-h-24 overflow-y-auto pr-1">
-                          {banList.length === 0 ? (
-                            <div className="text-[10px] text-slate-500 italic px-1">制限中のユーザーはいません。</div>
-                          ) : (
-                            banList.map(bId => (
-                              <div key={bId} className="flex justify-between items-center text-[11px] bg-red-500/5 border border-red-500/15 p-1.5 rounded-lg">
-                                <span className="font-bold text-red-500">@{bId}</span>
-                                <button onClick={() => handleAddBan(bId, false)} disabled={isPending} className="px-2 py-0.5 bg-green-600 hover:bg-green-700 text-white text-[9px] rounded font-black border-0 cursor-pointer">解除</button>
-                              </div>
-                            ))
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 通報管理 */}
-                  <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4`}>
-                    <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-rose-500"><Icon name="Flag" size={16} /> 通報レポート管理</h4>
-                    <div className="space-y-3 max-h-64 overflow-y-auto pr-2">
-                      {reports.length === 0 ? (
-                        <div className="text-xs text-slate-500 italic">通報はありません。</div>
-                      ) : (
-                        reports.map(r => (
-                          <div key={r.id} className="p-3 rounded-xl border border-rose-500/20 bg-rose-500/5 text-[10px] space-y-1.5">
-                            <div className="flex justify-between items-start">
-                              <div>
-                                <span className="font-black text-rose-500">通報者: @{r.reporter}</span>
-                                <span className="ml-2 text-slate-400">{new Date(r.time).toLocaleString('ja-JP')}</span>
-                              </div>
-                              <button
-                                onClick={async () => {
-                                  if (confirm('この通報を削除（解決済み）にしますか？')) {
-                                    try { await fb.del(getDocRef('reports', r.id)); showToast('通報を削除しました'); }
-                                    catch(e) { showToast('削除失敗'); }
-                                  }
-                                }}
-                                className="px-2 py-1 bg-white dark:bg-slate-800 text-rose-500 rounded-lg shadow-sm border border-slate-200 dark:border-slate-700 font-bold hover:bg-slate-100 dark:hover:bg-slate-700 transition"
-                              >
-                                解決済みにする
-                              </button>
-                            </div>
-                            <div className="font-bold">対象: @{r.targetUser} ({r.targetType})</div>
-                            <div className="p-2 bg-white/50 dark:bg-black/20 rounded-lg whitespace-pre-wrap">{r.targetContent}</div>
-                            <div className="font-bold text-rose-600 dark:text-rose-400 mt-2">理由: {r.reason}</div>
-                            <div className="mt-2 flex gap-2">
-                              <button onClick={() => handleAddBan(r.targetUser, true, r.reason)} disabled={isPending} className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-black transition shadow-sm border-0 cursor-pointer">
-                                対象ユーザーをBAN
-                              </button>
-                            </div>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-
-                  {/* ユーザー一元管理 */}
-                  <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4`}>
-                    <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-blue-400"><Icon name="Users" size={16} /> 登録ユーザー一元管理</h4>
-                    <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-                      <table className="w-full text-left border-collapse min-w-[900px]">
-                        <thead>
-                          <tr className="bg-slate-50 dark:bg-slate-800/50 text-[10px] uppercase text-slate-500 font-black">
-                            <th className="p-3 border-b border-slate-200 dark:border-slate-800">ユーザーID</th>
-                            <th className="p-3 border-b border-slate-200 dark:border-slate-800">ステータス</th>
-                            <th className="p-3 border-b border-slate-200 dark:border-slate-800">カスタムロール (Discord風)</th>
-                            <th className="p-3 border-b border-slate-200 dark:border-slate-800">コイン管理</th>
-                            <th className="p-3 border-b border-slate-200 dark:border-slate-800">管理者/公式 設定</th>
-                            <th className="p-3 border-b border-slate-200 dark:border-slate-800 text-right">アクション</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {Object.values(dbUsers).map((u: any) => {
-                            const isUserBanned = banList.includes(u.id);
-                            const isSuper = ADMIN_USERS.includes(u.id);
-                            const isDynAdmin = u.role === 'admin' || !!u.isAdmin;
-                            const isOfficial = !!u.isOfficial;
-
-                            return (
-                              <tr key={u.id} className="text-xs border-b border-slate-200 dark:border-slate-800 last:border-0 hover:bg-slate-50 dark:hover:bg-slate-800/30 transition">
-                                <td className="p-3 font-bold flex items-center gap-2">
-                                  {renderAvatarBox(u.id, false, "w-6 h-6 text-[8px]")}
-                                  <div className="flex flex-col">
-                                    <span className="font-bold inline-flex items-center gap-1">
-                                      <span>@{u.id}</span>
-                                      {isOfficial && (
-                                        <OfficialBadge verified={isOfficialUserVerified(u)} size={13} />
-                                      )}
-                                    </span>
-                                    {isSuper && <span className="text-[8px] text-amber-500 font-black">所有者</span>}
-                                    {!isSuper && isDynAdmin && <span className="text-[8px] text-purple-500 font-black">管理者</span>}
-                                    {isOfficial && (
-                                      <span className={`text-[8px] font-black ${isOfficialUserVerified(u) ? 'text-sky-500' : 'text-slate-400'}`}>
-                                        {isOfficialUserVerified(u) ? '公式（認証済み）' : '公式（未認証）'}
-                                      </span>
-                                    )}
-                                  </div>
-                                </td>
-                                <td className="p-3 text-[10px] font-black">
-                                  {isUserBanned ? <span className="text-rose-500">BAN（制限中）</span> : <span className="text-emerald-500">アクティブ</span>}
-                                </td>
-                                <td className="p-3">
-                                  <div className="flex flex-col items-start gap-1">
-                                    <div className="flex flex-wrap gap-1 max-w-[150px]">
-                                      {(() => {
-                                        let rArr = u.roles;
-                                        if (!rArr && u.roleName) {
-                                          rArr = u.roleName.split(',').map((n: string) => ({ name: n.trim(), color: u.roleColor || '#7c3aed' })).filter((n: any) => n.name);
-                                        }
-                                        if (!rArr || rArr.length === 0) return <span className="text-[10px] text-slate-400">なし</span>;
-                                        return rArr.map((r: any, idx: number) => (
-                                          <span key={idx} className="text-[9px] font-black px-1.5 py-0.5 rounded border shadow-sm select-none" style={{ color: r.color || '#7c3aed', borderColor: `${r.color || '#7c3aed'}40`, backgroundColor: `${r.color || '#7c3aed'}10` }}>
-                                            {r.name}
-                                          </span>
-                                        ));
-                                      })()}
-                                    </div>
-                                    <button 
-                                      onClick={() => {
-                                        let rArr = u.roles;
-                                        if (!rArr && u.roleName) {
-                                          rArr = u.roleName.split(',').map((n: string) => ({ name: n.trim(), color: u.roleColor || '#7c3aed' })).filter((n: any) => n.name);
-                                        }
-                                        setTempRoles(rArr || []);
-                                        setManagingRolesForUser(u.id);
-                                      }}
-                                      className="py-1 px-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 font-bold rounded-md text-[10px] border-0 cursor-pointer transition"
-                                    >
-                                      編集
-                                    </button>
-                                  </div>
-                                </td>
-                                <td className="p-3">
-                                  <div className="flex items-center gap-1.5">
-                                    <input 
-                                      type="number" 
-                                      defaultValue={u.coins || 0}
-                                      id={`coins-input-${u.id}`}
-                                      className={`w-16 p-1 text-center font-mono font-black ${styles.bgInput} border ${styles.borderMain} rounded-lg text-xs text-amber-500 focus:outline-none focus:border-purple-500 bg-transparent`}
-                                    />
-                                    <button 
-                                      onClick={async () => {
-                                        const el = document.getElementById(`coins-input-${u.id}`) as HTMLInputElement;
-                                        if (el) {
-                                          const newCoins = parseInt(el.value, 10);
-                                          if (isNaN(newCoins) || newCoins < 0) {
-                                            showToast("正しいコイン数を入力してください");
-                                            return;
-                                          }
-                                          try {
-                                            await fb.upd(getDocRef('users', u.id), { coins: newCoins });
-                                            showToast(`@${u.id} のコインを ${newCoins} C に設定しました！`);
-                                          } catch (err: any) {
-                                            try {
-                                              const s = safeStorage.getItem('wase_db_users');
-                                              if (s) {
-                                                const dict = JSON.parse(s);
-                                                if(dict[u.id]) { dict[u.id].coins = newCoins; safeStorage.setItem('wase_db_users', JSON.stringify(dict)); }
-                                              }
-                                            } catch(e){}
-                                            showToast(`⚠️DB制限中: ローカルでコインを ${newCoins} C に設定しました`);
-                                          }
-                                        }
-                                      }}
-                                      className="py-1 px-1.5 bg-purple-600 hover:bg-purple-750 text-white rounded text-[10px] font-black select-none leading-tight border-0 cursor-pointer"
-                                    >
-                                      設定
-                                    </button>
-                                  </div>
-                                </td>
-                                <td className="p-3">
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    {isSuper ? (
-                                      <span className="text-[10px] text-slate-400 font-bold italic">所有者保護</span>
-                                    ) : ADMIN_USERS.includes(loginUser?.id) ? (
-                                      isDynAdmin ? (
-                                        <button
-                                          onClick={async () => {
-                                            if (u.id === loginUser?.id) {
-                                              showToast("自分の管理者権限を解除することはできません！");
-                                              return;
-                                            }
-                                            if (!ensureUidOwnershipForWrite('管理者権限の解除')) return;
-                                            if (confirm(`@${u.id} の管理者権限を解除しますか？`)) {
-                                              try {
-                                                await fb.upd(getDocRef('users', u.id), { role: 'user', isAdmin: false });
-                                                const targetUids = Array.from(new Set([u.authUid, ...(Array.isArray(u.authUids) ? u.authUids : [])].filter(Boolean)));
-                                                for (const targetUid of targetUids) {
-                                                  await fb.del(getDocRef('admins', targetUid)).catch(() => {});
-                                                }
-                                                showToast(`@${u.id} の管理者権限を解除しました！`);
-                                              } catch (err: any) {
-                                                showToast(formatFirestoreWriteError(err, '管理者権限の解除に失敗しました。'));
-                                              }
-                                            }
-                                          }}
-                                          className="px-2 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-[10px] font-black transition border-0 cursor-pointer shadow-sm"
-                                        >
-                                          権限を剥奪
-                                        </button>
-                                      ) : (
-                                        <button
-                                          onClick={async () => {
-                                            if (!ensureUidOwnershipForWrite('管理者権限の付与')) return;
-                                            if (confirm(`@${u.id} を管理者（Admin）に指名しますか？`)) {
-                                              try {
-                                                await fb.upd(getDocRef('users', u.id), { role: 'admin', isAdmin: true });
-                                                const targetUids = Array.from(new Set([u.authUid, ...(Array.isArray(u.authUids) ? u.authUids : [])].filter(Boolean)));
-                                                for (const targetUid of targetUids) {
-                                                  await fb.setDoc(getDocRef('admins', targetUid), { role: 'admin', userId: u.id, time: Date.now() }).catch(() => {});
-                                                }
-                                                showToast(`@${u.id} に管理者権限を付与しました！`);
-                                              } catch (err: any) {
-                                                showToast(formatFirestoreWriteError(err, '管理者権限の付与に失敗しました。'));
-                                              }
-                                            }
-                                          }}
-                                          className="px-2 py-1 bg-purple-600 hover:bg-purple-750 text-white rounded text-[10px] font-black transition border-0 cursor-pointer shadow-sm"
-                                        >
-                                          管理者にする
-                                        </button>
-                                      )
-                                    ) : null}
-                                    <button
-                                      onClick={() => handleAdminSetOfficialStatus(u, !isOfficial)}
-                                      disabled={isPending}
-                                      className={`px-2 py-1 rounded text-[10px] font-black transition border-0 cursor-pointer shadow-sm ${isOfficial ? 'bg-blue-600 hover:bg-blue-700 text-white' : 'bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-300'}`}
-                                    >
-                                      {isOfficial ? '公式解除' : '公式にする'}
-                                    </button>
-                                    {isOfficial && (
-                                      <button
-                                        onClick={() => handleAdminSetOfficialVerified(u, !isOfficialUserVerified(u))}
-                                        disabled={isPending}
-                                        className={`px-2 py-1 rounded text-[10px] font-black transition border-0 cursor-pointer shadow-sm ${
-                                          isOfficialUserVerified(u)
-                                            ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 hover:bg-amber-500 hover:text-white'
-                                            : 'bg-sky-500 hover:bg-sky-600 text-white'
-                                        }`}
-                                      >
-                                        {isOfficialUserVerified(u) ? '認証解除' : '公式認証する'}
-                                      </button>
-                                    )}
-                                  </div>
-                                </td>
-                                <td className="p-3 text-right">
-                                  <div className="flex flex-col gap-1 items-end">
-                                    <button
-                                      onClick={() => { setAvatarResetTarget(u.id); setAvatarResetReasonInput(''); }}
-                                      className="px-3 py-1.5 bg-slate-500/10 text-slate-600 dark:text-slate-300 hover:bg-amber-500 hover:text-white rounded text-[10px] font-black transition border-0 cursor-pointer"
-                                      title="プロフィール画像を初期版に戻す（理由付き）"
-                                    >
-                                      画像初期化
-                                    </button>
-                                    {u.id !== loginUser?.id && !isSuper && (
-                                      <button 
-                                        onClick={() => handleAddBan(u.id, !isUserBanned)} 
-                                        disabled={isPending}
-                                        className={`px-3 py-1.5 rounded text-[10px] font-black transition border-0 cursor-pointer ${isUserBanned ? 'bg-emerald-500 text-white hover:bg-emerald-600' : 'bg-rose-500/10 text-rose-500 hover:bg-rose-500 hover:text-white'}`}
-                                      >
-                                        {isUserBanned ? 'BAN解除' : 'BANする'}
-                                      </button>
-                                    )}
-                                    <button 
-                                      onClick={async () => {
-                                        if (!ensureUidOwnershipForWrite('マスターキー発行')) return;
-                                        const bytes = randomBytes(12);
-                                        const key = `MK-${Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
-                                        if (confirm(`@${u.id} のマスターキーを発行しますか？\nキー: ${key}\n\nこのキーはDBにはSHA3-512ハッシュ化して保存されます。ユーザーに安全な経路で伝えてください。`)) {
-                                          try {
-                                            await fb.setDoc(getDocRef('users_secrets', u.id), { masterKey: hashNewInput(key) }, { merge: true });
-                                            window.prompt("マスターキーをコピーしてください (再表示不可):", key);
-                                            showToast('マスターキーをハッシュ化して保護保存しました');
-                                          } catch(e: any) { showToast(formatFirestoreWriteError(e, 'マスターキー発行に失敗しました。')); }
-                                        }
-                                      }}
-                                      className="px-3 py-1.5 bg-amber-500/10 text-amber-600 hover:bg-amber-500 hover:text-white rounded text-[10px] font-black transition border-0 cursor-pointer"
-                                    >
-                                      キー発行
-                                    </button>
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-
-                  {/* 公式ニュース投稿 */}
-                  <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4`}>
-                    <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-teal-400"><Icon name="Megaphone" size={16} /> 公式ニュースの作成と配信</h4>
-                    <div className="space-y-3">
-                      <input value={newsTitleInput} onChange={e=>setNewsTitleInput(e.target.value)} placeholder="ニュースタイトルを入力..." className={`w-full p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-teal-500`} />
-                      <textarea value={newsContentInput} onChange={e=>setNewsContentInput(e.target.value)} placeholder="ニュースの内容を入力してください... Markdown調リンクやハッシュタグも利用できます。" className={`w-full p-3 ${styles.bgInput} rounded-xl text-xs outline-none min-h-[100px] border focus:border-teal-500`} />
-                      <button onClick={handlePostNews} disabled={isPending} className="px-6 py-2.5 bg-[#7c3aed] text-white rounded-xl text-xs font-black shadow-md flex items-center gap-1 select-none">
-                        <Icon name="Send" size={14} /> 公式ニュースを発信
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* 利用規約 ＆ プライバシーポリシーの管理 */}
-                  <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4`}>
-                    <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-amber-500"><Icon name="FileText" size={16} /> 利用規約 ＆ プライバシーポリシーの管理</h4>
-                    
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      {/* 利用規約の編集 */}
-                      <div className="space-y-2">
-                        <label className="text-[10px] font-black text-amber-500 uppercase tracking-wider block">利用規約 (プレーンテキスト/Markdown調)</label>
-                        <textarea 
-                          value={adminTermsInput} 
-                          onChange={e => setAdminTermsInput(e.target.value)} 
-                          placeholder="利用規約を入力してください..." 
-                          className={`w-full p-3 ${styles.bgInput} rounded-xl text-xs outline-none min-h-[220px] border focus:border-amber-500 font-mono`} 
-                        />
-                      </div>
-                      
-                      {/* プライバシーポリシーの編集 */}
-                      <div className="space-y-2">
-                        <label className="text-[10px] font-black text-amber-500 uppercase tracking-wider block">プライバシーポリシー (プレーンテキスト/Markdown調)</label>
-                        <textarea 
-                          value={adminPrivacyInput} 
-                          onChange={e => setAdminPrivacyInput(e.target.value)} 
-                          placeholder="プライバシーポリシーを入力してください..." 
-                          className={`w-full p-3 ${styles.bgInput} rounded-xl text-xs outline-none min-h-[220px] border focus:border-amber-500 font-mono`} 
-                        />
-                      </div>
-                    </div>
-                    
-                    <div className="flex justify-end gap-2.5 pt-2">
-                      <button 
-                        onClick={async () => {
-                          try {
-                            setIsPending(true);
-                            await fb.setDoc(fb.doc(getColRef('policy'), 'terms_and_privacy'), {
-                              terms: adminTermsInput,
-                              privacy: adminPrivacyInput,
-                              updatedAt: Date.now()
-                            });
-                            showToast("利用規約とプライバシーポリシーを保存しました！");
-                          } catch (err: any) {
-                            showToast("保存エラー: " + err.message);
-                          } finally {
-                            setIsPending(false);
-                          }
-                        }} 
-                        disabled={isPending} 
-                        className="px-5 py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-black shadow-md flex items-center gap-1.5 leading-none select-none transition cursor-pointer border-0"
-                      >
-                        <Icon name="Save" size={14} /> 規約・ポリシーを保存
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">管理者パネルを読み込み中...</div>}>
+              <AdminControlPanel
+                appId={appId}
+                adminUsers={ADMIN_USERS}
+                styles={styles}
+                dbUsers={dbUsers}
+                tweetsCount={tweets.length}
+                allMessagesCount={allMessages.length}
+                banList={banList}
+                allRoomsList={allRoomsList}
+                reports={reports}
+                loginUser={loginUser}
+                isPending={isPending}
+                setIsPending={setIsPending}
+                adminBonusAmount={adminBonusAmount}
+                setAdminBonusAmount={setAdminBonusAmount}
+                handleGiveCoinsToAll={handleGiveCoinsToAll}
+                banUserIdInput={banUserIdInput}
+                setBanUserIdInput={setBanUserIdInput}
+                handleAddBan={handleAddBan}
+                newsTitleInput={newsTitleInput}
+                setNewsTitleInput={setNewsTitleInput}
+                newsContentInput={newsContentInput}
+                setNewsContentInput={setNewsContentInput}
+                handlePostNews={handlePostNews}
+                adminTermsInput={adminTermsInput}
+                setAdminTermsInput={setAdminTermsInput}
+                adminPrivacyInput={adminPrivacyInput}
+                setAdminPrivacyInput={setAdminPrivacyInput}
+                onOpenAdminChat={() => {
+                  setRoom('pri_admin_chat');
+                  showToast("内部チャット（#pri_admin_chat）に入室しました！");
+                }}
+                onManageRoles={(userId, roles) => {
+                  setTempRoles(roles);
+                  setManagingRolesForUser(userId);
+                }}
+                onOpenAvatarReset={(userId) => {
+                  setAvatarResetTarget(userId);
+                  setAvatarResetReasonInput('');
+                }}
+                handleAdminSetOfficialStatus={handleAdminSetOfficialStatus}
+                handleAdminSetOfficialVerified={handleAdminSetOfficialVerified}
+                ensureUidOwnershipForWrite={ensureUidOwnershipForWrite}
+                formatFirestoreWriteError={formatFirestoreWriteError}
+                hashNewInput={hashNewInput}
+                renderAvatarBox={renderAvatarBox}
+                showToast={showToast}
+                safeStorage={safeStorage}
+              />
+            </Suspense>
           )}
 
         </div>
@@ -13101,26 +12610,28 @@ export default function App() {
                   maxLength={140}
                 />
                 {mentionContext?.target === 'tweet' && (
-                  <MentionSuggestOverlay
-                    query={mentionContext.query}
-                    candidates={mentionCandidates}
-                    placement="bottom"
-                    renderAvatar={(uid, sizeClass) => renderAvatarBox(uid, false, sizeClass)}
-                    styles={styles}
-                    onSelect={(selectedUid) => {
-                      const { nextText, nextCaret } = insertMentionToken(tweetInput, selectedUid, mentionContext.caret);
-                      setTweetInput(nextText.slice(0, 140));
-                      setMentionContext(null);
-                      requestAnimationFrame(() => {
-                        const el = tweetTextAreaRef.current;
-                        if (el) {
-                          el.focus();
-                          const clamped = Math.min(nextCaret, 140);
-                          el.setSelectionRange(clamped, clamped);
-                        }
-                      });
-                    }}
-                  />
+                  <Suspense fallback={null}>
+                    <MentionSuggestOverlay
+                      query={mentionContext.query}
+                      candidates={mentionCandidates}
+                      placement="bottom"
+                      renderAvatar={(uid, sizeClass) => renderAvatarBox(uid, false, sizeClass)}
+                      styles={styles}
+                      onSelect={(selectedUid) => {
+                        const { nextText, nextCaret } = insertMentionToken(tweetInput, selectedUid, mentionContext.caret);
+                        setTweetInput(nextText.slice(0, 140));
+                        setMentionContext(null);
+                        requestAnimationFrame(() => {
+                          const el = tweetTextAreaRef.current;
+                          if (el) {
+                            el.focus();
+                            const clamped = Math.min(nextCaret, 140);
+                            el.setSelectionRange(clamped, clamped);
+                          }
+                        });
+                      }}
+                    />
+                  </Suspense>
                 )}
                 <div className="flex flex-col gap-2 mt-2 border-t border-purple-500/20 pt-2">
                   {tweetHashtags.length > 0 && (
@@ -13218,7 +12729,7 @@ export default function App() {
               )}
               <div className="flex items-center gap-2 sm:gap-3 pl-1 flex-wrap">
                 <button onClick={()=>setIsTweetStickerMenuOpen(!isTweetStickerMenuOpen)} className={`p-2.5 ${theme==='dark'?'text-slate-300 hover:bg-white/5':'text-slate-605 hover:bg-slate-100'} rounded-xl text-amber-500`}><Icon name="Smile" size={18}/></button>
-                <button onClick={()=>fileInputRef.current?.click()} className={`p-2.5 ${theme==='dark'?'text-slate-300 hover:bg-white/5':'text-slate-605 hover:bg-slate-100'} rounded-xl`}><Icon name="Image" size={18}/><input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={(e:any)=>{ const file = e.target.files[0]; if(file) { const reader = new FileReader(); reader.onload=async (ev:any)=>{ const comp = await compressImage(ev.target.result); setSelectedImage(comp); }; reader.readAsDataURL(file); } }}/></button>
+                <button onClick={()=>fileInputRef.current?.click()} className={`p-2.5 ${theme==='dark'?'text-slate-300 hover:bg-white/5':'text-slate-605 hover:bg-slate-100'} rounded-xl`}><Icon name="Image" size={18}/><input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={(e:any)=>{ const file = e.target.files[0]; if(file) { const reader = new FileReader(); reader.onload=async (ev:any)=>{ const comp = await compressImage(ev.target.result, lowDataMode); setSelectedImage(comp); }; reader.readAsDataURL(file); } }}/></button>
                 <button onClick={()=>setIsAnonymousPost(!isAnonymousPost)} className={`flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-bold whitespace-nowrap ${isAnonymousPost?'bg-purple-600 text-white shadow-sm':(theme==='dark'?'bg-[#1a2333] text-slate-400 hover:bg-[#232f44]':'bg-slate-100 text-slate-600 hover:bg-slate-200')}`} style={isAnonymousPost?getCustomInlineStyle('primary'):{}}><Icon name="EyeOff" size={13}/> 匿名にする</button>
                 {!isAnonymousPost && (
                   <TimelineLockBadge
@@ -13237,67 +12748,71 @@ export default function App() {
 
       {/* DM & Private Room Only: Poll Composer Modal */}
       {isQuickPollModalOpen && loginUser && isPollGiftRoom && (
-        <PollComposerModal
-          isOpen={true}
-          roomId={room}
-          roomLabel={
-            room.startsWith('dm_')
-              ? `DM (@${(resolveDmParticipants(room) as any)?.participants?.find((p: string) => p !== loginUser.id) || room})`
-              : `プライベート: ${allRoomsList.find((r: any) => r.id === room)?.name || room}`
-          }
-          onClose={() => setIsQuickPollModalOpen(false)}
-          onSubmit={handleCreatePoll}
-          isBusy={isPollGiftBusy}
-          styles={styles}
-          primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
-        />
+        <Suspense fallback={null}>
+          <PollComposerModal
+            isOpen={true}
+            roomId={room}
+            roomLabel={
+              room.startsWith('dm_')
+                ? `DM (@${(resolveDmParticipants(room) as any)?.participants?.find((p: string) => p !== loginUser.id) || room})`
+                : `プライベート: ${allRoomsList.find((r: any) => r.id === room)?.name || room}`
+            }
+            onClose={() => setIsQuickPollModalOpen(false)}
+            onSubmit={handleCreatePoll}
+            isBusy={isPollGiftBusy}
+            styles={styles}
+            primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+          />
+        </Suspense>
       )}
 
       {/* DM & Private Room Only: Coin Gift Send & History Modal */}
       {isQuickGiftModalOpen && loginUser && isPollGiftRoom && (
-        <CoinGiftModal
-          isOpen={true}
-          roomId={room}
-          roomLabel={
-            room.startsWith('dm_')
-              ? `DM (@${(resolveDmParticipants(room) as any)?.participants?.find((p: string) => p !== loginUser.id) || room})`
-              : `プライベート: ${allRoomsList.find((r: any) => r.id === room)?.name || room}`
-          }
-          currentUserId={loginUser.id}
-          currentCoins={Number(loginUser.coins || 0)}
-          defaultRecipientId={
-            room.startsWith('dm_')
-              ? ((resolveDmParticipants(room) as any)?.participants?.find((p: string) => p !== loginUser.id) || '')
-              : ''
-          }
-          roomMemberIds={
-            room.startsWith('pri_')
-              ? ((allRoomsList.find((r: any) => r.id === room)?.members as string[]) || [])
-              : []
-          }
-          friendIds={Array.from(
-            new Set([
-              ...((dbUsers?.[loginUser.id]?.friends as string[]) || []),
-              ...allFriends
-                .map((f: any) => (f.user === loginUser.id ? f.friend : f.user))
-                .filter(Boolean),
-            ])
-          ).filter((id) => id && id !== loginUser.id)}
-          allUsersDict={dbUsers}
-          roomGifts={coinGifts
-            .filter((g) => g.roomId === room)
-            .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))}
-          onClose={() => setIsQuickGiftModalOpen(false)}
-          onSendGift={handleSendCoinGift}
-          onClaimGift={handleClaimCoinGift}
-          onCancelGift={handleCancelCoinGift}
-          onOpenUserProfile={(uidTarget) => {
-            setIsQuickGiftModalOpen(false);
-            setProfileTarget(uidTarget);
-          }}
-          isBusy={isPollGiftBusy}
-          styles={styles}
-        />
+        <Suspense fallback={null}>
+          <CoinGiftModal
+            isOpen={true}
+            roomId={room}
+            roomLabel={
+              room.startsWith('dm_')
+                ? `DM (@${(resolveDmParticipants(room) as any)?.participants?.find((p: string) => p !== loginUser.id) || room})`
+                : `プライベート: ${allRoomsList.find((r: any) => r.id === room)?.name || room}`
+            }
+            currentUserId={loginUser.id}
+            currentCoins={Number(loginUser.coins || 0)}
+            defaultRecipientId={
+              room.startsWith('dm_')
+                ? ((resolveDmParticipants(room) as any)?.participants?.find((p: string) => p !== loginUser.id) || '')
+                : ''
+            }
+            roomMemberIds={
+              room.startsWith('pri_')
+                ? ((allRoomsList.find((r: any) => r.id === room)?.members as string[]) || [])
+                : []
+            }
+            friendIds={Array.from(
+              new Set([
+                ...((dbUsers?.[loginUser.id]?.friends as string[]) || []),
+                ...allFriends
+                  .map((f: any) => (f.user === loginUser.id ? f.friend : f.user))
+                  .filter(Boolean),
+              ])
+            ).filter((id) => id && id !== loginUser.id)}
+            allUsersDict={dbUsers}
+            roomGifts={coinGifts
+              .filter((g) => g.roomId === room)
+              .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))}
+            onClose={() => setIsQuickGiftModalOpen(false)}
+            onSendGift={handleSendCoinGift}
+            onClaimGift={handleClaimCoinGift}
+            onCancelGift={handleCancelCoinGift}
+            onOpenUserProfile={(uidTarget) => {
+              setIsQuickGiftModalOpen(false);
+              setProfileTarget(uidTarget);
+            }}
+            isBusy={isPollGiftBusy}
+            styles={styles}
+          />
+        </Suspense>
       )}
 
       {/* Broadcast DM Modal */}
@@ -13950,7 +13465,7 @@ export default function App() {
               <div className="flex justify-between items-center border-t pt-4 border-slate-200 dark:border-slate-800/80">
                 <button onClick={()=>storyFileInputRef.current?.click()} className={`p-2.5 ${theme==='dark'?'text-slate-350 hover:bg-white/5 bg-white/2':'text-slate-605 hover:bg-slate-100 bg-slate-55'} rounded-xl transition cursor-pointer border-0`}>
                   <Icon name="Image" size={18}/>
-                  <input ref={storyFileInputRef} type="file" accept="image/*" className="hidden" onChange={(e:any)=>{ const file = e.target.files[0]; if(file) { const reader = new FileReader(); reader.onload=async (ev:any)=>{ const comp = await compressImage(ev.target.result); setStoryImage(comp); }; reader.readAsDataURL(file); } }}/>
+                  <input ref={storyFileInputRef} type="file" accept="image/*" className="hidden" onChange={(e:any)=>{ const file = e.target.files[0]; if(file) { const reader = new FileReader(); reader.onload=async (ev:any)=>{ const comp = await compressImage(ev.target.result, lowDataMode); setStoryImage(comp); }; reader.readAsDataURL(file); } }}/>
                 </button>
                 <button onClick={handlePostStory} disabled={isPending || (!storyInput.trim() && !storyImage)} className="px-6 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-full text-xs font-black shadow-lg cursor-pointer border-0" style={getCustomInlineStyle('primary')}>{isPending?"投稿中...":"ストーリーをアップ"}</button>
               </div>
@@ -14135,7 +13650,7 @@ export default function App() {
                              if(file) {
                                const reader = new FileReader();
                                reader.onload=async (ev:any)=>{
-                                 const comp = await compressImage(ev.target.result);
+                                 const comp = await compressImage(ev.target.result, lowDataMode);
                                  setProfileAvatarUrlInput(comp);
                                };
                                reader.readAsDataURL(file);
@@ -14393,702 +13908,205 @@ export default function App() {
         </div>
       )}
 
-      <NotificationInboxModal
-        isOpen={notificationsOpen}
-        inboxItems={inboxNotifications}
-        sessionItems={notifications}
-        onClose={() => setNotificationsOpen(false)}
-        onMarkOneRead={handleMarkInboxNotificationRead}
-        onMarkAllRead={handleMarkAllInboxNotificationsRead}
-        onClearAll={handleClearAllInboxNotifications}
-        onNavigateInboxItem={handleNavigateInboxItem}
-        onNavigateSessionItem={(s) => {
-          setNotificationsOpen(false);
-          if (s.room && s.room !== 'timeline') {
-            setRoom(s.room);
-          } else {
-            const rawTweetId = String(s.id || '').replace(/^tweet_/, '');
-            if (rawTweetId) {
-              const targetTweet = tweets.find((t) => t.id === rawTweetId);
-              if (targetTweet && !canViewTweet(targetTweet, loginUser?.id, dbUsers)) {
-                showToast('🔒 この投稿は鍵垢の公開範囲外のため閲覧できません');
-                return;
+      {notificationsOpen && (
+        <Suspense fallback={null}>
+          <NotificationInboxModal
+            isOpen={true}
+            inboxItems={inboxNotifications}
+            sessionItems={notifications}
+            onClose={() => setNotificationsOpen(false)}
+            onMarkOneRead={handleMarkInboxNotificationRead}
+            onMarkAllRead={handleMarkAllInboxNotificationsRead}
+            onClearAll={handleClearAllInboxNotifications}
+            onNavigateInboxItem={handleNavigateInboxItem}
+            onNavigateSessionItem={(s) => {
+              setNotificationsOpen(false);
+              if (s.room && s.room !== 'timeline') {
+                setRoom(s.room);
+              } else {
+                const rawTweetId = String(s.id || '').replace(/^tweet_/, '');
+                if (rawTweetId) {
+                  const targetTweet = tweets.find((t) => t.id === rawTweetId);
+                  if (targetTweet && !canViewTweet(targetTweet, loginUser?.id, dbUsers)) {
+                    showToast('🔒 この投稿は鍵垢の公開範囲外のため閲覧できません');
+                    return;
+                  }
+                }
+                setRoom('timeline');
+                setTimelineTab('all');
+                if (rawTweetId) setFocusedTweetId(rawTweetId);
               }
+            }}
+            renderUserAvatar={(uid, isAnon, sizeClass) => renderAvatarBox(uid, isAnon, sizeClass)}
+            renderUserBadge={(uid) =>
+              dbUsers?.[uid]?.isOfficial ? (
+                <OfficialBadge verified={isOfficialUserVerified(dbUsers[uid])} size={13} />
+              ) : null
             }
-            setRoom('timeline');
-            setTimelineTab('all');
-            if (rawTweetId) setFocusedTweetId(rawTweetId);
-          }
-        }}
-        renderUserAvatar={(uid, isAnon, sizeClass) => renderAvatarBox(uid, isAnon, sizeClass)}
-        renderUserBadge={(uid) =>
-          dbUsers?.[uid]?.isOfficial ? (
-            <OfficialBadge verified={isOfficialUserVerified(dbUsers[uid])} size={13} />
-          ) : null
-        }
-        styles={styles}
-        primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
-      />
-
-      {loginUser && (
-        <TimelinePrivacyModal
-          isOpen={isPrivacyModalOpen}
-          mode="account"
-          currentVisibility={getUserTimelineVisibility(activeUserAuthRecord)}
-          followingCount={getFollowingIds(loginUser.id, dbUsers).length}
-          followersCount={getFollowerIds(loginUser.id, dbUsers).length}
-          mutualCount={getMutualFollowIds(loginUser.id, dbUsers).length}
-          isBusy={isPending}
-          onSelectVisibility={handleUpdateTimelineVisibility}
-          onClose={() => setIsPrivacyModalOpen(false)}
-          styles={styles}
-          primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
-        />
+            styles={styles}
+            primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+          />
+        </Suspense>
       )}
 
-      {loginUser && (
-        <TimelinePrivacyModal
-          isOpen={Boolean(tweetPrivacyTarget)}
-          mode="tweet"
-          title={tweetPrivacyTarget === 'composer' ? 'この投稿の公開範囲を選択' : 'この投稿の公開範囲を変更'}
-          currentVisibility={
-            tweetPrivacyTarget === 'composer'
-              ? tweetPostVisibility
-              : getEffectiveTweetVisibility(tweetPrivacyTarget, dbUsers)
-          }
-          followingCount={getFollowingIds(loginUser.id, dbUsers).length}
-          followersCount={getFollowerIds(loginUser.id, dbUsers).length}
-          mutualCount={getMutualFollowIds(loginUser.id, dbUsers).length}
-          isBusy={isPending}
-          onSelectVisibility={async (nextVis) => {
-            if (tweetPrivacyTarget === 'composer') {
-              setTweetPostVisibility(nextVis);
-              setTweetPrivacyTarget(null);
-            } else if (tweetPrivacyTarget) {
-              await handleUpdateTweetVisibility(tweetPrivacyTarget, nextVis);
+      {loginUser && isPrivacyModalOpen && (
+        <Suspense fallback={null}>
+          <TimelinePrivacyModal
+            isOpen={true}
+            mode="account"
+            currentVisibility={getUserTimelineVisibility(activeUserAuthRecord)}
+            followingCount={getFollowingIds(loginUser.id, dbUsers).length}
+            followersCount={getFollowerIds(loginUser.id, dbUsers).length}
+            mutualCount={getMutualFollowIds(loginUser.id, dbUsers).length}
+            isBusy={isPending}
+            onSelectVisibility={handleUpdateTimelineVisibility}
+            onClose={() => setIsPrivacyModalOpen(false)}
+            styles={styles}
+            primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+          />
+        </Suspense>
+      )}
+
+      {loginUser && Boolean(tweetPrivacyTarget) && (
+        <Suspense fallback={null}>
+          <TimelinePrivacyModal
+            isOpen={true}
+            mode="tweet"
+            title={tweetPrivacyTarget === 'composer' ? 'この投稿の公開範囲を選択' : 'この投稿の公開範囲を変更'}
+            currentVisibility={
+              tweetPrivacyTarget === 'composer'
+                ? tweetPostVisibility
+                : getEffectiveTweetVisibility(tweetPrivacyTarget, dbUsers)
             }
-          }}
-          onClose={() => setTweetPrivacyTarget(null)}
-          styles={styles}
-          primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
-        />
+            followingCount={getFollowingIds(loginUser.id, dbUsers).length}
+            followersCount={getFollowerIds(loginUser.id, dbUsers).length}
+            mutualCount={getMutualFollowIds(loginUser.id, dbUsers).length}
+            isBusy={isPending}
+            onSelectVisibility={async (nextVis) => {
+              if (tweetPrivacyTarget === 'composer') {
+                setTweetPostVisibility(nextVis);
+                setTweetPrivacyTarget(null);
+              } else if (tweetPrivacyTarget) {
+                await handleUpdateTweetVisibility(tweetPrivacyTarget, nextVis);
+              }
+            }}
+            onClose={() => setTweetPrivacyTarget(null)}
+            styles={styles}
+            primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+          />
+        </Suspense>
       )}
 
       {isSettingsOpen && (
-        <div className="fixed inset-0 bg-black/85 flex items-center justify-center z-[250] p-4 animate-fadeIn">
-          <div className={`p-6 rounded-3xl w-full max-w-md shadow-2xl flex flex-col max-h-[90dvh] border ${styles.bgCard} ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
-            <div className={`flex justify-between items-center border-b pb-3 mb-4 shrink-0 ${styles.borderMain}`}>
-              <h3 className="font-extrabold text-base flex items-center gap-2"><Icon name="Settings" /> アプリ設定</h3>
-              <button onClick={() => setIsSettingsOpen(false)} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"><Icon name="X" /></button>
-            </div>
-            
-            <div className="space-y-4 overflow-y-auto pr-2 flex-1 min-h-0">
-              <div className="p-4 bg-purple-500/10 border border-purple-500/20 rounded-2xl flex flex-col items-center text-center space-y-2">
-                <div className="w-12 h-12 bg-purple-600 rounded-full flex items-center justify-center text-white mb-1">
-                  <Icon name="Share2" size={24} />
-                </div>
-                <h4 className="font-black text-sm text-purple-600 dark:text-purple-400">アプリをみんなにシェアしよう！</h4>
-                <button onClick={handleShareApp} className="px-6 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-full text-xs font-black shadow-lg cursor-pointer border-0 flex items-center gap-1.5 transition">
-                  <Icon name="Share" size={14} /> シェアしてボーナスをGET
-                </button>
-              </div>
-              
-              <div className="space-y-2">
-                <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
-                  <span className="flex items-center gap-2 mb-3 text-blue-500">
-                    <Icon name="Bell" size={16} /> 通知（ポップアップ）表示時間
-                  </span>
-                  <select
-                    value={notificationDuration}
-                    onChange={(e) => {
-                      const v = parseInt(e.target.value, 10);
-                      setNotificationDuration(v);
-                      safeStorage.setItem('wase_toast_duration', String(v));
-                      showToast(`通知の表示時間を${v/1000}秒に変更しました`);
-                    }}
-                    className={`w-full p-2.5 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-blue-500 appearance-none`}
-                  >
-                    <option value={1500}>1.5秒 (短い)</option>
-                    <option value={3000}>3秒 (標準)</option>
-                    <option value={5000}>5秒 (長い)</option>
-                    <option value={10000}>10秒 (とても長い)</option>
-                  </select>
-                </div>
-
-                {/* 鍵垢・タイムライン公開範囲設定 */}
-                {loginUser && (
-                  <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
-                    <div className="flex items-center justify-between gap-2 mb-3">
-                      <span className="flex items-center gap-2 text-amber-500">
-                        <Icon name="Lock" size={16} /> 鍵垢・タイムライン公開範囲
-                      </span>
-                      <TimelineLockBadge visibility={getUserTimelineVisibility(activeUserAuthRecord)} size={11} showLabel />
-                    </div>
-                    <div className="grid grid-cols-1 gap-2">
-                      {TIMELINE_VISIBILITY_OPTIONS.map((opt) => {
-                        const currentVis = getUserTimelineVisibility(activeUserAuthRecord);
-                        const isSelected = currentVis === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            disabled={isPending}
-                            onClick={() => handleUpdateTimelineVisibility(opt.id)}
-                            className={`w-full text-left p-2.5 rounded-xl border transition cursor-pointer flex items-center justify-between gap-2 ${
-                              isSelected
-                                ? opt.isLocked
-                                  ? 'bg-amber-500/15 border-amber-500 text-amber-600 dark:text-amber-300'
-                                  : 'bg-purple-500/15 border-purple-500 text-purple-600 dark:text-purple-300'
-                                : `${styles.bgInput} ${styles.borderMain} hover:border-purple-400`
-                            } disabled:opacity-50`}
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <Icon name={opt.icon} size={14} />
-                              <div className="min-w-0">
-                                <div className="text-xs font-black truncate">{opt.label}</div>
-                              </div>
-                            </div>
-                            {isSelected && <Icon name="Check" size={14} />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {/* メールアドレス追加・アカウント認証連携カード */}
-                {(() => {
-                  const knownUids = Array.from(new Set([
-                    ...(loginUser?.authUid ? [loginUser.authUid] : []),
-                    ...(Array.isArray(loginUser?.authUids) ? loginUser.authUids : [])
-                  ].filter(Boolean)));
-                  const fbUid = currentUser?.uid || '';
-                  const isUidLinked = Boolean(fbUid && knownUids.includes(fbUid));
-                  const isAnon = Boolean(!currentUser || currentUser.isAnonymous);
-                  const registeredEmail = loginUser?.email || currentUser?.email || '';
-                  const needsSessionSync = Boolean(!isUidLinked || (isAnon && knownUids.length > 0 && !knownUids.includes(fbUid)));
-                  const hasEmailProvider = Boolean(currentUser?.providerData?.some((p: any) => p.providerId === 'password'));
-
-                  return (
-                    <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
-                      <div className="flex items-center justify-between gap-2 mb-2">
-                        <span className="flex items-center gap-2 text-emerald-500">
-                          <Icon name="Mail" size={16} /> メールアドレス・アカウント連携
-                        </span>
-                        <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${needsSessionSync ? 'bg-amber-500/20 text-amber-500' : 'bg-emerald-500/20 text-emerald-500'}`}>
-                          {needsSessionSync ? '⚠️ 端末未連携' : '✅ 権限有効'}
-                        </span>
-                      </div>
-
-                      <div className="text-[11px] font-bold space-y-1.5 mb-3 text-slate-500 dark:text-slate-300">
-                        <div className="flex items-center justify-between gap-2">
-                          <span>登録メール:</span>
-                          <span className="font-mono text-slate-700 dark:text-slate-100 truncate max-w-[200px]">
-                            {registeredEmail || '未登録'}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span>現在の認証状態:</span>
-                          <span className="text-[10px] font-mono">
-                            {currentUser?.providerData?.some((p: any) => p.providerId === 'google.com')
-                              ? 'Google連携中'
-                              : hasEmailProvider
-                                ? (currentUser?.emailVerified ? 'メール認証済み' : 'メール連携中（未確認）')
-                                : 'パスキー / 匿名セッション'}
-                          </span>
-                        </div>
-                      </div>
-
-                      {settingsLinkError && (
-                        <div className="p-2.5 mb-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-[11px] font-bold text-rose-600 dark:text-rose-300 leading-relaxed">
-                          {settingsLinkError}
-                        </div>
-                      )}
-
-                      {settingsLinkSuccess && (
-                        <div className="p-2.5 mb-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-bold text-emerald-600 dark:text-emerald-300 leading-relaxed">
-                          {settingsLinkSuccess}
-                        </div>
-                      )}
-
-                      <div className="space-y-2">
-                        <input
-                          type="email"
-                          value={settingsEmailInput}
-                          onChange={e => setSettingsEmailInput(e.target.value)}
-                          placeholder="追加・連携するメールアドレス (name@example.com)"
-                          className={`w-full p-2.5 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-emerald-500`}
-                        />
-                        <input
-                          type="password"
-                          value={settingsEmailPassInput}
-                          onChange={e => setSettingsEmailPassInput(e.target.value)}
-                          placeholder="パスワード（新規設定または既存の6文字以上）"
-                          className={`w-full p-2.5 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-emerald-500`}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleLinkCurrentAccountWithEmail(settingsEmailInput, settingsEmailPassInput)}
-                          disabled={isPending || !settingsEmailInput.trim() || settingsEmailPassInput.length < 6}
-                          className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white rounded-xl text-xs font-black cursor-pointer border-0 transition"
-                        >
-                          {isPending ? "連携処理中..." : (hasEmailProvider ? "メールアドレスを再連携・更新する" : "メールアドレスを追加・連携する")}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={handleLinkCurrentAccountWithGoogle}
-                          disabled={isPending}
-                          className="w-full py-2.5 bg-white hover:bg-slate-50 text-slate-800 dark:bg-slate-900 dark:hover:bg-slate-700 dark:text-white rounded-xl text-xs font-black border border-slate-200 dark:border-slate-700 flex items-center justify-center gap-2 cursor-pointer transition"
-                        >
-                          <GoogleIcon size={15} />
-                          {isPending ? "連携処理中..." : "Googleアカウントと連携 / 再認証する"}
-                        </button>
-
-                        {currentUser && currentUser.email && !currentUser.emailVerified && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                await fb.sendVerifyEmail(currentUser);
-                                showToast(`確認メールを ${currentUser.email} に送信しました 📧`);
-                              } catch (err: any) {
-                                showToast("確認メール送信エラー: " + (err.message || String(err)));
-                              }
-                            }}
-                            className="w-full py-1.5 text-[11px] font-bold text-indigo-500 hover:underline bg-transparent border-0 cursor-pointer"
-                          >
-                            確認メールを再送する ({currentUser.email})
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })()}
-
-                <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
-                  <span className="flex items-center gap-2 mb-3 text-rose-500">
-                    <Icon name="Key" size={16} /> パスワード復元（秘密の質問）設定
-                  </span>
-                  {savedSecretQuestionLabel && (
-                    <div className="mb-3 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-bold text-emerald-600 dark:text-emerald-300">
-                      設定済みの質問: 「{savedSecretQuestionLabel}」
-                    </div>
-                  )}
-                  <div className="space-y-2">
-                    <input
-                      type="text"
-                      maxLength={150}
-                      value={settingsSecretQuestion}
-                      onChange={e=>setSettingsSecretQuestion(e.target.value)}
-                      placeholder="秘密の質問（例：好きな食べ物や思い出の場所は？）"
-                      className={`w-full p-2.5 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-purple-500`}
-                    />
-                    <div className="relative flex items-center">
-                      <input
-                        type={showSettingsSecretAnswer ? "text" : "password"}
-                        autoComplete="off"
-                        value={settingsSecretAnswer}
-                        onChange={e=>setSettingsSecretAnswer(e.target.value)}
-                        placeholder="秘密の回答（文字を見ながら入力できます）"
-                        className={`w-full p-2.5 pr-9 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-purple-500`}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowSettingsSecretAnswer(v => !v)}
-                        className="absolute right-2.5 text-slate-400 hover:text-purple-500 bg-transparent border-0 cursor-pointer p-1"
-                        title={showSettingsSecretAnswer ? "回答を隠す" : "回答を表示する"}
-                      >
-                        <Icon name={showSettingsSecretAnswer ? "EyeOff" : "Eye"} size={14} />
-                      </button>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const q = settingsSecretQuestion.trim();
-                        const a = settingsSecretAnswer.trim();
-                        if (!q || !a) return showToast('質問と回答を入力してください');
-                        if (!ensureUidOwnershipForWrite('秘密の質問設定')) return;
-                        setIsPending(true);
-                        try {
-                          await fb.setDoc(
-                            getDocRef('users_secrets', loginUser.id),
-                            { secretQuestion: q, secretAnswer: hashNewInput(a) },
-                            { merge: true }
-                          );
-                          setSavedSecretQuestionLabel(q);
-                          setSettingsSecretQuestion('');
-                          setSettingsSecretAnswer('');
-                          showToast('秘密の質問を設定しました！');
-                        } catch(e: any) {
-                          showToast(formatFirestoreWriteError(e, '秘密の質問の設定に失敗しました。'));
-                        } finally {
-                          setIsPending(false);
-                        }
-                      }}
-                      disabled={isPending || (!settingsSecretQuestion.trim() || !settingsSecretAnswer.trim())}
-                      className="w-full py-2 bg-rose-500 hover:bg-rose-600 disabled:opacity-50 text-white rounded-xl text-xs font-bold cursor-pointer border-0 mt-1"
-                    >
-                      {isPending ? "保存中..." : "設定を保存する"}
-                    </button>
-                  </div>
-                </div>
-
-                {/* パスキー（生体認証 + NIST FIPS 204 ML-DSA-65 耐量子）設定カード */}
-                <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
-                  <span className="flex items-center gap-2 mb-2 text-indigo-500">
-                    <Icon name="Key" size={16} /> パスキー（Cloudflare FIDO2 + ML-DSA-65 耐量子）
-                  </span>
-                  <div className="flex flex-wrap gap-1.5 mb-3 text-[9px] font-mono">
-                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">ML-DSA-65</span>
-                    <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-400 border border-indigo-500/30">HMAC-SHA-512</span>
-                    <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-400 border border-purple-500/30">SHA3-512 Seal</span>
-                  </div>
-
-                  {savedPasskeys.length > 0 && (
-                    <div className="mb-3 space-y-2">
-                      <span className="text-[10px] font-black text-slate-400 uppercase">登録済みのパスキー</span>
-                      {savedPasskeys.map(pk => (
-                        <div key={pk.id} className="flex items-center justify-between p-2.5 rounded-xl bg-purple-500/10 border border-purple-500/20 text-xs">
-                          <div className="flex items-center gap-2 truncate">
-                            <span className="p-1 bg-purple-600 text-white rounded-lg"><Icon name="Key" size={12} /></span>
-                            <div className="truncate">
-                              <div className="font-extrabold truncate flex items-center gap-1.5">
-                                <span className="truncate">{pk.label || "端末パスキー"}</span>
-                                {pk.pqPublicKey && hasLocalPqPasskeyIdentity(pk.id) && (
-                                  <span className="text-[8px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-500 shrink-0">ML-DSA-65</span>
-                                )}
-                              </div>
-                              <div className="text-[9px] text-slate-400 font-mono truncate">
-                                {new Date(pk.createdAt).toLocaleString('ja-JP')}{pk.issuer ? ` ・ ${pk.issuer}` : ''}
-                              </div>
-                            </div>
-                          </div>
-                          <button
-                            onClick={() => handleDeletePasskey(pk.id)}
-                            className="p-1 text-slate-400 hover:text-rose-500 bg-transparent border-0 cursor-pointer"
-                            title="削除"
-                          >
-                            <Icon name="Trash2" size={14} />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="mb-3">
-                    <span className="text-[10px] font-black text-slate-400 uppercase block mb-1.5">パスキーの保存先方式</span>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {([
-                        { id: 'all' as PasskeyAttachmentMode, label: '保存先を選ぶ', desc: '推奨・標準' },
-                        { id: 'cross-platform' as PasskeyAttachmentMode, label: 'スマホ/外部キー', desc: 'Chrome非保存' },
-                        { id: 'platform' as PasskeyAttachmentMode, label: 'この端末のみ', desc: '生体/端末PW' }
-                      ]).map(opt => {
-                        const active = passkeyAttachmentMode === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => setPasskeyAttachmentMode(opt.id)}
-                            className={`p-2 rounded-xl border text-left transition cursor-pointer ${
-                              active
-                                ? 'bg-indigo-600 text-white border-indigo-500 shadow-sm'
-                                : theme === 'dark'
-                                  ? 'bg-slate-900/60 text-slate-300 border-slate-700 hover:border-slate-500'
-                                  : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
-                            }`}
-                          >
-                            <div className="text-[10.5px] font-extrabold leading-tight">{opt.label}</div>
-                            <div className={`text-[9px] mt-0.5 ${active ? 'text-indigo-100' : 'text-slate-400'}`}>{opt.desc}</div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <button 
-                    onClick={handleRegisterPasskey}
-                    disabled={isPending}
-                    className="w-full py-2.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white rounded-xl text-xs font-black shadow-md flex items-center justify-center gap-2 cursor-pointer transition border-0"
-                  >
-                    <Icon name="Key" size={14} />
-                    {isPending ? "認証器を待機中..." : "新しいパスキーを発行・登録する"}
-                  </button>
-                </div>
-
-                <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
-                  <span className="flex items-center gap-2 mb-2 text-purple-500">
-                    <Icon name="Palette" size={16} /> 着せ替え（所有済み）
-                  </span>
-                  <div className="flex flex-wrap gap-2 mt-1">
-                    {(shopThemes.length > 0 ? shopThemes : DEFAULT_THEMES).filter(t => loginUser?.unlockedThemes?.[t.id]).map((themeItem: any) => {
-                      const isApplied = activeCustomTheme?.id === themeItem.id;
-                      return (
-                        <button
-                          key={themeItem.id}
-                          onClick={() => {
-                            if (isApplied) {
-                              setActiveCustomTheme(null);
-                              safeStorage.removeItem('wasechat_custom_theme');
-                              showToast('着せ替えを解除しました');
-                            } else {
-                              setActiveCustomTheme(themeItem);
-                              safeStorage.setItem('wasechat_custom_theme', JSON.stringify(themeItem));
-                              showToast(`${themeItem.name}を適用しました`);
-                            }
-                          }}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1 ${isApplied ? 'bg-purple-600 text-white shadow-md' : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-600'}`}
-                        >
-                          {isApplied && <Icon name="Check" size={12} />}
-                          {themeItem.name}
-                        </button>
-                      );
-                    })}
-                    {Object.keys(loginUser?.unlockedThemes || {}).length === 0 && (
-                      <span className="text-xs text-slate-400 font-bold">所有している着せ替えはありません。</span>
-                    )}
-                  </div>
-                </div>
-
-                <button onClick={toggleTheme} className={`w-full p-3.5 rounded-2xl flex justify-between items-center text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-white hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200'} cursor-pointer`}>
-                  <span className="flex items-center gap-2">
-                    <Icon name={theme==="dark"?"Sun":"Moon"} size={16} /> 外観テーマの変更
-                  </span>
-                  <span className="text-xs text-slate-400">{theme==='dark'?'ダークモード':'ライトモード'}</span>
-                </button>
-
-                <button onClick={toggleLowDataMode} className={`w-full p-3.5 rounded-2xl flex justify-between items-center text-sm font-black border transition ${lowDataMode ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-300' : theme==='dark' ? 'bg-slate-800 border-slate-700 text-white hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200'} cursor-pointer`}>
-                  <span className="flex items-center gap-2">
-                    <Icon name="Zap" size={16} /> 軽量・通信節約モード
-                  </span>
-                  <span className={`text-xs font-black ${lowDataMode ? 'text-emerald-500' : 'text-slate-400'}`}>{lowDataMode ? 'ON（通信量削減中）' : 'OFF'}</span>
-                </button>
-
-                {/* E2EE 秘密鍵・ゼロ知識保護管理 */}
-                <div className={`w-full p-3.5 rounded-2xl border space-y-2.5 ${theme==='dark' ? 'bg-emerald-950/20 border-emerald-800/40' : 'bg-emerald-50/70 border-emerald-200'}`}>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-2 text-sm font-black text-emerald-700 dark:text-emerald-300">
-                      <Icon name="ShieldCheck" size={16} /> E2EE秘密鍵・ゼロ知識保護管理
-                    </span>
-                    <span className="text-[10px] font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                      {myE2eeKeyPair?.pubB64 ? `ID:${myE2eeKeyPair.pubB64.slice(0, 8)}` : '未生成'}
-                    </span>
-                  </div>
-
-                  {/* 保護・バックアップステータス */}
-                  <div className={`text-[11px] font-bold px-2.5 py-2 rounded-xl border leading-relaxed ${
-                    e2eeAutoSyncStatus === 'local_only' || e2eeAutoSyncStatus === 'zero_knowledge_synced'
-                      ? (theme === 'dark' ? 'bg-emerald-900/30 border-emerald-700/50 text-emerald-300' : 'bg-emerald-100/80 border-emerald-300 text-emerald-800')
-                      : e2eeAutoSyncStatus === 'legacy_auto_detected'
-                        ? (theme === 'dark' ? 'bg-rose-950/50 border-rose-700/60 text-rose-300' : 'bg-rose-50 border-rose-300 text-rose-800')
-                        : e2eeAutoSyncStatus === 'needs_passphrase' || e2eeAutoSyncStatus === 'rules_pending'
-                          ? (theme === 'dark' ? 'bg-amber-950/40 border-amber-700/60 text-amber-300' : 'bg-amber-50 border-amber-300 text-amber-800')
-                          : (theme === 'dark' ? 'bg-slate-900/60 border-slate-700 text-slate-300' : 'bg-white border-slate-200 text-slate-600')
-                  }`}>
-                    {e2eeAutoSyncStatus === 'local_only'
-                      ? '🛡️ 端末内のみ保管（完全ゼロ知識）：秘密鍵はこの端末内のみに保存されており、クラウドには送信されません。アプリのソースコードを読まれても解読不可能です。'
-                      : e2eeAutoSyncStatus === 'zero_knowledge_synced'
-                        ? '☁️ ゼロ知識バックアップ済み：あなた専用のパスフレーズ（PBKDF2 21万回＋AES-256-GCM）で暗号化されています。パスフレーズはアプリ内にもサーバーにも保存されません。'
-                        : e2eeAutoSyncStatus === 'legacy_auto_detected'
-                          ? '⚠️ 旧方式の自動同期鍵がクラウドに残っています：コード解析による復号リスクを完全に防ぐため、下のボタンでクラウドの旧鍵を削除するか独自パスフレーズで再暗号化してください。'
-                          : e2eeAutoSyncStatus === 'syncing'
-                            ? '⏳ クラウド上の鍵状態を確認しています...'
-                            : e2eeAutoSyncStatus === 'rules_pending'
-                              ? '⚠️ Firestoreのセキュリティルール反映待ちです（秘密鍵はこの端末内のみで安全に利用されています）'
-                              : e2eeAutoSyncStatus === 'needs_passphrase'
-                                ? '🔑 別端末のゼロ知識バックアップがクラウドにあります。ご自身で設定したパスフレーズを入力して復元してください。'
-                                : '🛡️ 秘密鍵はこの端末内のみで生成・管理されます。他端末と共有したい場合のみ独自パスフレーズでゼロ知識バックアップできます。'}
-                  </div>
-
-                  {e2eeAutoSyncStatus === 'legacy_auto_detected' && e2eeCloudVault && (
-                    <button
-                      type="button"
-                      disabled={e2eeVaultBusy}
-                      onClick={handleDeleteKeyVaultFromCloud}
-                      className="w-full py-2 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-xs font-black border-0 cursor-pointer transition flex items-center justify-center gap-1.5"
-                    >
-                      <Icon name="Trash2" size={14} />
-                      {e2eeVaultBusy ? '削除中...' : '今すぐクラウドの旧鍵を削除（端末内のみ保管）'}
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    disabled={e2eeVaultBusy}
-                    onClick={handleCheckCloudVaultStatus}
-                    className={`w-full py-1.5 px-3 rounded-xl text-[11px] font-black border cursor-pointer transition flex items-center justify-center gap-1.5 ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-emerald-300 hover:bg-slate-700' : 'bg-white border-emerald-200 text-emerald-700 hover:bg-emerald-50'}`}
-                  >
-                    <Icon name="RefreshCw" size={13} />
-                    {e2eeVaultBusy ? '確認中...' : 'クラウドの鍵状態を再確認する'}
-                  </button>
-
-                  {/* 複数端末同期用：ゼロ知識パスフレーズバックアップ＆オフライン手動バックアップ */}
-                  <details
-                    className="pt-1 border-t border-emerald-500/20"
-                    open={e2eeAutoSyncStatus === 'needs_passphrase' || e2eeAutoSyncStatus === 'legacy_auto_detected'}
-                  >
-                    <summary className="text-[11px] font-bold text-slate-500 dark:text-slate-400 cursor-pointer select-none">
-                      機種変更・複数端末の引き継ぎ設定（独自パスフレーズ / 手動コード）
-                    </summary>
-                    <div className="mt-2.5 space-y-2.5">
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          if (e2eeAutoSyncStatus === 'needs_passphrase') {
-                            handleRestoreKeyVaultFromCloud();
-                          } else {
-                            handleBackupKeyVaultToCloud();
-                          }
-                        }}
-                        className="space-y-1.5"
-                      >
-                        <input
-                          type="text"
-                          name="username"
-                          autoComplete="username"
-                          value={loginUser?.id ? `wasechat-e2ee:${loginUser.id}` : ''}
-                          readOnly
-                          tabIndex={-1}
-                          aria-hidden="true"
-                          className="hidden"
-                        />
-                        <div className="flex items-center justify-between gap-2">
-                          <label className="text-[10.5px] font-extrabold text-slate-600 dark:text-slate-300">
-                            あなた専用の復元パスフレーズ（8文字以上）
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const gen = generateRecoveryPassphrase();
-                              setE2eeVaultPassphrase(gen);
-                              setShowE2eeVaultPass(true);
-                              handleCopyE2eeText(gen, 'ゼロ知識リカバリーパスフレーズ');
-                            }}
-                            className="text-[10px] font-black text-purple-600 dark:text-purple-400 hover:underline bg-transparent border-0 p-0 cursor-pointer shrink-0"
-                          >
-                            ランダム生成＆コピー
-                          </button>
-                        </div>
-                        <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
-                          ※ 端末のパスワードマネージャー（iCloudキーチェーン / Google等）に保存すると次回もFace ID等で自動入力できます。
-                        </p>
-                        <div className="flex gap-1.5">
-                          <input
-                            type={showE2eeVaultPass ? 'text' : 'password'}
-                            name="e2ee-vault-passphrase"
-                            autoComplete={e2eeAutoSyncStatus === 'needs_passphrase' ? 'current-password' : 'new-password'}
-                            value={e2eeVaultPassphrase}
-                            onChange={(e) => setE2eeVaultPassphrase(e.target.value)}
-                            placeholder="自分だけの合言葉・パスフレーズを入力..."
-                            className={`flex-1 min-w-0 px-3 py-1.5 rounded-xl text-xs font-mono border outline-none ${theme==='dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'}`}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowE2eeVaultPass((v) => !v)}
-                            className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border cursor-pointer shrink-0 ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-200 text-slate-700'}`}
-                          >
-                            {showE2eeVaultPass ? '隠す' : '表示'}
-                          </button>
-                        </div>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <button
-                            type="button"
-                            disabled={e2eeVaultBusy || e2eeVaultPassphrase.trim().length < 8}
-                            onClick={handleBackupKeyVaultToCloud}
-                            className="py-1.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-[11px] font-black border-0 cursor-pointer transition"
-                          >
-                            ゼロ知識パスで保存
-                          </button>
-                          <button
-                            type="button"
-                            disabled={e2eeVaultBusy || !e2eeVaultPassphrase.trim()}
-                            onClick={handleRestoreKeyVaultFromCloud}
-                            className="py-1.5 px-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 text-white text-[11px] font-black border-0 cursor-pointer transition"
-                          >
-                            独自パスで復元
-                          </button>
-                        </div>
-                      </form>
-
-                      <div className="pt-2 border-t border-emerald-500/15 space-y-1.5">
-                        <button
-                          type="button"
-                          onClick={handleExportE2eeBackup}
-                          className={`w-full py-1.5 px-3 rounded-xl text-[11px] font-black border cursor-pointer transition flex items-center justify-center gap-1.5 ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-emerald-300 hover:bg-slate-700' : 'bg-white border-emerald-200 text-emerald-700 hover:bg-emerald-50'}`}
-                        >
-                          <Icon name="Copy" size={13} />
-                          オフライン手動鍵コードをコピー
-                        </button>
-                        <div className="flex gap-1.5">
-                          <input
-                            type="password"
-                            value={e2eeBackupImportInput}
-                            onChange={(e) => setE2eeBackupImportInput(e.target.value)}
-                            placeholder="手動鍵コードを貼り付け..."
-                            className={`flex-1 min-w-0 px-3 py-1.5 rounded-xl text-xs border outline-none ${theme==='dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'}`}
-                          />
-                          <button
-                            type="button"
-                            disabled={!e2eeBackupImportInput.trim()}
-                            onClick={handleImportE2eeBackup}
-                            className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 text-white text-xs font-black border-0 cursor-pointer shrink-0 transition"
-                          >
-                            復元
-                          </button>
-                        </div>
-                      </div>
-
-                      {e2eeCloudVault && (
-                        <div className="flex justify-end">
-                          <button
-                            type="button"
-                            disabled={e2eeVaultBusy}
-                            onClick={handleDeleteKeyVaultFromCloud}
-                            className="text-[10.5px] font-bold text-rose-500 hover:underline bg-transparent border-0 p-0 cursor-pointer"
-                          >
-                            クラウド上のバックアップ鍵を削除
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </details>
-                </div>
-                
-                <button onClick={() => { setIsSettingsOpen(false); setProfileTarget(loginUser?.id); }} className={`w-full p-3.5 rounded-2xl flex justify-between items-center text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-white hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200'} cursor-pointer`}>
-                  <span className="flex items-center gap-2">
-                    <Icon name="User" size={16} /> アカウントを確認・プロフィール編集
-                  </span>
-                  <Icon name="ChevronRight" size={16} className="text-slate-400" />
-                </button>
-
-                <button onClick={() => { setIsBugReportModalOpen(true); }} className={`w-full p-3.5 rounded-2xl flex justify-between items-center text-sm font-black border transition ${theme==='dark' ? 'bg-slate-800 border-slate-700 text-rose-400 hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-rose-500 hover:bg-slate-200'} cursor-pointer`}>
-                  <span className="flex items-center gap-2">
-                    <Icon name="Bug" size={16} /> バグ・不具合を報告する
-                  </span>
-                  <Icon name="ChevronRight" size={16} className="text-slate-400" />
-                </button>
-              </div>
-              
-              <div className="flex justify-center gap-4 text-xs font-bold pt-4 border-t border-slate-150 dark:border-slate-800">
-                <a
-                  href="/terms.html"
-                  onClick={(e) => { e.preventDefault(); setActivePolicyDoc('terms'); }}
-                  className="text-[#7c3aed] dark:text-purple-400 hover:underline hover:opacity-90 cursor-pointer"
-                >
-                  利用規約
-                </a>
-                <span className="text-slate-300 dark:text-slate-700">|</span>
-                <a
-                  href="/privacy.html"
-                  onClick={(e) => { e.preventDefault(); setActivePolicyDoc('privacy'); }}
-                  className="text-[#7c3aed] dark:text-purple-400 hover:underline hover:opacity-90 cursor-pointer"
-                >
-                  プライバシーポリシー
-                </a>
-              </div>
-            </div>
-          </div>
-        </div>
+        <Suspense fallback={null}>
+          <AppSettingsModal
+            theme={theme}
+            styles={styles}
+            customCardStyle={getCustomInlineStyle('card')}
+            onClose={() => setIsSettingsOpen(false)}
+            handleShareApp={handleShareApp}
+            notificationDuration={notificationDuration}
+            onChangeNotificationDuration={(v) => {
+              setNotificationDuration(v);
+              safeStorage.setItem('wase_toast_duration', String(v));
+              showToast(`通知の表示時間を${v / 1000}秒に変更しました`);
+            }}
+            loginUser={loginUser}
+            activeUserAuthRecord={activeUserAuthRecord}
+            isPending={isPending}
+            handleUpdateTimelineVisibility={handleUpdateTimelineVisibility}
+            currentUser={currentUser}
+            settingsEmailInput={settingsEmailInput}
+            setSettingsEmailInput={setSettingsEmailInput}
+            settingsEmailPassInput={settingsEmailPassInput}
+            setSettingsEmailPassInput={setSettingsEmailPassInput}
+            settingsLinkError={settingsLinkError}
+            settingsLinkSuccess={settingsLinkSuccess}
+            handleLinkCurrentAccountWithEmail={handleLinkCurrentAccountWithEmail}
+            handleLinkCurrentAccountWithGoogle={handleLinkCurrentAccountWithGoogle}
+            onSendVerifyEmail={async () => {
+              try {
+                await fb.sendVerifyEmail(currentUser);
+                showToast(`確認メールを ${currentUser.email} に送信しました 📧`);
+              } catch (err: any) {
+                showToast("確認メール送信エラー: " + (err.message || String(err)));
+              }
+            }}
+            savedSecretQuestionLabel={savedSecretQuestionLabel}
+            settingsSecretQuestion={settingsSecretQuestion}
+            setSettingsSecretQuestion={setSettingsSecretQuestion}
+            settingsSecretAnswer={settingsSecretAnswer}
+            setSettingsSecretAnswer={setSettingsSecretAnswer}
+            showSettingsSecretAnswer={showSettingsSecretAnswer}
+            setShowSettingsSecretAnswer={setShowSettingsSecretAnswer}
+            onSaveSecretQuestion={async () => {
+              const q = settingsSecretQuestion.trim();
+              const a = settingsSecretAnswer.trim();
+              if (!q || !a) return showToast('質問と回答を入力してください');
+              if (!ensureUidOwnershipForWrite('秘密の質問設定')) return;
+              setIsPending(true);
+              try {
+                await fb.setDoc(
+                  getDocRef('users_secrets', loginUser.id),
+                  { secretQuestion: q, secretAnswer: hashNewInput(a) },
+                  { merge: true }
+                );
+                setSavedSecretQuestionLabel(q);
+                setSettingsSecretQuestion('');
+                setSettingsSecretAnswer('');
+                showToast('秘密の質問を設定しました！');
+              } catch (e: any) {
+                showToast(formatFirestoreWriteError(e, '秘密の質問の設定に失敗しました。'));
+              } finally {
+                setIsPending(false);
+              }
+            }}
+            savedPasskeys={savedPasskeys}
+            passkeyAttachmentMode={passkeyAttachmentMode}
+            setPasskeyAttachmentMode={setPasskeyAttachmentMode}
+            handleRegisterPasskey={handleRegisterPasskey}
+            handleDeletePasskey={handleDeletePasskey}
+            shopThemes={shopThemes}
+            activeCustomTheme={activeCustomTheme}
+            onToggleCustomTheme={(themeItem, isApplied) => {
+              if (isApplied) {
+                setActiveCustomTheme(null);
+                safeStorage.removeItem('wasechat_custom_theme');
+                showToast('着せ替えを解除しました');
+              } else {
+                setActiveCustomTheme(themeItem);
+                safeStorage.setItem('wasechat_custom_theme', JSON.stringify(themeItem));
+                showToast(`${themeItem.name}を適用しました`);
+              }
+            }}
+            toggleTheme={toggleTheme}
+            lowDataMode={lowDataMode}
+            toggleLowDataMode={toggleLowDataMode}
+            myE2eeKeyPair={myE2eeKeyPair}
+            e2eeAutoSyncStatus={e2eeAutoSyncStatus}
+            e2eeCloudVault={e2eeCloudVault}
+            e2eeVaultBusy={e2eeVaultBusy}
+            e2eeVaultPassphrase={e2eeVaultPassphrase}
+            setE2eeVaultPassphrase={setE2eeVaultPassphrase}
+            showE2eeVaultPass={showE2eeVaultPass}
+            setShowE2eeVaultPass={setShowE2eeVaultPass}
+            e2eeBackupImportInput={e2eeBackupImportInput}
+            setE2eeBackupImportInput={setE2eeBackupImportInput}
+            handleDeleteKeyVaultFromCloud={handleDeleteKeyVaultFromCloud}
+            handleCheckCloudVaultStatus={handleCheckCloudVaultStatus}
+            handleCopyE2eeText={handleCopyE2eeText}
+            handleBackupKeyVaultToCloud={handleBackupKeyVaultToCloud}
+            handleRestoreKeyVaultFromCloud={handleRestoreKeyVaultFromCloud}
+            handleExportE2eeBackup={handleExportE2eeBackup}
+            handleImportE2eeBackup={handleImportE2eeBackup}
+            onOpenProfile={() => {
+              setIsSettingsOpen(false);
+              setProfileTarget(loginUser?.id);
+            }}
+            onOpenBugReport={() => setIsBugReportModalOpen(true)}
+            onOpenPolicyDoc={(doc) => setActivePolicyDoc(doc)}
+          />
+        </Suspense>
       )}
 
       {/* 投稿削除確認モーダル */}
@@ -15674,10 +14692,14 @@ export default function App() {
       )}
 
       {/* 写真拡大・端末側高画質復元モーダル */}
-      <ImageLightboxModal
-        src={sanitizeImageSrc(zoomedImage)}
-        onClose={() => setZoomedImage(null)}
-      />
+      {zoomedImage && (
+        <Suspense fallback={null}>
+          <ImageLightboxModal
+            src={sanitizeImageSrc(zoomedImage)}
+            onClose={() => setZoomedImage(null)}
+          />
+        </Suspense>
+      )}
       <Suspense fallback={null}>
         <FriendQrModal
           isOpen={isFriendQrModalOpen}
@@ -15794,62 +14816,74 @@ export default function App() {
           </div>
         </div>
       )}
-      <BookmarkPickerModal
-        isOpen={Boolean(bookmarkPickerTarget)}
-        bookmark={bookmarkPickerTarget}
-        lists={bookmarkLists}
-        allBookmarks={bookmarks}
-        onClose={() => setBookmarkPickerTarget(null)}
-        onToggleListMembership={handleToggleBookmarkListMembership}
-        onCreateListAndAssign={(name, emoji, desc, assignId) =>
-          handleCreateOrUpdateBookmarkList({ name, emoji, description: desc }, assignId)
-        }
-        onUpdateNote={handleUpdateBookmarkNote}
-        onRemoveBookmark={handleRemoveBookmark}
-        isBusy={isBookmarkBusy}
-        styles={styles}
-        primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
-      />
+      {Boolean(bookmarkPickerTarget) && (
+        <Suspense fallback={null}>
+          <BookmarkPickerModal
+            isOpen={true}
+            bookmark={bookmarkPickerTarget}
+            lists={bookmarkLists}
+            allBookmarks={bookmarks}
+            onClose={() => setBookmarkPickerTarget(null)}
+            onToggleListMembership={handleToggleBookmarkListMembership}
+            onCreateListAndAssign={(name, emoji, desc, assignId) =>
+              handleCreateOrUpdateBookmarkList({ name, emoji, description: desc }, assignId)
+            }
+            onUpdateNote={handleUpdateBookmarkNote}
+            onRemoveBookmark={handleRemoveBookmark}
+            isBusy={isBookmarkBusy}
+            styles={styles}
+            primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+          />
+        </Suspense>
+      )}
 
-      <BookmarkListEditModal
-        isOpen={isBookmarkListEditOpen}
-        editingList={editingBookmarkList}
-        listCount={bookmarkLists.length}
-        onClose={() => {
-          setIsBookmarkListEditOpen(false);
-          setEditingBookmarkList(null);
-        }}
-        onSave={(data) => handleCreateOrUpdateBookmarkList(data)}
-        onDelete={handleDeleteBookmarkList}
-        styles={styles}
-        primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
-      />
+      {isBookmarkListEditOpen && (
+        <Suspense fallback={null}>
+          <BookmarkListEditModal
+            isOpen={true}
+            editingList={editingBookmarkList}
+            listCount={bookmarkLists.length}
+            onClose={() => {
+              setIsBookmarkListEditOpen(false);
+              setEditingBookmarkList(null);
+            }}
+            onSave={(data) => handleCreateOrUpdateBookmarkList(data)}
+            onDelete={handleDeleteBookmarkList}
+            styles={styles}
+            primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+          />
+        </Suspense>
+      )}
 
-      <RoomBookmarksDrawer
-        isOpen={isRoomBookmarksOpen && isChatRoom}
-        activeRoomId={room}
-        activeRoomName={resolveRoomDisplayName(room)}
-        bookmarks={bookmarks}
-        lists={bookmarkLists}
-        onClose={() => setIsRoomBookmarksOpen(false)}
-        onOpenPicker={(bm) => setBookmarkPickerTarget(bm)}
-        onOpenCreateList={() => {
-          setEditingBookmarkList(null);
-          setIsBookmarkListEditOpen(true);
-        }}
-        onCopyText={(txt) => {
-          navigator.clipboard.writeText(txt);
-          showToast("コピーしました 📋");
-        }}
-        onInsertQuote={(quote) => {
-          setInput((prev: string) => `${quote}${prev}`);
-          showToast("引用文を入力欄に追加しました");
-        }}
-        onRemoveBookmark={handleRemoveBookmark}
-        onShareListToCurrentRoom={(list, items) => handleShareBookmarkListToRoom(room, list, items)}
-        styles={styles}
-        primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
-      />
+      {isRoomBookmarksOpen && isChatRoom && (
+        <Suspense fallback={null}>
+          <RoomBookmarksDrawer
+            isOpen={true}
+            activeRoomId={room}
+            activeRoomName={resolveRoomDisplayName(room)}
+            bookmarks={bookmarks}
+            lists={bookmarkLists}
+            onClose={() => setIsRoomBookmarksOpen(false)}
+            onOpenPicker={(bm) => setBookmarkPickerTarget(bm)}
+            onOpenCreateList={() => {
+              setEditingBookmarkList(null);
+              setIsBookmarkListEditOpen(true);
+            }}
+            onCopyText={(txt) => {
+              navigator.clipboard.writeText(txt);
+              showToast("コピーしました 📋");
+            }}
+            onInsertQuote={(quote) => {
+              setInput((prev: string) => `${quote}${prev}`);
+              showToast("引用文を入力欄に追加しました");
+            }}
+            onRemoveBookmark={handleRemoveBookmark}
+            onShareListToCurrentRoom={(list, items) => handleShareBookmarkListToRoom(room, list, items)}
+            styles={styles}
+            primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+          />
+        </Suspense>
+      )}
 
       {isRoomSettingsOpen && isChatRoom && (
         <Suspense fallback={null}>
@@ -16275,22 +15309,26 @@ export default function App() {
         </Suspense>
       )}
 
-      <ShareBookmarkListModal
-        isOpen={Boolean(sharingBookmarkList)}
-        list={sharingBookmarkList}
-        items={
-          sharingBookmarkList
-            ? bookmarks
-                .filter((b) => (b.listIds || []).includes(sharingBookmarkList.id))
-                .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
-            : []
-        }
-        roomOptions={getShareRoomOptions()}
-        onClose={() => setSharingBookmarkList(null)}
-        onConfirmShare={handleShareBookmarkListToRoom}
-        styles={styles}
-        primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
-      />
+      {Boolean(sharingBookmarkList) && (
+        <Suspense fallback={null}>
+          <ShareBookmarkListModal
+            isOpen={true}
+            list={sharingBookmarkList}
+            items={
+              sharingBookmarkList
+                ? bookmarks
+                    .filter((b) => (b.listIds || []).includes(sharingBookmarkList.id))
+                    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+                : []
+            }
+            roomOptions={getShareRoomOptions()}
+            onClose={() => setSharingBookmarkList(null)}
+            onConfirmShare={handleShareBookmarkListToRoom}
+            styles={styles}
+            primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+          />
+        </Suspense>
+      )}
 
       {renderEnforcedLegacyLinkModal()}
       {renderCookieConsentBanner()}

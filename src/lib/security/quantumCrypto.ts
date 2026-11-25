@@ -5,11 +5,22 @@
 // - NIST FIPS 202: SHA3-512 (256-bit Post-Quantum Grover resistance, 4096-round stretched hashing)
 // - AES-256-GCM (256-bit symmetric encryption = 128-bit PQ security)
 
-import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
-import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js';
 import { sha3_512 } from '@noble/hashes/sha3.js';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { safeStorage } from '../storage/storage';
+
+let mlDsaPromise: Promise<typeof import('@noble/post-quantum/ml-dsa.js')> | null = null;
+let hybridKemPromise: Promise<typeof import('@noble/post-quantum/hybrid.js')> | null = null;
+
+function getMlDsa65() {
+  if (!mlDsaPromise) mlDsaPromise = import('@noble/post-quantum/ml-dsa.js');
+  return mlDsaPromise.then((m) => m.ml_dsa65);
+}
+
+function getHybridKem() {
+  if (!hybridKemPromise) hybridKemPromise = import('@noble/post-quantum/hybrid.js');
+  return hybridKemPromise.then((m) => m.ml_kem768_x25519);
+}
 
 const PQ_PASSKEY_VAULT_PREFIX = 'wase_pq_sk_v1_';
 const DEVICE_SEAL_KEY = 'wase_device_seal_v1';
@@ -148,6 +159,7 @@ export async function generateAndStorePqPasskeyIdentity(credentialId: string): P
   pqPublicKey: string;
   pqAlgorithm: 'ML-DSA-65';
 }> {
+  const ml_dsa65 = await getMlDsa65();
   const { publicKey, secretKey } = ml_dsa65.keygen();
   const aesKey = await getVaultAesKey();
   const iv = randomBytes(12);
@@ -186,6 +198,7 @@ export async function signWithPqPasskeyIdentity(credentialId: string, message: s
       await crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource }, aesKey, ct as BufferSource)
     );
     try {
+      const ml_dsa65 = await getMlDsa65();
       const sig = ml_dsa65.sign(new TextEncoder().encode(message), secretKey);
       return toBase64Url(sig);
     } finally {
@@ -220,6 +233,7 @@ export async function getOrCreateHybridKemKeypair(): Promise<{ publicKey: string
     } catch {}
   }
 
+  const ml_kem768_x25519 = await getHybridKem();
   const { publicKey, secretKey } = ml_kem768_x25519.keygen();
   const aesKey = await getVaultAesKey();
   const iv = randomBytes(12);
@@ -242,6 +256,7 @@ export async function getOrCreateHybridKemKeypair(): Promise<{ publicKey: string
 }
 
 export async function pqHybridEncrypt(recipientPublicKeyB64: string, plaintext: string): Promise<string> {
+  const ml_kem768_x25519 = await getHybridKem();
   const pk = fromBase64Url(recipientPublicKeyB64);
   const { cipherText: kemCipherText, sharedSecret } = ml_kem768_x25519.encapsulate(pk);
   const aesRaw = sha3_512(new Uint8Array([...sharedSecret, ...new TextEncoder().encode('wase-hybrid-e2ee-v1')])).slice(0, 32);
@@ -277,6 +292,7 @@ export async function pqHybridDecrypt(envelopeJson: string): Promise<string> {
     )
   );
   try {
+    const ml_kem768_x25519 = await getHybridKem();
     const sharedSecret = ml_kem768_x25519.decapsulate(fromBase64Url(env.kemCt), sk);
     const aesRaw = sha3_512(new Uint8Array([...sharedSecret, ...new TextEncoder().encode('wase-hybrid-e2ee-v1')])).slice(0, 32);
     sharedSecret.fill(0);

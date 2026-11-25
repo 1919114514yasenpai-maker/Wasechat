@@ -15,7 +15,7 @@ import {
   linkWithPopup,
   linkWithCredential
 } from "firebase/auth";
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, addDoc, getDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, limit, limitToLast, documentId, getDocFromServer, increment, where, getDocs, deleteField, arrayUnion, runTransaction } from "firebase/firestore";
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, addDoc, getDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, limit, limitToLast, documentId, getDocFromServer, increment, where, getDocs, deleteField, arrayUnion, runTransaction, serverTimestamp } from "firebase/firestore";
 
 const firebaseConfig = {
   apiKey: "AIzaSyCK8yqjpDPz1J-yRusOWTNOy9Ve9NFj8uI",
@@ -44,17 +44,21 @@ export const db = (() => {
   }
 })();
 
-// Verify connection dynamically on boot as required by guidelines
-async function testConnection() {
+// Verify connection dynamically after initial load when network speed is sufficient
+export async function testConnection(): Promise<{ ok: boolean; latencyMs: number | null; offline?: boolean }> {
+  const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
+    const ended = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    return { ok: true, latencyMs: Math.max(1, Math.round(ended - started)) };
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
+    const isOffline = error instanceof Error && error.message.includes('the client is offline');
+    if (isOffline) {
       console.warn("Firestore client is currently operating in offline-cached mode.");
     }
+    return { ok: false, latencyMs: null, offline: isOffline };
   }
 }
-testConnection();
 
 // Standardized error handling for security auditing
 export enum OperationType {
@@ -128,6 +132,13 @@ export const fb = {
   getDoc: async (docRef: any): Promise<any> => {
     try {
       return (await getDoc(docRef)) as any;
+    } catch (error) {
+      throw handleFirestoreError(error, OperationType.GET, docRef.path);
+    }
+  },
+  getDocFromServer: async (docRef: any): Promise<any> => {
+    try {
+      return (await getDocFromServer(docRef)) as any;
     } catch (error) {
       throw handleFirestoreError(error, OperationType.GET, docRef.path);
     }
@@ -237,6 +248,7 @@ export const fb = {
   },
   arrayUnion,
   delField: deleteField,
+  serverTimestamp,
   handleError: handleFirestoreError,
   Op: OperationType
 };

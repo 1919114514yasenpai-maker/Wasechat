@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { onRequest } from "firebase-functions/v2/https";
+import compression from "compression";
 import express from "express";
 import path from "path";
 import webpush from "web-push";
@@ -30,6 +31,7 @@ const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
 app.disable("x-powered-by");
+app.use(compression({ threshold: 1024 }));
 app.use(express.json({ limit: "256kb" }));
 
 function isTrustedServerOrigin(origin: string): boolean {
@@ -628,8 +630,21 @@ if (!isFirebaseFunction) {
       app.use(vite.middlewares);
     } else {
       const distPath = path.join(process.cwd(), "dist");
-      app.use(express.static(distPath));
+      app.use(
+        express.static(distPath, {
+          maxAge: "1y",
+          immutable: true,
+          setHeaders(res, filePath) {
+            if (filePath.endsWith(".html") || filePath.endsWith("sw.js") || filePath.endsWith("manifest.json")) {
+              res.setHeader("Cache-Control", "no-cache");
+            } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+              res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+            }
+          },
+        })
+      );
       app.get("*", (req, res) => {
+        res.setHeader("Cache-Control", "no-cache");
         res.sendFile(path.join(distPath, "index.html"));
       });
     }

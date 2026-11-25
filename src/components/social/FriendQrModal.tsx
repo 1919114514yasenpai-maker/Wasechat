@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import jsQR from 'jsqr';
 import Icon from '../common/Icon';
+import { sanitizeImageSrc } from '../../lib/security/quantumCrypto';
 
 export type ParsedQrPayload =
   | { kind: 'token'; token: string }
@@ -680,8 +681,8 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
               <div className="p-4 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 space-y-3">
                 <div className="flex items-center gap-3">
                   <div className="w-12 h-12 rounded-full bg-purple-600 text-white font-black flex items-center justify-center text-sm shrink-0 overflow-hidden border border-white/20">
-                    {scannedResult.avatarUrl ? (
-                      <img src={scannedResult.avatarUrl} alt={scannedResult.ownerId} className="w-full h-full object-cover" />
+                    {sanitizeImageSrc(scannedResult.avatarUrl) ? (
+                      <img src={sanitizeImageSrc(scannedResult.avatarUrl)!} alt={scannedResult.ownerId} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
                     ) : (
                       scannedResult.ownerId.substring(0, 2).toUpperCase()
                     )}

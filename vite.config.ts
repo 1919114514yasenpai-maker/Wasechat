@@ -17,10 +17,30 @@ export default defineConfig(() => {
       minify: 'esbuild' as const,
       rollupOptions: {
         output: {
-          manualChunks: {
-            vendor: ['react', 'react-dom'],
-            firebase: ['firebase/app', 'firebase/firestore', 'firebase/auth'],
-            icons: ['lucide-react'],
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) {
+              return 'vendor';
+            }
+            if (id.includes('/@firebase/firestore/') || id.includes('/firebase/firestore/')) {
+              return 'firebase-firestore';
+            }
+            if (id.includes('/firebase/') || id.includes('/@firebase/')) {
+              return 'firebase-core';
+            }
+            if (id.includes('/lucide-react/')) {
+              return 'icons';
+            }
+            if (id.includes('/@noble/post-quantum/')) {
+              return 'pqc-pq';
+            }
+            if (id.includes('/@noble/hashes/')) {
+              return 'pqc-hash';
+            }
+            if (id.includes('/qrcode/') || id.includes('/jsqr/')) {
+              return 'qr';
+            }
+            return undefined;
           },
         },
       },

@@ -1,9 +1,110 @@
+const ASSETS_CACHE = 'wasechat-assets-v4';
+const SHELL_CACHE = 'wasechat-shell-v4';
+const SHELL_PRECACHE_URLS = ['/', '/manifest.json'];
+
 self.addEventListener('install', (event) => {
-  self.skipWaiting();
+  event.waitUntil(
+    caches.open(SHELL_CACHE)
+      .then((cache) => cache.addAll(SHELL_PRECACHE_URLS).catch(() => {}))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches.keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((k) => k !== ASSETS_CACHE && k !== SHELL_CACHE)
+            .map((k) => caches.delete(k))
+        )
+      )
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+
+  let url;
+  try {
+    url = new URL(req.url);
+  } catch {
+    return;
+  }
+
+  // Never intercept cross-origin APIs (Firestore/Firebase/Google) or local /api/ or /sw.js
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/') || url.pathname === '/sw.js') return;
+
+  // 1. Hashed Vite bundles (/assets/*): Cache-First -> zero cellular transfer on repeat loads
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.open(ASSETS_CACHE).then(async (cache) => {
+        const cached = await cache.match(req);
+        if (cached) return cached;
+        const resp = await fetch(req);
+        if (resp && resp.status === 200 && resp.type === 'basic') {
+          cache.put(req, resp.clone()).catch(() => {});
+        }
+        return resp;
+      })
+    );
+    return;
+  }
+
+  // 2. App shell navigation: Network-First with fast 650ms timeout fallback to cache for slow/throttled lines
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(SHELL_CACHE);
+        try {
+          const networkPromise = fetch(req).then((resp) => {
+            if (resp && resp.status === 200 && resp.type === 'basic') {
+              cache.put('/', resp.clone()).catch(() => {});
+            }
+            return resp;
+          });
+          const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(null), 650));
+          const winner = await Promise.race([networkPromise, timeoutPromise]);
+          if (winner) return winner;
+          const cached = (await cache.match(req)) || (await cache.match('/'));
+          if (cached) return cached;
+          return await networkPromise;
+        } catch {
+          const cached = (await cache.match(req)) || (await cache.match('/'));
+          if (cached) return cached;
+          return Response.error();
+        }
+      })()
+    );
+    return;
+  }
+
+  // 3. Lightweight static shell files (manifest, icon, terms, privacy): Stale-While-Revalidate
+  if (
+    url.pathname === '/manifest.json' ||
+    url.pathname === '/pwa_icon_512.jpg' ||
+    url.pathname === '/terms' ||
+    url.pathname === '/privacy'
+  ) {
+    event.respondWith(
+      caches.open(SHELL_CACHE).then(async (cache) => {
+        const cached = await cache.match(req);
+        const fetchPromise = fetch(req)
+          .then((resp) => {
+            if (resp && resp.status === 200 && resp.type === 'basic') {
+              cache.put(req, resp.clone()).catch(() => {});
+            }
+            return resp;
+          })
+          .catch(() => cached);
+        return cached || fetchPromise;
+      })
+    );
+  }
 });
 
 // Deterministic short hash for deduplicating identical pushes when tag is absent
