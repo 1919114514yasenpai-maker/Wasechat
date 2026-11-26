@@ -24,6 +24,60 @@ const NewsView = React.lazy(() =>
   import('./components/social/BlogAndNewsViews').then((m) => ({ default: m.NewsView }))
 );
 const NotificationTestView = React.lazy(() => import('./components/settings/NotificationTestView'));
+const ScheduledPostsModal = React.lazy(() => import('./components/social/ScheduledPostsModal'));
+const ReelsView = React.lazy(() => import('./components/social/ReelsView'));
+const TalksHubView = React.lazy(() => import('./components/chat/TalksHubView'));
+const RoomPickerModal = React.lazy(() =>
+  import('./components/chat/RoomModals').then((m) => ({ default: m.RoomPickerModal }))
+);
+const BroadcastModal = React.lazy(() =>
+  import('./components/chat/RoomModals').then((m) => ({ default: m.BroadcastModal }))
+);
+const InviteFriendModal = React.lazy(() =>
+  import('./components/chat/RoomModals').then((m) => ({ default: m.InviteFriendModal }))
+);
+const BugReportModal = React.lazy(() =>
+  import('./components/chat/RoomModals').then((m) => ({ default: m.BugReportModal }))
+);
+const ReportModal = React.lazy(() =>
+  import('./components/chat/RoomModals').then((m) => ({ default: m.ReportModal }))
+);
+const MandatoryE2eeModal = React.lazy(() =>
+  import('./components/chat/RoomModals').then((m) => ({ default: m.MandatoryE2eeModal }))
+);
+const StoryViewModal = React.lazy(() =>
+  import('./components/social/SecondaryModals').then((m) => ({ default: m.StoryViewModal }))
+);
+const StoryFormModal = React.lazy(() =>
+  import('./components/social/SecondaryModals').then((m) => ({ default: m.StoryFormModal }))
+);
+const ProfileModal = React.lazy(() =>
+  import('./components/social/SecondaryModals').then((m) => ({ default: m.ProfileModal }))
+);
+const SelectedReelTweetModal = React.lazy(() =>
+  import('./components/social/SecondaryModals').then((m) => ({ default: m.SelectedReelTweetModal }))
+);
+const LineContextMenuModal = React.lazy(() =>
+  import('./components/social/SecondaryModals').then((m) => ({ default: m.LineContextMenuModal }))
+);
+const EditPostModal = React.lazy(() =>
+  import('./components/social/SecondaryModals').then((m) => ({ default: m.EditPostModal }))
+);
+import {
+  loadBlogDrafts,
+  saveBlogDrafts,
+  loadBlogAutosave,
+  saveBlogAutosave,
+  clearBlogAutosave,
+  loadScheduledPosts,
+  saveScheduledPosts,
+  formatDateTimeLocalInput,
+  parseDateTimeLocalInput,
+  getScheduleQuickPresets,
+  scheduleCoalescedStorageWrite,
+  type BlogDraftItem,
+  type ScheduledPostItem,
+} from './lib/social/draftsAndSchedule';
 import { safeCookie } from './lib/storage/cookie';
 import { 
   isPasskeySupported, 
@@ -213,26 +267,29 @@ const stripHeavyInlineImages = <T extends Record<string, any>>(items: T[], maxCo
   });
 };
 
-const persistMessagesLight = (messages: any[], storage: { setItem: (k: string, v: string) => void }) => {
-  try {
-    const sorted = [...messages].sort((a, b) => (a?.time || 0) - (b?.time || 0));
+const persistMessagesLight = (messages: any[], _storage?: { setItem: (k: string, v: string) => void }) => {
+  const snapshot = Array.isArray(messages) ? messages : [];
+  scheduleCoalescedStorageWrite('wase_all_messages', () => {
+    const sorted = [...snapshot].sort((a, b) => (a?.time || 0) - (b?.time || 0));
     const trimmed = stripHeavyInlineImages(sorted, 120);
-    storage.setItem('wase_all_messages', JSON.stringify(trimmed));
-  } catch {}
+    return JSON.stringify(trimmed);
+  }, 240);
 };
 
-const persistListLight = (key: string, items: any[], maxCount: number, storage: { setItem: (k: string, v: string) => void }) => {
-  try {
-    const trimmed = stripHeavyInlineImages(items.slice(0, maxCount), maxCount);
-    storage.setItem(key, JSON.stringify(trimmed));
-  } catch {}
+const persistListLight = (key: string, items: any[], maxCount: number, _storage?: { setItem: (k: string, v: string) => void }) => {
+  const snapshot = Array.isArray(items) ? items.slice(0, maxCount) : [];
+  scheduleCoalescedStorageWrite(key, () => {
+    const trimmed = stripHeavyInlineImages(snapshot, maxCount);
+    return JSON.stringify(trimmed);
+  }, 240);
 };
 
-const persistUsersLight = (safeDict: Record<string, any>, storage: { setItem: (k: string, v: string) => void }) => {
-  try {
+const persistUsersLight = (safeDict: Record<string, any>, _storage?: { setItem: (k: string, v: string) => void }) => {
+  const dictSnapshot = safeDict && typeof safeDict === 'object' ? { ...safeDict } : {};
+  scheduleCoalescedStorageWrite('wase_db_users', () => {
     const lightDict: Record<string, any> = {};
-    Object.keys(safeDict || {}).forEach((k) => {
-      const u = safeDict[k];
+    Object.keys(dictSnapshot).forEach((k) => {
+      const u = dictSnapshot[k];
       if (!u || typeof u !== 'object') return;
       if (typeof u.avatarUrl === 'string' && u.avatarUrl.startsWith('data:') && u.avatarUrl.length > 4096) {
         lightDict[k] = { ...u, avatarUrl: '' };
@@ -240,8 +297,8 @@ const persistUsersLight = (safeDict: Record<string, any>, storage: { setItem: (k
         lightDict[k] = u;
       }
     });
-    storage.setItem('wase_db_users', JSON.stringify(lightDict));
-  } catch {}
+    return JSON.stringify(lightDict);
+  }, 320);
 };
 
 let cachedSupportsWebp: boolean | null = null;
@@ -1122,7 +1179,7 @@ export default function App() {
       console.warn("Firestore error on tweet sticker post", e);
       const updatedTweets = [newTweet, ...tweets];
       setTweets(updatedTweets);
-      safeStorage.setItem('wase_tweets', JSON.stringify(updatedTweets));
+      persistListLight('wase_tweets', updatedTweets, 30, safeStorage);
       setIsTweetFormOpen(false);
       showToast("⚠️データベース一時制限のため、ローカルに投稿しました");
     } finally { setIsPending(false); }
@@ -1216,6 +1273,20 @@ export default function App() {
   const [blogTab, setBlogTab] = useState<'latest'|'recommended'|'lists'>('latest');
   const [selectedBlogList, setSelectedBlogList] = useState('');
   const [selectedBlog, setSelectedBlog] = useState<any>(null);
+  const [blogDrafts, setBlogDrafts] = useState<BlogDraftItem[]>([]);
+  const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
+  const [hasAutosaveDraft, setHasAutosaveDraft] = useState(false);
+  const [scheduledPosts, setScheduledPosts] = useState<ScheduledPostItem[]>([]);
+  const [isScheduledModalOpen, setIsScheduledModalOpen] = useState(false);
+  const [isChatScheduleOpen, setIsChatScheduleOpen] = useState(false);
+  const [chatScheduleInput, setChatScheduleInput] = useState(() =>
+    formatDateTimeLocalInput(Date.now() + 60 * 60 * 1000)
+  );
+  const [isTweetScheduleOpen, setIsTweetScheduleOpen] = useState(false);
+  const [tweetScheduleInput, setTweetScheduleInput] = useState(() =>
+    formatDateTimeLocalInput(Date.now() + 60 * 60 * 1000)
+  );
+  const dispatchingScheduleIdsRef = useRef<Set<string>>(new Set());
   const [profileStatusMsgInput, setProfileStatusMsgInput] = useState('');
   const [profileAvatarUrlInput, setProfileAvatarUrlInput] = useState('');
   const [profilePasswordInput, setProfilePasswordInput] = useState('');
@@ -1223,7 +1294,6 @@ export default function App() {
 
   const scrollRef = useRef<any>(null);
   const fileInputRef = useRef<any>(null);
-  const storyFileInputRef = useRef<any>(null);
   const chatFileInputRef = useRef<any>(null);
   const chatMessageInputRef = useRef<HTMLInputElement | null>(null);
   const tweetTextAreaRef = useRef<any>(null);
@@ -1306,8 +1376,6 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [threadRooms, setThreadRooms] = useState<any>({});
   const [lineContextMenuMsg, setLineContextMenuMsg] = useState<any | null>(null);
-  const [showAllReactionEmojis, setShowAllReactionEmojis] = useState<boolean>(false);
-  const [customReactionEmoji, setCustomReactionEmoji] = useState<string>('');
   const [isThreadRoomModalOpen, setIsThreadRoomModalOpen] = useState(false);
   const [isBugReportModalOpen, setIsBugReportModalOpen] = useState(false);
   const [bugReportText, setBugReportText] = useState('');
@@ -3300,6 +3368,328 @@ export default function App() {
     return () => unsub();
   }, [isDbReady, currentUser, loginUser?.id]);
 
+  useEffect(() => {
+    const uid = loginUser?.id;
+    if (!uid) {
+      setBlogDrafts([]);
+      setEditingDraftId(null);
+      setHasAutosaveDraft(false);
+      setScheduledPosts([]);
+      return;
+    }
+    setBlogDrafts(loadBlogDrafts(uid));
+    setHasAutosaveDraft(Boolean(loadBlogAutosave(uid)));
+    setScheduledPosts(loadScheduledPosts(uid));
+  }, [loginUser?.id]);
+
+  useEffect(() => {
+    if (!loginUser?.id || room !== 'blog_write') return;
+    saveBlogAutosave(loginUser.id, {
+      title: blogTitleInput,
+      listName: blogListInput,
+      content: blogContentInput,
+    });
+    const hasAnyText = Boolean(blogTitleInput.trim() || blogContentInput.trim() || blogListInput.trim());
+    setHasAutosaveDraft(hasAnyText);
+  }, [loginUser?.id, room, blogTitleInput, blogListInput, blogContentInput]);
+
+  const removeMatchingDraft = (draftId?: string | null) => {
+    if (!loginUser?.id) return;
+    if (draftId) {
+      setBlogDrafts((prev) => {
+        const next = prev.filter((d) => d.id !== draftId);
+        saveBlogDrafts(loginUser.id, next);
+        return next;
+      });
+    }
+    if (draftId && editingDraftId === draftId) {
+      setEditingDraftId(null);
+    }
+    clearBlogAutosave(loginUser.id);
+    setHasAutosaveDraft(false);
+  };
+
+  const publishBlogRecord = async (params: {
+    title: string;
+    listName?: string;
+    content: string;
+    draftId?: string;
+  }) => {
+    if (!loginUser?.id) throw new Error('ログインが必要です');
+    const blogKey = await deriveSharedScopeAesKey('blogs');
+    const encTitle = await encryptTextWithinLimit(blogKey, params.title, 'blogs', 120);
+    const encContent = await encryptTextWithinLimit(blogKey, params.content, 'blogs', 30000);
+    await fb.addDoc(getColRef('blogs'), {
+      title: encTitle.value,
+      content: encContent.value,
+      listName: (params.listName || '').trim() || null,
+      likes: {},
+      comments: [],
+      time: Date.now(),
+      u: loginUser.id,
+    });
+    removeMatchingDraft(params.draftId || null);
+  };
+
+  const publishTweetRecord = async (params: {
+    text: string;
+    img?: string | null;
+    visibility: TimelineVisibility;
+    isAnonymous: boolean;
+  }) => {
+    if (!loginUser?.id) throw new Error('ログインが必要です');
+    const tweetId = generateSecureId('tweet');
+    const resolvedVisibility: TimelineVisibility = params.isAnonymous ? 'public' : params.visibility;
+    const newTweet: any = {
+      id: tweetId,
+      u: loginUser.id,
+      t: params.text,
+      time: Date.now(),
+      isAnonymous: params.isAnonymous,
+      visibility: resolvedVisibility,
+    };
+    if (params.img) {
+      const safeImg = sanitizeImageSrc(params.img);
+      if (safeImg) newTweet.img = safeImg;
+    }
+    const tlKey = await deriveSharedScopeAesKey('timeline');
+    const encTweetText = await encryptTextWithinLimit(tlKey, params.text, 'timeline', 200);
+    const encTweetImg = newTweet.img
+      ? await encryptImageWithinLimit(tlKey, newTweet.img, 'timeline', 100000)
+      : { value: null, encrypted: false };
+    const tweetDocToSave: any = {
+      ...newTweet,
+      t: encTweetText.value,
+    };
+    if (encTweetImg.value) tweetDocToSave.img = encTweetImg.value;
+    await fb.setDoc(getDocRef('timeline', newTweet.id), tweetDocToSave);
+    setTweets((prev) => {
+      const next = prev.some((t) => t.id === newTweet.id) ? prev : [newTweet, ...prev];
+      persistListLight('wase_tweets', next, 30, safeStorage);
+      return next;
+    });
+    const mentionedIds = extractMentionUserIds(params.text).filter((targetId) =>
+      canViewByVisibility(resolvedVisibility, loginUser.id, targetId, dbUsers)
+    );
+    if (mentionedIds.length > 0) {
+      dispatchInboxNotifications({
+        recipientIds: mentionedIds,
+        type: 'mention_tweet',
+        sourceId: newTweet.id,
+        excerpt: params.text,
+        isAnonymous: params.isAnonymous,
+      });
+    }
+  };
+
+  const publishMessageRecord = async (params: {
+    roomId: string;
+    text: string;
+    img?: string | null;
+    isAnonymous: boolean;
+  }) => {
+    if (!loginUser?.id) throw new Error('ログインが必要です');
+    const targetRoomId = params.roomId;
+    const plainTextToSave = sanitizeMessageText((params.text || '').trim()).slice(0, 1000);
+    const plainImageToSave = params.img ? sanitizeImageSrc(params.img) || null : null;
+    if (!plainTextToSave && !plainImageToSave) return;
+
+    const msgId = generateSecureId('msg');
+    const dmMeta = resolveDmParticipants(targetRoomId);
+    let finalText = plainTextToSave;
+    let finalImage: string | null = plainImageToSave;
+    let didEncrypt = false;
+    const aesKey = await deriveAesKeyForRoom(
+      targetRoomId,
+      Array.isArray((dmMeta as any)?.participants) ? ((dmMeta as any).participants as string[]) : undefined
+    );
+    if (aesKey) {
+      if (plainTextToSave) {
+        let candidatePlain = plainTextToSave;
+        let encText = await encryptE2eeText(aesKey, candidatePlain, targetRoomId);
+        while (encText.length > 995 && candidatePlain.length > 20) {
+          candidatePlain = candidatePlain.slice(0, Math.floor(candidatePlain.length * 0.8));
+          encText = await encryptE2eeText(aesKey, candidatePlain, targetRoomId);
+        }
+        if (encText.length <= 1000) {
+          finalText = encText;
+          didEncrypt = true;
+        }
+      }
+      if (plainImageToSave) {
+        let candidateImg = plainImageToSave;
+        let encImg = await encryptE2eeImage(aesKey, candidateImg, targetRoomId);
+        if (encImg.length > 99000) {
+          candidateImg = await compressImage(plainImageToSave, true);
+          encImg = await encryptE2eeImage(aesKey, candidateImg, targetRoomId);
+        }
+        if (encImg.length <= 100000) {
+          finalImage = encImg;
+          didEncrypt = true;
+        }
+      }
+    }
+
+    const msgDoc: any = {
+      id: msgId,
+      roomId: targetRoomId,
+      u: loginUser.id,
+      t: finalText,
+      time: Date.now(),
+      isAnonymous: params.isAnonymous,
+      ...dmMeta,
+    };
+    if (finalImage) msgDoc.img = finalImage;
+
+    if (didEncrypt) {
+      setDecryptedMessages((prev) => ({
+        ...prev,
+        [msgId]: {
+          t: isE2eeText(finalText) ? plainTextToSave : undefined,
+          img: isE2eeImage(finalImage) ? plainImageToSave || undefined : undefined,
+          failed: false,
+        },
+      }));
+    }
+
+    await fb.setDoc(getDocRef('messages', msgDoc.id), msgDoc);
+    setAllMessages((prev) => {
+      const next = prev.some((m) => m.id === msgDoc.id) ? prev : [...prev, msgDoc];
+      persistMessagesLight(next, safeStorage);
+      return next;
+    });
+    triggerPushForMessage(msgDoc, plainTextToSave);
+    const mentionedIds = extractMentionUserIds(plainTextToSave);
+    if (mentionedIds.length > 0) {
+      const allowedRecipients = mentionedIds.filter((targetId) => {
+        if (targetRoomId.startsWith('dm_')) {
+          const participants =
+            'participants' in dmMeta && Array.isArray(dmMeta.participants) ? dmMeta.participants : [];
+          return participants.includes(targetId);
+        }
+        if (targetRoomId.startsWith('pri_')) {
+          const priRoom = allRoomsList.find((r) => r.id === targetRoomId);
+          if (priRoom && Array.isArray(priRoom.members) && priRoom.members.length > 0) {
+            return priRoom.members.includes(targetId);
+          }
+        }
+        return true;
+      });
+      if (allowedRecipients.length > 0) {
+        dispatchInboxNotifications({
+          recipientIds: allowedRecipients,
+          type: 'mention_message',
+          sourceId: msgDoc.id,
+          roomId: targetRoomId,
+          roomName: resolveRoomDisplayName(targetRoomId),
+          excerpt: plainTextToSave,
+          isAnonymous: params.isAnonymous,
+        });
+      }
+    }
+  };
+
+  const executeScheduledItem = async (item: ScheduledPostItem) => {
+    if (!loginUser?.id || dispatchingScheduleIdsRef.current.has(item.id)) return;
+    dispatchingScheduleIdsRef.current.add(item.id);
+
+    setScheduledPosts((prev) => {
+      const next = prev.map((it) => (it.id === item.id ? { ...it, status: 'sending' as const, errorMsg: undefined } : it));
+      saveScheduledPosts(loginUser.id, next);
+      return next;
+    });
+
+    try {
+      if (item.kind === 'blog') {
+        await publishBlogRecord({
+          title: item.title,
+          listName: item.listName,
+          content: item.content,
+          draftId: item.draftId,
+        });
+      } else if (item.kind === 'tweet') {
+        await publishTweetRecord({
+          text: item.text,
+          img: item.img,
+          visibility: item.visibility,
+          isAnonymous: item.isAnonymous,
+        });
+      } else {
+        await publishMessageRecord({
+          roomId: item.roomId,
+          text: item.text,
+          img: item.img,
+          isAnonymous: item.isAnonymous,
+        });
+      }
+
+      setScheduledPosts((prev) => {
+        const next = prev.filter((it) => it.id !== item.id);
+        saveScheduledPosts(loginUser.id, next);
+        return next;
+      });
+      const kindLabel =
+        item.kind === 'blog'
+          ? 'ブログ'
+          : item.kind === 'tweet'
+          ? 'タイムライン投稿'
+          : `${item.roomLabel || 'トーク'}へのメッセージ`;
+      showToast(`⏰ 予約していた${kindLabel}を送信しました！`);
+    } catch (err: any) {
+      setScheduledPosts((prev) => {
+        const next = prev.map((it) =>
+          it.id === item.id
+            ? { ...it, status: 'failed' as const, errorMsg: err?.message || '送信に失敗しました' }
+            : it
+        );
+        saveScheduledPosts(loginUser.id, next);
+        return next;
+      });
+    } finally {
+      dispatchingScheduleIdsRef.current.delete(item.id);
+    }
+  };
+
+  const executeScheduledItemRef = useRef(executeScheduledItem);
+  executeScheduledItemRef.current = executeScheduledItem;
+
+  useEffect(() => {
+    if (!isDbReady || !currentUser || !loginUser?.id || !bootTier2Ready) return;
+    const pendingItems = scheduledPosts.filter((it) => it.status === 'pending');
+    if (pendingItems.length === 0) return;
+
+    const flushDue = () => {
+      const now = Date.now();
+      const due = pendingItems.filter((it) => it.scheduledAt <= now + 1500);
+      due.forEach((it) => {
+        void executeScheduledItemRef.current(it);
+      });
+      return due.length;
+    };
+
+    const firedCount = flushDue();
+    const upcoming = pendingItems.filter((it) => it.scheduledAt > Date.now() + 1500);
+    if (firedCount > 0 && upcoming.length === 0) return;
+
+    const nextAt = upcoming.reduce((min, it) => Math.min(min, it.scheduledAt), Infinity);
+    const delay = Number.isFinite(nextAt)
+      ? Math.max(1000, Math.min(nextAt - Date.now() + 200, 2147483647))
+      : null;
+
+    const timer = delay !== null ? setTimeout(() => { flushDue(); }, delay) : null;
+    const onResume = () => {
+      if (document.visibilityState !== 'hidden') flushDue();
+    };
+    window.addEventListener('focus', onResume);
+    document.addEventListener('visibilitychange', onResume);
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      window.removeEventListener('focus', onResume);
+      document.removeEventListener('visibilitychange', onResume);
+    };
+  }, [isDbReady, currentUser?.uid, loginUser?.id, bootTier2Ready, scheduledPosts]);
+
   const handleBlogSubmit = async () => {
     if (!blogTitleInput.trim() || !blogContentInput.trim()) {
       showToast("タイトルと内容を入力してください");
@@ -3310,25 +3700,273 @@ export default function App() {
       return;
     }
     try {
-      const blogKey = await deriveSharedScopeAesKey('blogs');
-      const encTitle = await encryptTextWithinLimit(blogKey, blogTitleInput, 'blogs', 120);
-      const encContent = await encryptTextWithinLimit(blogKey, blogContentInput, 'blogs', 30000);
-      await fb.addDoc(getColRef('blogs'), {
-        title: encTitle.value,
-        content: encContent.value,
-        listName: blogListInput.trim() || null,
-        likes: {},
-        comments: [],
-        time: Date.now(),
-        u: loginUser.id,
+      await publishBlogRecord({
+        title: blogTitleInput,
+        listName: blogListInput,
+        content: blogContentInput,
+        draftId: editingDraftId || undefined,
       });
       setBlogTitleInput('');
       setBlogContentInput('');
       setBlogListInput('');
+      setEditingDraftId(null);
       setRoom('blog_view');
       showToast("ブログを暗号化して投稿しました 🔒");
-    } catch (e) {
+    } catch {
       showToast("投稿に失敗しました");
+    }
+  };
+
+  const handleSaveBlogDraft = () => {
+    if (!loginUser?.id) return;
+    if (!blogTitleInput.trim() && !blogContentInput.trim()) {
+      showToast("下書きとして保存する内容を入力してください");
+      return;
+    }
+    const targetId = editingDraftId || generateSecureId('draft');
+    const draftItem: BlogDraftItem = {
+      id: targetId,
+      title: blogTitleInput.slice(0, 120),
+      listName: blogListInput.slice(0, 64),
+      content: blogContentInput.slice(0, 30000),
+      updatedAt: Date.now(),
+    };
+    setBlogDrafts((prev) => {
+      const next = [draftItem, ...prev.filter((d) => d.id !== targetId)].slice(0, 30);
+      saveBlogDrafts(loginUser.id, next);
+      return next;
+    });
+    setEditingDraftId(targetId);
+    showToast(editingDraftId ? "下書きを更新しました" : "下書きを保存しました");
+  };
+
+  const handleLoadBlogDraft = (draft: BlogDraftItem) => {
+    setBlogTitleInput(draft.title || '');
+    setBlogListInput(draft.listName || '');
+    setBlogContentInput(draft.content || '');
+    setEditingDraftId(draft.id);
+    showToast("下書きを読み込みました");
+  };
+
+  const handleDeleteBlogDraft = (draftId: string) => {
+    if (!loginUser?.id) return;
+    setBlogDrafts((prev) => {
+      const next = prev.filter((d) => d.id !== draftId);
+      saveBlogDrafts(loginUser.id, next);
+      return next;
+    });
+    if (editingDraftId === draftId) setEditingDraftId(null);
+    showToast("下書きを削除しました");
+  };
+
+  const handleClearBlogComposer = () => {
+    setBlogTitleInput('');
+    setBlogListInput('');
+    setBlogContentInput('');
+    setEditingDraftId(null);
+    if (loginUser?.id) clearBlogAutosave(loginUser.id);
+    setHasAutosaveDraft(false);
+  };
+
+  const handleRestoreBlogAutosave = () => {
+    if (!loginUser?.id) return;
+    const saved = loadBlogAutosave(loginUser.id);
+    if (!saved) {
+      setHasAutosaveDraft(false);
+      return;
+    }
+    setBlogTitleInput(saved.title || '');
+    setBlogListInput(saved.listName || '');
+    setBlogContentInput(saved.content || '');
+    showToast("書きかけのブログを復元しました");
+  };
+
+  const handleDiscardBlogAutosave = () => {
+    if (!loginUser?.id) return;
+    clearBlogAutosave(loginUser.id);
+    setHasAutosaveDraft(false);
+  };
+
+  const handleScheduleBlog = (scheduledAt: number) => {
+    if (!loginUser?.id) return;
+    if (!blogTitleInput.trim() || !blogContentInput.trim()) {
+      showToast("タイトルと内容を入力してください");
+      return;
+    }
+    if (blogContentInput.length > 30000) {
+      showToast("内容は30,000文字以内で入力してください");
+      return;
+    }
+    if (scheduledAt <= Date.now() + 15000) {
+      showToast("現在時刻より未来の日時を指定してください");
+      return;
+    }
+    const item: ScheduledPostItem = {
+      id: generateSecureId('sched'),
+      kind: 'blog',
+      scheduledAt,
+      createdAt: Date.now(),
+      status: 'pending',
+      title: blogTitleInput.slice(0, 120),
+      listName: blogListInput.slice(0, 64),
+      content: blogContentInput.slice(0, 30000),
+      draftId: editingDraftId || undefined,
+    };
+    setScheduledPosts((prev) => {
+      const next = [...prev, item].sort((a, b) => a.scheduledAt - b.scheduledAt);
+      saveScheduledPosts(loginUser.id, next);
+      return next;
+    });
+    if (editingDraftId) removeMatchingDraft(editingDraftId);
+    else {
+      clearBlogAutosave(loginUser.id);
+      setHasAutosaveDraft(false);
+    }
+    setBlogTitleInput('');
+    setBlogListInput('');
+    setBlogContentInput('');
+    setEditingDraftId(null);
+    setRoom('blog_view');
+    showToast(`⏰ ${new Date(scheduledAt).toLocaleString('ja-JP')} にブログを予約しました`);
+  };
+
+  const handleScheduleTweet = (scheduledAt: number) => {
+    if (!loginUser?.id) return;
+    if (checkNeedsLinkGuard()) return;
+    let textToPost = tweetInput;
+    const tags = [...tweetHashtags];
+    if (tweetHashtagInput.trim()) {
+      tweetHashtagInput.split(/[,，、]+/).forEach((t) => {
+        const clean = t.trim().replace(/^#/, '');
+        if (clean && !tags.includes(clean)) tags.push(clean);
+      });
+    }
+    if (tags.length > 0) textToPost += ` ${tags.map((t) => `#${t}`).join(' ')}`;
+    textToPost = sanitizeMessageText(textToPost);
+    if (!textToPost.trim() && !selectedImage) {
+      showToast("投稿内容または画像を入力してください");
+      return;
+    }
+    if (textToPost.length > 200) {
+      showToast("文字数が多すぎます");
+      return;
+    }
+    if (scheduledAt <= Date.now() + 15000) {
+      showToast("現在時刻より未来の日時を指定してください");
+      return;
+    }
+    const item: ScheduledPostItem = {
+      id: generateSecureId('sched'),
+      kind: 'tweet',
+      scheduledAt,
+      createdAt: Date.now(),
+      status: 'pending',
+      text: textToPost,
+      img: selectedImage ? sanitizeImageSrc(selectedImage) : null,
+      visibility: isAnonymousPost ? 'public' : tweetPostVisibility,
+      isAnonymous: isAnonymousPost,
+    };
+    setScheduledPosts((prev) => {
+      const next = [...prev, item].sort((a, b) => a.scheduledAt - b.scheduledAt);
+      saveScheduledPosts(loginUser.id, next);
+      return next;
+    });
+    setTweetInput('');
+    setTweetHashtagInput('');
+    setTweetHashtags([]);
+    setSelectedImage(null);
+    setIsTweetScheduleOpen(false);
+    setIsTweetFormOpen(false);
+    showToast(`⏰ ${new Date(scheduledAt).toLocaleString('ja-JP')} に投稿を予約しました`);
+  };
+
+  const handleScheduleMessage = (scheduledAt: number) => {
+    if (!loginUser?.id || !isChatRoom) return;
+    if (checkNeedsLinkGuard()) return;
+    if (!input.trim() && !chatSelectedImage) {
+      showToast("送信するメッセージまたは画像を入力してください");
+      return;
+    }
+    if (scheduledAt <= Date.now() + 15000) {
+      showToast("現在時刻より未来の日時を指定してください");
+      return;
+    }
+    const rawBody = sanitizeMessageText(input.trim());
+    const activeReply = replyingToMsg && replyingToMsg.roomId === room ? replyingToMsg : null;
+    const replyPrefix = activeReply
+      ? `>> @${activeReply.u}「${activeReply.preview.replace(/[「」\r\n]/g, ' ').slice(0, 40)}」\n`
+      : '';
+    const plainTextToSave = (replyPrefix + rawBody).slice(0, 1000);
+    const roomLabel = resolveRoomDisplayName(room);
+    const item: ScheduledPostItem = {
+      id: generateSecureId('sched'),
+      kind: 'message',
+      scheduledAt,
+      createdAt: Date.now(),
+      status: 'pending',
+      roomId: room,
+      roomLabel,
+      text: plainTextToSave,
+      img: chatSelectedImage ? sanitizeImageSrc(chatSelectedImage) : null,
+      isAnonymous: isAnonymousPost,
+    };
+    setScheduledPosts((prev) => {
+      const next = [...prev, item].sort((a, b) => a.scheduledAt - b.scheduledAt);
+      saveScheduledPosts(loginUser.id, next);
+      return next;
+    });
+    setInput('');
+    setChatSelectedImage(null);
+    setReplyingToMsg(null);
+    setIsChatScheduleOpen(false);
+    showToast(`⏰ ${new Date(scheduledAt).toLocaleString('ja-JP')} に「${roomLabel}」へ予約しました`);
+  };
+
+  const handleRescheduleItem = (id: string, nextScheduledAt: number) => {
+    if (!loginUser?.id) return;
+    setScheduledPosts((prev) => {
+      const next = prev
+        .map((it) =>
+          it.id === id ? { ...it, scheduledAt: nextScheduledAt, status: 'pending' as const, errorMsg: undefined } : it
+        )
+        .sort((a, b) => a.scheduledAt - b.scheduledAt);
+      saveScheduledPosts(loginUser.id, next);
+      return next;
+    });
+    showToast("予約日時を変更しました");
+  };
+
+  const handleCancelScheduledItem = (id: string) => {
+    if (!loginUser?.id) return;
+    setScheduledPosts((prev) => {
+      const next = prev.filter((it) => it.id !== id);
+      saveScheduledPosts(loginUser.id, next);
+      return next;
+    });
+    showToast("予約を取り消しました");
+  };
+
+  const handleSendScheduledNow = (id: string) => {
+    const target = scheduledPosts.find((it) => it.id === id);
+    if (target) void executeScheduledItem(target);
+  };
+
+  const handleCreatePublicOrThreadRoom = async (rawName: string, isThread: boolean) => {
+    const name = rawName.trim();
+    if (!name || !loginUser) return;
+    try {
+      const newId = 'room_' + Date.now();
+      await fb.setDoc(fb.doc(getColRef('rooms'), newId), {
+        id: newId,
+        name: sanitizeMessageText(name).slice(0, 64),
+        ...(isThread ? { isThread: true } : {}),
+        creator: loginUser.id,
+        time: Date.now(),
+      });
+      setNewRoomNameInput('');
+      showToast(`「${name}」を作成しました！`);
+    } catch {
+      showToast("作成に失敗しました");
     }
   };
 
@@ -3425,7 +4063,7 @@ export default function App() {
         if (expiredMessages.length > 0) {
           expiredMessages.forEach(m => fb.del(getDocRef('messages', m.id)).catch(() => {}));
           const next = prev.filter(m => !expiredMessages.some(em => em.id === m.id));
-          safeStorage.setItem('wase_all_messages', JSON.stringify(next));
+          persistMessagesLight(next, safeStorage);
           return next;
         }
         return prev;
@@ -3436,7 +4074,7 @@ export default function App() {
         if (expiredStories.length > 0) {
           expiredStories.forEach(s => fb.del(getDocRef('stories', s.id)).catch(() => {}));
           const next = prev.filter(s => !expiredStories.some(es => es.id === s.id));
-          safeStorage.setItem('wase_stories', JSON.stringify(next));
+          persistListLight('wase_stories', next, 15, safeStorage);
           return next;
         }
         return prev;
@@ -3474,7 +4112,7 @@ export default function App() {
           if (s) {
             const dict = JSON.parse(s);
             dict[nextUser.id] = nextUser;
-            safeStorage.setItem('wase_db_users', JSON.stringify(dict));
+            persistUsersLight(dict, safeStorage);
           }
         } catch(e){}
 
@@ -6243,7 +6881,7 @@ export default function App() {
       // fallback local
       const updatedMessages = allMessages.map(m => m.id === msg.id ? { ...m, reactions: updatedReactions } : m);
       setAllMessages(updatedMessages);
-      safeStorage.setItem('wase_all_messages', JSON.stringify(updatedMessages));
+      persistMessagesLight(updatedMessages, safeStorage);
       showToast("⚠️DB一時制限: ローカルでリアクションを更新しました");
     }
   };
@@ -6537,7 +7175,7 @@ export default function App() {
       if (s) {
         const dict = JSON.parse(s);
         dict[updatedUser.id] = updatedUser;
-        safeStorage.setItem('wase_db_users', JSON.stringify(dict));
+        persistUsersLight(dict, safeStorage);
       }
     } catch(e){}
     if (failed) showToast(newPin ? "⚠️DB一時制限: ローカルで固定しました" : "⚠️DB一時制限: 固定を解除しました");
@@ -6924,7 +7562,7 @@ export default function App() {
       await fb.setDoc(getDocRef('messages', msgId), msgDoc);
       const updatedMessages = [...allMessages, msgDoc];
       setAllMessages(updatedMessages);
-      safeStorage.setItem('wase_all_messages', JSON.stringify(updatedMessages));
+      persistMessagesLight(updatedMessages, safeStorage);
       triggerPushForMessage(msgDoc);
       showToast(`「${list.name}」を${resolveRoomDisplayName(targetRoomId)}へ共有しました！`);
     } catch (err: any) {
@@ -7159,7 +7797,7 @@ export default function App() {
       markDocDeleted(tweet.id);
       const updated = tweets.filter(t => t.id !== tweet.id);
       setTweets(updated);
-      safeStorage.setItem('wase_tweets', JSON.stringify(updated));
+      persistListLight('wase_tweets', updated, 30, safeStorage);
       showToast("投稿をFirestoreから完全に削除しました 🗑️");
     } catch (err: any) {
       console.error("Firestore error on tweet delete:", err);
@@ -7184,7 +7822,7 @@ export default function App() {
       markDocDeleted(msg.id);
       const updated = allMessages.filter(m => m.id !== msg.id);
       setAllMessages(updated);
-      safeStorage.setItem('wase_all_messages', JSON.stringify(updated));
+      persistMessagesLight(updated, safeStorage);
       showToast("メッセージをFirestoreから完全に削除しました 🗑️");
     } catch (err: any) {
       console.error("Firestore error on message delete:", err);
@@ -7209,7 +7847,7 @@ export default function App() {
       markDocDeleted(reply.id);
       const updated = allReplies.filter(r => r.id !== reply.id);
       setAllReplies(updated);
-      safeStorage.setItem('wase_all_replies', JSON.stringify(updated));
+      persistListLight('wase_all_replies', updated, 35, safeStorage);
       showToast("返信をFirestoreから完全に削除しました 🗑️");
     } catch (err: any) {
       console.error("Firestore error on reply delete:", err);
@@ -7305,7 +7943,7 @@ export default function App() {
           tw.id === tweet.id ? { ...tw, t: cleanText, visibility: editPostVisibility, editedAt: now } : tw
         );
         setTweets(updatedTweets);
-        safeStorage.setItem('wase_tweets', JSON.stringify(updatedTweets));
+        persistListLight('wase_tweets', updatedTweets, 30, safeStorage);
         setEditingPostTarget(null);
         showToast('投稿を編集しました ✏️');
       } else if (editingPostTarget.kind === 'reply') {
@@ -7325,7 +7963,7 @@ export default function App() {
           r.id === rep.id ? { ...r, t: cleanText, editedAt: now } : r
         );
         setAllReplies(updatedReplies);
-        safeStorage.setItem('wase_all_replies', JSON.stringify(updatedReplies));
+        persistListLight('wase_all_replies', updatedReplies, 35, safeStorage);
         setEditingPostTarget(null);
         showToast('返信を編集しました ✏️');
       } else if (editingPostTarget.kind === 'blog') {
@@ -7427,7 +8065,7 @@ export default function App() {
     // 即時UI反映 (Optimistic UI update)
     const updatedTweets = [newTweet, ...tweets];
     setTweets(updatedTweets);
-    safeStorage.setItem('wase_tweets', JSON.stringify(updatedTweets));
+    persistListLight('wase_tweets', updatedTweets, 30, safeStorage);
     if (!overrideText) { 
       setTweetInput(''); 
       setTweetHashtagInput(''); 
@@ -8590,7 +9228,7 @@ export default function App() {
         const safeDict: any = {};
         Object.keys(next).forEach((k) => { safeDict[k] = sanitizePublicUserRecord(next[k]); });
         if (typeof window !== 'undefined') (window as any).wase_db_users = safeDict;
-        safeStorage.setItem('wase_db_users', JSON.stringify(safeDict));
+        persistUsersLight(safeDict, safeStorage);
         return next;
       });
       if (loginUser?.id === targetId) {
@@ -8617,7 +9255,7 @@ export default function App() {
         const safeDict: any = {};
         Object.keys(next).forEach((k) => { safeDict[k] = sanitizePublicUserRecord(next[k]); });
         if (typeof window !== 'undefined') (window as any).wase_db_users = safeDict;
-        safeStorage.setItem('wase_db_users', JSON.stringify(safeDict));
+        persistUsersLight(safeDict, safeStorage);
         return next;
       });
       if (loginUser?.id === targetId) {
@@ -8645,7 +9283,7 @@ export default function App() {
         const safeDict: any = {};
         Object.keys(next).forEach((k) => { safeDict[k] = sanitizePublicUserRecord(next[k]); });
         if (typeof window !== 'undefined') (window as any).wase_db_users = safeDict;
-        safeStorage.setItem('wase_db_users', JSON.stringify(safeDict));
+        persistUsersLight(safeDict, safeStorage);
         return next;
       });
       setLoginUser((prev: any) => (prev ? { ...prev, timelineVisibility: nextVis } : prev));
@@ -8673,7 +9311,7 @@ export default function App() {
         tw.id === tweet.id ? { ...tw, visibility: nextVis } : tw
       );
       setTweets(updatedTweets);
-      safeStorage.setItem('wase_tweets', JSON.stringify(updatedTweets));
+      persistListLight('wase_tweets', updatedTweets, 30, safeStorage);
       const meta = getTimelineVisibilityMeta(nextVis);
       showToast(
         meta.isLocked
@@ -8709,7 +9347,7 @@ export default function App() {
         const safeDict: any = {};
         Object.keys(next).forEach((k) => { safeDict[k] = sanitizePublicUserRecord(next[k]); });
         if (typeof window !== 'undefined') (window as any).wase_db_users = safeDict;
-        safeStorage.setItem('wase_db_users', JSON.stringify(safeDict));
+        persistUsersLight(safeDict, safeStorage);
         return next;
       });
       setLoginUser((prev: any) => (prev ? { ...prev, following: currentFollowing } : prev));
@@ -8746,7 +9384,7 @@ export default function App() {
         };
         delete updatedTarget.avatar;
         const nextDict = { ...prev, [avatarResetTarget]: updatedTarget };
-        safeStorage.setItem('wase_db_users', JSON.stringify(nextDict));
+        persistUsersLight(nextDict, safeStorage);
         return nextDict;
       });
       if (avatarResetTarget === loginUser.id) {
@@ -9218,7 +9856,7 @@ export default function App() {
                         console.warn("Firestore error on reply send: using local state fallback", err);
                         const updatedReplies = [replyDoc, ...allReplies];
                         setAllReplies(updatedReplies);
-                        safeStorage.setItem('wase_all_replies', JSON.stringify(updatedReplies));
+                        persistListLight('wase_all_replies', updatedReplies, 35, safeStorage);
                       }
                       setReplyInputs((p: any) => ({ ...p, [t.id]: '' }));
                       setMentionContext((cur) => (cur?.target === t.id ? null : cur));
@@ -9863,6 +10501,20 @@ export default function App() {
                   </button>
                 </>
               )}
+              {scheduledPosts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setIsScheduledModalOpen(true)}
+                  className="p-1.5 sm:p-2 relative bg-transparent border-0 cursor-pointer text-sky-500 hover:text-sky-600 transition shrink-0"
+                  aria-label="予約投稿・予約送信一覧"
+                  title={`予約中 (${scheduledPosts.length}件)`}
+                >
+                  <Icon name="Clock" size={18} />
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[15px] h-4 px-1 rounded-full bg-sky-500 text-white text-[9px] font-black flex items-center justify-center tabular-nums">
+                    {scheduledPosts.length > 99 ? '99+' : scheduledPosts.length}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setNotificationsOpen(true)}
@@ -10471,96 +11123,22 @@ export default function App() {
           )}
 
           {room === 'reels' && (
-            <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-0 md:pb-0 w-full relative min-h-0">
-              <div className="max-w-6xl mx-auto w-full flex-1 flex flex-col min-h-0 overflow-hidden">
-                
-                {/* ヘッダー・アクション部 */}
-                <div className="flex items-center justify-between mb-5 shrink-0 flex-wrap gap-3">
-                  <div>
-                    <h3 className="text-base font-black flex items-center gap-2 text-purple-650 dark:text-purple-400">
-                      <Icon name="Tv" size={20} /> 画像リール
-                    </h3>
-                  </div>
-                  <button onClick={() => { setIsTweetFormOpen(true); setIsAnonymousPost(false); }} className="py-2 px-4 bg-[#7c3aed] text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow select-none hover:bg-purple-700 cursor-pointer border-0" style={getCustomInlineStyle('primary')}>
-                    <Icon name="Camera" size={14} /> 画像を投稿する
-                  </button>
-                </div>
-
-                {/* リール縦スクロール */}
-                <div className="flex-1 relative min-h-0 w-full">
-                  {(() => {
-                    const visibleReels = tweets.filter(t => t.img && !deletedDocIds.includes(t.id) && canViewTweet(t, loginUser?.id, dbUsers));
-                    if (visibleReels.length === 0) {
-                      return (
-                        <div className="text-center py-24 text-slate-400 text-xs italic space-y-2">
-                          <div className="text-4xl text-slate-500 font-normal">📸</div>
-                          <p>まだ画像リールへの投稿がありません。</p>
-                          <button onClick={()=>setIsTweetFormOpen(true)} className="mt-3 text-purple-500 hover:underline text-xs font-black bg-transparent border-0 cursor-pointer">最初の写真をアップロード</button>
-                        </div>
-                      );
-                    }
-                    return (
-                      <div className="snap-container pb-4 space-y-6">
-                        {visibleReels.map(t => {
-                        const reelKey = `reel_${t.id}`;
-                        const isReelRevealed = !lowDataMode || !!revealedImageIds[reelKey];
-                        const safeReelImg = sanitizeImageSrc(t.img);
-                        const reelKb = estimateDataUrlKb(safeReelImg);
-                        return (
-                          <div 
-                            key={t.id} 
-                            onClick={() => {
-                              if (!isReelRevealed) {
-                                setRevealedImageIds((prev) => ({ ...prev, [reelKey]: true }));
-                              } else {
-                                setSelectedReelTweet(t);
-                              }
-                            }}
-                            className="snap-item relative w-full h-[70dvh] max-h-[800px] min-h-[400px] max-w-lg mx-auto bg-black rounded-3xl overflow-hidden cursor-pointer shadow-lg group hover:ring-2 hover:ring-purple-500 transition-all flex flex-col justify-end"
-                          >
-                            {safeReelImg && (
-                              isReelRevealed ? (
-                                <img src={safeReelImg} loading="lazy" decoding="async" className="absolute inset-0 w-full h-full object-contain md:object-cover group-hover:scale-[1.02] transition duration-500" referrerPolicy="no-referrer" />
-                              ) : (
-                                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-900/95 text-slate-200 px-6 text-center">
-                                  <div className="p-3 rounded-2xl bg-purple-500/20 text-purple-300">
-                                    <Icon name="Image" size={28} />
-                                  </div>
-                                  <span className="text-xs font-black">タップして画像を表示（通信節約中{reelKb ? `・約${reelKb}KB` : ''}）</span>
-                                </div>
-                              )
-                            )}
-                            
-                            {/* 常時表示のグラデーションオーバレイ */}
-                            <div className="absolute inset-x-0 bottom-0 top-1/2 bg-gradient-to-t from-black/90 via-black/40 to-transparent pointer-events-none" />
-                            
-                            <div className="relative z-10 p-5 w-full flex flex-col gap-2 pointer-events-none">
-                              <div className="flex items-center gap-2">
-                                {renderAvatarBox(t.u, !!t.isAnonymous, "w-10 h-10 text-xs ring-2 ring-white/20")}
-                                <div className="leading-tight text-white shadow-black drop-shadow-md">
-                                    <div className="font-extrabold text-sm truncate flex items-center gap-1">
-                                      <span>@{t.isAnonymous ? '匿名' : t.u}</span>
-                                      {!t.isAnonymous && dbUsers?.[t.u]?.isOfficial && (
-                                        <OfficialBadge verified={isOfficialUserVerified(dbUsers[t.u])} size={14} />
-                                      )}
-                                      {!t.isAnonymous && getEffectiveTweetVisibility(t, dbUsers) !== 'public' && (
-                                        <TimelineLockBadge visibility={getEffectiveTweetVisibility(t, dbUsers)} size={11} />
-                                      )}
-                                    </div>
-                                    <div className="text-[10px] font-mono opacity-80">{new Date(t.time).toLocaleString('ja-JP')}</div>
-                                  </div>
-                                </div>
-                                <p className="text-white text-sm font-bold truncate drop-shadow-md">{t.t || '画像のみ'}</p>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    );
-                  })()}
-                </div>
-              </div>
-            </div>
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">リールを読み込み中...</div>}>
+              <ReelsView
+                tweets={tweets}
+                deletedDocIds={deletedDocIds}
+                loginUser={loginUser}
+                dbUsers={dbUsers}
+                lowDataMode={lowDataMode}
+                revealedImageIds={revealedImageIds}
+                setRevealedImageIds={setRevealedImageIds}
+                setSelectedReelTweet={setSelectedReelTweet}
+                onOpenImagePost={() => { setIsTweetFormOpen(true); setIsAnonymousPost(false); }}
+                renderAvatarBox={renderAvatarBox}
+                estimateDataUrlKb={estimateDataUrlKb}
+                getCustomInlineStyle={getCustomInlineStyle}
+              />
+            </Suspense>
           )}
 
           {isChatRoom && (
@@ -10647,7 +11225,7 @@ export default function App() {
                             console.warn("Unpin banner error", e);
                             const updatedMessages = allMessages.map(msg => msg.id === pinnedRoomMsg.id ? { ...msg, isPinned: false } : msg);
                             setAllMessages(updatedMessages);
-                            safeStorage.setItem('wase_all_messages', JSON.stringify(updatedMessages));
+                            persistMessagesLight(updatedMessages, safeStorage);
                             showToast("⚠️DB一時制限: ローカルで固定を解除しました");
                           }
                         }}
@@ -11125,8 +11703,74 @@ export default function App() {
                 );
               })()}
               <div className={`px-2 pt-2 sm:p-4 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] sm:pb-[max(1rem,env(safe-area-inset-bottom,0px))] border-t ${styles.bgCard} border-slate-200 dark:border-slate-800 z-30 shrink-0`} style={getCustomInlineStyle('card')}>
+                {isChatScheduleOpen && (() => {
+                  const roomScheduledCount = scheduledPosts.filter((it) => it.kind === 'message' && it.roomId === room).length;
+                  const parsedChatSched = parseDateTimeLocalInput(chatScheduleInput);
+                  const isChatSchedValid = Boolean(parsedChatSched && parsedChatSched > Date.now() + 15000);
+                  const chatPresets = getScheduleQuickPresets();
+                  return (
+                    <div className={`mb-2 p-2.5 rounded-2xl border border-sky-500/35 ${theme === 'dark' ? 'bg-slate-900/80' : 'bg-sky-50/80'} space-y-2 animate-fadeIn`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-black text-sky-600 dark:text-sky-300 flex items-center gap-1.5 truncate">
+                          <Icon name="Clock" size={13} />
+                          「{resolveRoomDisplayName(room)}」へ予約送信
+                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {roomScheduledCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setIsScheduledModalOpen(true)}
+                              className="text-[10px] font-black text-sky-600 dark:text-sky-400 hover:underline bg-transparent border-0 cursor-pointer"
+                            >
+                              予約中 ({roomScheduledCount})
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setIsChatScheduleOpen(false)}
+                            className="p-1 text-slate-400 hover:text-rose-500 bg-transparent border-0 cursor-pointer"
+                          >
+                            <Icon name="X" size={13} />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {chatPresets.map((p) => (
+                          <button
+                            key={p.label}
+                            type="button"
+                            onClick={() => setChatScheduleInput(formatDateTimeLocalInput(p.timestamp))}
+                            className="px-2 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-600 dark:text-sky-300 text-[10px] font-black border-0 cursor-pointer"
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="datetime-local"
+                          value={chatScheduleInput}
+                          min={formatDateTimeLocalInput(Date.now() + 60000)}
+                          onChange={(e) => setChatScheduleInput(e.target.value)}
+                          className={`flex-1 min-w-0 px-2.5 py-1.5 rounded-xl text-xs font-bold border outline-none ${styles.bgInput} focus:border-sky-500`}
+                        />
+                        <button
+                          type="button"
+                          disabled={!isChatSchedValid || (!input.trim() && !chatSelectedImage)}
+                          onClick={() => {
+                            if (parsedChatSched) handleScheduleMessage(parsedChatSched);
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-45 text-white text-[11px] font-black border-0 cursor-pointer shrink-0 flex items-center gap-1"
+                        >
+                          <Icon name="Clock" size={12} />
+                          予約送信
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
                 {isMobileAttachTrayOpen && (
-                  <div className={`sm:hidden mb-2 p-2 rounded-2xl border ${styles.borderMain} ${styles.bgCardInner} grid ${isPollGiftRoom ? 'grid-cols-4' : 'grid-cols-2'} gap-1.5 animate-fadeIn`}>
+                  <div className={`sm:hidden mb-2 p-2 rounded-2xl border ${styles.borderMain} ${styles.bgCardInner} grid ${isPollGiftRoom ? 'grid-cols-5' : 'grid-cols-3'} gap-1.5 animate-fadeIn`}>
                     <button
                       type="button"
                       onClick={() => { setIsMobileAttachTrayOpen(false); chatFileInputRef.current?.click(); }}
@@ -11166,6 +11810,22 @@ export default function App() {
                         })()}
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMobileAttachTrayOpen(false);
+                        setChatScheduleInput(formatDateTimeLocalInput(Date.now() + 60 * 60 * 1000));
+                        setIsChatScheduleOpen((v) => !v);
+                      }}
+                      className={`flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl border-0 cursor-pointer active:scale-95 transition ${
+                        isChatScheduleOpen
+                          ? 'bg-sky-600 text-white shadow-sm'
+                          : 'bg-sky-500/10 text-sky-600 dark:text-sky-400'
+                      }`}
+                    >
+                      <Icon name="Clock" size={18} />
+                      <span className="text-[10px] font-black">予約</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => { setIsAnonymousPost(!isAnonymousPost); setIsMobileAttachTrayOpen(false); }}
@@ -11379,6 +12039,23 @@ export default function App() {
                       </button>
                     </>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!isChatScheduleOpen) setChatScheduleInput(formatDateTimeLocalInput(Date.now() + 60 * 60 * 1000));
+                      setIsChatScheduleOpen((v) => !v);
+                    }}
+                    className={`hidden sm:inline-flex relative p-2.5 bg-transparent border-0 cursor-pointer shrink-0 transition ${
+                      isChatScheduleOpen ? 'text-sky-500' : 'text-slate-500 hover:text-sky-500'
+                    }`}
+                    title="予約送信（日時指定）"
+                    aria-label="予約送信"
+                  >
+                    <Icon name="Clock" size={17} />
+                    {scheduledPosts.some((it) => it.kind === 'message' && it.roomId === room) && (
+                      <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-sky-500" />
+                    )}
+                  </button>
 
                   {mentionContext?.target === 'chat' && (
                     <Suspense fallback={null}>
@@ -11448,6 +12125,7 @@ export default function App() {
             <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">読み込み中...</div>}>
               <BlogWriteView
                 styles={styles}
+                theme={theme}
                 blogTitleInput={blogTitleInput}
                 setBlogTitleInput={setBlogTitleInput}
                 blogListInput={blogListInput}
@@ -11455,6 +12133,18 @@ export default function App() {
                 blogContentInput={blogContentInput}
                 setBlogContentInput={setBlogContentInput}
                 handleBlogSubmit={handleBlogSubmit}
+                blogDrafts={blogDrafts}
+                editingDraftId={editingDraftId}
+                onSaveDraft={handleSaveBlogDraft}
+                onLoadDraft={handleLoadBlogDraft}
+                onDeleteDraft={handleDeleteBlogDraft}
+                onClearComposer={handleClearBlogComposer}
+                hasAutosaveDraft={hasAutosaveDraft}
+                onRestoreAutosave={handleRestoreBlogAutosave}
+                onDiscardAutosave={handleDiscardBlogAutosave}
+                onScheduleBlog={handleScheduleBlog}
+                pendingBlogScheduleCount={scheduledPosts.filter((it) => it.kind === 'blog').length}
+                onOpenScheduledModal={() => setIsScheduledModalOpen(true)}
               />
             </Suspense>
           )}
@@ -11488,6 +12178,9 @@ export default function App() {
                   showToast("ブログをシェアしました");
                 }}
                 renderAvatar={(uid, sizeClass) => <UserAvatarComponent userId={uid} sizeClass={sizeClass} avatarUrl={dbUsers[uid]?.avatarUrl} />}
+                draftCount={blogDrafts.length}
+                scheduledCount={scheduledPosts.filter((it) => it.kind === 'blog').length}
+                onOpenScheduledModal={() => setIsScheduledModalOpen(true)}
               />
             </Suspense>
           )}
@@ -12713,7 +13406,50 @@ export default function App() {
               </div>
             )}
             <div className={`border-t ${styles.borderMain} my-4`}></div>
-            <div className="flex justify-between items-center relative">
+            {isTweetScheduleOpen && (() => {
+              const parsedTweetSched = parseDateTimeLocalInput(tweetScheduleInput);
+              const isTweetSchedValid = Boolean(parsedTweetSched && parsedTweetSched > Date.now() + 15000);
+              const presets = getScheduleQuickPresets();
+              return (
+                <div className={`mb-3 p-3 rounded-2xl border border-sky-500/35 ${theme === 'dark' ? 'bg-slate-900/70' : 'bg-sky-50/70'} space-y-2 animate-fadeIn`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-black text-sky-600 dark:text-sky-300 flex items-center gap-1.5">
+                      <Icon name="Clock" size={13} /> 予約投稿の日時を指定
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsTweetScheduleOpen(false)}
+                      className="text-[10px] font-bold text-slate-400 hover:text-rose-500 bg-transparent border-0 cursor-pointer"
+                    >
+                      通常投稿に戻す
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {presets.map((p) => (
+                      <button
+                        key={p.label}
+                        type="button"
+                        onClick={() => setTweetScheduleInput(formatDateTimeLocalInput(p.timestamp))}
+                        className="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-600 dark:text-sky-300 text-[10px] font-black border-0 cursor-pointer"
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="datetime-local"
+                    value={tweetScheduleInput}
+                    min={formatDateTimeLocalInput(Date.now() + 60000)}
+                    onChange={(e) => setTweetScheduleInput(e.target.value)}
+                    className={`w-full px-3 py-2 rounded-xl text-xs font-bold border outline-none ${styles.bgInput} focus:border-sky-500`}
+                  />
+                  {!isTweetSchedValid && (
+                    <p className="text-[10px] font-bold text-rose-500">現在時刻より未来の日時を指定してください</p>
+                  )}
+                </div>
+              );
+            })()}
+            <div className="flex justify-between items-center relative gap-2">
               {isTweetStickerMenuOpen && (
                 <div className={`absolute bottom-full mb-3 left-0 w-72 h-80 ${styles.bgCardInner} border ${styles.borderMain} rounded-2xl shadow-xl flex flex-col overflow-hidden z-50`}>
                   <div className={`flex border-b overflow-x-auto no-scrollbar`}>
@@ -12727,9 +13463,24 @@ export default function App() {
                   </div>
                 </div>
               )}
-              <div className="flex items-center gap-2 sm:gap-3 pl-1 flex-wrap">
+              <div className="flex items-center gap-1.5 sm:gap-2.5 pl-1 flex-wrap">
                 <button onClick={()=>setIsTweetStickerMenuOpen(!isTweetStickerMenuOpen)} className={`p-2.5 ${theme==='dark'?'text-slate-300 hover:bg-white/5':'text-slate-605 hover:bg-slate-100'} rounded-xl text-amber-500`}><Icon name="Smile" size={18}/></button>
                 <button onClick={()=>fileInputRef.current?.click()} className={`p-2.5 ${theme==='dark'?'text-slate-300 hover:bg-white/5':'text-slate-605 hover:bg-slate-100'} rounded-xl`}><Icon name="Image" size={18}/><input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={(e:any)=>{ const file = e.target.files[0]; if(file) { const reader = new FileReader(); reader.onload=async (ev:any)=>{ const comp = await compressImage(ev.target.result, lowDataMode); setSelectedImage(comp); }; reader.readAsDataURL(file); } }}/></button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isTweetScheduleOpen) setTweetScheduleInput(formatDateTimeLocalInput(Date.now() + 60 * 60 * 1000));
+                    setIsTweetScheduleOpen((v) => !v);
+                  }}
+                  className={`p-2.5 rounded-xl border-0 cursor-pointer transition ${
+                    isTweetScheduleOpen
+                      ? 'bg-sky-500/20 text-sky-500'
+                      : theme==='dark'?'text-slate-300 hover:bg-white/5':'text-slate-600 hover:bg-slate-100'
+                  }`}
+                  title="予約投稿を設定"
+                >
+                  <Icon name="Clock" size={18} />
+                </button>
                 <button onClick={()=>setIsAnonymousPost(!isAnonymousPost)} className={`flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-bold whitespace-nowrap ${isAnonymousPost?'bg-purple-600 text-white shadow-sm':(theme==='dark'?'bg-[#1a2333] text-slate-400 hover:bg-[#232f44]':'bg-slate-100 text-slate-600 hover:bg-slate-200')}`} style={isAnonymousPost?getCustomInlineStyle('primary'):{}}><Icon name="EyeOff" size={13}/> 匿名にする</button>
                 {!isAnonymousPost && (
                   <TimelineLockBadge
@@ -12740,7 +13491,24 @@ export default function App() {
                   />
                 )}
               </div>
-              <button onClick={()=>handlePostTweet()} disabled={isPending || (!tweetInput.trim() && !selectedImage)} className="px-6 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-full text-xs font-black shadow-lg whitespace-nowrap" style={getCustomInlineStyle('primary')}>{isPending?"投稿中...":"つぶやく"}</button>
+              {isTweetScheduleOpen ? (() => {
+                const parsedTweetSched = parseDateTimeLocalInput(tweetScheduleInput);
+                const isTweetSchedValid = Boolean(parsedTweetSched && parsedTweetSched > Date.now() + 15000);
+                return (
+                  <button
+                    type="button"
+                    disabled={isPending || !isTweetSchedValid || (!tweetInput.trim() && !selectedImage)}
+                    onClick={() => {
+                      if (parsedTweetSched) handleScheduleTweet(parsedTweetSched);
+                    }}
+                    className="px-5 py-2.5 bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white rounded-full text-xs font-black shadow-lg whitespace-nowrap border-0 cursor-pointer flex items-center gap-1.5 shrink-0"
+                  >
+                    <Icon name="Clock" size={14} /> 予約投稿する
+                  </button>
+                );
+              })() : (
+                <button onClick={()=>handlePostTweet()} disabled={isPending || (!tweetInput.trim() && !selectedImage)} className="px-6 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-full text-xs font-black shadow-lg whitespace-nowrap shrink-0" style={getCustomInlineStyle('primary')}>{isPending?"投稿中...":"つぶやく"}</button>
+              )}
             </div>
           </div>
         </div>
@@ -12815,445 +13583,152 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Broadcast DM Modal */}
       {isBroadcastModalOpen && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4" onClick={(e) => { if(e.target===e.currentTarget) setIsBroadcastModalOpen(false) }}>
-          <div className={`${styles.bgCard} w-full max-w-sm rounded-3xl p-6 shadow-2xl relative border ${styles.borderMain} animate-fade-in`}>
-            <button onClick={() => setIsBroadcastModalOpen(false)} className={`absolute top-4 right-4 p-2 rounded-full ${styles.bgInput} ${styles.textMuted} hover:text-rose-500 transition`}><Icon name="X" /></button>
-            <h3 className="font-extrabold mb-4 text-center text-lg flex items-center justify-center gap-2 text-blue-500">
-              <Icon name="Send" /> 一斉DM送信
-            </h3>
-            
-            <div className="space-y-3">
-              <textarea 
-                id="broadcast-msg"
-                placeholder="メッセージ内容を入力..." 
-                className={`w-full p-4 rounded-2xl text-sm font-bold min-h-[120px] resize-none outline-none border focus:border-blue-500 transition ${styles.bgInput}`}
-              />
-              <button 
-                disabled={isPending}
-                onClick={async () => {
-                  const msgEl = document.getElementById('broadcast-msg') as HTMLTextAreaElement;
-                  const text = msgEl?.value.trim();
-                  if (!text || !loginUser) return;
-                  
-                  const followers = Object.keys(dbUsers).filter(uId => dbUsers[uId]?.following?.[loginUser.id]);
-                  if (followers.length === 0) {
-                    showToast('フォロワーがいません。');
-                    return;
-                  }
-                  
-                  if (!confirm(`フォロワー ${followers.length}人に一斉送信しますか？\n内容: ${text.substring(0, 20)}...`)) return;
-
-                  setIsPending(true);
-                  let count = 0;
-                  try {
-                    for (const followerId of followers) {
-                      const dmRoomId = 'dm_' + [loginUser.id, followerId].sort().join('_');
-                      const msgId = generateSecureId('msg');
-                      const dmMeta = resolveDmParticipants(dmRoomId);
-                      const msgDoc: any = {
-                        id: msgId,
-                        roomId: dmRoomId,
-                        u: loginUser.id,
-                        t: sanitizeMessageText(text),
-                        time: Date.now(),
-                        isAnonymous: false,
-                        ...dmMeta
-                      };
-                      await fb.setDoc(getDocRef('messages', msgId), msgDoc);
-                      triggerPushForMessage(msgDoc);
-                      count++;
-                    }
-                    showToast(`${count}人にDMを一斉送信しました！`);
-                    setIsBroadcastModalOpen(false);
-                  } catch (e) {
-                    showToast("送信に失敗しました");
-                  } finally {
-                    setIsPending(false);
-                  }
-                }}
-                className={`w-full p-3 rounded-xl font-black text-white bg-blue-500 hover:bg-blue-600 transition shadow-md disabled:opacity-50`}
-              >
-                {isPending ? '送信中...' : '一斉送信する'}
-              </button>
-            </div>
-          </div>
-        </div>
+        <Suspense fallback={null}>
+          <BroadcastModal
+            styles={styles}
+            isPending={isPending}
+            onClose={() => setIsBroadcastModalOpen(false)}
+            onBroadcast={async (text) => {
+              if (!text || !loginUser) return;
+              const followers = Object.keys(dbUsers).filter((uId) => dbUsers[uId]?.following?.[loginUser.id]);
+              if (followers.length === 0) {
+                showToast('フォロワーがいません。');
+                return;
+              }
+              if (!confirm(`フォロワー ${followers.length}人に一斉送信しますか？\n内容: ${text.substring(0, 20)}...`)) return;
+              setIsPending(true);
+              let count = 0;
+              try {
+                for (const followerId of followers) {
+                  const dmRoomId = 'dm_' + [loginUser.id, followerId].sort().join('_');
+                  const msgId = generateSecureId('msg');
+                  const dmMeta = resolveDmParticipants(dmRoomId);
+                  const msgDoc: any = {
+                    id: msgId,
+                    roomId: dmRoomId,
+                    u: loginUser.id,
+                    t: sanitizeMessageText(text),
+                    time: Date.now(),
+                    isAnonymous: false,
+                    ...dmMeta,
+                  };
+                  await fb.setDoc(getDocRef('messages', msgId), msgDoc);
+                  triggerPushForMessage(msgDoc);
+                  count++;
+                }
+                showToast(`${count}人にDMを一斉送信しました！`);
+                setIsBroadcastModalOpen(false);
+              } catch {
+                showToast("送信に失敗しました");
+              } finally {
+                setIsPending(false);
+              }
+            }}
+          />
+        </Suspense>
       )}
 
       {isInviteModalOpen && (
-        <div className="fixed inset-0 bg-black/85 flex items-center justify-center z-[150] p-4 animate-fadeIn">
-          <div className={`p-6 rounded-3xl w-full max-w-sm shadow-2xl space-y-4 border ${styles.bgCard} ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
-            <div className={`flex justify-between items-center border-b pb-2 ${styles.borderMain}`}><h3 className="font-black text-sm flex items-center gap-1.5"><Icon name="UserPlus" /> 友達を招待する</h3><button onClick={()=>setIsInviteModalOpen(false)} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"><Icon name="X" /></button></div>
-            <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-              {(() => {
-                const myFriendsSet = new Set<string>();
-                allFriends.forEach(f => {
-                  if (f.user === loginUser?.id) myFriendsSet.add(f.friend);
-                  if (f.friend === loginUser?.id) myFriendsSet.add(f.user);
-                });
-                const friendsArr = Array.from(myFriendsSet).filter(fId => {
-                  const friendUser = dbUsers[fId];
-                  return friendUser && !friendUser.isOfficial;
-                });
-                if (friendsArr.length === 0) return <div className="text-center py-6 text-xs text-slate-400">招待できる友達がいません</div>;
-
-                return friendsArr.map(fId => {
-                  return (
-                    <button 
-                      key={fId}
-                      onClick={async () => {
-                        setIsPending(true);
-                        try {
-                          const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
-                          const roomName = allRoomsList.find(r => r.id === room)?.name || room;
-                          const inviteUrl = `${typeof window !== 'undefined' ? window.location.origin : ''}/?inviteRoom=${encodeURIComponent(room)}`;
-                          const plainInviteText = `プライベートルーム「${roomName}」に招待されました！下のリンクからパスワードなしで入室できます。\n${inviteUrl}`;
-                          const msgId = generateSecureId('msg');
-                          const dmMeta = resolveDmParticipants(dmRoomId);
-                          let storedInviteText = plainInviteText;
-                          try {
-                            const dmAesKey = await deriveAesKeyForRoom(dmRoomId);
-                            if (dmAesKey) {
-                              const enc = await encryptTextWithinLimit(dmAesKey, plainInviteText, dmRoomId, 1000);
-                              storedInviteText = enc.value;
-                            }
-                          } catch {}
-                          const msgDoc: any = {
-                            id: msgId,
-                            roomId: dmRoomId,
-                            u: loginUser.id,
-                            t: storedInviteText,
-                            time: Date.now(),
-                            isAnonymous: false,
-                            ...dmMeta
-                          };
-                          await fb.setDoc(getDocRef('messages', msgId), msgDoc);
-                          triggerPushForMessage(msgDoc, `📩 プライベートルーム「${roomName}」に招待されました`);
-                          showToast(`${fId}さんに招待リンクDMを送信しました！`);
-                          setIsInviteModalOpen(false);
-                        } catch (e) {
-                          showToast("招待に失敗しました");
-                        } finally {
-                          setIsPending(false);
-                        }
-                      }}
-                      className={`w-full p-3 rounded-2xl border text-left text-xs font-bold transition flex items-center gap-3 hover:border-purple-500 ${styles.bgInput}`}
-                    >
-                      {renderAvatarBox(fId, false, "w-8 h-8 text-[10px]")}
-                      <span className="truncate flex-1">@{fId} に招待を送信</span>
-                    </button>
-                  );
-                });
-              })()}
-            </div>
-          </div>
-        </div>
+        <Suspense fallback={null}>
+          <InviteFriendModal
+            styles={styles}
+            customCardStyle={getCustomInlineStyle('card')}
+            loginUser={loginUser}
+            allFriends={allFriends}
+            dbUsers={dbUsers}
+            renderAvatarBox={renderAvatarBox}
+            onClose={() => setIsInviteModalOpen(false)}
+            onInviteFriend={async (fId) => {
+              setIsPending(true);
+              try {
+                const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
+                const roomName = allRoomsList.find((r) => r.id === room)?.name || room;
+                const inviteUrl = `${typeof window !== 'undefined' ? window.location.origin : ''}/?inviteRoom=${encodeURIComponent(room)}`;
+                const plainInviteText = `プライベートルーム「${roomName}」に招待されました！下のリンクからパスワードなしで入室できます。\n${inviteUrl}`;
+                const msgId = generateSecureId('msg');
+                const dmMeta = resolveDmParticipants(dmRoomId);
+                let storedInviteText = plainInviteText;
+                try {
+                  const dmAesKey = await deriveAesKeyForRoom(dmRoomId);
+                  if (dmAesKey) {
+                    const enc = await encryptTextWithinLimit(dmAesKey, plainInviteText, dmRoomId, 1000);
+                    storedInviteText = enc.value;
+                  }
+                } catch {}
+                const msgDoc: any = {
+                  id: msgId,
+                  roomId: dmRoomId,
+                  u: loginUser.id,
+                  t: storedInviteText,
+                  time: Date.now(),
+                  isAnonymous: false,
+                  ...dmMeta,
+                };
+                await fb.setDoc(getDocRef('messages', msgId), msgDoc);
+                triggerPushForMessage(msgDoc, `📩 プライベートルーム「${roomName}」に招待されました`);
+                showToast(`${fId}さんに招待リンクDMを送信しました！`);
+                setIsInviteModalOpen(false);
+              } catch {
+                showToast("招待に失敗しました");
+              } finally {
+                setIsPending(false);
+              }
+            }}
+          />
+        </Suspense>
       )}
 
       {isPublicRoomModalOpen && (
-        <div className="fixed inset-0 bg-black/85 flex items-center justify-center z-[150] p-4 animate-fadeIn">
-          <div className={`p-6 rounded-3xl w-full max-w-lg shadow-2xl space-y-4 border ${styles.bgCard} ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
-            <div className={`flex justify-between items-center border-b pb-3 ${styles.borderMain}`}>
-              <h3 className="font-black text-sm flex items-center gap-2 text-purple-600 dark:text-purple-400">
-                <Icon name="Globe" size={18} /> 公開チャット部屋
-              </h3>
-              <div className="flex items-center gap-2">
-                <button 
-                  onClick={() => { setRoom('public'); setIsPublicRoomModalOpen(false); setRoomSearchQuery(''); }} 
-                  className="text-xs bg-purple-600/10 hover:bg-purple-600/20 text-purple-600 dark:text-purple-300 font-extrabold px-3 py-1 rounded-xl transition border border-purple-500/20 cursor-pointer"
-                >
-                  メインチャットを開く
-                </button>
-                <button onClick={()=>{setIsPublicRoomModalOpen(false);setRoomSearchQuery('');}} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer p-1">
-                  <Icon name="X" size={18} />
-                </button>
-              </div>
-            </div>
-            
-            {/* 部屋検索入力 */}
-            <div className="relative flex items-center select-none">
-              <span className="absolute left-3.5 text-slate-400"><Icon name="Search" size={14} /></span>
-              <input
-                value={roomSearchQuery}
-                onChange={(e) => setRoomSearchQuery(e.target.value)}
-                placeholder="部屋の名前で検索..."
-                className={`w-full pl-9 pr-8 py-2.5 text-xs font-bold rounded-xl outline-none border transition-all ${styles.bgInput} focus:border-purple-500`}
-              />
-              {roomSearchQuery && (
-                <button
-                  onClick={() => setRoomSearchQuery("")}
-                  className="absolute right-2.5 text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer p-1"
-                >
-                  <Icon name="X" size={12} />
-                </button>
-              )}
-            </div>
-
-            {/* 部屋一覧 */}
-            <div className="space-y-2">
-              <span className="text-[10px] font-black text-slate-400 uppercase block select-none">利用可能な公開チャット</span>
-              <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
-                {Object.keys(publicRooms)
-                  .filter((key) => {
-                    const name = publicRooms[key] || '';
-                    return name.toLowerCase().includes(roomSearchQuery.toLowerCase());
-                  })
-                  .map((key) => {
-                    const isCurrent = room === key;
-                    const unread = getUnreadCount(key);
-                    return (
-                      <div 
-                        key={key} 
-                        className={`flex justify-between items-center p-2.5 rounded-xl border transition ${
-                          isCurrent
-                            ? 'bg-purple-600/15 border-purple-500/50 text-purple-400'
-                            : 'bg-purple-500/5 border-purple-500/10 hover:border-purple-500/30'
-                        }`}
-                      >
-                        <button 
-                          onClick={() => {
-                            setRoom(key);
-                            setIsPublicRoomModalOpen(false);
-                            setRoomSearchQuery('');
-                            showToast(`「${publicRooms[key]}」に入室しました！`);
-                          }} 
-                          className="font-bold text-xs truncate flex-1 text-left hover:text-purple-400 bg-transparent border-0 cursor-pointer flex items-center gap-2.5 mr-2"
-                        >
-                          <Icon name="MessageSquare" size={15} className={`shrink-0 ${isCurrent ? 'text-purple-500' : 'text-slate-400'}`} />
-                          <span className="truncate">{publicRooms[key]}</span>
-                          {key === 'public' && (
-                            <span className="text-[9px] uppercase tracking-wide px-1.5 py-0.5 bg-purple-500/20 text-purple-300 rounded-md font-black shrink-0">
-                              Main
-                            </span>
-                          )}
-                        </button>
-                        <div className="flex items-center gap-2 shrink-0">
-                          {renderUnreadBadge(unread)}
-                          <button
-                            onClick={() => {
-                              setRoom(key);
-                              setIsPublicRoomModalOpen(false);
-                              setRoomSearchQuery('');
-                              showToast(`「${publicRooms[key]}」に入室しました！`);
-                            }}
-                            className={`px-3 py-1 rounded-xl text-xs font-black transition border-0 cursor-pointer ${
-                              isCurrent
-                                ? 'bg-purple-600 text-white shadow-sm'
-                                : 'bg-slate-200 dark:bg-slate-800 hover:bg-purple-600 hover:text-white text-slate-700 dark:text-slate-300'
-                            }`}
-                          >
-                            {isCurrent ? '選択中' : '入室'}
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                {Object.keys(publicRooms).filter((key) => (publicRooms[key] || '').toLowerCase().includes(roomSearchQuery.toLowerCase())).length === 0 && (
-                  <div className="text-center py-6 text-xs text-slate-400 italic">該当する部屋がありません。</div>
-                )}
-              </div>
-            </div>
-
-            {/* 新規作成フォーム */}
-            <div className="border-t border-slate-200 dark:border-slate-800 pt-3 select-none">
-              <span className="text-[10px] font-black text-teal-400 uppercase block mb-1.5">＋ 新しい公開チャットを作成</span>
-              <div className="flex gap-2">
-                <input
-                  className={`flex-1 p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-teal-500`}
-                  placeholder="新規部屋の名前を入力..."
-                  value={newRoomNameInput}
-                  onChange={e => setNewRoomNameInput(e.target.value)}
-                  onKeyDown={async (e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      const name = newRoomNameInput.trim();
-                      if (!name) return;
-                      try {
-                        const newId = 'room_' + Date.now();
-                        await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), creator: loginUser.id, time: Date.now() });
-                        setNewRoomNameInput('');
-                        showToast(`「${name}」を作成しました！`);
-                      } catch (err) {
-                        showToast("作成に失敗しました");
-                      }
-                    }
-                  }}
-                />
-                <button
-                  onClick={async () => {
-                    const name = newRoomNameInput.trim();
-                    if (!name) return;
-                    try {
-                      const newId = 'room_' + Date.now();
-                      await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), creator: loginUser.id, time: Date.now() });
-                      setNewRoomNameInput('');
-                      showToast(`「${name}」を作成しました！`);
-                    } catch (err) {
-                      showToast("作成に失敗しました");
-                    }
-                  }}
-                  className="px-4 py-2.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-black shadow-sm flex items-center justify-center gap-1 cursor-pointer border-0 shrink-0"
-                >
-                  <Icon name="Plus" size={14} /> 作成
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <Suspense fallback={null}>
+          <RoomPickerModal
+            mode="public"
+            styles={styles}
+            customCardStyle={getCustomInlineStyle('card')}
+            room={room}
+            roomsMap={publicRooms}
+            roomSearchQuery={roomSearchQuery}
+            setRoomSearchQuery={setRoomSearchQuery}
+            newRoomNameInput={newRoomNameInput}
+            setNewRoomNameInput={setNewRoomNameInput}
+            getUnreadCount={getUnreadCount}
+            renderUnreadBadge={renderUnreadBadge}
+            onSelectRoom={(key, name) => {
+              setRoom(key);
+              setIsPublicRoomModalOpen(false);
+              setRoomSearchQuery('');
+              if (key !== 'public') showToast(`「${name}」に入室しました！`);
+            }}
+            onCreateRoom={(name, isThread) => handleCreatePublicOrThreadRoom(name, isThread)}
+            onClose={() => { setIsPublicRoomModalOpen(false); setRoomSearchQuery(''); }}
+          />
+        </Suspense>
       )}
 
       {isThreadRoomModalOpen && (
-        <div className="fixed inset-0 bg-black/85 flex items-center justify-center z-[150] p-4 animate-fadeIn">
-          <div className={`p-6 rounded-3xl w-full max-w-lg shadow-2xl space-y-4 border ${styles.bgCard} ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
-            <div className={`flex justify-between items-center border-b pb-3 ${styles.borderMain}`}>
-              <h3 className="font-black text-sm flex items-center gap-2 text-purple-600 dark:text-purple-400">
-                <Icon name="Flame" size={18} /> 公開スレッド
-              </h3>
-              <div className="flex items-center gap-2">
-                <button 
-                  onClick={() => { setRoom('public_24h'); setIsThreadRoomModalOpen(false); setRoomSearchQuery(''); }} 
-                  className="text-xs bg-purple-600/10 hover:bg-purple-600/20 text-purple-600 dark:text-purple-300 font-extrabold px-3 py-1 rounded-xl transition border border-purple-500/20 cursor-pointer"
-                >
-                  メインスレッドを開く
-                </button>
-                <button onClick={()=>{setIsThreadRoomModalOpen(false);setRoomSearchQuery('');}} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer p-1">
-                  <Icon name="X" size={18} />
-                </button>
-              </div>
-            </div>
-            
-            {/* 部屋検索入力 */}
-            <div className="relative flex items-center select-none">
-              <span className="absolute left-3.5 text-slate-400"><Icon name="Search" size={14} /></span>
-              <input
-                value={roomSearchQuery}
-                onChange={(e) => setRoomSearchQuery(e.target.value)}
-                placeholder="スレッドの名前で検索..."
-                className={`w-full pl-9 pr-8 py-2.5 text-xs font-bold rounded-xl outline-none border transition-all ${styles.bgInput} focus:border-purple-500`}
-              />
-              {roomSearchQuery && (
-                <button
-                  onClick={() => setRoomSearchQuery("")}
-                  className="absolute right-2.5 text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer p-1"
-                >
-                  <Icon name="X" size={12} />
-                </button>
-              )}
-            </div>
-
-            {/* スレッド一覧 */}
-            <div className="space-y-2">
-              <span className="text-[10px] font-black text-slate-400 uppercase block select-none">利用可能な公開スレッド</span>
-              <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
-                {Object.keys(threadRooms)
-                  .filter((key) => {
-                    const name = threadRooms[key] || '';
-                    return name.toLowerCase().includes(roomSearchQuery.toLowerCase());
-                  })
-                  .map((key) => {
-                    const isCurrent = room === key;
-                    const unread = getUnreadCount(key);
-                    return (
-                      <div 
-                        key={key} 
-                        className={`flex justify-between items-center p-2.5 rounded-xl border transition ${
-                          isCurrent
-                            ? 'bg-purple-600/15 border-purple-500/50 text-purple-400'
-                            : 'bg-purple-500/5 border-purple-500/10 hover:border-purple-500/30'
-                        }`}
-                      >
-                        <button 
-                          onClick={() => {
-                            setRoom(key);
-                            setIsThreadRoomModalOpen(false);
-                            setRoomSearchQuery('');
-                            showToast(`「${threadRooms[key]}」に入室しました！`);
-                          }} 
-                          className="font-bold text-xs truncate flex-1 text-left hover:text-purple-400 bg-transparent border-0 cursor-pointer flex items-center gap-2.5 mr-2"
-                        >
-                          <Icon name="Hash" size={15} className={`shrink-0 ${isCurrent ? 'text-purple-500' : 'text-slate-400'}`} />
-                          <span className="truncate">{threadRooms[key]}</span>
-                          {key === 'public_24h' && (
-                            <span className="text-[9px] uppercase tracking-wide px-1.5 py-0.5 bg-amber-500/20 text-amber-300 rounded-md font-black shrink-0">
-                              Main
-                            </span>
-                          )}
-                        </button>
-                        <div className="flex items-center gap-2 shrink-0">
-                          {renderUnreadBadge(unread)}
-                          <button
-                            onClick={() => {
-                              setRoom(key);
-                              setIsThreadRoomModalOpen(false);
-                              setRoomSearchQuery('');
-                              showToast(`「${threadRooms[key]}」に入室しました！`);
-                            }}
-                            className={`px-3 py-1 rounded-xl text-xs font-black transition border-0 cursor-pointer ${
-                              isCurrent
-                                ? 'bg-purple-600 text-white shadow-sm'
-                                : 'bg-slate-200 dark:bg-slate-800 hover:bg-purple-600 hover:text-white text-slate-700 dark:text-slate-300'
-                            }`}
-                          >
-                            {isCurrent ? '選択中' : '入室'}
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                {Object.keys(threadRooms).filter((key) => (threadRooms[key] || '').toLowerCase().includes(roomSearchQuery.toLowerCase())).length === 0 && (
-                  <div className="text-center py-6 text-xs text-slate-400 italic">該当するスレッドがありません。</div>
-                )}
-              </div>
-            </div>
-
-            {/* 新規作成フォーム */}
-            <div className="border-t border-slate-200 dark:border-slate-800 pt-3 select-none">
-              <span className="text-[10px] font-black text-teal-400 uppercase block mb-1.5">＋ 新しいスレッドを作成</span>
-              <div className="flex gap-2">
-                <input
-                  className={`flex-1 p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-teal-500`}
-                  placeholder="新規スレッドの名前を入力..."
-                  value={newRoomNameInput}
-                  onChange={e => setNewRoomNameInput(e.target.value)}
-                  onKeyDown={async (e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      const name = newRoomNameInput.trim();
-                      if (!name) return;
-                      try {
-                        const newId = 'room_' + Date.now();
-                        await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), isThread: true, creator: loginUser.id, time: Date.now() });
-                        setNewRoomNameInput('');
-                        showToast(`「${name}」を作成しました！`);
-                      } catch (err) {
-                        showToast("作成に失敗しました");
-                      }
-                    }
-                  }}
-                />
-                <button
-                  onClick={async () => {
-                    const name = newRoomNameInput.trim();
-                    if (!name) return;
-                    try {
-                      const newId = 'room_' + Date.now();
-                      await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), isThread: true, creator: loginUser.id, time: Date.now() });
-                      setNewRoomNameInput('');
-                      showToast(`「${name}」を作成しました！`);
-                    } catch (err) {
-                      showToast("作成に失敗しました");
-                    }
-                  }}
-                  className="px-4 py-2.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-black shadow-sm flex items-center justify-center gap-1 cursor-pointer border-0 shrink-0"
-                >
-                  <Icon name="Plus" size={14} /> 作成
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <Suspense fallback={null}>
+          <RoomPickerModal
+            mode="thread"
+            styles={styles}
+            customCardStyle={getCustomInlineStyle('card')}
+            room={room}
+            roomsMap={threadRooms}
+            roomSearchQuery={roomSearchQuery}
+            setRoomSearchQuery={setRoomSearchQuery}
+            newRoomNameInput={newRoomNameInput}
+            setNewRoomNameInput={setNewRoomNameInput}
+            getUnreadCount={getUnreadCount}
+            renderUnreadBadge={renderUnreadBadge}
+            onSelectRoom={(key, name) => {
+              setRoom(key);
+              setIsThreadRoomModalOpen(false);
+              setRoomSearchQuery('');
+              if (key !== 'public_24h') showToast(`「${name}」に入室しました！`);
+            }}
+            onCreateRoom={(name, isThread) => handleCreatePublicOrThreadRoom(name, isThread)}
+            onClose={() => { setIsThreadRoomModalOpen(false); setRoomSearchQuery(''); }}
+          />
+        </Suspense>
       )}
 
       {customNotification && (
@@ -13336,576 +13811,163 @@ export default function App() {
         </div>
       )}
 
-      {activeStoryUser && (() => {
-        const userStories = stories.filter(s => s.u === activeStoryUser && !deletedDocIds.includes(s.id) && Date.now() - (s.time || 0) < 24 * 60 * 60 * 1000).sort((a,b)=>a.time - b.time);
-        if (userStories.length === 0) return null;
-        const safeIdx = Math.min(currentStoryIndex, userStories.length - 1);
-        const currentStory = userStories[safeIdx];
-        if (!currentStory) return null;
-        const isMyStory = activeStoryUser === loginUser?.id;
-        return (
-          <div className="fixed inset-0 bg-slate-950/95 flex items-center justify-center z-[250] animate-fadeIn text-white">
-            <button onClick={() => setActiveStoryUser(null)} className="absolute top-4 right-4 text-slate-300 hover:text-white bg-black/40 hover:bg-black/60 p-2.5 rounded-full z-50 transition border-0 cursor-pointer"><Icon name="X" size={20} /></button>
-            <div className="relative w-full max-w-md h-full md:h-[85dvh] md:rounded-3xl bg-black border border-slate-900 shadow-2xl overflow-hidden flex flex-col justify-between p-4">
-              
-              {/* ストーリー進捗バー */}
-              <div className="absolute top-3 inset-x-4 flex gap-1 z-30">
-                {userStories.map((_, i) => (
-                  <div key={i} className="flex-1 h-1 bg-white/20 rounded-full overflow-hidden">
-                    <div 
-                      className={`h-full bg-white rounded-full ${i === safeIdx ? 'animate-storyProgress' : i < safeIdx ? 'w-full' : 'w-0'}`}
-                      style={i === safeIdx ? { animationDuration: '5s', animationTimingFunction: 'linear', animationFillMode: 'forwards' } : {}}
-                    />
-                  </div>
-                ))}
-              </div>
-
-              {/* 投稿者情報 */}
-              <div className="absolute top-7 inset-x-4 flex items-center justify-between gap-2 z-30">
-                <div onClick={() => { setActiveStoryUser(null); setProfileTarget(activeStoryUser); }} className="flex items-center gap-2.5 cursor-pointer bg-black/20 p-1.5 rounded-full pr-4 text-xs font-extrabold shadow-sm hover:bg-black/40 transition min-w-0">
-                  {renderAvatarBox(activeStoryUser, false, "w-8 h-8")}
-                  <span className="inline-flex items-center gap-1 truncate">
-                    @{activeStoryUser}
-                    {activeStoryUser && dbUsers?.[activeStoryUser]?.isOfficial && (
-                      <OfficialBadge verified={isOfficialUserVerified(dbUsers[activeStoryUser])} size={13} />
-                    )}
-                  </span>
-                  <span className="text-[10px] opacity-60 font-normal shrink-0">{new Date(currentStory.time).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</span>
-                </div>
-                {isMyStory && (
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setActiveStoryUser(null);
-                        setIsStoryFormOpen(true);
-                      }}
-                      className="px-2.5 py-1.5 rounded-full bg-purple-600/80 hover:bg-purple-600 text-white text-[11px] font-black border-0 cursor-pointer flex items-center gap-1 transition"
-                      title="ストーリーを追加"
-                    >
-                      <Icon name="Plus" size={12} /> 追加
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async (e) => {
-                        e.stopPropagation();
-                        const targetId = currentStory.id;
-                        if (!targetId) return;
-                        try {
-                          await fb.del(getDocRef('stories', targetId));
-                        } catch {}
-                        setStories((prev: any[]) => prev.filter((s) => s.id !== targetId));
-                        setDeletedDocIds((prev: string[]) => (prev.includes(targetId) ? prev : [...prev, targetId]));
-                        if (userStories.length <= 1) {
-                          setActiveStoryUser(null);
-                        } else if (safeIdx >= userStories.length - 1) {
-                          setCurrentStoryIndex(Math.max(0, safeIdx - 1));
-                        }
-                        showToast('ストーリーを削除しました');
-                      }}
-                      className="p-2 rounded-full bg-black/40 hover:bg-rose-600 text-white border-0 cursor-pointer transition"
-                      title="このストーリーを削除"
-                      aria-label="このストーリーを削除"
-                    >
-                      <Icon name="Trash2" size={14} />
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* 左右ナビゲーションタップエリア */}
-              <div className="absolute inset-y-16 inset-x-0 flex z-20">
-                <div onClick={() => { if (currentStoryIndex > 0) setCurrentStoryIndex(currentStoryIndex - 1); else setActiveStoryUser(null); }} className="w-1/3 h-full cursor-pointer" />
-                <div onClick={() => { if (currentStoryIndex < userStories.length - 1) setCurrentStoryIndex(currentStoryIndex + 1); else setActiveStoryUser(null); }} className="w-2/3 h-full cursor-pointer" />
-              </div>
-
-              {/* 中央ディスプレイ：テキスト & 画像 */}
-              <div className="flex-1 flex flex-col items-center justify-center p-6 relative">
-                {currentStory.img && (
-                  <img src={currentStory.img} className="absolute inset-0 w-full h-full object-contain pointer-events-none" referrerPolicy="no-referrer" />
-                )}
-                {currentStory.t && (
-                  <div className={`relative z-10 text-center p-6 max-w-xs rounded-2xl ${currentStory.img ? 'bg-black/60 backdrop-blur-sm text-white border border-white/10 shadow-lg' : 'text-slate-100 font-bold text-lg leading-relaxed'}`}>
-                    <p className="whitespace-pre-wrap select-text">{currentStory.t}</p>
-                  </div>
-                )}
-              </div>
-
-              {/* フッター：返信などの簡易表示 */}
-              <div className="z-30 text-center pb-2 select-none">
-                <span className="text-[10px] text-slate-500 font-extrabold flex justify-center items-center gap-1 tracking-wider uppercase"><Icon name="Zap" size={10}/> Wasechat Story loop</span>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
-
-      {isStoryFormOpen && (
-        <div className={`fixed inset-0 bg-black/85 flex items-center justify-center z-[220] p-4 animate-fadeIn text-white`}>
-          <div className={`relative w-full max-w-md ${styles.bgCard} border ${styles.borderMain} rounded-3xl shadow-2xl p-6 transition-all`} style={getCustomInlineStyle('card')}>
-            <button onClick={() => setIsStoryFormOpen(false)} className="absolute top-4 right-4 text-slate-400 hover:text-rose-500 bg-transparent border-0 cursor-pointer"><Icon name="X" size={18} /></button>
-            <div className="mb-4 select-none">
-              <h3 className="text-base font-black flex items-center gap-1.5 text-purple-400"><Icon name="Sparkles" /> 新しいストーリーを投稿</h3>
-            </div>
-            
-            <div className="space-y-4">
-              <textarea 
-                value={storyInput} 
-                onChange={e=>setStoryInput(e.target.value)} 
-                placeholder="今どこで何してる？ (ストーリーメッセージを入力、最大60文字)" 
-                className={`w-full p-3.5 text-xs font-bold text-slate-800 dark:text-slate-100 ${styles.bgInput} rounded-2xl outline-none resize-none min-h-[90px] border focus:border-purple-500`} 
-                maxLength={60} 
-              />
-              
-              {storyImage && (
-                <div className="relative inline-block"><img src={storyImage} className="max-h-24 rounded-xl"/><button onClick={()=>setStoryImage(null)} className="absolute -top-2 -right-2 bg-red-500 text-white p-1 rounded-full border-0 cursor-pointer"><Icon name="X" size={10}/></button></div>
-              )}
-              
-              <div className="flex justify-between items-center border-t pt-4 border-slate-200 dark:border-slate-800/80">
-                <button onClick={()=>storyFileInputRef.current?.click()} className={`p-2.5 ${theme==='dark'?'text-slate-350 hover:bg-white/5 bg-white/2':'text-slate-605 hover:bg-slate-100 bg-slate-55'} rounded-xl transition cursor-pointer border-0`}>
-                  <Icon name="Image" size={18}/>
-                  <input ref={storyFileInputRef} type="file" accept="image/*" className="hidden" onChange={(e:any)=>{ const file = e.target.files[0]; if(file) { const reader = new FileReader(); reader.onload=async (ev:any)=>{ const comp = await compressImage(ev.target.result, lowDataMode); setStoryImage(comp); }; reader.readAsDataURL(file); } }}/>
-                </button>
-                <button onClick={handlePostStory} disabled={isPending || (!storyInput.trim() && !storyImage)} className="px-6 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-full text-xs font-black shadow-lg cursor-pointer border-0" style={getCustomInlineStyle('primary')}>{isPending?"投稿中...":"ストーリーをアップ"}</button>
-              </div>
-            </div>
-          </div>
-        </div>
+      {activeStoryUser && (
+        <Suspense fallback={null}>
+          <StoryViewModal
+            activeStoryUser={activeStoryUser}
+            stories={stories}
+            deletedDocIds={deletedDocIds}
+            currentStoryIndex={currentStoryIndex}
+            setCurrentStoryIndex={setCurrentStoryIndex}
+            setActiveStoryUser={setActiveStoryUser}
+            setProfileTarget={setProfileTarget}
+            setIsStoryFormOpen={setIsStoryFormOpen}
+            loginUserId={loginUser?.id}
+            dbUsers={dbUsers}
+            renderAvatarBox={renderAvatarBox}
+            onDeleteStory={async (targetId, userStoriesCount, safeIdx) => {
+              try {
+                await fb.del(getDocRef('stories', targetId));
+              } catch {}
+              setStories((prev: any[]) => prev.filter((s) => s.id !== targetId));
+              setDeletedDocIds((prev: string[]) => (prev.includes(targetId) ? prev : [...prev, targetId]));
+              if (userStoriesCount <= 1) {
+                setActiveStoryUser(null);
+              } else if (safeIdx >= userStoriesCount - 1) {
+                setCurrentStoryIndex(Math.max(0, safeIdx - 1));
+              }
+              showToast('ストーリーを削除しました');
+            }}
+          />
+        </Suspense>
       )}
 
-      {profileTarget && (() => {
-        const pUserList = dbUsers[profileTarget]; 
-        const pUser = pUserList || (profileTarget === loginUser?.id ? loginUser : {id: profileTarget});
-        const isMe = loginUser?.id === profileTarget;
-        const myTweets = tweets.filter(t => t.u === profileTarget && !t.isAnonymous);
-        
-        return (
-          <div className="fixed inset-0 z-[220] flex items-center justify-center p-4 bg-black/60 animate-fadeIn">
-            <div className={`relative w-full max-w-md ${styles.bgCard} border ${styles.borderMain} rounded-3xl shadow-xl flex flex-col max-h-[85dvh]`}>
-              <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center bg-slate-50 dark:bg-[#0b0f19] rounded-t-3xl">
-                <h3 className="font-extrabold flex items-center gap-2"><Icon name="User" /> プロフィール</h3>
-                <button onClick={() => { setProfileTarget(null); setIsEditingProfile(false); }} className="text-slate-400 hover:text-slate-600 dark:hover:text-white rounded-full transition bg-transparent border-0 cursor-pointer"><Icon name="X" size={18} /></button>
-              </div>
-              <div className="flex-1 overflow-y-auto w-full p-6 space-y-6">
-                <div className="flex flex-col items-center">
-                  {renderAvatarBox(pUser.id, false, "w-24 h-24 text-4xl")}
-                  <h2 className="mt-3 font-black text-xl flex items-center justify-center gap-1.5 flex-wrap">
-                    <span>@{pUser.id}</span>
-                    {pUser.isOfficial && (
-                      <OfficialBadge verified={isOfficialUserVerified(pUser)} size={18} />
-                    )}
-                    {isLockedAccount(pUser) && (
-                      <TimelineLockBadge visibility={getUserTimelineVisibility(pUser)} size={16} />
-                    )}
-                  </h2>
-                  {(() => {
-                    const targetFollowing = getFollowingIds(pUser.id, dbUsers);
-                    const targetFollowers = getFollowerIds(pUser.id, dbUsers);
-                    const targetMutuals = getMutualFollowIds(pUser.id, dbUsers);
-                    const targetVis = getUserTimelineVisibility(pUser);
-                    const targetVisMeta = getTimelineVisibilityMeta(targetVis);
-                    const viewerFollowsTarget = Boolean(loginUser?.id && dbUsers?.[loginUser.id]?.following?.[pUser.id]);
-                    const targetFollowsViewer = Boolean(loginUser?.id && pUser?.following?.[loginUser.id]);
-                    const isMutualWithViewer = viewerFollowsTarget && targetFollowsViewer;
-                    const activeFollowList =
-                      profileFollowTab === 'following'
-                        ? targetFollowing
-                        : profileFollowTab === 'followers'
-                        ? targetFollowers
-                        : profileFollowTab === 'mutual'
-                        ? targetMutuals
-                        : [];
+      {isStoryFormOpen && (
+        <Suspense fallback={null}>
+          <StoryFormModal
+            theme={theme}
+            styles={styles}
+            getCustomInlineStyle={getCustomInlineStyle}
+            storyInput={storyInput}
+            setStoryInput={setStoryInput}
+            storyImage={storyImage}
+            setStoryImage={setStoryImage}
+            isPending={isPending}
+            lowDataMode={lowDataMode}
+            compressImage={compressImage}
+            onPostStory={handlePostStory}
+            onClose={() => setIsStoryFormOpen(false)}
+          />
+        </Suspense>
+      )}
 
-                    return (
-                      <div className="mt-2 w-full flex flex-col items-center gap-2">
-                        <div className="flex flex-wrap items-center justify-center gap-1.5">
-                          <TimelineLockBadge
-                            visibility={targetVis}
-                            size={12}
-                            showLabel
-                            onClick={isMe ? () => setIsPrivacyModalOpen(true) : undefined}
-                          />
-                          {!isMe && isMutualWithViewer && (
-                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400">
-                              相互フォロー
-                            </span>
-                          )}
-                          {!isMe && !isMutualWithViewer && targetFollowsViewer && (
-                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-slate-500/10 border border-slate-400/30 text-slate-500 dark:text-slate-300">
-                              フォローされています
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex items-center justify-center gap-3 text-[11px] font-black">
-                          <button
-                            type="button"
-                            onClick={() => setProfileFollowTab((cur) => (cur === 'following' ? 'none' : 'following'))}
-                            className={`px-2 py-1 rounded-lg bg-transparent border-0 cursor-pointer transition ${
-                              profileFollowTab === 'following' ? 'text-purple-500 bg-purple-500/10' : 'text-slate-600 dark:text-slate-300 hover:text-purple-500'
-                            }`}
-                          >
-                            {targetFollowing.length} <span className="font-bold opacity-70">フォロー中</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setProfileFollowTab((cur) => (cur === 'followers' ? 'none' : 'followers'))}
-                            className={`px-2 py-1 rounded-lg bg-transparent border-0 cursor-pointer transition ${
-                              profileFollowTab === 'followers' ? 'text-purple-500 bg-purple-500/10' : 'text-slate-600 dark:text-slate-300 hover:text-purple-500'
-                            }`}
-                          >
-                            {targetFollowers.length} <span className="font-bold opacity-70">フォロワー</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setProfileFollowTab((cur) => (cur === 'mutual' ? 'none' : 'mutual'))}
-                            className={`px-2 py-1 rounded-lg bg-transparent border-0 cursor-pointer transition ${
-                              profileFollowTab === 'mutual' ? 'text-purple-500 bg-purple-500/10' : 'text-slate-600 dark:text-slate-300 hover:text-purple-500'
-                            }`}
-                          >
-                            {targetMutuals.length} <span className="font-bold opacity-70">相互</span>
-                          </button>
-                        </div>
-
-                        {profileFollowTab !== 'none' && (
-                          <div className={`w-full p-3 rounded-2xl border ${styles.borderMain} ${styles.bgCardInner} max-h-40 overflow-y-auto space-y-1.5`}>
-                            <div className="flex items-center justify-between text-[10px] font-black text-slate-400 px-1">
-                              <span>
-                                {profileFollowTab === 'following'
-                                  ? 'フォロー中一覧'
-                                  : profileFollowTab === 'followers'
-                                  ? 'フォロワー一覧'
-                                  : '相互フォロー一覧'}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => setProfileFollowTab('none')}
-                                className="text-slate-400 hover:text-rose-500 bg-transparent border-0 cursor-pointer p-0.5"
-                              >
-                                <Icon name="X" size={12} />
-                              </button>
-                            </div>
-                            {activeFollowList.length === 0 ? (
-                              <div className="text-center py-2 text-[10px] text-slate-400 font-bold">
-                                該当するユーザーはいません
-                              </div>
-                            ) : (
-                              activeFollowList.map((uid) => (
-                                <button
-                                  key={uid}
-                                  type="button"
-                                  onClick={() => setProfileTarget(uid)}
-                                  className="w-full flex items-center gap-2 p-1.5 rounded-xl hover:bg-purple-500/10 bg-transparent border-0 cursor-pointer text-left"
-                                >
-                                  {renderAvatarBox(uid, false, 'w-6 h-6 text-[8px]')}
-                                  <UserLabel userId={uid} textClassName="text-xs font-bold" />
-                                </button>
-                              ))
-                            )}
-                          </div>
-                        )}
-
-                        {isMe && targetVisMeta.isLocked && (
-                          <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 text-center">
-                            {targetVisMeta.description}
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })()}
-                  {pUser.isOfficial && (
-                    <div className="mt-1.5 flex flex-col items-center gap-1.5">
-                      <OfficialBadge verified={isOfficialUserVerified(pUser)} size={13} showText />
-                      {isAdmin && (
-                        <button
-                          type="button"
-                          onClick={() => handleAdminSetOfficialVerified(pUser, !isOfficialUserVerified(pUser))}
-                          disabled={isPending}
-                          className={`px-3 py-1 rounded-full text-[10px] font-black border cursor-pointer transition ${
-                            isOfficialUserVerified(pUser)
-                              ? 'bg-slate-500/10 border-slate-400/30 text-slate-500 hover:bg-slate-500 hover:text-white'
-                              : 'bg-sky-500 border-sky-500 text-white hover:bg-sky-600'
-                          }`}
-                        >
-                          {isOfficialUserVerified(pUser) ? '公式認証を解除（灰色にする）' : '管理者として公式認証する（青色にする）'}
-                        </button>
-                      )}
-                    </div>
-                  )}
-                  {isMe ? (
-                    isEditingProfile ? (
-                       <div className="w-full mt-4 space-y-2">
-                         <div className="flex flex-col gap-2">
-                           <button type="button" onClick={() => document.getElementById('avatar-upload')?.click()} className={`w-full p-3 text-xs font-bold rounded-xl ${styles.bgInput} border border-dashed hover:border-purple-500 flex items-center justify-center gap-2 cursor-pointer transition text-slate-500`}>
-                             <Icon name="Image" size={14} /> {profileAvatarUrlInput ? "画像を変更" : "アバター画像をアップロード"}
-                           </button>
-                           {profileAvatarUrlInput && (
-                             <button type="button" onClick={() => setProfileAvatarUrlInput('')} className="text-[10px] text-red-500 font-bold self-end bg-transparent border-0 cursor-pointer">
-                               画像をクリア
-                             </button>
-                           )}
-                           <input id="avatar-upload" type="file" accept="image/*" className="hidden" onChange={(e:any)=>{
-                             const file = e.target.files[0];
-                             if(file) {
-                               const reader = new FileReader();
-                               reader.onload=async (ev:any)=>{
-                                 const comp = await compressImage(ev.target.result, lowDataMode);
-                                 setProfileAvatarUrlInput(comp);
-                               };
-                               reader.readAsDataURL(file);
-                             }
-                           }} />
-                         </div>
-                         <input value={profileStatusMsgInput} onChange={e=>setProfileStatusMsgInput(e.target.value)} placeholder="ステータスメッセージ" className={`w-full p-3 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-purple-500`} />
-                         <input type="password" value={profilePasswordInput} onChange={e=>setProfilePasswordInput(e.target.value)} placeholder="新しいパスワードにする場合入力" className={`w-full p-3 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-purple-500`} />
-                         <button onClick={async () => {
-                           setIsPending(true);
-                           try {
-                             const safeStatus = sanitizeMessageText(profileStatusMsgInput);
-                             const safeAvatar = profileAvatarUrlInput ? (sanitizeImageSrc(profileAvatarUrlInput) || '') : '';
-                             const now = Date.now();
-                             let updateData: any = { statusMsg: safeStatus, avatarUrl: safeAvatar };
-                             if (pUser.avatarResetAt && safeAvatar) {
-                               updateData.avatarResetAckAt = now;
-                             }
-                             // Ensure 'pass' is completely cleared/removed from public 'users' collection
-                             updateData.pass = fb.delField();
-                             await fb.upd(getDocRef('users', pUser.id), updateData);
-                             if (profilePasswordInput.trim()) {
-                               const hashedPass = hashNewInput(profilePasswordInput);
-                               await fb.setDoc(getDocRef('users_secrets', pUser.id), { pass: hashedPass }, { merge: true });
-                             }
-                             if (updateData.statusMsg !== undefined || updateData.avatarUrl !== undefined) {
-                               const updatedUser = { ...loginUser, statusMsg: safeStatus, avatarUrl: safeAvatar, ...(updateData.avatarResetAckAt ? { avatarResetAckAt: now } : {}) };
-                               delete (updatedUser as any).pass;
-                               delete (updatedUser as any).secretQuestion;
-                               delete (updatedUser as any).secretAnswer;
-                               delete (updatedUser as any).masterKey;
-                               setLoginUser(updatedUser);
-                               const sUsers = { ...dbUsers, [pUser.id]: updatedUser };
-                               setDbUsers(sUsers);
-                               safeStorage.setItem('wase_db_users', JSON.stringify(sUsers));
-                             }
-                             setIsEditingProfile(false);
-                             showToast("プロフィールを更新しました");
-                           } catch(e:any){ showToast("エラー: " + e.message); }
-                           finally { setIsPending(false); }
-                         }} disabled={isPending} className="w-full py-2.5 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-xl text-xs flex justify-center items-center gap-1 cursor-pointer border-0 shadow-sm"><Icon name="Save" size={12}/> 保存</button>
-                       </div>
-                    ) : (
-                      <>
-                        {pUser.avatarResetAt && (
-                          <div className="mt-3 w-full p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-[11px] font-bold text-amber-700 dark:text-amber-300 space-y-1">
-                            <div className="flex items-center gap-1 font-black">
-                              <Icon name="AlertTriangle" size={13} /> 管理者（@{pUser.avatarResetBy || '運営'}）により画像が初期状態に戻されました
-                            </div>
-                            <div className="text-[10px] text-slate-600 dark:text-slate-300">
-                              理由: {pUser.avatarResetReason || '記載なし（管理者判断による初期化）'}
-                            </div>
-                          </div>
-                        )}
-                        <p className="mt-2 text-xs text-slate-500 font-bold whitespace-pre-wrap text-center">{pUser.statusMsg || 'ステータスメッセージがありません'}</p>
-                        <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-                          <button onClick={()=>{setIsEditingProfile(true); setProfileStatusMsgInput(pUser.statusMsg||''); setProfileAvatarUrlInput(pUser.avatarUrl||''); setProfilePasswordInput('');}} className="px-4 py-1.5 rounded-full text-[10px] font-black border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 bg-transparent cursor-pointer"><Icon name="Edit3" size={12} className="inline mr-1" /> 編集する</button>
-                          <button onClick={() => setIsPrivacyModalOpen(true)} className="px-4 py-1.5 rounded-full text-[10px] font-black bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 cursor-pointer flex items-center gap-1"><Icon name="Lock" size={12} /> 鍵垢・公開範囲</button>
-                          <button onClick={() => openFriendQrModal('my_qr')} className="px-4 py-1.5 rounded-full text-[10px] font-black bg-purple-600/10 hover:bg-purple-600/20 text-purple-600 dark:text-purple-300 border border-purple-500/30 cursor-pointer flex items-center gap-1"><Icon name="QrCode" size={12} /> マイQR</button>
-                          <button onClick={() => openFriendQrModal('scan')} className="px-4 py-1.5 rounded-full text-[10px] font-black bg-indigo-600/10 hover:bg-indigo-600/20 text-indigo-600 dark:text-indigo-300 border border-indigo-500/30 cursor-pointer flex items-center gap-1"><Icon name="ScanLine" size={12} /> QR読取</button>
-                        </div>
-                      </>
-                    )
-                  ) : (
-                    <>
-                      <p className="mt-2 text-xs text-slate-500 font-bold whitespace-pre-wrap text-center">{pUser.statusMsg || ''}</p>
-                      {loginUser && (
-                        <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-                          {(() => {
-                            const isFollowingTarget = Boolean(dbUsers?.[loginUser.id]?.following?.[pUser.id]);
-                            return (
-                              <button
-                                type="button"
-                                onClick={() => handleToggleFollow(pUser.id)}
-                                disabled={isPending}
-                                className={`px-4 py-1.5 rounded-full text-[10px] font-black border cursor-pointer flex items-center gap-1 transition shadow-sm ${
-                                  isFollowingTarget
-                                    ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-rose-400 hover:text-rose-500'
-                                    : 'bg-sky-500 hover:bg-sky-600 border-sky-500 text-white'
-                                }`}
-                              >
-                                <Icon name={isFollowingTarget ? 'UserCheck' : 'UserPlus'} size={12} />
-                                {isFollowingTarget ? 'フォロー中' : 'フォローする'}
-                              </button>
-                            );
-                          })()}
-                          {(() => {
-                            const isFriendWithTarget = allFriends.some(
-                              f => (f.user === loginUser.id && f.friend === pUser.id) || (f.friend === loginUser.id && f.user === pUser.id)
-                            );
-                            return isFriendWithTarget ? (
-                              <button
-                                onClick={() => {
-                                  const dmRoomId = 'dm_' + [loginUser.id, pUser.id].sort().join('_');
-                                  setRoom(dmRoomId);
-                                  setProfileTarget(null);
-                                }}
-                                className="px-4 py-1.5 rounded-full text-[10px] font-black bg-purple-600 hover:bg-purple-700 text-white border-0 cursor-pointer flex items-center gap-1 shadow-sm"
-                              >
-                                <Icon name="MessageSquare" size={12} /> トークを開く
-                              </button>
-                            ) : (
-                              <button
-                                onClick={() => handleAddFriendById(pUser.id, false)}
-                                className="px-4 py-1.5 rounded-full text-[10px] font-black bg-purple-600 hover:bg-purple-700 text-white border-0 cursor-pointer flex items-center gap-1 shadow-sm"
-                              >
-                                <Icon name="UserPlus" size={12} /> 友達に追加
-                              </button>
-                            );
-                          })()}
-                          <button
-                            onClick={() => openFriendQrModal('scan')}
-                            className="px-4 py-1.5 rounded-full text-[10px] font-black border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 bg-transparent cursor-pointer flex items-center gap-1"
-                          >
-                            <Icon name="ScanLine" size={12} /> QRで追加
-                          </button>
-                        </div>
-                      )}
-                      {isAdmin && (
-                        <div className="mt-3 pt-3 border-t border-dashed border-slate-200 dark:border-slate-800 w-full flex flex-wrap items-center justify-center gap-2">
-                          <button
-                            onClick={() => { setAvatarResetTarget(pUser.id); setAvatarResetReasonInput(''); }}
-                            className="px-3 py-1.5 rounded-full text-[10px] font-black bg-amber-500/15 hover:bg-amber-500 hover:text-white text-amber-600 dark:text-amber-400 border border-amber-500/30 cursor-pointer flex items-center gap-1 transition"
-                          >
-                            <Icon name="RefreshCw" size={12} /> 初期画像に戻す（理由付き）
-                          </button>
-                          {!ADMIN_USERS.includes(pUser.id) && (
-                            <button
-                              onClick={() => handleAddBan(pUser.id, !banList.includes(pUser.id))}
-                              disabled={isPending}
-                              className={`px-3 py-1.5 rounded-full text-[10px] font-black border cursor-pointer flex items-center gap-1 transition ${
-                                banList.includes(pUser.id)
-                                  ? 'bg-emerald-500/15 text-emerald-600 border-emerald-500/30 hover:bg-emerald-500 hover:text-white'
-                                  : 'bg-rose-500/15 text-rose-600 border-rose-500/30 hover:bg-rose-600 hover:text-white'
-                              }`}
-                            >
-                              <Icon name="UserX" size={12} /> {banList.includes(pUser.id) ? 'BAN解除' : 'BANする'}
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
-                
-                <div className="space-y-4">
-                  <h3 className="font-extrabold text-sm border-b pb-2 border-slate-200 dark:border-slate-800 border-dashed text-purple-600 dark:text-purple-400">最近の投稿</h3>
-                  {!canViewUserTimeline(pUser.id, loginUser?.id, dbUsers) ? (
-                    (() => {
-                      const vis = getUserTimelineVisibility(pUser);
-                      const isViewerFollowing = Boolean(loginUser?.id && dbUsers?.[loginUser.id]?.following?.[pUser.id]);
-                      const canUnlockByFollowing = (vis === 'followers' || vis === 'mutual') && !isViewerFollowing;
-                      return (
-                        <div className={`p-5 rounded-2xl border border-amber-500/30 bg-amber-500/5 text-center space-y-2.5`}>
-                          <div className="w-10 h-10 rounded-full bg-amber-500/15 text-amber-500 flex items-center justify-center mx-auto">
-                            <Icon name="Lock" size={18} />
-                          </div>
-                          <div className="font-black text-xs">このアカウントのタイムライン投稿は非公開です</div>
-                          {loginUser && canUnlockByFollowing && (
-                            <button
-                              type="button"
-                              onClick={() => handleToggleFollow(pUser.id)}
-                              disabled={isPending}
-                              className="px-4 py-1.5 rounded-full text-[11px] font-black bg-sky-500 hover:bg-sky-600 text-white border-0 cursor-pointer inline-flex items-center gap-1 shadow-sm"
-                            >
-                              <Icon name="UserPlus" size={12} /> フォローする
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })()
-                  ) : (
-                    <div className="space-y-4">
-                      {pUser.pinnedTweet && tweets.find(t=>t.id===pUser.pinnedTweet) && (
-                        <div className="bg-amber-500/5 border border-amber-500/20 p-3 rounded-2xl relative shadow-sm">
-                          <span className="text-[10px] font-black text-amber-500 flex items-center gap-1 mb-2 uppercase tracking-wider"><Icon name="Pin" size={10}/> 固定された投稿</span>
-                          {renderTweetCard(tweets.find(t=>t.id===pUser.pinnedTweet), true)}
-                          {isMe && <button onClick={() => handleToggleTweetPin(null)} className="absolute top-3 right-3 text-amber-500/50 hover:text-amber-500 bg-transparent border-0 cursor-pointer p-1" title="固定解除"><Icon name="X" size={12} /></button>}
-                        </div>
-                      )}
-                      {myTweets.filter(t=>t.id !== pUser.pinnedTweet).slice(0, 10).map(t => (
-                        <div key={t.id} className="relative group">
-                          {renderTweetCard(t, false)}
-                          {isMe && !pUser.pinnedTweet && (
-                             <button onClick={() => handleToggleTweetPin(t.id)} className="absolute top-2 right-2 text-slate-400 opacity-0 group-hover:opacity-100 hover:text-amber-500 hover:bg-amber-500/10 p-1.5 rounded-full transition bg-transparent border-0 cursor-pointer" title="この投稿を固定"><Icon name="Pin" size={14} /></button>
-                          )}
-                        </div>
-                      ))}
-                      {myTweets.length === 0 && <p className="text-[10px] text-slate-400 text-center italic py-4">投稿はありません</p>}
-                    </div>
-                  )}
-                </div>
-
-                <div className="space-y-4">
-                  <h3 className="font-extrabold text-sm border-b pb-2 border-slate-200 dark:border-slate-800 border-dashed text-purple-600 dark:text-purple-400">最近のブログ</h3>
-                  <div className="space-y-4">
-                    {blogs.filter(b => b.u === pUser.id).slice(0, 5).map(blog => (
-                      <div 
-                        key={blog.id}
-                        onClick={() => {
-                          setSelectedBlog(blog);
-                          setRoom('blog_view');
-                          setProfileTarget(null);
-                        }}
-                        className={`${styles.bgCard} p-4 rounded-2xl border ${styles.borderMain} hover:border-purple-400 cursor-pointer transition-all hover:shadow-md flex flex-col gap-2`}
-                      >
-                        {blog.listName && <div className="text-[9px] font-black text-purple-500">{blog.listName}</div>}
-                        <h4 className="font-black text-xs line-clamp-1 group-hover:text-purple-600">{blog.title}</h4>
-                        <div className="flex items-center justify-between text-[9px] text-slate-500 font-bold">
-                          <div className="flex items-center gap-2">
-                            {Object.keys(blog.likes || {}).length > 0 && <span className="text-pink-500 flex items-center gap-0.5"><Icon name="Heart" size={8} className="fill-pink-500" />{Object.keys(blog.likes).length}</span>}
-                            <span>💬 {blog.comments?.length || 0}</span>
-                          </div>
-                          <span>{new Date(blog.time).toLocaleDateString('ja-JP')}</span>
-                        </div>
-                      </div>
-                    ))}
-                    {blogs.filter(b => b.u === pUser.id).length === 0 && <p className="text-[10px] text-slate-400 text-center italic py-4">ブログはありません</p>}
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
+      {profileTarget && (
+        <Suspense fallback={null}>
+          <ProfileModal
+            profileTarget={profileTarget}
+            setProfileTarget={setProfileTarget}
+            dbUsers={dbUsers}
+            loginUser={loginUser}
+            tweets={tweets}
+            blogs={blogs}
+            allFriends={allFriends}
+            isAdmin={isAdmin}
+            adminUsers={ADMIN_USERS}
+            banList={banList}
+            isPending={isPending}
+            lowDataMode={lowDataMode}
+            styles={styles}
+            renderAvatarBox={renderAvatarBox}
+            renderUserLabel={(uid, textClassName) => <UserLabel userId={uid} textClassName={textClassName} />}
+            renderTweetCard={renderTweetCard}
+            compressImage={compressImage}
+            isEditingProfile={isEditingProfile}
+            setIsEditingProfile={setIsEditingProfile}
+            profileAvatarUrlInput={profileAvatarUrlInput}
+            setProfileAvatarUrlInput={setProfileAvatarUrlInput}
+            profileStatusMsgInput={profileStatusMsgInput}
+            setProfileStatusMsgInput={setProfileStatusMsgInput}
+            profilePasswordInput={profilePasswordInput}
+            setProfilePasswordInput={setProfilePasswordInput}
+            profileFollowTab={profileFollowTab}
+            setProfileFollowTab={setProfileFollowTab}
+            onSaveProfile={async (pUser) => {
+              setIsPending(true);
+              try {
+                const safeStatus = sanitizeMessageText(profileStatusMsgInput);
+                const safeAvatar = profileAvatarUrlInput ? (sanitizeImageSrc(profileAvatarUrlInput) || '') : '';
+                const now = Date.now();
+                const updateData: any = { statusMsg: safeStatus, avatarUrl: safeAvatar };
+                if (pUser.avatarResetAt && safeAvatar) {
+                  updateData.avatarResetAckAt = now;
+                }
+                updateData.pass = fb.delField();
+                await fb.upd(getDocRef('users', pUser.id), updateData);
+                if (profilePasswordInput.trim()) {
+                  const hashedPass = hashNewInput(profilePasswordInput);
+                  await fb.setDoc(getDocRef('users_secrets', pUser.id), { pass: hashedPass }, { merge: true });
+                }
+                if (updateData.statusMsg !== undefined || updateData.avatarUrl !== undefined) {
+                  const updatedUser = { ...loginUser, statusMsg: safeStatus, avatarUrl: safeAvatar, ...(updateData.avatarResetAckAt ? { avatarResetAckAt: now } : {}) };
+                  delete (updatedUser as any).pass;
+                  delete (updatedUser as any).secretQuestion;
+                  delete (updatedUser as any).secretAnswer;
+                  delete (updatedUser as any).masterKey;
+                  setLoginUser(updatedUser);
+                  const sUsers = { ...dbUsers, [pUser.id]: updatedUser };
+                  setDbUsers(sUsers);
+                  persistUsersLight(sUsers, safeStorage);
+                }
+                setIsEditingProfile(false);
+                showToast("プロフィールを更新しました");
+              } catch (e: any) {
+                showToast("エラー: " + e.message);
+              } finally {
+                setIsPending(false);
+              }
+            }}
+            onOpenPrivacyModal={() => setIsPrivacyModalOpen(true)}
+            onAdminSetOfficialVerified={handleAdminSetOfficialVerified}
+            onOpenFriendQrModal={openFriendQrModal}
+            onToggleFollow={handleToggleFollow}
+            onOpenDm={(targetId) => {
+              if (!loginUser?.id) return;
+              const dmRoomId = 'dm_' + [loginUser.id, targetId].sort().join('_');
+              setRoom(dmRoomId);
+              setProfileTarget(null);
+            }}
+            onAddFriendById={handleAddFriendById}
+            onOpenAvatarReset={(targetId) => {
+              setAvatarResetTarget(targetId);
+              setAvatarResetReasonInput('');
+            }}
+            onAddBan={handleAddBan}
+            onToggleTweetPin={handleToggleTweetPin}
+            onOpenBlog={(blog) => {
+              setSelectedBlog(blog);
+              setRoom('blog_view');
+              setProfileTarget(null);
+            }}
+          />
+        </Suspense>
+      )}
 
       {selectedReelTweet && (
-        <div className="fixed inset-0 bg-black/90 flex items-center justify-center z-[240] p-4 animate-fadeIn">
-          <button onClick={() => setSelectedReelTweet(null)} className="absolute pwa-top-offset right-4 text-slate-300 hover:text-white bg-black/40 hover:bg-black/60 p-2.5 rounded-full z-[250] transition border-0 cursor-pointer"><Icon name="X" size={20} /></button>
-          <div className={`relative w-full max-w-4xl h-full md:h-[80dvh] ${styles.bgCard} border ${styles.borderMain} rounded-3xl shadow-2xl overflow-hidden flex flex-col md:flex-row`} style={getCustomInlineStyle('card')}>
-            
-            {/* 左側：大画面画像 */}
-            <div className="flex-1 bg-black/95 flex items-center justify-center max-h-[50dvh] md:max-h-full col-span-2">
-              <img src={selectedReelTweet.img} onClick={() => setZoomedImage(selectedReelTweet.img)} className="max-w-full max-h-full object-contain cursor-zoom-in hover:scale-[1.01] transition duration-300" referrerPolicy="no-referrer" />
-            </div>
-
-            {/* 右側：ツイート詳細と返信 */}
-            <div className="w-full md:w-96 flex flex-col h-full border-t md:border-t-0 md:border-l border-slate-205 dark:border-slate-800 p-5 overflow-y-auto no-scrollbar justify-between">
-              <div className="space-y-4">
-                <div className="flex justify-between items-center border-b pb-3 border-dashed border-slate-300 dark:border-slate-800">
-                  <span className="text-[10px] font-black text-[#7c3aed] flex items-center gap-1 uppercase select-none"><Icon name="Eye" size={12}/> 投稿詳細</span>
-                  <span className="text-[8.5px] text-slate-400 font-mono">{new Date(selectedReelTweet.time).toLocaleString('ja-JP')}</span>
-                </div>
-                {renderTweetCard(selectedReelTweet, false)}
-              </div>
-              
-              <div className="pt-4 border-t border-slate-200 dark:border-slate-800 select-none">
-                <button onClick={() => { setRoom('timeline'); setSelectedReelTweet(null); showToast("タイムラインへ誘導"); }} className="w-full py-2.5 bg-purple-600 hover:bg-purple-750 text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-1 cursor-pointer border-0 shadow-sm" style={getCustomInlineStyle('primary')}>
-                  <Icon name="MessageCircle" size={13} /> タイムラインでコメントを見る
-                </button>
-              </div>
-            </div>
-
-          </div>
-        </div>
+        <Suspense fallback={null}>
+          <SelectedReelTweetModal
+            selectedReelTweet={selectedReelTweet}
+            onClose={() => setSelectedReelTweet(null)}
+            styles={styles}
+            getCustomInlineStyle={getCustomInlineStyle}
+            setZoomedImage={setZoomedImage}
+            renderTweetCard={renderTweetCard}
+            onOpenTimeline={() => {
+              setRoom('timeline');
+              setSelectedReelTweet(null);
+              showToast("タイムラインへ誘導");
+            }}
+          />
+        </Suspense>
       )}
 
       {notificationsOpen && (
@@ -14222,86 +14284,70 @@ export default function App() {
       )}
 
       {isBugReportModalOpen && (
-        <div className="fixed inset-0 bg-black/85 flex items-center justify-center z-[300] p-4 animate-fadeIn">
-          <div className={`p-6 rounded-3xl w-full max-w-md shadow-2xl space-y-4 border ${styles.bgCard} ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
-            <div className={`flex justify-between items-center border-b pb-2 ${styles.borderMain}`}><h3 className="font-black text-sm flex items-center gap-1.5 text-rose-500"><Icon name="Bug" /> バグを報告する</h3><button onClick={()=>{setIsBugReportModalOpen(false);setBugReportText('');}} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"><Icon name="X" /></button></div>
-            <textarea
-              className={`w-full p-3 rounded-xl min-h-[120px] text-xs font-bold outline-none border focus:border-rose-500 ${styles.bgInput}`}
-              placeholder="・〇〇の画面でエラーが出る&#10;・〇〇のボタンが押せない&#10;・〇〇するとアプリが落ちる など"
-              value={bugReportText}
-              onChange={e => setBugReportText(e.target.value)}
-            />
-            <button 
-              onClick={async () => {
-                if(!bugReportText.trim()) return;
-                setIsPending(true);
-                try {
-                  const rId = 'bug_' + Date.now();
-                  await fb.setDoc(getDocRef('bugs', rId), { u: loginUser?.id || 'anon', t: bugReportText.trim(), time: Date.now() });
-                  showToast('バグ報告を送信しました！ご協力ありがとうございます');
-                  setBugReportText('');
-                  setIsBugReportModalOpen(false);
-                } catch(e) {
-                  showToast("送信に失敗しました" + e);
-                } finally { setIsPending(false); }
-              }}
-              disabled={isPending || !bugReportText.trim()}
-              className="w-full py-3 bg-rose-500 hover:bg-rose-600 text-white font-extrabold rounded-xl shadow-md cursor-pointer border-0"
-            >
-              送信する
-            </button>
-          </div>
-        </div>
+        <Suspense fallback={null}>
+          <BugReportModal
+            styles={styles}
+            customCardStyle={getCustomInlineStyle('card')}
+            isPending={isPending}
+            bugReportText={bugReportText}
+            setBugReportText={setBugReportText}
+            onClose={() => { setIsBugReportModalOpen(false); setBugReportText(''); }}
+            onSubmit={async () => {
+              if (!bugReportText.trim()) return;
+              setIsPending(true);
+              try {
+                const rId = 'bug_' + Date.now();
+                await fb.setDoc(getDocRef('bugs', rId), { u: loginUser?.id || 'anon', t: bugReportText.trim(), time: Date.now() });
+                showToast('バグ報告を送信しました！ご協力ありがとうございます');
+                setBugReportText('');
+                setIsBugReportModalOpen(false);
+              } catch (e) {
+                showToast("送信に失敗しました" + e);
+              } finally {
+                setIsPending(false);
+              }
+            }}
+          />
+        </Suspense>
       )}
 
       {isReportModalOpen && reportTarget && (
-        <div className="fixed inset-0 bg-black/85 flex items-center justify-center z-[300] p-4 animate-fadeIn">
-          <div className={`p-6 rounded-3xl w-full max-w-md shadow-2xl space-y-4 border ${styles.bgCard} ${styles.borderMain}`} style={getCustomInlineStyle('card')}>
-            <div className={`flex justify-between items-center border-b pb-2 ${styles.borderMain}`}>
-              <h3 className="font-black text-sm flex items-center gap-1.5 text-rose-500"><Icon name="Flag" /> 通報する</h3>
-              <button onClick={()=>{setIsReportModalOpen(false);setReportReason('');setReportTarget(null);}} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"><Icon name="X" /></button>
-            </div>
-            <div className="text-[10px] text-slate-500 font-bold mb-2 p-3 bg-slate-100 dark:bg-slate-800 rounded-xl line-clamp-3">
-              対象ユーザー: @{reportTarget.u}<br/>
-              内容: {reportTarget.type === 'tweet' ? reportTarget.t : (reportTarget.t || 'メディア/スタンプ')}
-            </div>
-            <textarea
-              className={`w-full p-3 rounded-xl min-h-[100px] text-xs font-bold outline-none border focus:border-rose-500 ${styles.bgInput}`}
-              placeholder="・スパム/荒らし&#10;・誹謗中傷&#10;・不適切なコンテンツ など"
-              value={reportReason}
-              onChange={e => setReportReason(e.target.value)}
-            />
-            <button 
-              onClick={async () => {
-                if(!reportReason.trim()) return;
-                setIsPending(true);
-                try {
-                  const rId = 'rep_' + Date.now();
-                  await fb.setDoc(getDocRef('reports', rId), {
-                    reporter: loginUser?.id || 'anon',
-                    targetId: reportTarget.id,
-                    targetType: reportTarget.type,
-                    targetUser: reportTarget.u,
-                    targetContent: reportTarget.t,
-                    reason: reportReason.trim(),
-                    time: Date.now(),
-                    status: 'pending'
-                  });
-                  showToast('通報を送信しました。運営チームで確認します。');
-                  setReportReason('');
-                  setReportTarget(null);
-                  setIsReportModalOpen(false);
-                } catch(e) {
-                  showToast("送信に失敗しました" + e);
-                } finally { setIsPending(false); }
-              }}
-              disabled={isPending || !reportReason.trim()}
-              className="w-full py-3 bg-rose-500 hover:bg-rose-600 text-white font-extrabold rounded-xl shadow-md cursor-pointer border-0 disabled:opacity-50"
-            >
-              通報を送信する
-            </button>
-          </div>
-        </div>
+        <Suspense fallback={null}>
+          <ReportModal
+            styles={styles}
+            customCardStyle={getCustomInlineStyle('card')}
+            isPending={isPending}
+            reportTarget={reportTarget}
+            reportReason={reportReason}
+            setReportReason={setReportReason}
+            onClose={() => { setIsReportModalOpen(false); setReportReason(''); setReportTarget(null); }}
+            onSubmit={async () => {
+              if (!reportReason.trim()) return;
+              setIsPending(true);
+              try {
+                const rId = 'rep_' + Date.now();
+                await fb.setDoc(getDocRef('reports', rId), {
+                  reporter: loginUser?.id || 'anon',
+                  targetId: reportTarget.id,
+                  targetType: reportTarget.type,
+                  targetUser: reportTarget.u,
+                  targetContent: reportTarget.t,
+                  reason: reportReason.trim(),
+                  time: Date.now(),
+                  status: 'pending',
+                });
+                showToast('通報を送信しました。運営チームで確認します。');
+                setReportReason('');
+                setReportTarget(null);
+                setIsReportModalOpen(false);
+              } catch (e) {
+                showToast("送信に失敗しました" + e);
+              } finally {
+                setIsPending(false);
+              }
+            }}
+          />
+        </Suspense>
       )}
 
       {/* 各種モーダル */}
@@ -14309,386 +14355,76 @@ export default function App() {
       {renderPolicyModal()}
 
       {/* LINE風 コンテキストメニュー & リアクション overlay */}
-      {lineContextMenuMsg && (() => {
-        const m = lineContextMenuMsg;
-        const isMe = m.u === loginUser?.id;
-        const isAnon = !!m.isAnonymous;
-        const isCurrentlyPinned = !!m.isPinned;
-        const previewText = getDisplayMessageText(m);
-        const previewImg = getDisplayMessageImage(m);
-        const closeContextMenu = () => {
-          setLineContextMenuMsg(null);
-          setShowAllReactionEmojis(false);
-          setCustomReactionEmoji('');
-        };
-        const ALL_REACTION_EMOJIS = [
-          '👍', '❤️', '😂', '🥹', '😍', '🤣', '😊', '😭', '🙏', '🎉', '🔥', '✨',
-          '💯', '👀', '🫡', '🤔', '🫠', '🥳', '🫶', '👏', '🙌', '🤝', '💪', '😮',
-          '😱', '😡', '😴', '🤯', '😇', '😎', '🥺', '💀', '👻', '🤡', '🐱', '🐶',
-          '🐻', '🐰', '🦊', '🐼', '🐸', '🐣', '🍕', '🍜', '🍣', '🍰', '🍦', '🧁',
-          '☕', '🧋', '🍺', '🍓', '🌸', '🍀', '🌈', '⭐', '🌙', '⚡', '🎵', '🎤',
-          '🎮', '⚽', '📚', '💡', '📌', '✅', '❌', '❓', '❗', '👑', '💎', '🎁'
-        ];
-        
-        return (
-          <div 
-            onClick={closeContextMenu} 
-            className="fixed inset-0 z-[9999] bg-black/60 backdrop-blur-sm flex flex-col items-center justify-center p-4 select-none animate-fadeIn overflow-y-auto"
-          >
-            {/* Context Menu Container */}
-            <div 
-              onClick={(e) => e.stopPropagation()} 
-              className="w-full max-w-sm flex flex-col items-center gap-3.5 animate-scaleUp my-auto"
-            >
-              
-              {/* Emoji Reactions Bar */}
-              <div className="bg-[#1c1c1e] border border-white/10 rounded-full px-3.5 py-2 flex items-center gap-3.5 shadow-2xl">
-                {['🐱', '🍦', '🧁', '👎', '🎤', '🔥'].map(emoji => {
-                  const hasReacted = (m.reactions?.[emoji] || []).includes(loginUser?.id);
-                  return (
-                    <button
-                      key={emoji}
-                      onClick={() => {
-                        handleToggleReaction(m, emoji);
-                        closeContextMenu();
-                      }}
-                      className="text-2xl hover:scale-125 transition-transform duration-150 cursor-pointer bg-transparent border-0 p-0 flex items-center justify-center relative"
-                      title={`${emoji} でリアクション`}
-                    >
-                      {emoji}
-                      {hasReacted && (
-                        <span className="absolute -bottom-1 -right-1 w-2 h-2 bg-purple-500 rounded-full ring-1 ring-white" />
-                      )}
-                    </button>
-                  );
-                })}
-                <button
-                  type="button"
-                  onClick={() => setShowAllReactionEmojis(v => !v)}
-                  className={`w-8 h-8 rounded-full flex items-center justify-center border-0 cursor-pointer transition ${
-                    showAllReactionEmojis
-                      ? 'bg-purple-600 text-white'
-                      : 'bg-white/10 hover:bg-white/20 text-zinc-200'
-                  }`}
-                  title="すべての絵文字から選ぶ"
-                >
-                  <Icon name={showAllReactionEmojis ? 'X' : 'Plus'} size={16} />
-                </button>
-              </div>
-
-              {/* Extended Any-Emoji Reaction Picker */}
-              {showAllReactionEmojis && (
-                <div className="w-full bg-[#1c1c1e] border border-white/10 rounded-3xl p-3 shadow-2xl space-y-2.5">
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const picked = extractSingleReactionEmoji(customReactionEmoji);
-                      if (!picked) return;
-                      handleToggleReaction(m, picked);
-                      closeContextMenu();
-                    }}
-                    className="flex gap-1.5"
-                  >
-                    <input
-                      type="text"
-                      value={customReactionEmoji}
-                      onChange={(e) => setCustomReactionEmoji(e.target.value)}
-                      placeholder="キーボードから好きな絵文字を入力..."
-                      className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-zinc-900 border border-white/15 text-white text-sm outline-none focus:border-purple-500"
-                    />
-                    <button
-                      type="submit"
-                      disabled={!customReactionEmoji.trim()}
-                      className="px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 text-white text-xs font-black border-0 cursor-pointer shrink-0 transition"
-                    >
-                      追加
-                    </button>
-                  </form>
-                  <div className="grid grid-cols-8 gap-1 max-h-40 overflow-y-auto pr-0.5">
-                    {ALL_REACTION_EMOJIS.map((emoji) => {
-                      const hasReacted = (m.reactions?.[emoji] || []).includes(loginUser?.id);
-                      return (
-                        <button
-                          key={emoji}
-                          type="button"
-                          onClick={() => {
-                            handleToggleReaction(m, emoji);
-                            closeContextMenu();
-                          }}
-                          className={`text-xl py-1.5 rounded-xl border-0 cursor-pointer transition hover:scale-115 flex items-center justify-center ${
-                            hasReacted ? 'bg-purple-600/40 ring-1 ring-purple-400' : 'bg-transparent hover:bg-white/10'
-                          }`}
-                        >
-                          {emoji}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* Message Preview (Decrypted) */}
-              <div className={`p-4 rounded-[22px] max-w-[85%] text-sm break-words [overflow-wrap:anywhere] shadow-xl select-all ${
-                isMe 
-                  ? 'bg-purple-600 text-white rounded-tr-[4px] self-end ml-12' 
-                  : 'bg-zinc-800 text-zinc-100 rounded-tl-[4px] self-start mr-12'
-              }`} style={isMe ? getCustomInlineStyle('primary') : {}}>
-                {previewImg && (
-                  <img src={previewImg} className="max-w-full max-h-40 object-contain rounded-xl mb-2" referrerPolicy="no-referrer" />
-                )}
-                {m.isSticker ? (
-                  previewText.startsWith('data:') && sanitizeImageSrc(previewText) ? (
-                    <img src={sanitizeImageSrc(previewText)!} className="max-w-[120px] rounded-xl" referrerPolicy="no-referrer" />
-                  ) : (
-                    <span className="text-3xl inline-block">{previewText}</span>
-                  )
-                ) : (
-                  previewText && <p className="whitespace-pre-wrap leading-relaxed">{renderTextWithLinksAndTags(previewText, isMe)}</p>
-                )}
-              </div>
-
-              {/* Action Menu Options Grid */}
-              <div className="bg-[#1c1c1e] border border-white/10 rounded-3xl p-3 w-72 shadow-2xl flex flex-col divide-y divide-white/5 overflow-hidden">
-                <button
-                  onClick={() => {
-                    navigator.clipboard.writeText(previewText || previewImg || 'スタンプ');
-                    showToast("コピーしました 📋");
-                    closeContextMenu();
-                  }}
-                  className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-zinc-200 hover:text-white flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
-                >
-                  <Icon name="Copy" size={14} className="text-zinc-400" />
-                  <span>コピー</span>
-                </button>
-                
-                <button
-                  onClick={async () => {
-                    try {
-                      await fb.upd(getDocRef('messages', m.id), { isPinned: !isCurrentlyPinned });
-                      showToast(!isCurrentlyPinned ? "メッセージを固定しました 📌" : "メッセージの固定を解除しました");
-                    } catch (err: any) {
-                      console.warn("Firestore error on message pin", err);
-                      const updatedMessages = allMessages.map(msg => msg.id === m.id ? { ...msg, isPinned: !isCurrentlyPinned } : msg);
-                      setAllMessages(updatedMessages);
-                      safeStorage.setItem('wase_all_messages', JSON.stringify(updatedMessages));
-                      showToast(!isCurrentlyPinned ? "⚠️DB一時制限: ローカルで固定しました" : "⚠️DB一時制限: ローカルで解除しました");
-                    }
-                    closeContextMenu();
-                  }}
-                  className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-zinc-200 hover:text-white flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
-                >
-                  <Icon name="Pin" size={14} className={isCurrentlyPinned ? "text-purple-400 fill-current" : "text-zinc-400"} />
-                  <span>{isCurrentlyPinned ? 'ピン留め解除' : 'ピン留め'}</span>
-                </button>
-
-                {isMe && !m.isSticker && !m.pollId && !m.giftId && (
-                  <button
-                    onClick={() => {
-                      const msgTarget = m;
-                      closeContextMenu();
-                      openEditPostModal({ kind: 'message', item: msgTarget });
-                    }}
-                    className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-purple-300 hover:text-purple-200 flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
-                  >
-                    <Icon name="Edit3" size={14} className="text-purple-400" />
-                    <span>メッセージを編集</span>
-                  </button>
-                )}
-
-                {(isMe || isAdmin) && (
-                  <button
-                    onClick={() => {
-                      setConfirmDeleteTarget(m);
-                      closeContextMenu();
-                    }}
-                    className="w-full py-3.5 px-4 text-left hover:bg-rose-900/20 text-rose-400 hover:text-rose-300 flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
-                  >
-                    <Icon name="Trash2" size={14} className="text-rose-400" />
-                    <span>メッセージを完全削除</span>
-                  </button>
-                )}
-
-                {!isMe && (
-                  <button
-                    onClick={() => {
-                      if (!loginUser) return showToast("ログインしていません");
-                      setReportTarget({ id: m.id, type: 'message', u: m.u, t: previewText || previewImg || m.isSticker });
-                      setIsReportModalOpen(true);
-                      closeContextMenu();
-                    }}
-                    className="w-full py-3.5 px-4 text-left hover:bg-rose-900/10 text-rose-400 hover:text-rose-300 flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
-                  >
-                    <Icon name="Flag" size={14} className="text-rose-400" />
-                    <span>このメッセージを通報する</span>
-                  </button>
-                )}
-
-                <button
-                  onClick={() => {
-                    const sourceText = previewText;
-                    const parsedExisting = parseQuotedReplyMessage(sourceText);
-                    const cleanSourceText = parsedExisting ? parsedExisting.bodyText : (sourceText || '');
-                    const preview = m.isSticker
-                      ? '[スタンプ]'
-                      : cleanSourceText
-                      ? (cleanSourceText.length > 32 ? cleanSourceText.substring(0, 32) + '...' : cleanSourceText)
-                      : previewImg
-                      ? '[メディアファイル]'
-                      : 'メッセージ';
-                    setReplyingToMsg({
-                      u: m.isAnonymous ? '匿名' : m.u,
-                      preview,
-                      roomId: m.roomId || room,
-                    });
-                    closeContextMenu();
-                    requestAnimationFrame(() => chatMessageInputRef.current?.focus());
-                  }}
-                  className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-zinc-200 hover:text-white flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
-                >
-                  <Icon name="CornerUpLeft" size={14} className="text-zinc-400" />
-                  <span>リプライ</span>
-                </button>
-
-                <button
-                  onClick={() => {
-                    const msgTarget = m;
-                    closeContextMenu();
-                    handleSaveOrOpenBookmark('message', msgTarget, msgTarget.roomId || room);
-                  }}
-                  className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-amber-300 hover:text-amber-200 flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
-                >
-                  <Icon name="Bookmark" size={14} className={findExistingBookmark('message', m.id) ? "text-amber-400 fill-current" : "text-amber-400"} />
-                  <span>{findExistingBookmark('message', m.id) ? 'ブックマーク整理・リスト追加' : 'ブックマーク / リストに保存'}</span>
-                </button>
-              </div>
-
-            </div>
-          </div>
-        );
-      })()}
+      {lineContextMenuMsg && (
+        <Suspense fallback={null}>
+          <LineContextMenuModal
+            message={lineContextMenuMsg}
+            loginUserId={loginUser?.id}
+            isAdmin={isAdmin}
+            room={room}
+            getDisplayMessageText={getDisplayMessageText}
+            getDisplayMessageImage={getDisplayMessageImage}
+            renderTextWithLinksAndTags={renderTextWithLinksAndTags}
+            getCustomInlineStyle={getCustomInlineStyle}
+            isBookmarked={Boolean(findExistingBookmark('message', lineContextMenuMsg.id))}
+            extractSingleReactionEmoji={extractSingleReactionEmoji}
+            parseQuotedReplyMessage={parseQuotedReplyMessage}
+            onClose={() => setLineContextMenuMsg(null)}
+            onToggleReaction={handleToggleReaction}
+            onCopyText={(txt) => {
+              navigator.clipboard.writeText(txt);
+              showToast("コピーしました 📋");
+            }}
+            onTogglePinMessage={async (m, nextPinned) => {
+              try {
+                await fb.upd(getDocRef('messages', m.id), { isPinned: nextPinned });
+                showToast(nextPinned ? "メッセージを固定しました 📌" : "メッセージの固定を解除しました");
+              } catch (err: any) {
+                console.warn("Firestore error on message pin", err);
+                const updatedMessages = allMessages.map(msg => msg.id === m.id ? { ...msg, isPinned: nextPinned } : msg);
+                setAllMessages(updatedMessages);
+                persistMessagesLight(updatedMessages, safeStorage);
+                showToast(nextPinned ? "⚠️DB一時制限: ローカルで固定しました" : "⚠️DB一時制限: ローカルで解除しました");
+              }
+            }}
+            onEditMessage={(m) => openEditPostModal({ kind: 'message', item: m })}
+            onRequestDelete={(m) => setConfirmDeleteTarget(m)}
+            onRequestReport={(m, preview) => {
+              if (!loginUser) return showToast("ログインしていません");
+              setReportTarget({ id: m.id, type: 'message', u: m.u, t: preview });
+              setIsReportModalOpen(true);
+            }}
+            onReplyToMessage={(replyInfo) => {
+              setReplyingToMsg(replyInfo);
+              requestAnimationFrame(() => chatMessageInputRef.current?.focus());
+            }}
+            onSaveOrOpenBookmark={(m) => handleSaveOrOpenBookmark('message', m, m.roomId || room)}
+          />
+        </Suspense>
+      )}
 
       {/* 投稿・メッセージ編集モーダル */}
       {editingPostTarget && (
-        <div
-          onClick={() => !isPending && setEditingPostTarget(null)}
-          className="fixed inset-0 z-[99990] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-md rounded-3xl border ${styles.bgCard} ${styles.borderMain} shadow-2xl p-5 space-y-4`}
-            style={getCustomInlineStyle('card')}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-black flex items-center gap-2">
-                <Icon name="Edit3" size={16} className="text-purple-500" />
-                <span>
-                  {editingPostTarget.kind === 'message'
-                    ? 'メッセージを編集'
-                    : editingPostTarget.kind === 'tweet'
-                    ? 'タイムライン投稿を編集'
-                    : editingPostTarget.kind === 'reply'
-                    ? '返信を編集'
-                    : 'ブログを編集'}
-                </span>
-              </h3>
-              <button
-                type="button"
-                disabled={isPending}
-                onClick={() => setEditingPostTarget(null)}
-                className="p-1.5 rounded-full text-slate-400 hover:text-slate-600 dark:hover:text-white bg-transparent border-0 cursor-pointer"
-                aria-label="閉じる"
-              >
-                <Icon name="X" size={18} />
-              </button>
-            </div>
-
-            {editingPostTarget.kind === 'blog' ? (
-              <div className="space-y-3">
-                <input
-                  type="text"
-                  value={editBlogTitle}
-                  onChange={(e) => setEditBlogTitle(e.target.value.slice(0, 120))}
-                  placeholder="タイトル"
-                  className={`w-full px-3.5 py-2.5 rounded-xl border text-sm font-bold outline-none focus:ring-2 focus:ring-purple-500/40 ${styles.bgInput}`}
-                />
-                <input
-                  type="text"
-                  value={editBlogList}
-                  onChange={(e) => setEditBlogList(e.target.value.slice(0, 64))}
-                  placeholder="リスト名・シリーズ名（任意）"
-                  className={`w-full px-3.5 py-2 rounded-xl border text-xs font-bold outline-none focus:ring-2 focus:ring-purple-500/40 ${styles.bgInput}`}
-                />
-                <textarea
-                  value={editBlogContent}
-                  onChange={(e) => setEditBlogContent(e.target.value.slice(0, 30000))}
-                  rows={8}
-                  placeholder="本文を入力..."
-                  className={`w-full px-3.5 py-2.5 rounded-xl border text-xs font-medium outline-none focus:ring-2 focus:ring-purple-500/40 resize-y ${styles.bgInput}`}
-                />
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <textarea
-                  value={editPostText}
-                  onChange={(e) => {
-                    const limit =
-                      editingPostTarget.kind === 'tweet'
-                        ? 200
-                        : editingPostTarget.kind === 'reply'
-                        ? 500
-                        : 950;
-                    setEditPostText(e.target.value.slice(0, limit));
-                  }}
-                  rows={4}
-                  placeholder="内容を入力..."
-                  className={`w-full px-3.5 py-2.5 rounded-2xl border text-[16px] sm:text-sm font-medium outline-none focus:ring-2 focus:ring-purple-500/40 resize-none ${styles.bgInput}`}
-                />
-                <div className="flex items-center justify-between text-[11px] text-slate-400 font-bold">
-                  <span>
-                    {editPostText.length} /{' '}
-                    {editingPostTarget.kind === 'tweet'
-                      ? 200
-                      : editingPostTarget.kind === 'reply'
-                      ? 500
-                      : 950}
-                  </span>
-                  {editingPostTarget.kind === 'tweet' && (
-                    <select
-                      value={editPostVisibility}
-                      onChange={(e) => setEditPostVisibility(e.target.value as any)}
-                      className={`px-2.5 py-1 rounded-xl border text-[11px] font-bold outline-none ${styles.bgInput}`}
-                    >
-                      <option value="public">🌐 全体公開</option>
-                      <option value="followers">👥 フォロワーのみ</option>
-                      <option value="mutual">🤝 相互フォローのみ</option>
-                      <option value="following">➡️ フォロー中のみ</option>
-                    </select>
-                  )}
-                </div>
-              </div>
-            )}
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={isPending}
-                onClick={() => setEditingPostTarget(null)}
-                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-500 hover:bg-slate-500/10 bg-transparent border-0 cursor-pointer"
-              >
-                キャンセル
-              </button>
-              <button
-                type="button"
-                disabled={isPending}
-                onClick={handleSaveEditedPost}
-                className="px-5 py-2 rounded-xl text-xs font-black bg-purple-600 hover:bg-purple-700 disabled:opacity-60 text-white border-0 cursor-pointer shadow-md transition"
-                style={getCustomInlineStyle('primary')}
-              >
-                {isPending ? '保存中...' : '変更を保存'}
-              </button>
-            </div>
-          </div>
-        </div>
+        <Suspense fallback={null}>
+          <EditPostModal
+            editingPostTarget={editingPostTarget}
+            isPending={isPending}
+            styles={styles}
+            getCustomInlineStyle={getCustomInlineStyle}
+            editPostText={editPostText}
+            setEditPostText={setEditPostText}
+            editPostVisibility={editPostVisibility}
+            setEditPostVisibility={setEditPostVisibility}
+            editBlogTitle={editBlogTitle}
+            setEditBlogTitle={setEditBlogTitle}
+            editBlogList={editBlogList}
+            setEditBlogList={setEditBlogList}
+            editBlogContent={editBlogContent}
+            setEditBlogContent={setEditBlogContent}
+            onClose={() => setEditingPostTarget(null)}
+            onSave={handleSaveEditedPost}
+          />
+        </Suspense>
       )}
 
       {/* 写真拡大・端末側高画質復元モーダル */}
@@ -14955,115 +14691,31 @@ export default function App() {
 
       {/* LINE風 トーク操作アクションシート（非表示 / 再表示 / 自分のみ削除） */}
       {isMandatoryE2eeModalOpen && loginUser && (
-        <div className="fixed inset-0 z-[150] bg-black/75 backdrop-blur-md flex items-center justify-center p-4 animate-fadeIn">
-          <div
-            className={`w-full max-w-md rounded-3xl border shadow-2xl p-6 space-y-4 ${styles.bgCard} ${styles.borderMain}`}
-            style={getCustomInlineStyle('card')}
-          >
-            <div className="flex items-center gap-3 border-b pb-3 border-emerald-500/25">
-              <div className="p-2.5 rounded-2xl bg-emerald-500/15 text-emerald-500 shrink-0">
-                <Icon name="ShieldCheck" size={24} />
-              </div>
-              <div>
-                <h3 className="text-sm font-black text-emerald-700 dark:text-emerald-300">
-                  E2EEゼロ知識暗号化・秘密鍵の初期設定
-                </h3>
-                <p className="text-[10px] font-bold text-slate-400 mt-0.5">
-                  @{loginUser.id} のセキュリティ保護（必須）
-                </p>
-              </div>
-            </div>
-
-            <div className="space-y-3 text-xs font-medium leading-relaxed text-slate-600 dark:text-slate-300">
-              <p>
-                Wasechatでは、あなたの大切なDMやプライベートメッセージをエンドツーエンド暗号化（E2EE）で完全保護しています。
-              </p>
-              <p>
-                ブラウザデータの削除や機種変更時にもメッセージを読めるよう、<strong>あなた専用の復元パスフレーズ（8文字以上）</strong>を設定してクラウドにゼロ知識バックアップを行ってください。（サーバーやソースコードからは一切解読できません）
-              </p>
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleBackupKeyVaultToCloud();
-              }}
-              className="space-y-3 pt-1"
-            >
-              <input
-                type="text"
-                name="username"
-                autoComplete="username"
-                value={`wasechat-e2ee:${loginUser.id}`}
-                readOnly
-                tabIndex={-1}
-                aria-hidden="true"
-                className="hidden"
-              />
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-[11px] font-extrabold text-slate-700 dark:text-slate-200">
-                  復元パスフレーズ（8文字以上）
-                </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const gen = generateRecoveryPassphrase();
-                    setE2eeVaultPassphrase(gen);
-                    setShowE2eeVaultPass(true);
-                    handleCopyE2eeText(gen, 'ゼロ知識リカバリーパスフレーズ');
-                  }}
-                  className="text-[10.5px] font-black text-purple-600 dark:text-purple-400 hover:underline bg-transparent border-0 p-0 cursor-pointer"
-                >
-                  ランダム生成＆コピー
-                </button>
-              </div>
-              <div className="flex gap-1.5">
-                <input
-                  type={showE2eeVaultPass ? 'text' : 'password'}
-                  name="e2ee-vault-passphrase"
-                  autoComplete="new-password"
-                  value={e2eeVaultPassphrase}
-                  onChange={(e) => setE2eeVaultPassphrase(e.target.value)}
-                  placeholder="8文字以上のパスフレーズを入力..."
-                  className={`flex-1 min-w-0 px-3.5 py-2.5 rounded-xl text-xs font-mono border outline-none ${
-                    theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
-                  }`}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowE2eeVaultPass((v) => !v)}
-                  className={`px-3 py-2.5 rounded-xl text-xs font-bold border cursor-pointer shrink-0 ${
-                    theme === 'dark' ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-200 text-slate-700'
-                  }`}
-                >
-                  {showE2eeVaultPass ? '隠す' : '表示'}
-                </button>
-              </div>
-
-              <div className="pt-2 space-y-2">
-                <button
-                  type="submit"
-                  disabled={e2eeVaultBusy || e2eeVaultPassphrase.trim().length < 8}
-                  className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-black border-0 cursor-pointer transition shadow-md flex items-center justify-center gap-2"
-                >
-                  <Icon name="ShieldCheck" size={16} />
-                  {e2eeVaultBusy ? '暗号化して保存中...' : 'このパスフレーズで暗号化して開始'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    safeStorage.setItem('wase_mandatory_e2ee_seen_' + loginUser.id, '1');
-                    setIsMandatoryE2eeModalOpen(false);
-                    showToast('⚠️ 端末内のみの保管で開始しました（設定画面からいつでもバックアップできます）');
-                  }}
-                  className="w-full py-2 px-3 rounded-xl bg-transparent hover:bg-slate-500/10 text-slate-500 dark:text-slate-400 text-[11px] font-bold border-0 cursor-pointer transition"
-                >
-                  今回はこの端末内のみで開始（スキップ）
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <Suspense fallback={null}>
+          <MandatoryE2eeModal
+            loginUser={loginUser}
+            styles={styles}
+            theme={theme}
+            customCardStyle={getCustomInlineStyle('card')}
+            e2eeVaultBusy={e2eeVaultBusy}
+            e2eeVaultPassphrase={e2eeVaultPassphrase}
+            setE2eeVaultPassphrase={setE2eeVaultPassphrase}
+            showE2eeVaultPass={showE2eeVaultPass}
+            setShowE2eeVaultPass={setShowE2eeVaultPass}
+            onGeneratePassphrase={() => {
+              const gen = generateRecoveryPassphrase();
+              setE2eeVaultPassphrase(gen);
+              setShowE2eeVaultPass(true);
+              handleCopyE2eeText(gen, 'ゼロ知識リカバリーパスフレーズ');
+            }}
+            onBackupVault={() => { void handleBackupKeyVaultToCloud(); }}
+            onSkip={() => {
+              safeStorage.setItem('wase_mandatory_e2ee_seen_' + loginUser.id, '1');
+              setIsMandatoryE2eeModalOpen(false);
+              showToast('⚠️ 端末内のみの保管で開始しました（設定画面からいつでもバックアップできます）');
+            }}
+          />
+        </Suspense>
       )}
 
       {/* LINE風 トーク操作アクションシート（非表示 / 再表示 / 自分のみ削除） */}
@@ -15326,6 +14978,22 @@ export default function App() {
             onConfirmShare={handleShareBookmarkListToRoom}
             styles={styles}
             primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+          />
+        </Suspense>
+      )}
+
+      {isScheduledModalOpen && (
+        <Suspense fallback={null}>
+          <ScheduledPostsModal
+            isOpen={isScheduledModalOpen}
+            onClose={() => setIsScheduledModalOpen(false)}
+            items={scheduledPosts}
+            onSendNow={handleSendScheduledNow}
+            onReschedule={handleRescheduleItem}
+            onCancel={handleCancelScheduledItem}
+            styles={styles}
+            theme={theme}
+            customCardStyle={getCustomInlineStyle('card')}
           />
         </Suspense>
       )}
