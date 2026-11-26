@@ -3,7 +3,10 @@ export type InboxNotificationType =
   | 'mention_reply'
   | 'mention_message'
   | 'reply_tweet'
-  | 'like_tweet';
+  | 'like_tweet'
+  | 'cheer_tweet'
+  | 'cheer_blog'
+  | 'sticker_react';
 
 export interface InboxNotificationItem {
   id: string;

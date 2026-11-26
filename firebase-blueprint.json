@@ -42,7 +42,16 @@
         "followers": { "type": "object" },
         "roles": { "type": "array", "maxItems": 20 },
         "timelineVisibility": { "type": "string", "enum": ["public", "mutual", "followers", "following"] },
-        "mutedRooms": { "type": "object", "description": "Map of roomId to mute expiration timestamp in ms (-1 for indefinite)." }
+        "mutedRooms": { "type": "object", "description": "Map of roomId to mute expiration timestamp in ms (-1 for indefinite)." },
+        "unlockedFrames": { "type": "object", "maxLength": 100 },
+        "appliedTweetFrameId": { "type": "string", "maxLength": 64 },
+        "appliedBlogFrameId": { "type": "string", "maxLength": 64 },
+        "lastCheerTxId": { "type": "string", "maxLength": 128 },
+        "lastMissionKey": { "type": "string", "maxLength": 64 },
+        "lastTweetMissionAt": { "type": "object", "description": "Server timestamp for daily timeline mission cooldown." },
+        "lastBlogMissionAt": { "type": "object", "description": "Server timestamp for daily blog mission cooldown." },
+        "lastReactMissionAt": { "type": "object", "description": "Server timestamp for daily sticker reaction mission cooldown." },
+        "missionHistory": { "type": "object", "maxLength": 50 }
       },
       "required": ["id", "time"]
     },
@@ -112,7 +121,13 @@
         "isSticker": { "type": "boolean" },
         "isAnonymous": { "type": "boolean" },
         "likes": { "type": "object", "maxLength": 2000 },
-        "visibility": { "type": "string", "enum": ["public", "mutual", "followers", "following"] }
+        "visibility": { "type": "string", "enum": ["public", "mutual", "followers", "following"] },
+        "editedAt": { "type": "number" },
+        "stickerReactions": { "type": "object", "maxLength": 30 },
+        "frameId": { "type": "string", "maxLength": 64 },
+        "challengeTag": { "type": "string", "maxLength": 48 },
+        "cheerTotal": { "type": "integer" },
+        "lastCheerTxId": { "type": "string", "maxLength": 128 }
       },
       "required": ["id", "u", "t", "time"]
     },
@@ -268,7 +283,12 @@
         "listName": { "type": "string", "maxLength": 64 },
         "likes": { "type": "object" },
         "comments": { "type": "array", "maxLength": 500 },
-        "editedAt": { "type": "number" }
+        "editedAt": { "type": "number" },
+        "stickerReactions": { "type": "object", "maxLength": 30 },
+        "frameId": { "type": "string", "maxLength": 64 },
+        "challengeTag": { "type": "string", "maxLength": 48 },
+        "cheerTotal": { "type": "integer" },
+        "lastCheerTxId": { "type": "string", "maxLength": 128 }
       },
       "required": ["id", "u", "title", "content", "time"]
     },
@@ -415,7 +435,7 @@
         "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "senderId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "minLength": 1, "maxLength": 48 },
         "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "type": { "type": "string", "enum": ["mention_tweet", "mention_reply", "mention_message", "reply_tweet", "like_tweet"] },
+        "type": { "type": "string", "enum": ["mention_tweet", "mention_reply", "mention_message", "reply_tweet", "like_tweet", "cheer_tweet", "cheer_blog", "sticker_react"] },
         "sourceId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "minLength": 1, "maxLength": 128 },
         "parentId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "roomId": { "type": "string", "maxLength": 128 },
@@ -426,6 +446,60 @@
         "createdAt": { "type": "number" }
       },
       "required": ["id", "recipientId", "recipientUid", "senderId", "senderUid", "type", "sourceId", "excerpt", "isRead", "createdAt"]
+    },
+    "PublicCheer": {
+      "title": "PublicCheer",
+      "description": "Escrowed peer-to-peer Wasechat coin cheers on public timeline posts and blogs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^cheer_[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "fromUser": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 48 },
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toUser": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 48 },
+        "toUid": { "type": "string", "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["tweet", "blog"] },
+        "targetId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "minLength": 1, "maxLength": 128 },
+        "amount": { "type": "integer" },
+        "message": { "type": "string", "maxLength": 140 },
+        "status": { "type": "string", "enum": ["pending", "claimed", "cancelled"] },
+        "createdAt": { "type": "number" },
+        "claimedAt": { "type": "number" },
+        "claimedByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "fromUser", "fromUid", "toUser", "targetType", "targetId", "amount", "message", "status", "createdAt"]
+    },
+    "SpotlightBoost": {
+      "title": "SpotlightBoost",
+      "description": "Coin-funded featured spotlight promotion for timeline posts or blog articles.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^spot_[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["tweet", "blog"] },
+        "targetId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "minLength": 1, "maxLength": 128 },
+        "authorId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 48 },
+        "sponsorId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 48 },
+        "sponsorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "amount": { "type": "integer" },
+        "createdAt": { "type": "number" },
+        "expiresAt": { "type": "number" }
+      },
+      "required": ["id", "targetType", "targetId", "authorId", "sponsorId", "sponsorUid", "amount", "createdAt", "expiresAt"]
+    },
+    "ShopFrame": {
+      "title": "ShopFrame",
+      "description": "Zero-image CSS-token decorative card frames sold in the shop for timeline posts and blog articles.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "price": { "type": "number" },
+        "icon": { "type": "string", "maxLength": 32 },
+        "creator": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 48 },
+        "frameConfig": { "type": "object" },
+        "time": { "type": "number" },
+        "salesCount": { "type": "integer" }
+      },
+      "required": ["id", "name", "price", "frameConfig"]
     }
   },
   "firestore": {
@@ -524,6 +598,18 @@
     "/artifacts/{appId}/public/data/e2ee_key_vaults/{userId}": {
       "schema": "E2eeKeyVault",
       "description": "Owner-only encrypted E2EE private key vault for secure multi-device synchronization."
+    },
+    "/artifacts/{appId}/public/data/public_cheers/{cheerId}": {
+      "schema": "PublicCheer",
+      "description": "Escrowed public coin cheers on timeline posts and blogs."
+    },
+    "/artifacts/{appId}/public/data/spotlight_boosts/{boostId}": {
+      "schema": "SpotlightBoost",
+      "description": "Coin-funded featured spotlight promotions for timeline posts and blogs."
+    },
+    "/artifacts/{appId}/public/data/shop_frames/{frameId}": {
+      "schema": "ShopFrame",
+      "description": "Zero-image CSS-token decorative frames sold in the shop."
     }
   }
 }
