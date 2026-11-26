@@ -16,9 +16,11 @@ export const E2EE_IMAGE_PREFIX = 'e2eeimg:v1:';
 const USER_KEYPAIR_STORAGE_PREFIX = 'wase_e2ee_kp_v1_';
 const ROOM_KEYS_STORAGE_PREFIX = 'wase_e2ee_room_keys_v1_';
 const IDB_USER_KEYPAIR_PREFIX = 'e2ee_kp:';
+const IDB_KEYPAIR_HISTORY_PREFIX = 'e2ee_kp_hist:';
 const IDB_ROOM_KEYS_PREFIX = 'e2ee_rooms:';
 
 const memoryKeyPairCache = new Map<string, StoredE2eeKeyPair>();
+const memoryKeyPairHistoryCache = new Map<string, StoredE2eeKeyPair[]>();
 const memoryRoomKeysCache = new Map<string, Record<string, string>>();
 
 export interface StoredE2eeKeyPair {
@@ -73,6 +75,57 @@ export function extractUserE2eePubKey(userRecord: any): string {
   return trimmed;
 }
 
+export async function recordUserE2eeKeyPairHistory(
+  userId: string,
+  kp: StoredE2eeKeyPair | null | undefined
+): Promise<StoredE2eeKeyPair[]> {
+  if (!userId || !kp?.pubB64 || !kp?.privJwk || !kp?.pubJwk) {
+    return memoryKeyPairHistoryCache.get(userId) || [];
+  }
+  const idbSlot = `${IDB_KEYPAIR_HISTORY_PREFIX}${userId}`;
+  let list = memoryKeyPairHistoryCache.get(userId);
+  if (!list) {
+    try {
+      const sealed = await unsealJsonFromSecureVault<StoredE2eeKeyPair[]>(idbSlot, `kp_hist:${userId}`);
+      list = Array.isArray(sealed) ? sealed : [];
+    } catch {
+      list = [];
+    }
+  }
+  const deduped = [
+    kp,
+    ...list.filter((item) => item && item.pubB64 && item.pubB64 !== kp.pubB64 && item.privJwk && item.pubJwk),
+  ].slice(0, 6);
+  memoryKeyPairHistoryCache.set(userId, deduped);
+  void sealJsonInSecureVault(idbSlot, deduped, `kp_hist:${userId}`);
+  return deduped;
+}
+
+export async function getUserE2eeKeyPairHistory(userId: string): Promise<StoredE2eeKeyPair[]> {
+  if (!userId) return [];
+  let list = memoryKeyPairHistoryCache.get(userId);
+  if (!list) {
+    try {
+      const sealed = await unsealJsonFromSecureVault<StoredE2eeKeyPair[]>(
+        `${IDB_KEYPAIR_HISTORY_PREFIX}${userId}`,
+        `kp_hist:${userId}`
+      );
+      list = Array.isArray(sealed)
+        ? sealed.filter((item) => item && item.pubB64 && item.privJwk && item.pubJwk)
+        : [];
+    } catch {
+      list = [];
+    }
+    memoryKeyPairHistoryCache.set(userId, list);
+  }
+  const active = memoryKeyPairCache.get(userId);
+  if (active && active.pubB64 && !list.some((x) => x.pubB64 === active.pubB64)) {
+    list = [active, ...list].slice(0, 6);
+    memoryKeyPairHistoryCache.set(userId, list);
+  }
+  return list;
+}
+
 export async function getOrCreateUserE2eeKeyPair(userId: string): Promise<StoredE2eeKeyPair | null> {
   if (!userId || !isE2eeSupported()) return null;
   const memCached = memoryKeyPairCache.get(userId);
@@ -88,6 +141,7 @@ export async function getOrCreateUserE2eeKeyPair(userId: string): Promise<Stored
     const sealed = await unsealJsonFromSecureVault<StoredE2eeKeyPair>(idbSlot, userId);
     if (sealed && sealed.v === 1 && sealed.pubB64 && sealed.privJwk && sealed.pubJwk) {
       memoryKeyPairCache.set(userId, sealed);
+      void recordUserE2eeKeyPairHistory(userId, sealed);
       // Ensure any stale legacy plaintext copy is scrubbed
       safeStorage.removeItem(storageKey);
       return sealed;
@@ -102,6 +156,7 @@ export async function getOrCreateUserE2eeKeyPair(userId: string): Promise<Stored
       if (parsed && parsed.v === 1 && parsed.pubB64 && parsed.privJwk && parsed.pubJwk) {
         memoryKeyPairCache.set(userId, parsed);
         await sealJsonInSecureVault(idbSlot, parsed, userId);
+        await recordUserE2eeKeyPairHistory(userId, parsed);
         safeStorage.removeItem(storageKey);
         return parsed;
       }
@@ -130,6 +185,7 @@ export async function getOrCreateUserE2eeKeyPair(userId: string): Promise<Stored
     };
     memoryKeyPairCache.set(userId, record);
     await sealJsonInSecureVault(idbSlot, record, userId);
+    await recordUserE2eeKeyPairHistory(userId, record);
     safeStorage.removeItem(storageKey);
     return record;
   } catch (err) {
@@ -195,6 +251,7 @@ export async function importUserE2eeBackup(
     };
     memoryKeyPairCache.set(userId, record);
     await sealJsonInSecureVault(`${IDB_USER_KEYPAIR_PREFIX}${userId}`, record, userId);
+    await recordUserE2eeKeyPairHistory(userId, record);
     safeStorage.removeItem(USER_KEYPAIR_STORAGE_PREFIX + userId);
     return { ok: true, pubB64: record.pubB64 };
   } catch {
@@ -554,6 +611,8 @@ export async function encryptImageWithinLimit(
   }
 }
 
+const decryptResultCache = new Map<string, Record<string, any>>();
+
 export async function decryptRecordFields<T extends Record<string, any>>(
   aesKey: CryptoKey | null,
   item: T,
@@ -562,7 +621,16 @@ export async function decryptRecordFields<T extends Record<string, any>>(
   aad: string
 ): Promise<T> {
   if (!item || !aesKey) return item;
+  const textSig = textFields.map((f) => `${f}:${typeof item[f] === 'string' ? item[f].slice(0, 40) : ''}`).join('|');
+  const imgSig = imgFields.map((f) => `${f}:${typeof item[f] === 'string' ? item[f].slice(0, 40) : ''}`).join('|');
+  const cacheKey = `${aad}|${item.id || ''}|${textSig}|${imgSig}`;
+  const cached = decryptResultCache.get(cacheKey);
+  if (cached) {
+    return { ...item, ...cached };
+  }
+
   let changed = false;
+  const patch: Record<string, any> = {};
   const copy: any = { ...item };
 
   for (const field of textFields) {
@@ -571,6 +639,7 @@ export async function decryptRecordFields<T extends Record<string, any>>(
       const dec = await decryptE2eeText(aesKey, val, aad);
       if (dec !== null) {
         copy[field] = dec;
+        patch[field] = dec;
         changed = true;
       }
     }
@@ -581,9 +650,17 @@ export async function decryptRecordFields<T extends Record<string, any>>(
       const dec = await decryptE2eeImage(aesKey, val, aad);
       if (dec !== null) {
         copy[field] = dec;
+        patch[field] = dec;
         changed = true;
       }
     }
+  }
+  if (changed) {
+    if (decryptResultCache.size > 400) {
+      const firstKey = decryptResultCache.keys().next().value;
+      if (firstKey !== undefined) decryptResultCache.delete(firstKey);
+    }
+    decryptResultCache.set(cacheKey, patch);
   }
   return changed ? (copy as T) : item;
 }
@@ -662,9 +739,10 @@ export async function encryptKeyVaultForCloud(params: {
   ownerUid: string;
   keyPair: StoredE2eeKeyPair;
   roomKeys?: Record<string, string>;
+  keyPairHistory?: StoredE2eeKeyPair[];
   passphrase: string;
 }): Promise<{ ok: boolean; record?: E2eeKeyVaultRecord; error?: string }> {
-  const { userId, ownerUid, keyPair, roomKeys, passphrase } = params;
+  const { userId, ownerUid, keyPair, roomKeys, keyPairHistory, passphrase } = params;
   if (!isE2eeSupported()) {
     return { ok: false, error: 'このブラウザはE2EE暗号化に対応していません' };
   }
@@ -687,24 +765,38 @@ export async function encryptKeyVaultForCloud(params: {
     crypto.getRandomValues(iv);
 
     const wrappingKey = await deriveVaultWrappingKey(userId, cleanPass, salt, VAULT_KDF_ITERATIONS);
-    const payload = JSON.stringify({
-      v: 1,
-      userId,
-      pubB64: keyPair.pubB64,
-      pubJwk: keyPair.pubJwk,
-      privJwk: keyPair.privJwk,
-      roomKeys: roomKeys && typeof roomKeys === 'object' ? roomKeys : {},
-    });
-    const cipherBuf = await crypto.subtle.encrypt(
-      {
-        name: 'AES-GCM',
-        iv: iv as BufferSource,
-        additionalData: new TextEncoder().encode(`e2ee-vault:${userId}`) as BufferSource,
-      },
-      wrappingKey,
-      new TextEncoder().encode(payload)
-    );
-    const ciphertextB64 = bytesToBase64Url(new Uint8Array(cipherBuf));
+    const extraHist = Array.isArray(keyPairHistory)
+      ? keyPairHistory
+          .filter((h) => h && h.pubB64 && h.pubB64 !== keyPair.pubB64 && h.privJwk && h.pubJwk)
+          .slice(0, 4)
+      : [];
+
+    const encryptPayload = async (withHistory: boolean) => {
+      const payload = JSON.stringify({
+        v: 1,
+        userId,
+        pubB64: keyPair.pubB64,
+        pubJwk: keyPair.pubJwk,
+        privJwk: keyPair.privJwk,
+        roomKeys: roomKeys && typeof roomKeys === 'object' ? roomKeys : {},
+        ...(withHistory && extraHist.length > 0 ? { keyPairHistory: extraHist } : {}),
+      });
+      const cipherBuf = await crypto.subtle.encrypt(
+        {
+          name: 'AES-GCM',
+          iv: iv as BufferSource,
+          additionalData: new TextEncoder().encode(`e2ee-vault:${userId}`) as BufferSource,
+        },
+        wrappingKey,
+        new TextEncoder().encode(payload)
+      );
+      return bytesToBase64Url(new Uint8Array(cipherBuf));
+    };
+
+    let ciphertextB64 = await encryptPayload(true);
+    if (ciphertextB64.length > 11500 && extraHist.length > 0) {
+      ciphertextB64 = await encryptPayload(false);
+    }
     if (ciphertextB64.length > 12000) {
       return { ok: false, error: '鍵データのサイズ上限を超えました' };
     }
@@ -782,6 +874,15 @@ export async function decryptKeyVaultFromCloud(params: {
     };
     memoryKeyPairCache.set(userId, keyPair);
     await sealJsonInSecureVault(`${IDB_USER_KEYPAIR_PREFIX}${userId}`, keyPair, userId);
+    await recordUserE2eeKeyPairHistory(userId, keyPair);
+
+    if (Array.isArray(parsed.keyPairHistory)) {
+      for (const histItem of parsed.keyPairHistory) {
+        if (histItem && histItem.pubB64 && histItem.privJwk && histItem.pubJwk) {
+          await recordUserE2eeKeyPairHistory(userId, histItem);
+        }
+      }
+    }
     safeStorage.removeItem(USER_KEYPAIR_STORAGE_PREFIX + userId);
 
     const existingRooms = await hydratePrivateRoomE2eeKeys(userId);

@@ -112,6 +112,9 @@ import {
   getOrCreateUserE2eeKeyPair,
   exportUserE2eeBackup,
   importUserE2eeBackup,
+  hydratePrivateRoomE2eeKeys,
+  getUserE2eeKeyPairHistory,
+  recordUserE2eeKeyPairHistory,
   loadPrivateRoomE2eeKeys,
   savePrivateRoomE2eeKey,
   generateRandomRoomPassphrase,
@@ -203,6 +206,40 @@ import {
   isLockedAccount,
   type TimelineVisibility,
 } from './lib/social/timelinePrivacyHelpers';
+const StickerReactionSheet = React.lazy(() =>
+  import('./components/social/EcosystemModals').then((m) => ({ default: m.StickerReactionSheet }))
+);
+const PublicCheerSheet = React.lazy(() =>
+  import('./components/social/EcosystemModals').then((m) => ({ default: m.PublicCheerSheet }))
+);
+const ShopItemPreviewSheet = React.lazy(() =>
+  import('./components/social/EcosystemModals').then((m) => ({ default: m.ShopItemPreviewSheet }))
+);
+const CreatorShowcaseModal = React.lazy(() =>
+  import('./components/social/EcosystemModals').then((m) => ({ default: m.CreatorShowcaseModal }))
+);
+const MissionsModal = React.lazy(() =>
+  import('./components/social/EcosystemModals').then((m) => ({ default: m.MissionsModal }))
+);
+const FrameCreatorModal = React.lazy(() =>
+  import('./components/social/EcosystemModals').then((m) => ({ default: m.FrameCreatorModal }))
+);
+import {
+  DEFAULT_CARD_FRAMES,
+  resolveCardFrame,
+  getCardFrameInlineStyle,
+  isFrameUnlocked,
+  resolveStickerReactionDisplay,
+  getReactionEntries,
+  getCurrentWeeklyChallenge,
+  getMissionCooldownRemainingMs,
+  isSpotlightActive,
+  SPOTLIGHT_TIERS,
+  MISSION_DEFINITIONS,
+  type ShopFrameItem,
+  type MissionDefinition,
+} from './lib/social/creatorEconomy';
+import type { PublicCheerTarget } from './components/social/EcosystemModals';
 
 const ADMIN_USERS = ["Mutsu_0120", "Mutsu_0120sub", "wasechat_develop",];
 const appId = 'c_68da442d1d346823_migration_html-842';
@@ -978,8 +1015,12 @@ export default function App() {
   const [isSearchingOlderMessages, setIsSearchingOlderMessages] = useState<boolean>(false);
   const [loadedOlderRoomIds, setLoadedOlderRoomIds] = useState<Record<string, boolean>>({});
   const [myE2eeKeyPair, setMyE2eeKeyPair] = useState<StoredE2eeKeyPair | null>(null);
+  const myE2eeKeyPairHistoryRef = useRef<StoredE2eeKeyPair[]>([]);
   const [privateRoomE2eeKeys, setPrivateRoomE2eeKeys] = useState<Record<string, string>>({});
   const [decryptedMessages, setDecryptedMessages] = useState<Record<string, { t?: string; img?: string; failed?: boolean; legacyWeak?: boolean }>>({});
+  const decryptedMessagesRef = useRef(decryptedMessages);
+  useEffect(() => { decryptedMessagesRef.current = decryptedMessages; }, [decryptedMessages]);
+  const hubPreviewFetchedAtRef = useRef<number>(0);
   const [currentRoomSafetyNumber, setCurrentRoomSafetyNumber] = useState<string>('');
   const [e2eeBackupImportInput, setE2eeBackupImportInput] = useState<string>('');
   const [e2eeCloudVault, setE2eeCloudVault] = useState<E2eeKeyVaultRecord | null>(null);
@@ -1033,7 +1074,22 @@ export default function App() {
   
   const [shopStickerPacks, setShopStickerPacks] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_shop_stickers'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
   const [shopThemes, setShopThemes] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_shop_themes'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
-  const [shopTab, setShopTab] = useState('stickers');
+  const [shopFrames, setShopFrames] = useState<ShopFrameItem[]>(() => { try { const s = safeStorage.getItem('wase_shop_frames'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
+  const [publicCheers, setPublicCheers] = useState<any[]>([]);
+  const [spotlightBoosts, setSpotlightBoosts] = useState<any[]>([]);
+  const [shopTab, setShopTab] = useState('featured');
+  const [activeTweetFrameId, setActiveTweetFrameId] = useState<string | null>(() => safeStorage.getItem('wase_tweet_frame') || null);
+  const [activeBlogFrameId, setActiveBlogFrameId] = useState<string | null>(() => safeStorage.getItem('wase_blog_frame') || null);
+  const [tweetChallengeTag, setTweetChallengeTag] = useState<string | null>(null);
+  const [blogChallengeTag, setBlogChallengeTag] = useState<string | null>(null);
+  const [stickerReactTarget, setStickerReactTarget] = useState<{ type: 'tweet' | 'blog'; doc: any } | null>(null);
+  const [cheerSheetTarget, setCheerSheetTarget] = useState<PublicCheerTarget | null>(null);
+  const [shopItemPreview, setShopItemPreview] = useState<{ kind: 'sticker' | 'theme' | 'frame'; item: any } | null>(null);
+  const [creatorShowcaseId, setCreatorShowcaseId] = useState<string | null>(null);
+  const [isMissionsModalOpen, setIsMissionsModalOpen] = useState(false);
+  const [isFrameCreatorOpen, setIsFrameCreatorOpen] = useState(false);
+  const [isEconomyBusy, setIsEconomyBusy] = useState(false);
+  const [sessionMissionProgress, setSessionMissionProgress] = useState<{ tweeted: boolean; blogged: boolean; reacted: boolean }>({ tweeted: false, blogged: false, reacted: false });
 
   const [polls, setPolls] = useState<PollItem[]>([]);
   const [coinGifts, setCoinGifts] = useState<CoinGiftItem[]>([]);
@@ -1537,6 +1593,7 @@ export default function App() {
 
   const sanitizePublicUserRecord = (u: any) => {
     if (!u || typeof u !== 'object') return u;
+    const pubKey = extractUserE2eePubKey(u);
     const copy = { ...u };
     delete copy.pass;
     delete copy.secretQuestion;
@@ -1545,6 +1602,7 @@ export default function App() {
     delete copy.email;
     delete copy.pushSubscription;
     delete copy.passkeys;
+    if (pubKey) copy.e2eePubKey = pubKey;
     return copy;
   };
 
@@ -2796,36 +2854,89 @@ export default function App() {
     return () => unsubBlogs();
   }, [isDbReady, currentUser, room, lowDataMode]);
 
-  // ショップのスタンプ・着せ替えはショップ/スタジオ/スタンプ選択/設定を開いた時だけ購読しキャッシュする
+  // ショップ・フレームの購読（必要画面・モーダル時のみ購読し軽量キャッシュ）
   useEffect(() => {
     if (!isDbReady || !currentUser) return;
-    const needsShopData =
+    const needsShopCatalog =
       room === 'shop' ||
       room === 'sticker_maker' ||
       isStickerMenuOpen ||
       isTweetStickerMenuOpen ||
-      isSettingsOpen;
-    if (!needsShopData) return;
+      isSettingsOpen ||
+      Boolean(stickerReactTarget) ||
+      Boolean(creatorShowcaseId);
+    const needsFrames =
+      needsShopCatalog ||
+      room === 'timeline' ||
+      room === 'reels' ||
+      room === 'blog_view' ||
+      room === 'blog_write' ||
+      isTweetFormOpen;
+    if (!needsFrames) return;
 
-    const uStickers = fb.onSnap(getColRef('shop_stickers'), (snap: any) => {
-      const list: any[] = [];
-      snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() }));
-      setShopStickerPacks(list);
-      try { persistListLight('wase_shop_stickers', list, 40, safeStorage); } catch {}
+    const unsubs: (() => void)[] = [];
+    const uFrames = fb.onSnap(getColRef('shop_frames'), (snap: any) => {
+      const list: ShopFrameItem[] = [];
+      snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() } as ShopFrameItem));
+      setShopFrames(list);
+      try { safeStorage.setItem('wase_shop_frames', JSON.stringify(list)); } catch {}
     }, () => {});
+    unsubs.push(uFrames);
 
-    const uThemes = fb.onSnap(getColRef('shop_themes'), (snap: any) => {
-      const list: any[] = [];
-      snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() }));
-      setShopThemes(list);
-      try { safeStorage.setItem('wase_shop_themes', JSON.stringify(list)); } catch {}
-    }, () => {});
+    if (needsShopCatalog) {
+      const uStickers = fb.onSnap(getColRef('shop_stickers'), (snap: any) => {
+        const list: any[] = [];
+        snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() }));
+        setShopStickerPacks(list);
+        try { persistListLight('wase_shop_stickers', list, 40, safeStorage); } catch {}
+      }, () => {});
+
+      const uThemes = fb.onSnap(getColRef('shop_themes'), (snap: any) => {
+        const list: any[] = [];
+        snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() }));
+        setShopThemes(list);
+        try { safeStorage.setItem('wase_shop_themes', JSON.stringify(list)); } catch {}
+      }, () => {});
+      unsubs.push(uStickers, uThemes);
+    }
 
     return () => {
-      uStickers();
-      uThemes();
+      unsubs.forEach((fn) => fn());
     };
-  }, [isDbReady, currentUser, room, isStickerMenuOpen, isTweetStickerMenuOpen, isSettingsOpen]);
+  }, [isDbReady, currentUser, room, isStickerMenuOpen, isTweetStickerMenuOpen, isSettingsOpen, isTweetFormOpen, stickerReactTarget, creatorShowcaseId]);
+
+  // 公開コインエール・スポットライト枠の購読（Tier-2 遅延開始）
+  useEffect(() => {
+    if (!isDbReady || !currentUser || !loginUser?.id || !bootTier2Ready) {
+      setPublicCheers([]);
+      setSpotlightBoosts([]);
+      return;
+    }
+    const uCheers = fb.onSnap(
+      fb.query(getColRef('public_cheers'), fb.where('targetType', 'in', ['tweet', 'blog']), fb.limit(50)),
+      (snap: any) => {
+        const list: any[] = [];
+        snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() }));
+        list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        setPublicCheers(list);
+      },
+      () => {}
+    );
+    const uSpots = fb.onSnap(
+      fb.query(getColRef('spotlight_boosts'), fb.where('targetType', 'in', ['tweet', 'blog']), fb.limit(20)),
+      (snap: any) => {
+        const list: any[] = [];
+        snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() }));
+        list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        setSpotlightBoosts(list);
+      },
+      () => {}
+    );
+    return () => {
+      uCheers();
+      uSpots();
+    };
+  }, [isDbReady, currentUser?.uid, loginUser?.id, bootTier2Ready]);
 
   // スタンプ選択や規約モーダルを開いた際のみ初期定数チャンクを動的ロード
   useEffect(() => {
@@ -2837,11 +2948,11 @@ export default function App() {
   }, [activePolicyDoc, room, policyTerms, policyPrivacy]);
 
   useEffect(() => {
-    if (!(isStickerMenuOpen || isTweetStickerMenuOpen) || shopStickerPacks.length > 0) return;
+    if (!(isStickerMenuOpen || isTweetStickerMenuOpen || stickerReactTarget) || shopStickerPacks.length > 0) return;
     import('./lib/constants/appDefaults').then((defs) => {
       setShopStickerPacks((prev) => (prev.length > 0 ? prev : defs.DEFAULT_STICKERS));
     }).catch(() => {});
-  }, [isStickerMenuOpen, isTweetStickerMenuOpen, shopStickerPacks.length]);
+  }, [isStickerMenuOpen, isTweetStickerMenuOpen, stickerReactTarget, shopStickerPacks.length]);
 
   // 公開メインチャット('public')は実際に開いている時、またはトーク一覧表示中(非軽量時のみ最新3件)だけ購読する
   useEffect(() => {
@@ -3133,6 +3244,10 @@ export default function App() {
                 ? 'あなたをメンションしました'
                 : newestUnread.type === 'reply_tweet'
                 ? 'あなたの投稿に返信しました'
+                : newestUnread.type === 'cheer_tweet' || newestUnread.type === 'cheer_blog'
+                ? 'あなたにコインエールを送りました'
+                : newestUnread.type === 'sticker_react'
+                ? 'あなたの投稿にスタンプリアクションしました'
                 : 'あなたの投稿にいいねしました';
             showToast(`🔔 ${who} が${actionText}`);
           }
@@ -3236,119 +3351,94 @@ export default function App() {
     return () => unsub();
   }, [isDbReady, currentUser, loginUser?.id, room, lowDataMode]);
 
-  // Dynamic subscription for DM notifications for offline/background conversations (Tier-2 遅延開始)
+  // DM通知用の単一リアルタイム購読（N+1リスナーを廃止し高速化）
   useEffect(() => {
     if (!isDbReady || !currentUser || !loginUser || !bootTier2Ready) return;
-
-    const unsubs: (() => void)[] = [];
     const uid = fb.auth.currentUser?.uid || currentUser?.uid || '';
+    if (!uid) return;
 
-    // 1. Participant-scoped DM listener (single stream covering modern DMs)
-    if (uid) {
-      try {
-        const dmPartQ = fb.query(
-          getColRef('messages'),
-          fb.where('participantUids', 'array-contains', uid),
-          fb.orderBy(fb.documentId()),
-          fb.limitToLast(lowDataMode ? 10 : 25)
-        );
-        const unsubPart = fb.onSnap(dmPartQ, (snap: any) => {
-          const list: any[] = [];
-          snap.forEach((doc: any) => {
-            list.push({ id: doc.id, ...doc.data() });
-          });
-          if (list.length === 0) return;
-          setAllMessages(prev => {
-            const merged = [...prev, ...list];
-            const unique = Array.from(new Map(merged.map(item => [item.id, item])).values());
-            persistMessagesLight(unique, safeStorage);
-            return unique;
-          });
-        }, (err: any) => {
-          console.warn("DM participantUids sub error:", err);
-        });
-        unsubs.push(unsubPart);
-      } catch {}
-    }
-
-    // 2. Legacy per-friend DM listeners: in lowDataMode only attach on Talk Hub with limitToLast(1)
-    if (!lowDataMode || room === 'messages') {
-      (allFriends || []).forEach(f => {
-        const fId = f.user === loginUser.id ? f.friend : f.user;
-        if (!fId || fId === loginUser.id) return;
-        const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
-        
-        if (room === dmRoomId) return;
-
-        const q = fb.query(
-          getColRef('messages'),
-          fb.where('roomId', '==', dmRoomId),
-          fb.orderBy(fb.documentId()),
-          fb.limitToLast(lowDataMode ? 1 : 3)
-        );
-
-        const unsub = fb.onSnap(q, (snap: any) => {
-          const list: any[] = [];
-          snap.forEach((doc: any) => {
-            list.push({ id: doc.id, ...doc.data() });
-          });
-          setAllMessages(prev => {
-            const merged = [...list, ...prev.filter(m => m.roomId !== dmRoomId)];
-            const unique = Array.from(new Map(merged.map(item => [item.id, item])).values());
-            persistMessagesLight(unique, safeStorage);
-            return unique;
-          });
-        }, (err: any) => {
-          console.warn("DM room sub error:", dmRoomId, err);
-        });
-
-        unsubs.push(unsub);
-      });
-    }
-
-    return () => {
-      unsubs.forEach(fn => fn());
-    };
-  }, [isDbReady, currentUser?.uid, loginUser?.id, allFriends, room, lowDataMode, bootTier2Ready]);
-
-  // Dynamic background subscription for joined Private Rooms (pri_...) (Tier-2 遅延開始)
-  useEffect(() => {
-    if (!isDbReady || !currentUser || !loginUser || !bootTier2Ready || !Array.isArray(joinedPrivateRooms) || joinedPrivateRooms.length === 0) return;
-    if (lowDataMode && room !== 'messages') return;
-
-    const unsubs: (() => void)[] = [];
-    Array.from(new Set(joinedPrivateRooms)).forEach(priRoomId => {
-      if (!priRoomId || !priRoomId.startsWith('pri_') || priRoomId === 'private_rooms' || room === priRoomId) return;
-
-      const q = fb.query(
+    try {
+      const dmPartQ = fb.query(
         getColRef('messages'),
-        fb.where('roomId', '==', priRoomId),
+        fb.where('participantUids', 'array-contains', uid),
         fb.orderBy(fb.documentId()),
-        fb.limitToLast(lowDataMode ? 1 : 3)
+        fb.limitToLast(lowDataMode ? 12 : 30)
       );
-
-      const unsub = fb.onSnap(q, (snap: any) => {
+      const unsubPart = fb.onSnap(dmPartQ, (snap: any) => {
         const list: any[] = [];
         snap.forEach((doc: any) => {
           list.push({ id: doc.id, ...doc.data() });
         });
+        if (list.length === 0) return;
         setAllMessages(prev => {
-          const merged = [...list, ...prev.filter(m => m.roomId !== priRoomId)];
+          const merged = [...prev, ...list];
           const unique = Array.from(new Map(merged.map(item => [item.id, item])).values());
           persistMessagesLight(unique, safeStorage);
           return unique;
         });
       }, (err: any) => {
-        console.warn("Private room background sub error:", priRoomId, err);
+        console.warn("DM participantUids sub error:", err);
       });
+      return () => unsubPart();
+    } catch {
+      return undefined;
+    }
+  }, [isDbReady, currentUser?.uid, loginUser?.id, lowDataMode, bootTier2Ready]);
 
-      unsubs.push(unsub);
-    });
+  // トークハブ表示時のみ各DM/プライベートルームの最新1件を20秒TTLで一括軽量取得（常時N+1リスナーを撲滅）
+  useEffect(() => {
+    if (!isDbReady || !currentUser || !loginUser?.id || !bootTier2Ready) return;
+    if (!['messages', 'public_rooms', 'private_rooms', 'thread_rooms'].includes(room)) return;
+    const now = Date.now();
+    if (now - hubPreviewFetchedAtRef.current < 20000) return;
+    hubPreviewFetchedAtRef.current = now;
+
+    const friendRoomIds = (allFriends || [])
+      .map((f: any) => (f?.user === loginUser.id ? f?.friend : f?.friend === loginUser.id ? f?.user : ''))
+      .filter((fId: string) => fId && fId !== loginUser.id)
+      .map((fId: string) => 'dm_' + [loginUser.id, fId].sort().join('_'));
+
+    const priRoomIds = Array.isArray(joinedPrivateRooms)
+      ? joinedPrivateRooms.filter((rId) => rId && rId.startsWith('pri_') && rId !== 'private_rooms')
+      : [];
+
+    const targetRoomIds = Array.from(new Set([...friendRoomIds, ...priRoomIds])).slice(0, lowDataMode ? 10 : 20);
+    if (targetRoomIds.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      const snaps = await Promise.all(
+        targetRoomIds.map((rId) =>
+          fb.getDocs(
+            fb.query(
+              getColRef('messages'),
+              fb.where('roomId', '==', rId),
+              fb.orderBy(fb.documentId()),
+              fb.limitToLast(1)
+            )
+          ).catch(() => null)
+        )
+      );
+      if (cancelled) return;
+      const fetched: any[] = [];
+      snaps.forEach((snap) => {
+        if (!snap) return;
+        snap.forEach((doc: any) => fetched.push({ id: doc.id, ...doc.data() }));
+      });
+      if (fetched.length > 0) {
+        setAllMessages((prev) => {
+          const merged = [...prev, ...fetched];
+          const unique = Array.from(new Map(merged.map((item) => [item.id, item])).values());
+          persistMessagesLight(unique, safeStorage);
+          return unique;
+        });
+      }
+    })();
 
     return () => {
-      unsubs.forEach(fn => fn());
+      cancelled = true;
     };
-  }, [isDbReady, currentUser?.uid, loginUser?.id, joinedPrivateRooms, room, lowDataMode, bootTier2Ready]);
+  }, [isDbReady, currentUser?.uid, loginUser?.id, room, allFriends, joinedPrivateRooms, lowDataMode, bootTier2Ready]);
 
   useEffect(() => {
     const isSuperAdmin = loginUser && ['Mutsu_0120', 'Mutsu_0120sub', 'wasechat_develop'].includes(loginUser.id);
@@ -3414,6 +3504,8 @@ export default function App() {
     listName?: string;
     content: string;
     draftId?: string;
+    frameId?: string | null;
+    challengeTag?: string | null;
   }) => {
     if (!loginUser?.id) throw new Error('ログインが必要です');
     const blogKey = await deriveSharedScopeAesKey('blogs');
@@ -3427,7 +3519,10 @@ export default function App() {
       comments: [],
       time: Date.now(),
       u: loginUser.id,
+      ...(params.frameId ? { frameId: params.frameId.slice(0, 64) } : {}),
+      ...(params.challengeTag ? { challengeTag: params.challengeTag.slice(0, 48) } : {}),
     });
+    setSessionMissionProgress((p) => ({ ...p, blogged: true }));
     removeMatchingDraft(params.draftId || null);
   };
 
@@ -3436,6 +3531,8 @@ export default function App() {
     img?: string | null;
     visibility: TimelineVisibility;
     isAnonymous: boolean;
+    frameId?: string | null;
+    challengeTag?: string | null;
   }) => {
     if (!loginUser?.id) throw new Error('ログインが必要です');
     const tweetId = generateSecureId('tweet');
@@ -3447,6 +3544,8 @@ export default function App() {
       time: Date.now(),
       isAnonymous: params.isAnonymous,
       visibility: resolvedVisibility,
+      ...(params.frameId ? { frameId: params.frameId.slice(0, 64) } : {}),
+      ...(params.challengeTag ? { challengeTag: params.challengeTag.slice(0, 48) } : {}),
     };
     if (params.img) {
       const safeImg = sanitizeImageSrc(params.img);
@@ -3463,6 +3562,7 @@ export default function App() {
     };
     if (encTweetImg.value) tweetDocToSave.img = encTweetImg.value;
     await fb.setDoc(getDocRef('timeline', newTweet.id), tweetDocToSave);
+    setSessionMissionProgress((p) => ({ ...p, tweeted: true }));
     setTweets((prev) => {
       const next = prev.some((t) => t.id === newTweet.id) ? prev : [newTweet, ...prev];
       persistListLight('wase_tweets', next, 30, safeStorage);
@@ -3705,10 +3805,13 @@ export default function App() {
         listName: blogListInput,
         content: blogContentInput,
         draftId: editingDraftId || undefined,
+        frameId: activeBlogFrameId,
+        challengeTag: blogChallengeTag,
       });
       setBlogTitleInput('');
       setBlogContentInput('');
       setBlogListInput('');
+      setBlogChallengeTag(null);
       setEditingDraftId(null);
       setRoom('blog_view');
       showToast("ブログを暗号化して投稿しました 🔒");
@@ -4161,22 +4264,49 @@ export default function App() {
   useEffect(() => {
     if (!loginUser?.id) {
       setMyE2eeKeyPair(null);
+      myE2eeKeyPairHistoryRef.current = [];
       setPrivateRoomE2eeKeys({});
       setDecryptedMessages({});
       return;
     }
     let cancelled = false;
     setPrivateRoomE2eeKeys(loadPrivateRoomE2eeKeys(loginUser.id));
+    myE2eeKeyPairHistoryRef.current = [];
     (async () => {
-      const kp = await getOrCreateUserE2eeKeyPair(loginUser.id);
-      if (!cancelled && kp) {
-        setMyE2eeKeyPair(kp);
+      const [kp, hydratedRoomKeys, hist] = await Promise.all([
+        getOrCreateUserE2eeKeyPair(loginUser.id),
+        hydratePrivateRoomE2eeKeys(loginUser.id),
+        getUserE2eeKeyPairHistory(loginUser.id),
+      ]);
+      if (!cancelled) {
+        setPrivateRoomE2eeKeys((prev) => ({ ...prev, ...hydratedRoomKeys }));
+        myE2eeKeyPairHistoryRef.current = hist;
+        if (kp) {
+          setMyE2eeKeyPair(kp);
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
   }, [loginUser?.id]);
+
+  // ログインユーザーのデフォルトカードフレーム設定を同期
+  useEffect(() => {
+    if (!loginUser?.id) return;
+    if (loginUser.appliedTweetFrameId !== undefined) {
+      const next = loginUser.appliedTweetFrameId || null;
+      setActiveTweetFrameId(next);
+      if (next) safeStorage.setItem('wase_tweet_frame', next);
+      else safeStorage.removeItem('wase_tweet_frame');
+    }
+    if (loginUser.appliedBlogFrameId !== undefined) {
+      const next = loginUser.appliedBlogFrameId || null;
+      setActiveBlogFrameId(next);
+      if (next) safeStorage.setItem('wase_blog_frame', next);
+      else safeStorage.removeItem('wase_blog_frame');
+    }
+  }, [loginUser?.id, loginUser?.appliedTweetFrameId, loginUser?.appliedBlogFrameId]);
 
   // WaseStickerMakerで作った自作絵文字・マイスタンプをチャットでもリアルタイム同期 (Tier-2 遅延開始)
   useEffect(() => {
@@ -4415,6 +4545,25 @@ export default function App() {
     };
   }, [room, currentRoomE2eeState.mode, currentRoomE2eeState.active, myE2eeKeyPair?.pubB64, currentRoomE2eeState.peerPubKey]);
 
+  const dmPeerKeysSignature = useMemo(() => {
+    if (!loginUser?.id) return '';
+    const peerIds = new Set<string>();
+    if (room.startsWith('dm_')) {
+      const p = resolveDmPeerId(room, loginUser.id);
+      if (p) peerIds.add(p);
+    }
+    allMessages.forEach((m) => {
+      if (typeof m?.roomId === 'string' && m.roomId.startsWith('dm_')) {
+        const p = resolveDmPeerId(m.roomId, loginUser.id, m.participants);
+        if (p) peerIds.add(p);
+      }
+    });
+    return Array.from(peerIds)
+      .sort()
+      .map((pid) => `${pid}:${extractUserE2eePubKey(dbUsers?.[pid])}`)
+      .join('|');
+  }, [loginUser?.id, room, allMessages, dbUsers]);
+
   // 新規送信・編集用の厳格暗号化鍵取得（コード由来フォールバックによる偽E2EEを完全廃止）
   const deriveAesKeyForRoom = async (targetRoomId: string, participants?: string[]): Promise<CryptoKey | null> => {
     if (!loginUser?.id || !isE2eeSupported() || !targetRoomId) return null;
@@ -4453,16 +4602,47 @@ export default function App() {
     return null;
   };
 
+  const getCandidateDmAesKeys = async (targetRoomId: string, participants?: string[]): Promise<CryptoKey[]> => {
+    if (!loginUser?.id || !isE2eeSupported() || !targetRoomId.startsWith('dm_')) return [];
+    const peerId = resolveDmPeerId(targetRoomId, loginUser.id, participants);
+    const peerPubKey = peerId ? extractUserE2eePubKey(dbUsers?.[peerId]) : '';
+    if (!peerPubKey) return [];
+    const candidatePairs: StoredE2eeKeyPair[] = [];
+    const seenPubs = new Set<string>();
+    const addPair = (kp?: StoredE2eeKeyPair | null) => {
+      if (kp?.pubB64 && kp?.privJwk && !seenPubs.has(kp.pubB64)) {
+        seenPubs.add(kp.pubB64);
+        candidatePairs.push(kp);
+      }
+    };
+    addPair(myE2eeKeyPair);
+    myE2eeKeyPairHistoryRef.current.forEach(addPair);
+    const keys: CryptoKey[] = [];
+    for (const kp of candidatePairs) {
+      const derived = await deriveDmAesKey(kp, peerPubKey, targetRoomId);
+      if (derived) keys.push(derived);
+    }
+    return keys;
+  };
+
   const decryptRoomTextWithCompat = async (
     targetRoomId: string,
     cipherText: string,
     participants?: string[]
   ): Promise<{ text: string | null; legacyWeak: boolean }> => {
     if (!isE2eeText(cipherText)) return { text: cipherText, legacyWeak: false };
-    const primaryKey = await deriveAesKeyForRoom(targetRoomId, participants);
-    if (primaryKey) {
-      const dec = await decryptE2eeText(primaryKey, cipherText, targetRoomId);
-      if (dec !== null) return { text: dec, legacyWeak: false };
+    if (targetRoomId.startsWith('dm_')) {
+      const candidateKeys = await getCandidateDmAesKeys(targetRoomId, participants);
+      for (const k of candidateKeys) {
+        const dec = await decryptE2eeText(k, cipherText, targetRoomId);
+        if (dec !== null) return { text: dec, legacyWeak: false };
+      }
+    } else {
+      const primaryKey = await deriveAesKeyForRoom(targetRoomId, participants);
+      if (primaryKey) {
+        const dec = await decryptE2eeText(primaryKey, cipherText, targetRoomId);
+        if (dec !== null) return { text: dec, legacyWeak: false };
+      }
     }
     const legacyKey = await deriveLegacyFallbackKeyForRoom(targetRoomId);
     if (legacyKey) {
@@ -4478,10 +4658,18 @@ export default function App() {
     participants?: string[]
   ): Promise<{ img: string | null; legacyWeak: boolean }> => {
     if (!isE2eeImage(cipherImg)) return { img: cipherImg, legacyWeak: false };
-    const primaryKey = await deriveAesKeyForRoom(targetRoomId, participants);
-    if (primaryKey) {
-      const dec = await decryptE2eeImage(primaryKey, cipherImg, targetRoomId);
-      if (dec !== null) return { img: dec, legacyWeak: false };
+    if (targetRoomId.startsWith('dm_')) {
+      const candidateKeys = await getCandidateDmAesKeys(targetRoomId, participants);
+      for (const k of candidateKeys) {
+        const dec = await decryptE2eeImage(k, cipherImg, targetRoomId);
+        if (dec !== null) return { img: dec, legacyWeak: false };
+      }
+    } else {
+      const primaryKey = await deriveAesKeyForRoom(targetRoomId, participants);
+      if (primaryKey) {
+        const dec = await decryptE2eeImage(primaryKey, cipherImg, targetRoomId);
+        if (dec !== null) return { img: dec, legacyWeak: false };
+      }
     }
     const legacyKey = await deriveLegacyFallbackKeyForRoom(targetRoomId);
     if (legacyKey) {
@@ -4491,7 +4679,7 @@ export default function App() {
     return { img: null, legacyWeak: false };
   };
 
-  // 受信・保存済みE2EEメッセージの自動復号（現在開いているルームを最優先し、他ルームはTier-2起動後に処理）
+  // 受信・保存済みE2EEメッセージの自動復号（鍵未準備のまま失敗確定させず、開いているルームを最優先）
   useEffect(() => {
     if (!loginUser?.id || !isE2eeSupported()) return;
     const baseTargets = allMessages.filter(
@@ -4513,32 +4701,47 @@ export default function App() {
       const updates: Record<string, { t?: string; img?: string; failed?: boolean; legacyWeak?: boolean }> = {};
       for (const m of prioritizedTargets) {
         if (cancelled) break;
-        const existing = decryptedMessages[m.id];
+        const existing = decryptedMessagesRef.current[m.id];
         if (existing && !existing.failed) continue;
+
+        const rid = String(m.roomId || '');
+        let keysReady = true;
+        if (rid.startsWith('dm_')) {
+          const peerId = resolveDmPeerId(rid, loginUser.id, m.participants);
+          const peerPub = peerId ? extractUserE2eePubKey(dbUsers?.[peerId]) : '';
+          keysReady = Boolean(myE2eeKeyPair && peerPub && e2eeAutoSyncStatus !== 'syncing');
+        } else if (rid.startsWith('pri_') && rid !== 'private_rooms') {
+          keysReady = Boolean(privateRoomE2eeKeys[rid]?.trim() && e2eeAutoSyncStatus !== 'syncing');
+        }
+
         let plainText: string | undefined = undefined;
         let plainImg: string | undefined = undefined;
         let failed = false;
         let legacyWeak = false;
 
         if (isE2eeText(m.t)) {
-          const decRes = await decryptRoomTextWithCompat(m.roomId, m.t, m.participants);
+          const decRes = await decryptRoomTextWithCompat(rid, m.t, m.participants);
           if (decRes.text !== null) {
             plainText = decRes.text;
             if (decRes.legacyWeak) legacyWeak = true;
-          } else {
+          } else if (keysReady) {
             failed = true;
+          } else {
+            continue;
           }
         }
         if (isE2eeImage(m.img)) {
-          const decImgRes = await decryptRoomImageWithCompat(m.roomId, m.img, m.participants);
+          const decImgRes = await decryptRoomImageWithCompat(rid, m.img, m.participants);
           if (decImgRes.img !== null) {
             plainImg = decImgRes.img;
             if (decImgRes.legacyWeak) legacyWeak = true;
-          } else {
+          } else if (keysReady) {
             failed = true;
+          } else {
+            continue;
           }
         }
-        if (!failed || !existing) {
+        if (!failed || !existing?.failed) {
           updates[m.id] = { t: plainText, img: plainImg, failed, legacyWeak };
         }
       }
@@ -4550,7 +4753,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [allMessages, loginUser?.id, myE2eeKeyPair?.pubB64, privateRoomE2eeKeys, dbUsers, room, bootTier2Ready]);
+  }, [allMessages, loginUser?.id, myE2eeKeyPair?.pubB64, privateRoomE2eeKeys, dmPeerKeysSignature, e2eeAutoSyncStatus, room, bootTier2Ready]);
 
   const handleSavePrivateRoomE2eeKey = (targetRoomId: string, secret: string | null) => {
     if (!loginUser?.id) return;
@@ -4598,6 +4801,7 @@ export default function App() {
       return;
     }
     const freshKp = await getOrCreateUserE2eeKeyPair(loginUser.id);
+    myE2eeKeyPairHistoryRef.current = await getUserE2eeKeyPairHistory(loginUser.id);
     setMyE2eeKeyPair(freshKp);
     setDecryptedMessages({});
     setE2eeBackupImportInput('');
@@ -4621,6 +4825,7 @@ export default function App() {
         ownerUid: currentUser.uid,
         keyPair: myE2eeKeyPair,
         roomKeys: privateRoomE2eeKeys,
+        keyPairHistory: myE2eeKeyPairHistoryRef.current,
         passphrase: e2eeVaultPassphrase,
       });
       if (!enc.ok || !enc.record) {
@@ -4674,6 +4879,7 @@ export default function App() {
         showToast(`⚠️ ${res.error || '復号に失敗しました'}`);
         return;
       }
+      myE2eeKeyPairHistoryRef.current = await getUserE2eeKeyPairHistory(loginUser.id);
       setMyE2eeKeyPair(res.keyPair);
       if (res.roomKeys) setPrivateRoomE2eeKeys(res.roomKeys);
       setDecryptedMessages({});
@@ -4769,7 +4975,9 @@ export default function App() {
     if (!isE2eeText(m.t)) return String(m.t || '');
     const dec = decryptedMessages[m.id];
     if (dec && typeof dec.t === 'string') return dec.t;
-    if (dec?.failed) return '🔒 この端末の鍵では復号できません（設定から鍵を復元してください）';
+    if (dec?.failed) return '🔒 この端末の鍵では復号できません（設定または上部「鍵を復元」から復元）';
+    const rid = String(m.roomId || '');
+    if (rid.startsWith('dm_') || rid.startsWith('pri_')) return '🔒 鍵を待機中...';
     return '🔒 復号中...';
   };
 
@@ -4786,6 +4994,86 @@ export default function App() {
     setIsMobileChatSearchOpen(false);
     setIsMobileAttachTrayOpen(false);
   }, [room]);
+
+  // メモ化：チャットルーム描画 & エコシステム集計（早期returnより前に配置）
+  const pinnedRoomMsg = useMemo(() => {
+    return allMessages
+      .filter((m) => {
+        if (!m || m.roomId !== room || !m.isPinned || deletedDocIds.includes(m.id)) return false;
+        if (clearedRooms[room] && (m.time || 0) <= clearedRooms[room]) return false;
+        if (threadRooms[m.roomId] && Date.now() - (m.time || 0) >= 24 * 60 * 60 * 1000) return false;
+        return true;
+      })
+      .sort((a, b) => (b.time || 0) - (a.time || 0))[0] || null;
+  }, [allMessages, room, deletedDocIds, clearedRooms, threadRooms]);
+
+  const normalizedChatSearch = chatSearchQuery.trim().toLowerCase();
+
+  const roomAllMsgs = useMemo(() => {
+    const roomClearedAt = clearedRooms[room] || 0;
+    return allMessages
+      .filter((m) => {
+        if (deletedDocIds.includes(m.id) || m.roomId !== room) return false;
+        if (roomClearedAt > 0 && (m.time || 0) <= roomClearedAt) return false;
+        if (threadRooms[m.roomId] && Date.now() - (m.time || 0) >= 24 * 60 * 60 * 1000) return false;
+        if (selectedHashTag) {
+          const dt = getDisplayMessageText(m);
+          if (!dt || !dt.includes(selectedHashTag)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => (a.time || 0) - (b.time || 0));
+  }, [allMessages, deletedDocIds, room, clearedRooms, threadRooms, selectedHashTag, decryptedMessages]);
+
+  const visibleRoomMsgs = useMemo(() => {
+    if (!normalizedChatSearch) return roomAllMsgs;
+    return roomAllMsgs.filter((m) => {
+      const text = getDisplayMessageText(m).toLowerCase();
+      const sender = String(m.isAnonymous ? '匿名' : m.u || '').toLowerCase();
+      return text.includes(normalizedChatSearch) || sender.includes(normalizedChatSearch);
+    });
+  }, [roomAllMsgs, normalizedChatSearch, decryptedMessages]);
+
+  const activeRoomHasUndecryptable = useMemo(() => {
+    return roomAllMsgs.some((m) => isE2eeText(m.t) && Boolean(decryptedMessages[m.id]?.failed));
+  }, [roomAllMsgs, decryptedMessages]);
+
+  const activeTweetSpotlight = useMemo(() => {
+    const active = spotlightBoosts
+      .filter((b) => b?.targetType === 'tweet' && isSpotlightActive(b))
+      .sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0));
+    if (active.length === 0) return null;
+    const spot = active[0];
+    const matched = tweets.find(
+      (tw) => tw.id === spot.targetId && !deletedDocIds.includes(tw.id) && canViewTweet(tw, loginUser?.id, dbUsers)
+    );
+    return matched ? { spot, tweet: matched } : null;
+  }, [spotlightBoosts, tweets, deletedDocIds, loginUser?.id, dbUsers]);
+
+  const pendingReceivedCheers = useMemo(() => {
+    if (!loginUser?.id) return [];
+    return publicCheers
+      .filter((c) => c.status === 'pending' && c.toUser === loginUser.id)
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  }, [publicCheers, loginUser?.id]);
+
+  const pendingSentCheers = useMemo(() => {
+    if (!loginUser?.id) return [];
+    return publicCheers
+      .filter((c) => c.status === 'pending' && c.fromUser === loginUser.id)
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  }, [publicCheers, loginUser?.id]);
+
+  const readyMissionCount = useMemo(() => {
+    if (!loginUser?.id) return 0;
+    return MISSION_DEFINITIONS.filter((m) => {
+      const onCooldown = getMissionCooldownRemainingMs(loginUser, m.timestampField) > 0;
+      if (onCooldown) return false;
+      if (m.key === 'tweet_daily') return sessionMissionProgress.tweeted;
+      if (m.key === 'blog_daily') return sessionMissionProgress.blogged;
+      return sessionMissionProgress.reacted;
+    }).length;
+  }, [loginUser, sessionMissionProgress]);
 
   const handleLoadOlderRoomMessages = async () => {
     if (!isDbReady || !currentUser || !room || isSearchingOlderMessages) return;
@@ -6313,6 +6601,366 @@ export default function App() {
     } catch(e) { showToast("エラーが発生しました"); }
   };
 
+  // --- Creator Ecosystem & Sticker Reaction / Cheer / Frame / Spotlight / Mission Handlers ---
+  const handleToggleStickerReaction = async (targetType: 'tweet' | 'blog', targetDoc: any, reactionKey: string) => {
+    if (!loginUser?.id || !targetDoc?.id || !reactionKey) return;
+    if (checkNeedsLinkGuard()) return;
+    const colName = targetType === 'tweet' ? 'timeline' : 'blogs';
+    try {
+      const ref = getDocRef(colName, targetDoc.id);
+      const snap = await fb.getDoc(ref);
+      if (!snap.exists()) return showToast('投稿が見つかりませんでした');
+      const live: any = snap.data();
+      const prevMap = live.stickerReactions && typeof live.stickerReactions === 'object' ? live.stickerReactions : {};
+      const nextMap: Record<string, Record<string, number>> = { ...prevMap };
+      const prevKeyUsers = nextMap[reactionKey] && typeof nextMap[reactionKey] === 'object' ? { ...nextMap[reactionKey] } : {};
+      const wasReacted = Boolean(prevKeyUsers[loginUser.id]);
+      if (wasReacted) {
+        delete prevKeyUsers[loginUser.id];
+        if (Object.keys(prevKeyUsers).length === 0) {
+          delete nextMap[reactionKey];
+        } else {
+          nextMap[reactionKey] = prevKeyUsers;
+        }
+      } else {
+        if (!nextMap[reactionKey] && Object.keys(nextMap).length >= 30) {
+          return showToast('スタンプリアクションは1投稿あたり30種類までです');
+        }
+        prevKeyUsers[loginUser.id] = Date.now();
+        nextMap[reactionKey] = prevKeyUsers;
+      }
+
+      await fb.upd(ref, { stickerReactions: nextMap });
+      if (targetType === 'tweet') {
+        setTweets((prev) => prev.map((it) => (it.id === targetDoc.id ? { ...it, stickerReactions: nextMap } : it)));
+      } else {
+        setBlogs((prev) => prev.map((it) => (it.id === targetDoc.id ? { ...it, stickerReactions: nextMap } : it)));
+        if (selectedBlog?.id === targetDoc.id) {
+          setSelectedBlog((prev: any) => (prev ? { ...prev, stickerReactions: nextMap } : prev));
+        }
+      }
+
+      if (!wasReacted) {
+        setSessionMissionProgress((p) => ({ ...p, reacted: true }));
+        if (targetDoc.u && targetDoc.u !== loginUser.id) {
+          const disp = resolveStickerReactionDisplay(reactionKey, shopStickerPacks);
+          dispatchInboxNotifications({
+            recipientIds: [targetDoc.u],
+            type: 'sticker_react',
+            sourceId: targetDoc.id,
+            roomName: targetType,
+            excerpt: `${disp.textLabel} でリアクションしました`,
+            isAnonymous: false,
+            deterministicKeyParts: ['sreact', targetType, targetDoc.id, reactionKey, loginUser.id],
+          });
+        }
+      }
+    } catch (e: any) {
+      console.warn('Sticker reaction update error:', e);
+      showToast('リアクションの更新に失敗しました');
+    }
+  };
+
+  const handleSendPublicCheer = async (target: PublicCheerTarget, amount: number, message: string) => {
+    if (!loginUser?.id || !currentUser?.uid) return showToast('ログインが必要です');
+    if (checkNeedsLinkGuard()) return;
+    const intAmount = Math.floor(Number(amount));
+    if (!Number.isFinite(intAmount) || intAmount < 1 || intAmount > 5000) {
+      return showToast('応援コインは1〜5,000の範囲で指定してください');
+    }
+    if (target.authorId === loginUser.id) {
+      return showToast('自分の投稿にはエールを送れません');
+    }
+    setIsEconomyBusy(true);
+    try {
+      const userRef = getDocRef('users', loginUser.id);
+      const userSnap = await fb.getDoc(userRef);
+      const freshCoins = Number((userSnap.exists() ? userSnap.data()?.coins : loginUser.coins) || 0);
+      if (freshCoins < intAmount) {
+        return showToast(`コインが不足しています（残高 ${freshCoins}コイン）`);
+      }
+
+      const targetCol = target.targetType === 'blog' ? 'blogs' : 'timeline';
+      const targetRef = getDocRef(targetCol, target.targetId);
+      const targetSnap = await fb.getDoc(targetRef);
+      if (!targetSnap.exists()) return showToast('対象の投稿が見つかりませんでした');
+      const prevCheerTotal = Number(targetSnap.data()?.cheerTotal || 0);
+
+      const cheerId = generateSecureId('cheer');
+      const cleanMsg = sanitizeMessageText(message || '').trim().slice(0, 140);
+      const now = Date.now();
+      const cheerDoc = {
+        id: cheerId,
+        fromUser: loginUser.id,
+        fromUid: currentUser.uid,
+        toUser: target.authorId,
+        targetType: target.targetType,
+        targetId: target.targetId,
+        amount: intAmount,
+        message: cleanMsg,
+        status: 'pending',
+        createdAt: now,
+      };
+
+      const batch = fb.writeBatch();
+      batch.set(getDocRef('public_cheers', cheerId), cheerDoc);
+      batch.update(userRef, { coins: freshCoins - intAmount });
+      batch.update(targetRef, { cheerTotal: prevCheerTotal + intAmount, lastCheerTxId: cheerId });
+      await batch.commit();
+
+      setLoginUser((prev: any) => (prev ? { ...prev, coins: freshCoins - intAmount } : prev));
+      setPublicCheers((prev) => [cheerDoc, ...prev]);
+      if (target.targetType === 'tweet') {
+        setTweets((prev) => prev.map((t) => (t.id === target.targetId ? { ...t, cheerTotal: prevCheerTotal + intAmount } : t)));
+      } else {
+        setBlogs((prev) => prev.map((b) => (b.id === target.targetId ? { ...b, cheerTotal: prevCheerTotal + intAmount } : b)));
+        if (selectedBlog?.id === target.targetId) {
+          setSelectedBlog((prev: any) => (prev ? { ...prev, cheerTotal: prevCheerTotal + intAmount } : prev));
+        }
+      }
+      dispatchInboxNotifications({
+        recipientIds: [target.authorId],
+        type: target.targetType === 'blog' ? 'cheer_blog' : 'cheer_tweet',
+        sourceId: target.targetId,
+        excerpt: `${intAmount}コインのエール${cleanMsg ? `「${cleanMsg}」` : ''}`,
+        isAnonymous: false,
+        deterministicKeyParts: ['cheer', cheerId],
+      });
+      showToast(`🪙 @${target.authorId} に ${intAmount}コインのエールを送りました！`);
+      setCheerSheetTarget(null);
+    } catch (e: any) {
+      console.warn('Public cheer error:', e);
+      showToast('コインエールの送信に失敗しました: ' + (e?.message || '権限エラー'));
+    } finally {
+      setIsEconomyBusy(false);
+    }
+  };
+
+  const handleClaimPublicCheer = async (cheer: any) => {
+    if (!loginUser?.id || !currentUser?.uid || !cheer?.id) return;
+    if (cheer.toUser !== loginUser.id || cheer.status !== 'pending') return;
+    setIsEconomyBusy(true);
+    try {
+      const userRef = getDocRef('users', loginUser.id);
+      const userSnap = await fb.getDoc(userRef);
+      const freshCoins = Number((userSnap.exists() ? userSnap.data()?.coins : loginUser.coins) || 0);
+      const now = Date.now();
+      const batch = fb.writeBatch();
+      batch.update(getDocRef('public_cheers', cheer.id), {
+        status: 'claimed',
+        claimedAt: now,
+        claimedByUid: currentUser.uid,
+      });
+      batch.update(userRef, {
+        coins: freshCoins + Number(cheer.amount || 0),
+        lastCheerTxId: cheer.id,
+      });
+      await batch.commit();
+
+      setLoginUser((prev: any) => (prev ? { ...prev, coins: freshCoins + Number(cheer.amount || 0) } : prev));
+      setPublicCheers((prev) => prev.map((c) => (c.id === cheer.id ? { ...c, status: 'claimed', claimedAt: now } : c)));
+      showToast(`🎉 ${cheer.amount}コインのエールを受け取りました！`);
+    } catch (e: any) {
+      console.warn('Claim cheer error:', e);
+      showToast('受け取りに失敗しました: ' + (e?.message || '権限エラー'));
+    } finally {
+      setIsEconomyBusy(false);
+    }
+  };
+
+  const handleCancelPublicCheer = async (cheer: any) => {
+    if (!loginUser?.id || !currentUser?.uid || !cheer?.id) return;
+    if (cheer.fromUser !== loginUser.id || cheer.status !== 'pending') return;
+    setIsEconomyBusy(true);
+    try {
+      const userRef = getDocRef('users', loginUser.id);
+      const userSnap = await fb.getDoc(userRef);
+      const freshCoins = Number((userSnap.exists() ? userSnap.data()?.coins : loginUser.coins) || 0);
+      const now = Date.now();
+      const batch = fb.writeBatch();
+      batch.update(getDocRef('public_cheers', cheer.id), {
+        status: 'cancelled',
+        claimedAt: now,
+        claimedByUid: currentUser.uid,
+      });
+      batch.update(userRef, {
+        coins: freshCoins + Number(cheer.amount || 0),
+        lastCheerTxId: cheer.id,
+      });
+      await batch.commit();
+
+      setLoginUser((prev: any) => (prev ? { ...prev, coins: freshCoins + Number(cheer.amount || 0) } : prev));
+      setPublicCheers((prev) => prev.map((c) => (c.id === cheer.id ? { ...c, status: 'cancelled', claimedAt: now } : c)));
+      showToast(`↩️ ${cheer.amount}コインを取り消し返金しました`);
+    } catch (e: any) {
+      console.warn('Cancel cheer error:', e);
+      showToast('取消返金に失敗しました');
+    } finally {
+      setIsEconomyBusy(false);
+    }
+  };
+
+  const handleBoostSpotlight = async (target: PublicCheerTarget, tierId: 'short' | 'standard' | 'featured') => {
+    if (!loginUser?.id || !currentUser?.uid) return showToast('ログインが必要です');
+    if (checkNeedsLinkGuard()) return;
+    const tier = SPOTLIGHT_TIERS.find((t) => t.id === tierId) || SPOTLIGHT_TIERS[0];
+    setIsEconomyBusy(true);
+    try {
+      const userRef = getDocRef('users', loginUser.id);
+      const userSnap = await fb.getDoc(userRef);
+      const freshCoins = Number((userSnap.exists() ? userSnap.data()?.coins : loginUser.coins) || 0);
+      if (freshCoins < tier.cost) {
+        return showToast(`コインが不足しています（必要 ${tier.cost}コイン）`);
+      }
+
+      const spotId = generateSecureId('spot');
+      const now = Date.now();
+      const spotDoc = {
+        id: spotId,
+        targetType: target.targetType,
+        targetId: target.targetId,
+        authorId: target.authorId,
+        sponsorId: loginUser.id,
+        sponsorUid: currentUser.uid,
+        amount: tier.cost,
+        createdAt: now,
+        expiresAt: now + tier.hours * 3600000,
+      };
+
+      const batch = fb.writeBatch();
+      batch.set(getDocRef('spotlight_boosts', spotId), spotDoc);
+      batch.update(userRef, { coins: freshCoins - tier.cost });
+      await batch.commit();
+
+      setLoginUser((prev: any) => (prev ? { ...prev, coins: freshCoins - tier.cost } : prev));
+      setSpotlightBoosts((prev) => [spotDoc, ...prev]);
+      showToast(`✨ ${tier.label}のスポットライト掲載を開始しました！`);
+      setCheerSheetTarget(null);
+    } catch (e: any) {
+      console.warn('Spotlight boost error:', e);
+      showToast('スポットライト掲載に失敗しました: ' + (e?.message || '権限エラー'));
+    } finally {
+      setIsEconomyBusy(false);
+    }
+  };
+
+  const handleBuyFrame = async (frame: ShopFrameItem) => {
+    if (!loginUser?.id) return;
+    const cur = loginUser.unlockedFrames || {};
+    if (cur[frame.id] || frame.price === 0) {
+      await handleApplyFrame('tweet', frame.id);
+      return;
+    }
+    const coins = Number(loginUser.coins || 0);
+    if (coins < frame.price) return showToast('コインが足りません');
+    setIsEconomyBusy(true);
+    try {
+      const nextUnlocked = { ...cur, [frame.id]: true };
+      const nextCoins = coins - frame.price;
+      await fb.upd(getDocRef('users', loginUser.id), {
+        unlockedFrames: nextUnlocked,
+        coins: nextCoins,
+        appliedTweetFrameId: frame.id,
+      });
+      setLoginUser((prev: any) => (prev ? { ...prev, unlockedFrames: nextUnlocked, coins: nextCoins, appliedTweetFrameId: frame.id } : prev));
+      setActiveTweetFrameId(frame.id);
+      safeStorage.setItem('wase_tweet_frame', frame.id);
+      showToast(`${frame.icon} 「${frame.name}」を獲得＆投稿既定に設定しました！`);
+      fb.upd(getDocRef('shop_frames', frame.id), { salesCount: fb.increment(1) }).catch(() => {});
+      if (frame.creator && frame.price > 0 && frame.creator !== loginUser.id) {
+        const creatorUser = dbUsers?.[frame.creator];
+        if (creatorUser) {
+          const royalty = Math.floor(frame.price * 0.5);
+          if (royalty > 0) fb.upd(getDocRef('users', frame.creator), { coins: Number(creatorUser.coins || 0) + royalty }).catch(() => {});
+        }
+      }
+    } catch (e) {
+      console.warn('Buy frame error:', e);
+      showToast('フレームの獲得に失敗しました');
+    } finally {
+      setIsEconomyBusy(false);
+    }
+  };
+
+  const handleApplyFrame = async (scope: 'tweet' | 'blog', frameId: string | null) => {
+    if (!loginUser?.id) return;
+    const storageKey = scope === 'tweet' ? 'wase_tweet_frame' : 'wase_blog_frame';
+    if (frameId) safeStorage.setItem(storageKey, frameId);
+    else safeStorage.removeItem(storageKey);
+
+    if (scope === 'tweet') setActiveTweetFrameId(frameId);
+    else setActiveBlogFrameId(frameId);
+
+    const patch = scope === 'tweet' ? { appliedTweetFrameId: frameId } : { appliedBlogFrameId: frameId };
+    setLoginUser((prev: any) => (prev ? { ...prev, ...patch } : prev));
+    fb.upd(getDocRef('users', loginUser.id), patch).catch(() => {});
+    showToast(
+      frameId
+        ? `${scope === 'tweet' ? 'つぶやき' : 'ブログ'}の既定フレームを設定しました`
+        : `${scope === 'tweet' ? 'つぶやき' : 'ブログ'}のフレームを標準に戻しました`
+    );
+  };
+
+  const handleCreateFrame = async (frameInput: Omit<ShopFrameItem, 'id' | 'time' | 'salesCount'>) => {
+    if (!loginUser?.id) return;
+    if (checkNeedsLinkGuard()) return;
+    setIsEconomyBusy(true);
+    try {
+      const frameId = generateSecureId('frame');
+      const now = Date.now();
+      const docData: ShopFrameItem = {
+        id: frameId,
+        name: sanitizeMessageText(frameInput.name).trim().slice(0, 48),
+        icon: sanitizeMessageText(frameInput.icon || '🎨').trim().slice(0, 8),
+        price: Math.max(0, Math.min(1000, Math.floor(Number(frameInput.price) || 0))),
+        creator: loginUser.id,
+        frameConfig: frameInput.frameConfig,
+        time: now,
+        salesCount: 0,
+      };
+      await fb.setDoc(getDocRef('shop_frames', frameId), docData);
+      const nextUnlocked = { ...(loginUser.unlockedFrames || {}), [frameId]: true };
+      await fb.upd(getDocRef('users', loginUser.id), { unlockedFrames: nextUnlocked }).catch(() => {});
+      setLoginUser((prev: any) => (prev ? { ...prev, unlockedFrames: nextUnlocked } : prev));
+      setShopFrames((prev) => [docData, ...prev]);
+      showToast(`✨ フレーム「${docData.name}」をショップに出品しました！`);
+    } catch (e: any) {
+      console.warn('Create frame error:', e);
+      showToast('フレームの出品に失敗しました: ' + (e?.message || '権限エラー'));
+    } finally {
+      setIsEconomyBusy(false);
+    }
+  };
+
+  const handleClaimMissionReward = async (mission: MissionDefinition) => {
+    if (!loginUser?.id) return;
+    if (getMissionCooldownRemainingMs(loginUser, mission.timestampField) > 0) {
+      return showToast('このミッションはクールダウン中です');
+    }
+    setIsEconomyBusy(true);
+    try {
+      const userRef = getDocRef('users', loginUser.id);
+      const snap = await fb.getDoc(userRef);
+      const freshCoins = Number((snap.exists() ? snap.data()?.coins : loginUser.coins) || 0);
+      const nextCoins = freshCoins + mission.reward;
+      await fb.upd(userRef, {
+        coins: nextCoins,
+        lastMissionKey: mission.key,
+        [mission.timestampField]: fb.serverTimestamp(),
+      });
+      const approxTs = { toMillis: () => Date.now() };
+      setLoginUser((prev: any) =>
+        prev ? { ...prev, coins: nextCoins, lastMissionKey: mission.key, [mission.timestampField]: approxTs } : prev
+      );
+      showToast(`🪙 ミッション達成！ +${mission.reward}コインを獲得しました`);
+    } catch (e: any) {
+      console.warn('Mission claim error:', e);
+      showToast('ミッション報酬の受け取りに失敗しました: ' + (e?.message || 'クールダウン確認中'));
+    } finally {
+      setIsEconomyBusy(false);
+    }
+  };
+
   // Helper converting base64 VAPID public key
   const urlBase64ToUint8Array = (base64String: string) => {
     const padding = '='.repeat((4 - base64String.length % 4) % 4);
@@ -7747,13 +8395,31 @@ export default function App() {
     showToast('通知ボックスをクリアしました');
   };
 
-  const handleNavigateInboxItem = (item: InboxNotificationItem) => {
+  const handleNavigateInboxItem = async (item: InboxNotificationItem) => {
     setNotificationsOpen(false);
-    setSelectedBlog(null);
     if (item.type === 'mention_message' && item.roomId) {
+      setSelectedBlog(null);
       setRoom(item.roomId);
       return;
     }
+    if (item.type === 'cheer_blog' || (item.type === 'sticker_react' && item.roomName === 'blog')) {
+      const existingBlog = blogs.find((b) => b.id === item.sourceId);
+      if (existingBlog) {
+        setSelectedBlog(existingBlog);
+        setRoom('blog_view');
+        return;
+      }
+      try {
+        const snap = await fb.getDoc(getDocRef('blogs', item.sourceId));
+        if (snap.exists()) {
+          const blogData = { id: snap.id, ...snap.data() };
+          setSelectedBlog(blogData);
+          setRoom('blog_view');
+          return;
+        }
+      } catch {}
+    }
+    setSelectedBlog(null);
     const targetTweetId = item.parentId || item.sourceId;
     if (targetTweetId) {
       const targetTweet = tweets.find((t) => t.id === targetTweetId);
@@ -8053,7 +8719,16 @@ export default function App() {
       : isRT
       ? getUserTimelineVisibility(activeUserAuthRecord)
       : tweetPostVisibility;
-    const newTweet: any = { id: tweetId, u: loginUser.id, t: textToPost, time: Date.now(), isAnonymous: isAnonymousPost, visibility: resolvedVisibility };
+    const newTweet: any = {
+      id: tweetId,
+      u: loginUser.id,
+      t: textToPost,
+      time: Date.now(),
+      isAnonymous: isAnonymousPost,
+      visibility: resolvedVisibility,
+      ...(!isRT && activeTweetFrameId ? { frameId: activeTweetFrameId } : {}),
+      ...(!overrideText && tweetChallengeTag ? { challengeTag: tweetChallengeTag } : {}),
+    };
     if (!overrideText && selectedImage) {
       const safeImg = sanitizeImageSrc(selectedImage);
       if (safeImg) newTweet.img = safeImg;
@@ -8070,9 +8745,11 @@ export default function App() {
       setTweetInput(''); 
       setTweetHashtagInput(''); 
       setTweetHashtags([]); 
+      setTweetChallengeTag(null);
       setSelectedImage(null); 
       setIsTweetFormOpen(false); 
-    } 
+    }
+    if (!isRT) setSessionMissionProgress((p) => ({ ...p, tweeted: true })); 
     showToast(
       isRT
         ? "リツイートしました！"
@@ -9459,7 +10136,7 @@ export default function App() {
     if (timelineTab === 'recommended') passBase = (t.likes && Object.keys(t.likes).length > 0);
     
     if (!passBase) return false;
-    if (selectedHashTag && !(t.t && t.t.includes(selectedHashTag))) return false;
+    if (selectedHashTag && !(t.t && t.t.includes(selectedHashTag)) && !(t.challengeTag && `#${t.challengeTag}` === selectedHashTag)) return false;
     if (timelineSearchQuery.trim()) {
       const q = timelineSearchQuery.toLowerCase();
       const matchText = t.t && t.t.toLowerCase().includes(q);
@@ -9536,6 +10213,10 @@ export default function App() {
     const isAnon = !!t.isAnonymous; const isMe = t.u === loginUser?.id;
     const isFocused = focusedTweetId === t.id;
     const isMentioningMe = textMentionsUser(t.t, loginUser?.id);
+    const cardFrame = t.frameId ? resolveCardFrame(t.frameId, shopFrames) : null;
+    const cardFrameStyle = cardFrame ? getCardFrameInlineStyle(cardFrame.id, shopFrames, theme) : undefined;
+    const stickerEntries = getReactionEntries(t.stickerReactions);
+    const cheerTotal = Number(t.cheerTotal || 0);
 
     return (
       <div
@@ -9548,7 +10229,7 @@ export default function App() {
             ? 'border-2 border-purple-500/80 shadow-lg bg-purple-500/5'
             : ''
         } transition-all duration-300 rounded-2xl p-5 flex flex-col justify-between w-full relative animate-fadeIn mb-3.5`}
-        style={getCustomInlineStyle('card')}
+        style={{ ...getCustomInlineStyle('card'), ...(cardFrameStyle || {}) }}
       >
         {isMentioningMe && (
           <div className="mb-2 flex items-center gap-1 text-[11px] font-black text-purple-600 dark:text-purple-300">
@@ -9655,6 +10336,46 @@ export default function App() {
               </div>
             </div>
           </div>
+          {(t.challengeTag || cardFrame || cheerTotal > 0) && (
+            <div className="mb-2.5 flex items-center gap-2.5 flex-wrap text-[11px] font-bold pl-1">
+              {t.challengeTag && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectedHashTag('#' + t.challengeTag);
+                    setTimelineTab('all');
+                  }}
+                  className="text-purple-600 dark:text-purple-300 hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                >
+                  #{t.challengeTag}
+                </button>
+              )}
+              {cardFrame && (
+                <span style={{ color: cardFrame.frameConfig?.accent }} className="font-black">
+                  {cardFrame.icon} {cardFrame.name}
+                </span>
+              )}
+              {cheerTotal > 0 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setCheerSheetTarget({
+                      targetType: 'tweet',
+                      targetId: t.id,
+                      authorId: t.u,
+                      title: t.t || '投稿',
+                      currentCheerTotal: cheerTotal,
+                    });
+                  }}
+                  className="text-amber-500 font-black tabular-nums hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                >
+                  🪙 {cheerTotal.toLocaleString()}コイン応援
+                </button>
+              )}
+            </div>
+          )}
           {t.isSticker ? (
             <div className="mb-4 pl-1">
               {t.t.startsWith('data:') ? (
@@ -9698,11 +10419,69 @@ export default function App() {
           })()}
         </div>
 
+        <div className="mb-2.5 pl-1 flex items-center gap-1.5 flex-wrap">
+          {stickerEntries.map((entry) => {
+            const disp = resolveStickerReactionDisplay(entry.key, shopStickerPacks);
+            const hasMine = Boolean(loginUser?.id && entry.users.includes(loginUser.id));
+            return (
+              <button
+                key={entry.key}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleToggleStickerReaction('tweet', t, entry.key);
+                }}
+                className={`min-h-[30px] px-2 py-0.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition tabular-nums ${
+                  hasMine
+                    ? 'bg-purple-500/15 border-purple-500 text-purple-600 dark:text-purple-300'
+                    : `${styles.bgCardInner} ${styles.borderMain} hover:border-purple-400`
+                }`}
+                title={`${disp.textLabel} (${entry.count})`}
+              >
+                {disp.imageUrl && !lowDataMode ? (
+                  <img src={disp.imageUrl} alt={disp.textLabel} loading="lazy" decoding="async" className="w-4 h-4 object-contain rounded" />
+                ) : (
+                  <span>{disp.textLabel}</span>
+                )}
+                <span className="text-[11px] font-black">{entry.count}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setStickerReactTarget({ type: 'tweet', doc: t });
+            }}
+            className={`min-h-[30px] px-2.5 py-0.5 rounded-lg border ${styles.borderMain} ${styles.bgCardInner} hover:border-purple-400 text-[11px] font-bold ${styles.textMuted} cursor-pointer inline-flex items-center gap-1 transition`}
+          >
+            <Icon name="Smile" size={12} /> + スタンプ
+          </button>
+        </div>
+
         <div className={`flex items-center justify-between gap-2 ${styles.textMuted} pt-3.5 border-t ${styles.borderMain} mt-1 text-xs font-semibold`}>
-          <div className="flex items-center gap-4 sm:gap-6 flex-wrap">
-            <button onClick={async()=>{ const itemRef = getDocRef('timeline', t.id); const snap = await fb.getDoc(itemRef); if(snap.exists()) { const d:any = snap.data(); const ls = d.likes||{}; const wasLiked = Boolean(ls[loginUser.id]); if(wasLiked) delete ls[loginUser.id]; else ls[loginUser.id]=Date.now(); await fb.upd(itemRef, {likes:ls}); if(!wasLiked && t.u && t.u !== loginUser.id) { dispatchInboxNotifications({ recipientIds: [t.u], type: 'like_tweet', sourceId: t.id, excerpt: t.t || (t.isSticker ? 'スタンプ' : '画像投稿'), isAnonymous: false, deterministicKeyParts: ['like', t.id, loginUser.id] }); } } }} className={`flex items-center gap-1.5 transition-colors hover:text-pink-400 bg-transparent py-1 ${isLiked?'text-pink-500':''}`}><Icon name="Heart" size={15} className={isLiked?"fill-current":""} /> いいね <span className={`${theme==='dark'?'bg-[#1e293b] text-[#38bdf8]':'bg-slate-100 text-purple-700'} text-[10px] px-2 py-0.5 rounded-full min-w-[18px]`}>{likes.length}</span></button>
-            <button onClick={() => setExpandedReplies((p:any) => ({ ...p, [t.id]: !p[t.id] }))} className={`flex items-center gap-1.5 transition-colors hover:text-purple-400 bg-transparent py-1 ${isReplyExpanded ? 'text-purple-500' : ''}`}><Icon name="MessageSquare" size={15} /> 返信 <span className={`${theme==='dark'?'bg-[#1e293b] text-[#38bdf8]':'bg-slate-100 text-purple-700'} text-[10px] px-2 py-0.5 rounded-full min-w-[18px]`}>{replyList.length}</span></button>
+          <div className="flex items-center gap-3 sm:gap-5 flex-wrap">
+            <button onClick={async()=>{ const itemRef = getDocRef('timeline', t.id); const snap = await fb.getDoc(itemRef); if(snap.exists()) { const d:any = snap.data(); const ls = d.likes||{}; const wasLiked = Boolean(ls[loginUser.id]); if(wasLiked) delete ls[loginUser.id]; else ls[loginUser.id]=Date.now(); await fb.upd(itemRef, {likes:ls}); if(!wasLiked && t.u && t.u !== loginUser.id) { dispatchInboxNotifications({ recipientIds: [t.u], type: 'like_tweet', sourceId: t.id, excerpt: t.t || (t.isSticker ? 'スタンプ' : '画像投稿'), isAnonymous: false, deterministicKeyParts: ['like', t.id, loginUser.id] }); } } }} className={`flex items-center gap-1.5 transition-colors hover:text-pink-400 bg-transparent py-1 tabular-nums ${isLiked?'text-pink-500':''}`}><Icon name="Heart" size={15} className={isLiked?"fill-current":""} /> いいね <span className={`${theme==='dark'?'bg-[#1e293b] text-[#38bdf8]':'bg-slate-100 text-purple-700'} text-[10px] px-2 py-0.5 rounded-full min-w-[18px]`}>{likes.length}</span></button>
+            <button onClick={() => setExpandedReplies((p:any) => ({ ...p, [t.id]: !p[t.id] }))} className={`flex items-center gap-1.5 transition-colors hover:text-purple-400 bg-transparent py-1 tabular-nums ${isReplyExpanded ? 'text-purple-500' : ''}`}><Icon name="MessageSquare" size={15} /> 返信 <span className={`${theme==='dark'?'bg-[#1e293b] text-[#38bdf8]':'bg-slate-100 text-purple-700'} text-[10px] px-2 py-0.5 rounded-full min-w-[18px]`}>{replyList.length}</span></button>
             <button onClick={()=>handlePostTweet(isAnon ? `♻️ 匿名の投稿をリツイート:\n${t.t}` : `♻️ @${t.u} の投稿をリツイート:\n${t.t}`, true, t.img || null)} className="flex items-center gap-1.5 transition-colors hover:text-emerald-500 bg-transparent py-1"><Icon name="Repeat" size={15} /> リツイート</button>
+            {!isAnon && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setCheerSheetTarget({
+                    targetType: 'tweet',
+                    targetId: t.id,
+                    authorId: t.u,
+                    title: t.t || '投稿',
+                    currentCheerTotal: cheerTotal,
+                  });
+                }}
+                className={`flex items-center gap-1 transition-colors hover:text-amber-500 bg-transparent border-0 cursor-pointer py-1 tabular-nums ${cheerTotal > 0 ? 'text-amber-500 font-bold' : ''}`}
+              >
+                <Icon name="Coins" size={15} /> エール{cheerTotal > 0 ? ` (${cheerTotal})` : ''}
+              </button>
+            )}
           </div>
           {(() => {
             const savedBm = findExistingBookmark('tweet', t.id);
@@ -10177,6 +10956,18 @@ export default function App() {
             }
 
             <button onClick={() => { openFriendQrModal('my_qr'); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`} title="QRで友達追加・マイQR"><Icon name="QrCode" size={18} /></button>
+            <button
+              onClick={() => { setIsMissionsModalOpen(true); setIsMobileSidebarOpen(false); }}
+              className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`}
+              title="お題・ミッション"
+            >
+              <Icon name="Trophy" size={18} />
+              {(pendingReceivedCheers.length + readyMissionCount) > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-amber-500 text-white text-[9px] font-black flex items-center justify-center tabular-nums">
+                  {pendingReceivedCheers.length + readyMissionCount}
+                </span>
+              )}
+            </button>
             <button onClick={() => { setRoom('timeline'); setTimelineTab('bookmarks'); setIsMobileSidebarOpen(false); setSelectedBlog(null); }} className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${room === 'timeline' && timelineTab === 'bookmarks' ? activeBg + ' text-amber-500 dark:text-amber-400' : linkTextTheme + ' ' + hoverBg}`} title="ブックマーク">
               <Icon name="Bookmark" size={18} />
               {bookmarks.length > 0 && (
@@ -10316,6 +11107,18 @@ export default function App() {
             <div className={`grid transition-all duration-300 ease-in-out ${isPrivateSectionCollapsed ? 'grid-rows-[0fr] opacity-0 pointer-events-none' : 'grid-rows-[1fr] opacity-100'}`}>
               <div className="overflow-hidden min-h-0 space-y-1">
                 <button onClick={()=>{openFriendQrModal('my_qr');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${linkTextTheme} ${hoverBg}`}><Icon name="QrCode" /> QRで友達追加</button>
+
+                <button
+                  onClick={()=>{setIsMissionsModalOpen(true);setIsMobileSidebarOpen(false);}}
+                  className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${linkTextTheme} ${hoverBg}`}
+                >
+                  <span className="flex items-center gap-2.5 truncate"><Icon name="Trophy" className="text-amber-500" /> お題・ミッション</span>
+                  {(pendingReceivedCheers.length + readyMissionCount) > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black tabular-nums">
+                      {pendingReceivedCheers.length + readyMissionCount}
+                    </span>
+                  )}
+                </button>
                 
                 <button
                   onClick={()=>{setRoom('timeline');setTimelineTab('bookmarks');setIsMobileSidebarOpen(false);setSelectedBlog(null);}}
@@ -11019,6 +11822,81 @@ export default function App() {
                     })()
                   ) : (
                     <>
+                      {/* 今週の公開お題・ミッション導線 */}
+                      {(() => {
+                        const weeklyChallenge = getCurrentWeeklyChallenge();
+                        const badgeCount = pendingReceivedCheers.length + readyMissionCount;
+                        return (
+                          <div
+                            className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-3.5 mb-4 flex items-center justify-between gap-3 flex-wrap`}
+                            style={getCustomInlineStyle('card')}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[11px] font-black text-purple-600 dark:text-purple-400 flex items-center gap-1.5">
+                                <span>{weeklyChallenge.icon}</span>
+                                <span>今週のお題</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedHashTag('#' + weeklyChallenge.tag);
+                                    setTimelineTab('all');
+                                  }}
+                                  className="hover:underline bg-transparent border-0 p-0 text-purple-600 dark:text-purple-300 font-black cursor-pointer"
+                                >
+                                  #{weeklyChallenge.tag}
+                                </button>
+                              </div>
+                              <div className="text-xs font-black truncate mt-0.5">{weeklyChallenge.title}</div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTweetChallengeTag(weeklyChallenge.tag);
+                                  setTweetHashtags((prev) =>
+                                    prev.includes(weeklyChallenge.tag) ? prev : [...prev, weeklyChallenge.tag]
+                                  );
+                                  setIsTweetFormOpen(true);
+                                }}
+                                className="min-h-[36px] px-3 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-black border-0 cursor-pointer transition"
+                                style={getCustomInlineStyle('primary')}
+                              >
+                                参加する
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setIsMissionsModalOpen(true)}
+                                className={`min-h-[36px] px-3 rounded-xl border ${styles.borderMain} ${styles.bgCardInner} hover:border-amber-500 text-[11px] font-black cursor-pointer flex items-center gap-1.5 tabular-nums transition`}
+                              >
+                                <Icon name="Trophy" size={13} className="text-amber-500" />
+                                <span>ミッション</span>
+                                {badgeCount > 0 && (
+                                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-white text-[10px] font-black inline-flex items-center justify-center">
+                                    {badgeCount}
+                                  </span>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })()}
+
+                      {/* スポットライト掲載カード */}
+                      {activeTweetSpotlight && (
+                        <div className="mb-4 rounded-2xl border border-amber-500/40 bg-amber-500/5 p-3 pb-0.5">
+                          <div className="flex items-center justify-between gap-2 mb-2 px-1 text-[11px] font-black text-amber-600 dark:text-amber-400">
+                            <span className="flex items-center gap-1.5">
+                              <Icon name="Sparkles" size={13} />
+                              注目スポットライト · @{activeTweetSpotlight.spot.sponsorId} が推薦
+                            </span>
+                            <span className="tabular-nums text-[10px] opacity-80">
+                              〜{new Date(activeTweetSpotlight.spot.expiresAt).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}
+                            </span>
+                          </div>
+                          {renderTweetCard(activeTweetSpotlight.tweet, false)}
+                        </div>
+                      )}
+
                       {/* ストーリー横スクロールリスト */}
                       {(() => {
                         const activeStories = stories.filter((s: any) => !deletedDocIds.includes(s.id) && Date.now() - (s.time || 0) < 24 * 60 * 60 * 1000);
@@ -11089,7 +11967,7 @@ export default function App() {
                       {pinnedTweetId && (() => {
                         const t = tweets.find(x => x.id === pinnedTweetId);
                         if(!t || !canViewTweet(t, loginUser?.id, dbUsers) || (timelineTab==='following' && !(t.u===loginUser.id || myFollowingList.includes(t.u)))) return null;
-                        if(selectedHashTag && !(t.t && t.t.includes(selectedHashTag))) return null;
+                        if(selectedHashTag && !(t.t && t.t.includes(selectedHashTag)) && !(t.challengeTag && `#${t.challengeTag}` === selectedHashTag)) return null;
                         return <div className="border-b pb-1 border-slate-200 dark:border-slate-800/60">{renderTweetCard(t, true)}</div>;
                       })()}
                       {filteredTweets.filter(t => t.id !== pinnedTweetId).map(t => renderTweetCard(t, false))}
@@ -11137,6 +12015,9 @@ export default function App() {
                 renderAvatarBox={renderAvatarBox}
                 estimateDataUrlKb={estimateDataUrlKb}
                 getCustomInlineStyle={getCustomInlineStyle}
+                shopFrames={shopFrames}
+                shopStickerPacks={shopStickerPacks}
+                theme={theme}
               />
             </Suspense>
           )}
@@ -11198,100 +12079,79 @@ export default function App() {
                 </div>
               )}
               {/* ピン留めメッセージのヘッダーバナー */}
-              {(() => {
-                const pinnedRoomMsg = allMessages
-                  .filter(m => {
-                    if (!m || m.roomId !== room || !m.isPinned || deletedDocIds.includes(m.id)) return false;
-                    if (clearedRooms[room] && (m.time || 0) <= clearedRooms[room]) return false;
-                    if (threadRooms[m.roomId] && Date.now() - (m.time || 0) >= 24 * 60 * 60 * 1000) return false;
-                    return true;
-                  })
-                  .sort((a,b) => b.time - a.time)[0]; // 最新のピン留め
-                if (!pinnedRoomMsg) return null;
-                return (
-                  <div className="bg-purple-600/10 border-b border-purple-500/20 px-4 py-2.5 flex items-center justify-between text-xs font-bold text-purple-600 dark:text-purple-300 shrink-0 z-20 animate-fadeIn select-none">
-                    <span className="flex items-center gap-1.5 truncate flex-1 pl-1">
-                      <Icon name="Pin" size={13} className="text-purple-500 fill-current shrink-0 animate-bounce" />
-                      <span className="text-purple-550 dark:text-purple-400 text-[10px] mr-1 w-fit font-black shrink-0">📌固定:</span>
-                      <span className="truncate opacity-90 text-[11px] font-bold">@{pinnedRoomMsg.u}: {pinnedRoomMsg.t || (pinnedRoomMsg.isSticker ? "スタンプ" : "画像")}</span>
-                    </span>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button 
-                        onClick={async () => {
-                          try {
-                            await fb.upd(getDocRef('messages', pinnedRoomMsg.id), { isPinned: false });
-                            showToast("メッセージの固定を解除しました");
-                          } catch(e) {
-                            console.warn("Unpin banner error", e);
-                            const updatedMessages = allMessages.map(msg => msg.id === pinnedRoomMsg.id ? { ...msg, isPinned: false } : msg);
-                            setAllMessages(updatedMessages);
-                            persistMessagesLight(updatedMessages, safeStorage);
-                            showToast("⚠️DB一時制限: ローカルで固定を解除しました");
-                          }
-                        }}
-                        className="px-2 py-1 bg-transparent border border-purple-500/35 hover:bg-purple-550/20 rounded-lg text-[9px] cursor-pointer text-purple-600 dark:text-purple-300 font-black transition-all"
-                      >
-                        固定解除
-                      </button>
-                    </div>
+              {pinnedRoomMsg && (
+                <div className="bg-purple-600/10 border-b border-purple-500/20 px-4 py-2.5 flex items-center justify-between text-xs font-bold text-purple-600 dark:text-purple-300 shrink-0 z-20 animate-fadeIn select-none">
+                  <span className="flex items-center gap-1.5 truncate flex-1 pl-1">
+                    <Icon name="Pin" size={13} className="text-purple-500 fill-current shrink-0 animate-bounce" />
+                    <span className="text-purple-550 dark:text-purple-400 text-[10px] mr-1 w-fit font-black shrink-0">📌固定:</span>
+                    <span className="truncate opacity-90 text-[11px] font-bold">@{pinnedRoomMsg.u}: {pinnedRoomMsg.t || (pinnedRoomMsg.isSticker ? "スタンプ" : "画像")}</span>
+                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button 
+                      onClick={async () => {
+                        try {
+                          await fb.upd(getDocRef('messages', pinnedRoomMsg.id), { isPinned: false });
+                          showToast("メッセージの固定を解除しました");
+                        } catch(e) {
+                          console.warn("Unpin banner error", e);
+                          const updatedMessages = allMessages.map(msg => msg.id === pinnedRoomMsg.id ? { ...msg, isPinned: false } : msg);
+                          setAllMessages(updatedMessages);
+                          persistMessagesLight(updatedMessages, safeStorage);
+                          showToast("⚠️DB一時制限: ローカルで固定を解除しました");
+                        }
+                      }}
+                      className="px-2 py-1 bg-transparent border border-purple-500/35 hover:bg-purple-550/20 rounded-lg text-[9px] cursor-pointer text-purple-600 dark:text-purple-300 font-black transition-all"
+                    >
+                      固定解除
+                    </button>
                   </div>
-                );
-              })()}
+                </div>
+              )}
 
               {/* E2EE ステータスバー（DM / プライベートルーム） */}
               {currentRoomE2eeState.eligible && (
-                <button
-                  type="button"
-                  onClick={() => setIsRoomSettingsOpen(true)}
-                  className={`w-full border-b px-2.5 sm:px-4 py-1.5 flex items-center justify-between gap-2 text-[11px] font-bold shrink-0 z-20 cursor-pointer border-x-0 border-t-0 transition ${
+                <div
+                  className={`w-full border-b px-2.5 sm:px-4 py-1 flex items-center justify-between gap-2 text-[11px] font-bold shrink-0 z-20 transition ${
                     currentRoomE2eeState.active
-                      ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15'
-                      : 'bg-slate-500/10 border-slate-500/15 text-slate-500 dark:text-slate-400 hover:bg-slate-500/15'
+                      ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-slate-500/10 border-slate-500/15 text-slate-500 dark:text-slate-400'
                   }`}
                 >
-                  <span className="flex items-center gap-1.5 min-w-0 truncate">
-                    <Icon name={currentRoomE2eeState.active ? 'ShieldCheck' : 'Shield'} size={13} className="shrink-0" />
-                    <span className="truncate">
-                      {currentRoomE2eeState.active
-                        ? (currentRoomE2eeState.mode === 'dm'
-                            ? 'エンドツーエンド暗号化中 (ECDH + AES-256-GCM)'
-                            : 'グループE2EE保護中 (AES-256-GCM)')
-                        : (currentRoomE2eeState.mode === 'dm'
-                            ? 'E2EE待機中（相手の公開鍵同期後に自動で有効化）'
-                            : 'E2EE未設定（タップしてルーム暗号化鍵を設定）')}
+                  <button
+                    type="button"
+                    onClick={() => setIsRoomSettingsOpen(true)}
+                    className="flex-1 min-w-0 py-0.5 flex items-center justify-between gap-2 bg-transparent border-0 cursor-pointer text-left text-inherit"
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0 truncate">
+                      <Icon name={currentRoomE2eeState.active ? 'ShieldCheck' : 'Shield'} size={13} className="shrink-0" />
+                      <span className="truncate">
+                        {currentRoomE2eeState.active
+                          ? (currentRoomE2eeState.mode === 'dm'
+                              ? 'エンドツーエンド暗号化中 (ECDH + AES-256-GCM)'
+                              : 'グループE2EE保護中 (AES-256-GCM)')
+                          : (currentRoomE2eeState.mode === 'dm'
+                              ? 'E2EE待機中（相手の公開鍵同期後に自動で有効化）'
+                              : 'E2EE未設定（タップしてルーム暗号化鍵を設定）')}
+                      </span>
                     </span>
-                  </span>
-                  <span className="text-[10px] font-black shrink-0 opacity-80">
-                    {currentRoomE2eeState.active ? (currentRoomSafetyNumber ? '安全番号' : '詳細') : '設定'}
-                  </span>
-                </button>
+                    <span className="text-[10px] font-black shrink-0 opacity-80">
+                      {currentRoomE2eeState.active ? (currentRoomSafetyNumber ? '安全番号' : '詳細') : '設定'}
+                    </span>
+                  </button>
+                  {(e2eeAutoSyncStatus === 'needs_passphrase' || activeRoomHasUndecryptable) && (
+                    <button
+                      type="button"
+                      onClick={() => setIsSettingsOpen(true)}
+                      className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-black border-0 cursor-pointer shrink-0 transition"
+                    >
+                      鍵を復元
+                    </button>
+                  )}
+                </div>
               )}
 
-              {/* ルーム内メッセージ検索バー */}
-              {(() => {
-                const normalizedChatSearch = chatSearchQuery.trim().toLowerCase();
-                const roomClearedAt = clearedRooms[room] || 0;
-                const roomAllMsgs = allMessages
-                  .filter((m) => {
-                    if (deletedDocIds.includes(m.id) || m.roomId !== room) return false;
-                    if (roomClearedAt > 0 && (m.time || 0) <= roomClearedAt) return false;
-                    if (threadRooms[m.roomId] && Date.now() - (m.time || 0) >= 24 * 60 * 60 * 1000) return false;
-                    const displayT = getDisplayMessageText(m);
-                    if (selectedHashTag && !(displayT && displayT.includes(selectedHashTag))) return false;
-                    return true;
-                  })
-                  .sort((a, b) => (a.time || 0) - (b.time || 0));
-
-                const visibleRoomMsgs = normalizedChatSearch
-                  ? roomAllMsgs.filter((m) => {
-                      const text = getDisplayMessageText(m).toLowerCase();
-                      const sender = String(m.isAnonymous ? '匿名' : m.u || '').toLowerCase();
-                      return text.includes(normalizedChatSearch) || sender.includes(normalizedChatSearch);
-                    })
-                  : roomAllMsgs;
-
-                return (
-                  <>
+              {/* ルーム内メッセージ検索バー & メッセージ一覧 */}
+              <>
                     <div className={`border-b ${styles.borderMain} ${styles.bgCard} px-2.5 sm:px-4 py-1.5 sm:py-2 ${isMobileChatSearchOpen || chatSearchQuery.trim().length > 0 ? 'flex' : 'hidden sm:flex'} items-center gap-1.5 sm:gap-2 shrink-0 z-20`} style={getCustomInlineStyle('card')}>
                       <div className={`flex-1 min-w-0 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border ${styles.bgInput}`}>
                         <Icon name="Search" size={14} className="text-slate-400 shrink-0" />
@@ -11700,8 +12560,6 @@ export default function App() {
                       )}
                     </div>
                   </>
-                );
-              })()}
               <div className={`px-2 pt-2 sm:p-4 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] sm:pb-[max(1rem,env(safe-area-inset-bottom,0px))] border-t ${styles.bgCard} border-slate-200 dark:border-slate-800 z-30 shrink-0`} style={getCustomInlineStyle('card')}>
                 {isChatScheduleOpen && (() => {
                   const roomScheduledCount = scheduledPosts.filter((it) => it.kind === 'message' && it.roomId === room).length;
@@ -12145,6 +13003,12 @@ export default function App() {
                 onScheduleBlog={handleScheduleBlog}
                 pendingBlogScheduleCount={scheduledPosts.filter((it) => it.kind === 'blog').length}
                 onOpenScheduledModal={() => setIsScheduledModalOpen(true)}
+                shopFrames={shopFrames}
+                loginUser={loginUser}
+                blogFrameId={activeBlogFrameId}
+                setBlogFrameId={(id) => handleApplyFrame('blog', id)}
+                blogChallengeTag={blogChallengeTag}
+                setBlogChallengeTag={setBlogChallengeTag}
               />
             </Suspense>
           )}
@@ -12181,6 +13045,23 @@ export default function App() {
                 draftCount={blogDrafts.length}
                 scheduledCount={scheduledPosts.filter((it) => it.kind === 'blog').length}
                 onOpenScheduledModal={() => setIsScheduledModalOpen(true)}
+                shopFrames={shopFrames}
+                shopStickerPacks={shopStickerPacks}
+                spotlightBoosts={spotlightBoosts}
+                lowDataMode={lowDataMode}
+                onToggleBlogStickerReaction={(blog, key) => handleToggleStickerReaction('blog', blog, key)}
+                onOpenStickerSheet={(blog) => setStickerReactTarget({ type: 'blog', doc: blog })}
+                onOpenCheerSheet={(blog) =>
+                  setCheerSheetTarget({
+                    targetType: 'blog',
+                    targetId: blog.id,
+                    authorId: blog.u,
+                    title: blog.title || 'ブログ',
+                    currentCheerTotal: Number(blog.cheerTotal || 0),
+                  })
+                }
+                onFilterByTag={(tag) => setBlogSearchQuery(tag)}
+                onOpenUserProfile={(uid) => setProfileTarget(uid)}
               />
             </Suspense>
           )}
@@ -12204,6 +13085,7 @@ export default function App() {
               <ShopView
                 appId={appId}
                 styles={styles}
+                theme={theme}
                 loginUser={loginUser}
                 isAdmin={isAdmin}
                 isPending={isPending}
@@ -12212,15 +13094,26 @@ export default function App() {
                 setShopTab={setShopTab}
                 shopStickerPacks={shopStickerPacks}
                 shopThemes={shopThemes}
+                shopFrames={shopFrames}
                 activeCustomTheme={activeCustomTheme}
+                activeTweetFrameId={activeTweetFrameId}
+                activeBlogFrameId={activeBlogFrameId}
+                lowDataMode={lowDataMode}
+                onToggleLowDataMode={toggleLowDataMode}
                 onApplyCustomTheme={(themeItem) => {
                   setActiveCustomTheme(themeItem);
                   safeStorage.setItem('wasechat_custom_theme', JSON.stringify(themeItem));
                   showToast(`${themeItem.name}テーマを適用しました！`);
                 }}
                 onOpenStickerMaker={() => setRoom('sticker_maker')}
+                onOpenFrameCreator={() => setIsFrameCreatorOpen(true)}
                 handleBuySticker={handleBuySticker}
                 handleBuyTheme={handleBuyTheme}
+                onBuyFrame={handleBuyFrame}
+                onApplyFrame={handleApplyFrame}
+                onInspectItem={(kind, item) => setShopItemPreview({ kind, item })}
+                onOpenCreator={(creatorId) => setCreatorShowcaseId(creatorId)}
+                onOpenMissions={() => setIsMissionsModalOpen(true)}
                 renderUserLabel={(uid) => <UserLabel userId={uid} textClassName="font-bold" />}
                 showToast={showToast}
               />
@@ -12265,838 +13158,67 @@ export default function App() {
             </Suspense>
           )}
 
-          {/* 統合トーク・友達ハブ（DM・プライベート・公開チャット・公開スレッド） */}
-          {(room === 'messages' || room === 'public_rooms' || room === 'private_rooms' || room === 'thread_rooms') && (() => {
-            const isOfficialUser = Boolean(loginUser && dbUsers[loginUser.id]?.isOfficial);
-            const activeTalksTab: 'dm' | 'private' | 'public' | 'thread' = isOfficialUser
-              ? 'dm'
-              : room === 'public_rooms'
-              ? 'public'
-              : room === 'private_rooms'
-              ? 'private'
-              : room === 'thread_rooms'
-              ? 'thread'
-              : talksHubTab;
-
-            const myFriendsSet = new Set<string>(
-              Array.isArray(dbUsers[loginUser?.id || '']?.friends) ? dbUsers[loginUser?.id || ''].friends : []
-            );
-            allFriends.forEach(f => {
-              if (f.user === loginUser.id) myFriendsSet.add(f.friend);
-              if (f.friend === loginUser.id) myFriendsSet.add(f.user);
-            });
-            const myFriendsArr = Array.from(myFriendsSet);
-            const dmUnreadTotal = myFriendsArr.reduce(
-              (acc, fId) => acc + getUnreadCount('dm_' + [loginUser.id, fId].sort().join('_')),
-              0
-            );
-            const privateUnreadTotal = joinedPrivateRooms.reduce((acc, rId) => acc + getUnreadCount(rId), 0);
-            const publicUnreadTotal = Object.keys(publicRooms).reduce((acc, rId) => acc + getUnreadCount(rId), 0);
-            const threadUnreadTotal = Object.keys(threadRooms).reduce((acc, rId) => acc + getUnreadCount(rId), 0);
-
-            const headerIconName =
-              activeTalksTab === 'private'
-                ? 'Lock'
-                : activeTalksTab === 'public'
-                ? 'Globe'
-                : activeTalksTab === 'thread'
-                ? 'Flame'
-                : 'Users';
-            const headerTitle =
-              activeTalksTab === 'private'
-                ? 'プライベートルーム'
-                : activeTalksTab === 'public'
-                ? '公開チャット'
-                : activeTalksTab === 'thread'
-                ? '公開スレッド'
-                : 'トーク・友達';
-
-            return (
-              <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-2.5 sm:p-4 md:p-6 pb-2.5 md:pb-6 w-full relative min-h-0">
-                <div className="max-w-3xl mx-auto w-full flex-1 flex flex-col overflow-hidden min-h-0">
-                  <div className={`w-full flex-1 min-h-0 p-3.5 sm:p-5 ${styles.bgCard} border ${styles.borderMain} rounded-2xl flex flex-col z-20`}>
-                    
-                    {/* Header Row */}
-                    <div className="border-b pb-3 mb-3 border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-                      <h3 className="font-extrabold text-sm sm:text-base flex items-center gap-1.5 text-purple-600 dark:text-purple-400">
-                        <Icon name={headerIconName} size={17} /> {headerTitle}
-                      </h3>
-                      {activeTalksTab === 'public' && (
-                        <button
-                          type="button"
-                          onClick={() => { setRoom('public'); showToast("メイン公開チャットに入室しました！"); }}
-                          className="px-3 py-1.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white rounded-xl text-[11px] font-black shadow-sm border-0 cursor-pointer flex items-center gap-1 shrink-0"
-                        >
-                          <Icon name="MessageSquare" size={12} /> メインに入室
-                        </button>
-                      )}
-                      {activeTalksTab === 'thread' && (
-                        <button
-                          type="button"
-                          onClick={() => { setRoom('public_24h'); showToast("メインスレッドに入室しました！"); }}
-                          className="px-3 py-1.5 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-white rounded-xl text-[11px] font-black shadow-sm border-0 cursor-pointer flex items-center gap-1 shrink-0"
-                        >
-                          <Icon name="Flame" size={12} /> メインに入室
-                        </button>
-                      )}
-                    </div>
-
-                    {/* 4-Tab Switcher: DM / 個室 / 公開 / スレッド */}
-                    {!isOfficialUser && (
-                      <div className={`grid grid-cols-4 gap-0.5 p-1 rounded-xl border ${styles.borderMain} ${styles.bgInput} mb-3 shrink-0`}>
-                        <button
-                          type="button"
-                          onClick={() => { setTalksHubTab('dm'); if (room !== 'messages') setRoom('messages'); }}
-                          className={`py-1.5 px-1 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap ${
-                            activeTalksTab === 'dm'
-                              ? 'bg-purple-600 text-white shadow-sm'
-                              : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                          }`}
-                          style={activeTalksTab === 'dm' ? getCustomInlineStyle('primary') : undefined}
-                        >
-                          <Icon name="MessageSquare" size={11} />
-                          <span>DM</span>
-                          {dmUnreadTotal > 0 && (
-                            <span className={`px-1 rounded-full text-[9px] font-black leading-tight ${activeTalksTab === 'dm' ? 'bg-white/25 text-white' : 'bg-rose-500 text-white'}`}>
-                              {dmUnreadTotal > 99 ? '99+' : dmUnreadTotal}
-                            </span>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => { setTalksHubTab('private'); if (room !== 'messages') setRoom('messages'); }}
-                          className={`py-1.5 px-1 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap ${
-                            activeTalksTab === 'private'
-                              ? 'bg-purple-600 text-white shadow-sm'
-                              : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                          }`}
-                          style={activeTalksTab === 'private' ? getCustomInlineStyle('primary') : undefined}
-                        >
-                          <Icon name="Lock" size={11} />
-                          <span>個室</span>
-                          {privateUnreadTotal > 0 && (
-                            <span className={`px-1 rounded-full text-[9px] font-black leading-tight ${activeTalksTab === 'private' ? 'bg-white/25 text-white' : 'bg-rose-500 text-white'}`}>
-                              {privateUnreadTotal > 99 ? '99+' : privateUnreadTotal}
-                            </span>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => { setTalksHubTab('public'); if (room !== 'messages') setRoom('messages'); }}
-                          className={`py-1.5 px-1 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap ${
-                            activeTalksTab === 'public'
-                              ? 'bg-purple-600 text-white shadow-sm'
-                              : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                          }`}
-                          style={activeTalksTab === 'public' ? getCustomInlineStyle('primary') : undefined}
-                        >
-                          <Icon name="Globe" size={11} />
-                          <span>公開</span>
-                          {publicUnreadTotal > 0 && (
-                            <span className={`px-1 rounded-full text-[9px] font-black leading-tight ${activeTalksTab === 'public' ? 'bg-white/25 text-white' : 'bg-rose-500 text-white'}`}>
-                              {publicUnreadTotal > 99 ? '99+' : publicUnreadTotal}
-                            </span>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => { setTalksHubTab('thread'); if (room !== 'messages') setRoom('messages'); }}
-                          className={`py-1.5 px-1 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap ${
-                            activeTalksTab === 'thread'
-                              ? 'bg-purple-600 text-white shadow-sm'
-                              : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                          }`}
-                          style={activeTalksTab === 'thread' ? getCustomInlineStyle('primary') : undefined}
-                        >
-                          <Icon name="Flame" size={11} />
-                          <span>スレッド</span>
-                          {threadUnreadTotal > 0 && (
-                            <span className={`px-1 rounded-full text-[9px] font-black leading-tight ${activeTalksTab === 'thread' ? 'bg-white/25 text-white' : 'bg-rose-500 text-white'}`}>
-                              {threadUnreadTotal > 99 ? '99+' : threadUnreadTotal}
-                            </span>
-                          )}
-                        </button>
-                      </div>
-                    )}
-
-                    {/* === TAB 1: DM・友達 === */}
-                    {activeTalksTab === 'dm' && (
-                      <>
-                        <div className="mb-3 space-y-2">
-                            <div className="flex gap-1.5">
-                              <input value={friendIdInput} onChange={e=>setFriendIdInput(e.target.value)} placeholder="相手のID..." className={`flex-1 p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-purple-500`} onKeyDown={e=>{if(e.key==='Enter')handleAddFriend();}} />
-                              <button onClick={handleAddFriend} className="px-3 bg-purple-600 hover:bg-purple-750 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0" style={getCustomInlineStyle('primary')}>追加</button>
-                            </div>
-                            <div className="grid grid-cols-2 gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => openFriendQrModal('my_qr')}
-                                className={`py-2 px-2.5 rounded-xl border ${styles.borderMain} ${styles.bgInput} hover:border-purple-500 text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition`}
-                              >
-                                <Icon name="QrCode" size={14} className="text-purple-500" />
-                                マイQR
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => openFriendQrModal('scan')}
-                                className="py-2 px-2.5 rounded-xl bg-purple-600/15 hover:bg-purple-600/25 border border-purple-500/30 text-purple-600 dark:text-purple-300 text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition"
-                              >
-                                <Icon name="ScanLine" size={14} />
-                                QR読取
-                              </button>
-                            </div>
-
-                            {friendIdInput.trim().length > 0 && (
-                              <div className={`mt-2 p-2 rounded-xl border ${styles.borderMain} max-h-40 overflow-y-auto space-y-1.5 ${styles.bgCardInner} text-xs`}>
-                                <div className="text-[9px] font-black text-slate-400 uppercase px-1 mb-1 flex items-center gap-1"><Icon name="Search" size={10} /> ユーザーの検索結果</div>
-                                {Object.values(dbUsers)
-                                  .filter((u: any) => u && u.id && u.id !== loginUser.id && (u.id.toLowerCase().includes(friendIdInput.toLowerCase()) || (u.name && u.name.toLowerCase().includes(friendIdInput.toLowerCase()))))
-                                  .map((u: any) => {
-                                    const isAlreadyFriend = myFriendsSet.has(u.id);
-                                    return (
-                                      <div key={u.id} className="flex items-center justify-between gap-2 p-1.5 rounded-lg hover:bg-purple-600/10">
-                                        <div className="flex items-center gap-1.5 min-w-0">
-                                          {renderAvatarBox(u.id, false, "w-6 h-6 text-[8px]")}
-                                          <div className="truncate text-left min-w-0 flex-1">
-                                            <div className="font-extrabold text-[11px] flex items-center gap-1 min-w-0">
-                                              <span className="truncate">@{u.id}</span>
-                                              {u.isOfficial && (
-                                                <OfficialBadge verified={isOfficialUserVerified(u)} size={12} />
-                                              )}
-                                            </div>
-                                            <div className="text-[9px] opacity-70 truncate">{u.name || 'ユーザー'}</div>
-                                          </div>
-                                        </div>
-                                        {isAlreadyFriend ? (
-                                          <span className="text-[10px] text-emerald-500 font-bold px-1 select-none shrink-0">友達</span>
-                                        ) : (
-                                          <button
-                                            onClick={async (e) => {
-                                              e.stopPropagation();
-                                              await handleAddFriendById(u.id, false);
-                                            }}
-                                            className="px-2 py-1 bg-purple-600 text-white font-extrabold rounded-lg text-[9px] border-0 cursor-pointer shrink-0"
-                                          >
-                                            追加
-                                          </button>
-                                        )}
-                                      </div>
-                                    );
-                                  })}
-                                {Object.values(dbUsers)
-                                  .filter((u: any) => u && u.id && u.id !== loginUser.id && (u.id.toLowerCase().includes(friendIdInput.toLowerCase()) || (u.name && u.name.toLowerCase().includes(friendIdInput.toLowerCase()))))
-                                  .length === 0 && (
-                                  <div className="text-center py-2 text-[10px] text-slate-400">該当するユーザーはいません</div>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        
-                        <div className="flex-1 overflow-y-auto space-y-1.5 pr-1 pb-2">
-                          {(() => {
-                            const hiddenFriendsArr = myFriendsArr.filter((fId) => {
-                              const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
-                              return isRoomHiddenInList(dmRoomId);
-                            });
-                            const visibleFriendsArr = myFriendsArr.filter((fId) => {
-                              const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
-                              return !isRoomHiddenInList(dmRoomId);
-                            });
-                            const targetList = showHiddenDms ? hiddenFriendsArr : visibleFriendsArr;
-
-                            return (
-                              <>
-                                <div className="flex items-center justify-between gap-1.5 mb-2 px-0.5">
-                                    <div className={`flex-1 grid grid-cols-2 p-0.5 rounded-xl border ${styles.borderMain} ${styles.bgInput}`}>
-                                      <button
-                                        type="button"
-                                        onClick={() => setShowHiddenDms(false)}
-                                        className={`py-1 px-2 rounded-lg text-[10px] font-black transition border-0 cursor-pointer ${
-                                          !showHiddenDms
-                                            ? 'bg-purple-600 text-white shadow-sm'
-                                            : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                                        }`}
-                                      >
-                                        トーク ({visibleFriendsArr.length})
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => setShowHiddenDms(true)}
-                                        className={`py-1 px-2 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 ${
-                                          showHiddenDms
-                                            ? 'bg-slate-700 text-white shadow-sm'
-                                            : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                                        }`}
-                                      >
-                                        <Icon name="EyeOff" size={11} />
-                                        非表示 ({hiddenFriendsArr.length})
-                                      </button>
-                                  </div>
-                                </div>
-
-                                {myFriendsArr.length === 0 ? (
-                                  <div className="text-center py-10 text-[10px] text-slate-500 italic">まだ友達がいません。IDを入力して検索・追加しましょう！</div>
-                                ) : targetList.length === 0 ? (
-                                  <div className="text-center py-10 px-3 space-y-2">
-                                    <p className="text-[11px] font-bold text-slate-400">
-                                      {showHiddenDms ? '非表示のトークはありません' : '表示中のトークはありません'}
-                                    </p>
-                                    {!showHiddenDms && hiddenFriendsArr.length > 0 && (
-                                      <button
-                                        type="button"
-                                        onClick={() => setShowHiddenDms(true)}
-                                        className="px-3 py-1.5 rounded-xl bg-slate-500/10 hover:bg-slate-500/20 text-[10px] font-black text-slate-500 dark:text-slate-300 border-0 cursor-pointer transition"
-                                      >
-                                        非表示リスト ({hiddenFriendsArr.length}) を見る
-                                      </button>
-                                    )}
-                                  </div>
-                                ) : (
-                                  targetList.map(fId => {
-                                    const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
-                                    const isCurrentActive = room === dmRoomId;
-                                    const isOnline = dbUsers[fId] && Date.now() - (dbUsers[fId].lastActive || 0) < 5 * 60 * 1000;
-                                    const unread = getUnreadCount(dmRoomId);
-                                    const isHiddenNow = isRoomHiddenInList(dmRoomId);
-                                    const clearedAt = clearedRooms[dmRoomId] || 0;
-                                    const latestMsg = allMessages
-                                      .filter((m) => m && m.roomId === dmRoomId && !deletedDocIds.includes(m.id) && (m.time || 0) > clearedAt)
-                                      .sort((a, b) => (b.time || 0) - (a.time || 0))[0];
-                                    const previewText = latestMsg
-                                      ? (() => {
-                                          const dt = getDisplayMessageText(latestMsg);
-                                          if (dt && dt.startsWith('__custom_emoji__')) return 'オリジナル絵文字';
-                                          if (dt === '__custom_sticker__' || latestMsg.isSticker) return 'スタンプ';
-                                          if (dt) return dt;
-                                          if (latestMsg.img) return '画像';
-                                          return 'メッセージ';
-                                        })()
-                                      : clearedAt > 0
-                                      ? '履歴削除済み（タップで再開）'
-                                      : 'トークルームに入室';
-                                    const friendDisplayName = `@${fId}`;
-
-                                    return (
-                                      <div
-                                        key={fId}
-                                        className={`group w-full p-2.5 sm:p-3 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`}
-                                        onClick={() => {
-                                          if (isHiddenNow) handleUnhideRoom(dmRoomId, friendDisplayName);
-                                          setRoom(dmRoomId);
-                                          showToast(`@${fId} との個別チャットに入室しました！`);
-                                        }}
-                                        onContextMenu={(e) => {
-                                          e.preventDefault();
-                                          setChatActionSheetTarget({
-                                            roomId: dmRoomId,
-                                            name: friendDisplayName,
-                                            isHidden: isHiddenNow,
-                                          });
-                                        }}
-                                      >
-                                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                                          <div className="relative shrink-0">
-                                            {renderAvatarBox(fId, false, "w-8 h-8 text-[10px]")}
-                                            {isOnline && <span className="w-2 h-2 rounded-full bg-emerald-500 absolute -bottom-0.5 -right-0.5 border border-black"></span>}
-                                          </div>
-                                          <div className="truncate text-left min-w-0 flex-1">
-                                            <div className="flex items-center gap-1.5">
-                                              <UserLabel userId={fId} textClassName="font-extrabold text-xs" />
-                                            </div>
-                                            <p className={`truncate text-[10px] ${styles.textMuted} mt-0.5`}>{previewText}</p>
-                                          </div>
-                                        </div>
-                                        <div className="flex items-center gap-1.5 shrink-0 ml-1">
-                                          {showHiddenDms ? (
-                                            <>
-                                              <button
-                                                type="button"
-                                                onClick={(e) => {
-                                                  e.stopPropagation();
-                                                  handleUnhideRoom(dmRoomId, friendDisplayName);
-                                                }}
-                                                className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-300 text-[10px] font-black border-0 cursor-pointer transition"
-                                                title="再表示"
-                                              >
-                                                再表示
-                                              </button>
-                                              <button
-                                                type="button"
-                                                onClick={(e) => {
-                                                  e.stopPropagation();
-                                                  setChatDeleteConfirmTarget({ roomId: dmRoomId, name: friendDisplayName });
-                                                }}
-                                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 bg-transparent border-0 cursor-pointer transition"
-                                                title="トークを削除（自分のみ）"
-                                              >
-                                                <Icon name="Trash2" size={13} />
-                                              </button>
-                                            </>
-                                          ) : (
-                                            <>
-                                              {renderUnreadBadge(unread)}
-                                              {isOnline && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shadow-sm animate-pulse"></span>}
-                                              <button
-                                                type="button"
-                                                onClick={(e) => {
-                                                  e.stopPropagation();
-                                                  setChatActionSheetTarget({
-                                                    roomId: dmRoomId,
-                                                    name: friendDisplayName,
-                                                    isHidden: isHiddenNow,
-                                                  });
-                                                }}
-                                                className="px-1.5 py-1 rounded-lg text-slate-400 hover:text-purple-500 hover:bg-purple-500/10 bg-transparent border-0 cursor-pointer text-xs font-black leading-none transition"
-                                                title="非表示・削除メニュー"
-                                                aria-label="トーク操作メニュー"
-                                              >
-                                                ⋯
-                                              </button>
-                                            </>
-                                          )}
-                                        </div>
-                                      </div>
-                                    );
-                                  })
-                                )}
-                              </>
-                            );
-                          })()}
-                        </div>
-                      </>
-                    )}
-
-                    {/* === TAB 2: プライベートルーム === */}
-                    {activeTalksTab === 'private' && (
-                      <>
-                        <div className="space-y-3 mb-3 border-b pb-3 border-slate-200 dark:border-slate-800">
-                            <div className="space-y-1.5 select-none">
-                              <span className="text-[10px] font-black text-purple-500 uppercase block">🔑 IDで入室</span>
-                              <div className="flex gap-1.5">
-                                <input 
-                                  value={joinPrivateId} 
-                                  onChange={e => setJoinPrivateId(e.target.value)} 
-                                  placeholder="部屋のIDまたは名前..." 
-                                  className={`flex-1 p-2 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-purple-500`} 
-                                  onKeyDown={e => { if (e.key === 'Enter') handleJoinPrivateRoom(); }} 
-                                />
-                                <button 
-                                  onClick={handleJoinPrivateRoom} 
-                                  disabled={isPending} 
-                                  className="px-3 bg-purple-600 hover:bg-purple-750 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0 shrink-0"
-                                  style={getCustomInlineStyle('primary')}
-                                >
-                                  入室
-                                </button>
-                              </div>
-                              <input
-                                type="password"
-                                value={joinPrivatePass}
-                                onChange={e => setJoinPrivatePass(e.target.value)}
-                                placeholder="合い言葉（設定されている場合）"
-                                className={`w-full p-2 ${styles.bgInput} rounded-xl text-[11px] font-bold outline-none border focus:border-purple-500`}
-                                onKeyDown={e => { if (e.key === 'Enter') handleJoinPrivateRoom(); }}
-                              />
-                            </div>
-
-                            <div className="space-y-1.5 select-none">
-                              <span className="text-[10px] font-black text-teal-500 uppercase block">＋ 新規部屋作成</span>
-                              <div className="flex gap-1.5">
-                                <input 
-                                  value={newPrivateName} 
-                                  onChange={e => setNewPrivateName(e.target.value)} 
-                                  placeholder="新規部屋の名前..." 
-                                  className={`flex-1 p-2 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-teal-500`} 
-                                  onKeyDown={e => { if (e.key === 'Enter') handleCreatePrivateRoom(); }} 
-                                />
-                                <button 
-                                  onClick={handleCreatePrivateRoom} 
-                                  disabled={isPending} 
-                                  className="px-3 bg-teal-600 hover:bg-teal-700 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0 shrink-0"
-                                >
-                                  作成
-                                </button>
-                              </div>
-                              <input
-                                type="password"
-                                value={newPrivatePass}
-                                onChange={e => setNewPrivatePass(e.target.value)}
-                                placeholder="合い言葉（任意・SHA3-512暗号保護）"
-                                className={`w-full p-2 ${styles.bgInput} rounded-xl text-[11px] font-bold outline-none border focus:border-teal-500`}
-                                onKeyDown={e => { if (e.key === 'Enter') handleCreatePrivateRoom(); }}
-                              />
-                            </div>
-                          </div>
-
-                        <div className="flex-1 overflow-y-auto space-y-2 pr-1 pb-2">
-                          {(() => {
-                            const hiddenPriRooms = joinedPrivateRooms.filter((priId) => isRoomHiddenInList(priId));
-                            const visiblePriRooms = joinedPrivateRooms.filter((priId) => !isRoomHiddenInList(priId));
-                            const targetPriList = showHiddenPrivateRooms ? hiddenPriRooms : visiblePriRooms;
-                            return (
-                              <>
-                                <div className={`grid grid-cols-2 p-0.5 rounded-xl border ${styles.borderMain} ${styles.bgInput} mb-1.5`}>
-                                    <button
-                                      type="button"
-                                      onClick={() => setShowHiddenPrivateRooms(false)}
-                                      className={`py-1 px-2 rounded-lg text-[10px] font-black transition border-0 cursor-pointer ${
-                                        !showHiddenPrivateRooms
-                                          ? 'bg-purple-600 text-white shadow-sm'
-                                          : 'bg-transparent text-slate-500 dark:text-slate-400'
-                                      }`}
-                                    >
-                                      参加中 ({visiblePriRooms.length})
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setShowHiddenPrivateRooms(true)}
-                                      className={`py-1 px-2 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 ${
-                                        showHiddenPrivateRooms
-                                          ? 'bg-slate-700 text-white shadow-sm'
-                                          : 'bg-transparent text-slate-500 dark:text-slate-400'
-                                      }`}
-                                    >
-                                      <Icon name="EyeOff" size={11} />
-                                      非表示 ({hiddenPriRooms.length})
-                                    </button>
-                                  </div>
-
-                                {joinedPrivateRooms.length === 0 ? (
-                                  <div className="text-center py-8 text-[10px] text-slate-500 italic">加入済みの部屋はありません。上のフォームからID入力または新規作成して入室しましょう！</div>
-                                ) : targetPriList.length === 0 ? (
-                                  <div className="text-center py-8 text-[11px] font-bold text-slate-400">
-                                    {showHiddenPrivateRooms ? '非表示のルームはありません' : '表示中のルームはありません'}
-                                  </div>
-                                ) : (
-                                  targetPriList.map(priId => {
-                                    const roomData = allRoomsList.find(r => r.id === priId);
-                                    const rName = roomData?.name || priId;
-                                    const isCurrentActive = room === priId;
-                                    const unread = getUnreadCount(priId);
-                                    const isHiddenNow = isRoomHiddenInList(priId);
-                                    const isGroupAdmin = isUserPrivateRoomAdmin(priId);
-
-                                    return (
-                                      <div 
-                                        key={priId} 
-                                        className={`w-full p-2.5 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`}
-                                        onClick={() => {
-                                          if (isHiddenNow) handleUnhideRoom(priId, rName);
-                                          setRoom(priId);
-                                          showToast(`「${rName}」に入室しました`);
-                                        }}
-                                        onContextMenu={(e) => {
-                                          e.preventDefault();
-                                          setChatActionSheetTarget({
-                                            roomId: priId,
-                                            name: rName,
-                                            isPrivate: true,
-                                            isPrivateAdmin: isGroupAdmin,
-                                            isHidden: isHiddenNow,
-                                          });
-                                        }}
-                                      >
-                                        <div className="flex items-center gap-2 min-w-0 flex-1">
-                                          <span className="p-1.5 bg-purple-500/10 text-purple-600 dark:text-purple-400 rounded-lg shrink-0">
-                                            <Icon name="Lock" size={14} />
-                                          </span>
-                                          <div className="truncate text-left min-w-0 flex-1">
-                                            <div className="flex items-center gap-1.5 min-w-0">
-                                              <span className="font-extrabold text-xs truncate">{rName}</span>
-                                              {isGroupAdmin && (
-                                                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[9px] font-black shrink-0">
-                                                  管理者
-                                                </span>
-                                              )}
-                                            </div>
-                                            <p className={`truncate text-[9px] ${styles.textMuted} mt-0.5`}>
-                                              {clearedRooms[priId] ? '履歴削除済み（タップで再開）' : '暗号化ルームに入室'}
-                                            </p>
-                                          </div>
-                                        </div>
-                                        <div className="flex items-center gap-1 shrink-0 ml-1">
-                                          {showHiddenPrivateRooms ? (
-                                            <>
-                                              <button
-                                                type="button"
-                                                onClick={(e) => {
-                                                  e.stopPropagation();
-                                                  handleUnhideRoom(priId, rName);
-                                                }}
-                                                className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-300 text-[10px] font-black border-0 cursor-pointer transition"
-                                              >
-                                                再表示
-                                              </button>
-                                              <button
-                                                type="button"
-                                                onClick={(e) => {
-                                                  e.stopPropagation();
-                                                  setChatDeleteConfirmTarget({ roomId: priId, name: rName });
-                                                }}
-                                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 bg-transparent border-0 cursor-pointer transition"
-                                                title="トークを削除（自分のみ）"
-                                              >
-                                                <Icon name="Trash2" size={13} />
-                                              </button>
-                                            </>
-                                          ) : (
-                                            <>
-                                              {renderUnreadBadge(unread)}
-                                              <button
-                                                type="button"
-                                                onClick={(e) => {
-                                                  e.stopPropagation();
-                                                  setChatActionSheetTarget({
-                                                    roomId: priId,
-                                                    name: rName,
-                                                    isPrivate: true,
-                                                    isPrivateAdmin: isGroupAdmin,
-                                                    isHidden: isHiddenNow,
-                                                  });
-                                                }}
-                                                className="px-1.5 py-1 text-slate-400 hover:text-purple-500 transition rounded-lg hover:bg-purple-500/10 bg-transparent border-0 cursor-pointer text-xs font-black leading-none shrink-0"
-                                                title="非表示・削除メニュー"
-                                              >
-                                                ⋯
-                                              </button>
-                                            </>
-                                          )}
-                                        </div>
-                                      </div>
-                                    );
-                                  })
-                                )}
-                              </>
-                            );
-                          })()}
-                        </div>
-                      </>
-                    )}
-
-                    {/* === TAB 3: 公開チャット === */}
-                    {activeTalksTab === 'public' && (
-                      <>
-                        <div className="space-y-3 mb-3 border-b pb-3 border-slate-200 dark:border-slate-800">
-                            <div className="space-y-1 select-none">
-                              <span className="text-[10px] font-black text-teal-500 uppercase block">＋ 新規部屋作成</span>
-                              <div className="flex gap-1.5">
-                                <input 
-                                  value={newRoomNameInput} 
-                                  onChange={e => setNewRoomNameInput(e.target.value)} 
-                                  placeholder="部屋の名前を入力..." 
-                                  className={`flex-1 p-2 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-teal-500`} 
-                                  onKeyDown={async (e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      const name = newRoomNameInput.trim();
-                                      if (!name) return;
-                                      try {
-                                        const newId = 'room_' + Date.now();
-                                        await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), creator: loginUser.id, time: Date.now() });
-                                        setNewRoomNameInput('');
-                                        showToast(`「${name}」を作成しました！`);
-                                      } catch (err) { showToast("作成に失敗しました"); }
-                                    }
-                                  }} 
-                                />
-                                <button 
-                                  onClick={async () => {
-                                    const name = newRoomNameInput.trim();
-                                    if (!name) return;
-                                    try {
-                                      const newId = 'room_' + Date.now();
-                                      await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), creator: loginUser.id, time: Date.now() });
-                                      setNewRoomNameInput('');
-                                      showToast(`「${name}」を作成しました！`);
-                                    } catch (err) { showToast("作成に失敗しました"); }
-                                  }}
-                                  disabled={isPending} 
-                                  className="px-3 bg-teal-600 hover:bg-teal-700 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0 shrink-0"
-                                >
-                                  作成
-                                </button>
-                              </div>
-                            </div>
-
-                            <div className="relative flex items-center select-none pt-1">
-                              <span className="absolute left-2.5 text-slate-400"><Icon name="Search" size={13} /></span>
-                              <input
-                                value={roomSearchQuery}
-                                onChange={(e) => setRoomSearchQuery(e.target.value)}
-                                placeholder="部屋を検索..."
-                                className={`w-full pl-8 pr-7 py-1.5 text-xs font-bold rounded-xl outline-none border transition-all ${styles.bgInput} focus:border-purple-500`}
-                              />
-                              {roomSearchQuery && (
-                                <button
-                                  onClick={() => setRoomSearchQuery("")}
-                                  className="absolute right-2 text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer p-0.5"
-                                >
-                                  <Icon name="X" size={11} />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                        <div className="flex-1 overflow-y-auto space-y-2 pr-1 pb-2">
-                          <span className={`text-[10px] font-black ${styles.textMuted} uppercase px-1 mb-1 block select-none`}>公開チャット部屋一覧</span>
-                          {Object.keys(publicRooms)
-                            .filter((key) => {
-                              const name = publicRooms[key] || '';
-                              return name.toLowerCase().includes(roomSearchQuery.toLowerCase());
-                            })
-                            .map(key => {
-                              const rName = publicRooms[key];
-                              const isCurrentActive = room === key;
-                              const unread = getUnreadCount(key);
-
-                              return (
-                                <div 
-                                  key={key} 
-                                  className={`w-full p-2.5 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`}
-                                  onClick={() => { setRoom(key); showToast(`「${rName}」に入室しました`); }}
-                                >
-                                  <div className="flex items-center gap-2 min-w-0 flex-1">
-                                    <span className="p-1.5 bg-purple-500/10 text-purple-600 dark:text-purple-400 rounded-lg shrink-0">
-                                      <Icon name="MessageSquare" size={14} />
-                                    </span>
-                                    <div className="truncate text-left min-w-0 flex-1">
-                                      <div className="font-extrabold text-xs truncate flex items-center gap-1.5">
-                                        <span className="truncate">{rName}</span>
-                                        {key === 'public' && <span className="text-[8px] bg-purple-500/20 text-purple-400 px-1 py-0.5 rounded font-black shrink-0">MAIN</span>}
-                                      </div>
-                                      <p className={`truncate text-[9px] ${styles.textMuted} mt-0.5`}>公開チャットに入室</p>
-                                    </div>
-                                  </div>
-                                  <div className="flex items-center gap-1.5 shrink-0 ml-1">
-                                    {renderUnreadBadge(unread)}
-                                    <button 
-                                      onClick={(e) => { e.stopPropagation(); setRoom(key); showToast(`「${rName}」に入室しました`); }} 
-                                      className="px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-lg text-[10px] transition border-0 cursor-pointer shrink-0"
-                                    >
-                                      入室
-                                    </button>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                        </div>
-                      </>
-                    )}
-
-                    {/* === TAB 4: 公開スレッド === */}
-                    {activeTalksTab === 'thread' && (
-                      <>
-                        <div className="space-y-3 mb-3 border-b pb-3 border-slate-200 dark:border-slate-800">
-                            <div className="space-y-1 select-none">
-                              <span className="text-[10px] font-black text-teal-500 uppercase block">＋ 新規スレッド作成</span>
-                              <div className="flex gap-1.5">
-                                <input 
-                                  value={newRoomNameInput} 
-                                  onChange={e => setNewRoomNameInput(e.target.value)} 
-                                  placeholder="スレッドの名前を入力..." 
-                                  className={`flex-1 p-2 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-teal-500`} 
-                                  onKeyDown={async (e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      const name = newRoomNameInput.trim();
-                                      if (!name) return;
-                                      try {
-                                        const newId = 'room_' + Date.now();
-                                        await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), isThread: true, creator: loginUser.id, time: Date.now() });
-                                        setNewRoomNameInput('');
-                                        showToast(`「${name}」を作成しました！`);
-                                      } catch (err) { showToast("作成に失敗しました"); }
-                                    }
-                                  }} 
-                                />
-                                <button 
-                                  onClick={async () => {
-                                    const name = newRoomNameInput.trim();
-                                    if (!name) return;
-                                    try {
-                                      const newId = 'room_' + Date.now();
-                                      await fb.setDoc(fb.doc(getColRef('rooms'), newId), { id: newId, name: sanitizeMessageText(name).slice(0, 64), isThread: true, creator: loginUser.id, time: Date.now() });
-                                      setNewRoomNameInput('');
-                                      showToast(`「${name}」を作成しました！`);
-                                    } catch (err) { showToast("作成に失敗しました"); }
-                                  }}
-                                  disabled={isPending} 
-                                  className="px-3 bg-teal-600 hover:bg-teal-700 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0 shrink-0"
-                                >
-                                  作成
-                                </button>
-                              </div>
-                            </div>
-
-                            <div className="relative flex items-center select-none pt-1">
-                              <span className="absolute left-2.5 text-slate-400"><Icon name="Search" size={13} /></span>
-                              <input
-                                value={roomSearchQuery}
-                                onChange={(e) => setRoomSearchQuery(e.target.value)}
-                                placeholder="スレッドを検索..."
-                                className={`w-full pl-8 pr-7 py-1.5 text-xs font-bold rounded-xl outline-none border transition-all ${styles.bgInput} focus:border-purple-500`}
-                              />
-                              {roomSearchQuery && (
-                                <button
-                                  onClick={() => setRoomSearchQuery("")}
-                                  className="absolute right-2 text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer p-0.5"
-                                >
-                                  <Icon name="X" size={11} />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                        <div className="flex-1 overflow-y-auto space-y-2 pr-1 pb-2">
-                          <span className={`text-[10px] font-black ${styles.textMuted} uppercase px-1 mb-1 block select-none`}>公開スレッド一覧</span>
-                          {Object.keys(threadRooms)
-                            .filter((key) => {
-                              const name = threadRooms[key] || '';
-                              return name.toLowerCase().includes(roomSearchQuery.toLowerCase());
-                            })
-                            .map(key => {
-                              const rName = threadRooms[key];
-                              const isCurrentActive = room === key;
-                              const unread = getUnreadCount(key);
-
-                              return (
-                                <div 
-                                  key={key} 
-                                  className={`w-full p-2.5 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`}
-                                  onClick={() => { setRoom(key); showToast(`「${rName}」に入室しました`); }}
-                                >
-                                  <div className="flex items-center gap-2 min-w-0 flex-1">
-                                    <span className="p-1.5 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-lg shrink-0">
-                                      <Icon name="Hash" size={14} />
-                                    </span>
-                                    <div className="truncate text-left min-w-0 flex-1">
-                                      <div className="font-extrabold text-xs truncate flex items-center gap-1.5">
-                                        <span className="truncate">{rName}</span>
-                                        {key === 'public_24h' && <span className="text-[8px] bg-amber-500/20 text-amber-400 px-1 py-0.5 rounded font-black shrink-0">MAIN</span>}
-                                      </div>
-                                      <p className={`truncate text-[9px] ${styles.textMuted} mt-0.5`}>スレッドに入室</p>
-                                    </div>
-                                  </div>
-                                  <div className="flex items-center gap-1.5 shrink-0 ml-1">
-                                    {renderUnreadBadge(unread)}
-                                    <button 
-                                      onClick={(e) => { e.stopPropagation(); setRoom(key); showToast(`「${rName}」に入室しました`); }} 
-                                      className="px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-lg text-[10px] transition border-0 cursor-pointer shrink-0"
-                                    >
-                                      入室
-                                    </button>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                        </div>
-                      </>
-                    )}
-                  </div>
-                </div>
-              </div>
-            );
-          })()}
+          {/* 統合トーク・友達ハブ（メモ化コンポーネントで高速レンダリング） */}
+          {(room === 'messages' || room === 'public_rooms' || room === 'private_rooms' || room === 'thread_rooms') && (
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">トーク一覧を読み込み中...</div>}>
+              <TalksHubView
+                room={room}
+                setRoom={setRoom}
+                talksHubTab={talksHubTab}
+                setTalksHubTab={setTalksHubTab}
+                loginUser={loginUser}
+                dbUsers={dbUsers}
+                allFriends={allFriends}
+                joinedPrivateRooms={joinedPrivateRooms}
+                allRoomsList={allRoomsList}
+                publicRooms={publicRooms}
+                threadRooms={threadRooms}
+                allMessages={allMessages}
+                deletedDocIds={deletedDocIds}
+                clearedRooms={clearedRooms}
+                styles={styles}
+                isPending={isPending}
+                friendIdInput={friendIdInput}
+                setFriendIdInput={setFriendIdInput}
+                showHiddenDms={showHiddenDms}
+                setShowHiddenDms={setShowHiddenDms}
+                showHiddenPrivateRooms={showHiddenPrivateRooms}
+                setShowHiddenPrivateRooms={setShowHiddenPrivateRooms}
+                joinPrivateId={joinPrivateId}
+                setJoinPrivateId={setJoinPrivateId}
+                joinPrivatePass={joinPrivatePass}
+                setJoinPrivatePass={setJoinPrivatePass}
+                newPrivateName={newPrivateName}
+                setNewPrivateName={setNewPrivateName}
+                newPrivatePass={newPrivatePass}
+                setNewPrivatePass={setNewPrivatePass}
+                newRoomNameInput={newRoomNameInput}
+                setNewRoomNameInput={setNewRoomNameInput}
+                roomSearchQuery={roomSearchQuery}
+                setRoomSearchQuery={setRoomSearchQuery}
+                handleAddFriend={handleAddFriend}
+                handleAddFriendById={handleAddFriendById}
+                openFriendQrModal={openFriendQrModal}
+                handleJoinPrivateRoom={handleJoinPrivateRoom}
+                handleCreatePrivateRoom={handleCreatePrivateRoom}
+                handleCreatePublicOrThreadRoom={handleCreatePublicOrThreadRoom}
+                getUnreadCount={getUnreadCount}
+                renderUnreadBadge={renderUnreadBadge}
+                isRoomHiddenInList={isRoomHiddenInList}
+                handleUnhideRoom={handleUnhideRoom}
+                isUserPrivateRoomAdmin={isUserPrivateRoomAdmin}
+                getDisplayMessageText={getDisplayMessageText}
+                setChatActionSheetTarget={setChatActionSheetTarget}
+                setChatDeleteConfirmTarget={setChatDeleteConfirmTarget}
+                renderAvatarBox={renderAvatarBox}
+                renderUserLabel={(uid, textClassName) => <UserLabel userId={uid} textClassName={textClassName} />}
+                getCustomInlineStyle={getCustomInlineStyle}
+                showToast={showToast}
+                pendingScheduledMessageCount={scheduledPosts.filter((it) => it.kind === 'message').length}
+                onOpenScheduledModal={() => setIsScheduledModalOpen(true)}
+              />
+            </Suspense>
+          )}
 
           {room === 'admin_settings' && isAdmin && (
             <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">管理者パネルを読み込み中...</div>}>
@@ -13405,6 +13527,80 @@ export default function App() {
                 <Icon name="Globe" size={12} /> 匿名投稿は常に全体公開になります
               </div>
             )}
+            <div className={`mt-3 px-3 py-2.5 rounded-2xl border ${styles.borderMain} ${styles.bgCardInner} space-y-2.5`}>
+              {(() => {
+                const weeklyChallenge = getCurrentWeeklyChallenge();
+                const unlockedFramesMap = new Map<string, ShopFrameItem>();
+                [...DEFAULT_CARD_FRAMES, ...shopFrames].forEach((f) => {
+                  if (f?.id && isFrameUnlocked(loginUser, f.id, f.price)) unlockedFramesMap.set(f.id, f);
+                });
+                const unlockedFrames = Array.from(unlockedFramesMap.values());
+                return (
+                  <>
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-[11px] font-black text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                        <Icon name="Trophy" size={13} className="text-amber-500" />
+                        今週のお題参加
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (tweetChallengeTag === weeklyChallenge.tag) {
+                            setTweetChallengeTag(null);
+                          } else {
+                            setTweetChallengeTag(weeklyChallenge.tag);
+                            setTweetHashtags((prev) =>
+                              prev.includes(weeklyChallenge.tag) ? prev : [...prev, weeklyChallenge.tag]
+                            );
+                          }
+                        }}
+                        className={`min-h-[32px] px-2.5 rounded-xl text-[11px] font-black border cursor-pointer transition ${
+                          tweetChallengeTag === weeklyChallenge.tag
+                            ? 'bg-purple-600 border-purple-600 text-white'
+                            : `${styles.bgCard} ${styles.borderMain} hover:border-purple-500`
+                        }`}
+                      >
+                        {weeklyChallenge.icon} #{weeklyChallenge.tag} · {weeklyChallenge.title}
+                      </button>
+                    </div>
+                    <div className="space-y-1">
+                      <div className={`text-[11px] font-bold ${styles.textMuted}`}>カードフレーム装飾（0KB CSS）</div>
+                      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                        <button
+                          type="button"
+                          onClick={() => handleApplyFrame('tweet', null)}
+                          className={`min-h-[32px] px-2.5 rounded-xl text-[11px] font-bold shrink-0 border cursor-pointer ${
+                            !activeTweetFrameId
+                              ? 'bg-purple-600 border-purple-600 text-white'
+                              : `${styles.bgCard} ${styles.borderMain}`
+                          }`}
+                        >
+                          標準
+                        </button>
+                        {unlockedFrames.map((f) => {
+                          const isSelected = activeTweetFrameId === f.id;
+                          return (
+                            <button
+                              key={f.id}
+                              type="button"
+                              onClick={() => handleApplyFrame('tweet', isSelected ? null : f.id)}
+                              className={`min-h-[32px] px-2.5 rounded-xl text-[11px] font-bold shrink-0 border cursor-pointer flex items-center gap-1 ${
+                                isSelected
+                                  ? 'bg-purple-600 border-purple-600 text-white'
+                                  : `${styles.bgCard} ${styles.borderMain}`
+                              }`}
+                            >
+                              <span>{f.icon}</span>
+                              <span>{f.name}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
             <div className={`border-t ${styles.borderMain} my-4`}></div>
             {isTweetScheduleOpen && (() => {
               const parsedTweetSched = parseDateTimeLocalInput(tweetScheduleInput);
@@ -14994,6 +15190,142 @@ export default function App() {
             styles={styles}
             theme={theme}
             customCardStyle={getCustomInlineStyle('card')}
+          />
+        </Suspense>
+      )}
+
+      {stickerReactTarget && (
+        <Suspense fallback={null}>
+          <StickerReactionSheet
+            isOpen={true}
+            targetTitle={
+              stickerReactTarget.type === 'blog'
+                ? (stickerReactTarget.doc?.title || 'ブログ記事')
+                : (stickerReactTarget.doc?.t || 'タイムライン投稿')
+            }
+            currentReactions={stickerReactTarget.doc?.stickerReactions}
+            loginUser={loginUser}
+            shopStickerPacks={shopStickerPacks}
+            lowDataMode={lowDataMode}
+            styles={styles}
+            primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+            onToggleReaction={(key) => {
+              handleToggleStickerReaction(stickerReactTarget.type, stickerReactTarget.doc, key);
+              setStickerReactTarget(null);
+            }}
+            onInspectPack={(pack) => setShopItemPreview({ kind: 'sticker', item: pack })}
+            onOpenShopStickers={() => {
+              setShopTab('stickers');
+              setRoom('shop');
+            }}
+            onClose={() => setStickerReactTarget(null)}
+          />
+        </Suspense>
+      )}
+
+      {cheerSheetTarget && (
+        <Suspense fallback={null}>
+          <PublicCheerSheet
+            isOpen={true}
+            target={cheerSheetTarget}
+            loginUser={loginUser}
+            dbUsers={dbUsers}
+            existingCheers={publicCheers}
+            activeBoosts={spotlightBoosts}
+            isBusy={isEconomyBusy}
+            styles={styles}
+            primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+            onSendCheer={handleSendPublicCheer}
+            onClaimCheer={handleClaimPublicCheer}
+            onCancelCheer={handleCancelPublicCheer}
+            onBoostSpotlight={handleBoostSpotlight}
+            onClose={() => setCheerSheetTarget(null)}
+          />
+        </Suspense>
+      )}
+
+      {shopItemPreview && (
+        <Suspense fallback={null}>
+          <ShopItemPreviewSheet
+            isOpen={true}
+            preview={shopItemPreview}
+            loginUser={loginUser}
+            activeCustomTheme={activeCustomTheme}
+            theme={theme}
+            styles={styles}
+            primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+            onBuySticker={handleBuySticker}
+            onBuyTheme={handleBuyTheme}
+            onBuyFrame={handleBuyFrame}
+            onApplyFrame={handleApplyFrame}
+            onOpenCreator={(cid) => setCreatorShowcaseId(cid)}
+            onClose={() => setShopItemPreview(null)}
+          />
+        </Suspense>
+      )}
+
+      {creatorShowcaseId && (
+        <Suspense fallback={null}>
+          <CreatorShowcaseModal
+            isOpen={true}
+            creatorId={creatorShowcaseId}
+            dbUsers={dbUsers}
+            shopStickerPacks={shopStickerPacks}
+            shopThemes={shopThemes}
+            shopFrames={shopFrames}
+            styles={styles}
+            onInspectItem={(kind, item) => setShopItemPreview({ kind, item })}
+            onOpenProfile={(uid) => setProfileTarget(uid)}
+            onClose={() => setCreatorShowcaseId(null)}
+          />
+        </Suspense>
+      )}
+
+      {isMissionsModalOpen && loginUser && (
+        <Suspense fallback={null}>
+          <MissionsModal
+            isOpen={true}
+            loginUser={loginUser}
+            sessionProgress={sessionMissionProgress}
+            pendingReceivedCheers={pendingReceivedCheers}
+            pendingSentCheers={pendingSentCheers}
+            isBusy={isEconomyBusy}
+            styles={styles}
+            primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+            onClaimMission={handleClaimMissionReward}
+            onClaimCheer={handleClaimPublicCheer}
+            onCancelCheer={handleCancelPublicCheer}
+            onStartChallengeTweet={(tag) => {
+              setTweetChallengeTag(tag);
+              setTweetHashtags((prev) => (prev.includes(tag) ? prev : [...prev, tag]));
+              setRoom('timeline');
+              setIsTweetFormOpen(true);
+            }}
+            onStartChallengeBlog={(tag) => {
+              setBlogChallengeTag(tag);
+              setRoom('blog_write');
+            }}
+            onFilterChallengeTag={(tag) => {
+              setSelectedHashTag('#' + tag);
+              setRoom('timeline');
+              setTimelineTab('all');
+            }}
+            onClose={() => setIsMissionsModalOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {isFrameCreatorOpen && loginUser && (
+        <Suspense fallback={null}>
+          <FrameCreatorModal
+            isOpen={true}
+            loginUser={loginUser}
+            theme={theme}
+            isBusy={isEconomyBusy}
+            styles={styles}
+            primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+            onCreateFrame={handleCreateFrame}
+            onClose={() => setIsFrameCreatorOpen(false)}
           />
         </Suspense>
       )}

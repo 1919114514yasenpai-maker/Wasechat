@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import Icon from '../common/Icon';
 import OfficialBadge, { isOfficialUserVerified } from '../common/OfficialBadge';
 
@@ -126,14 +126,48 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
     ? 'thread'
     : talksHubTab;
 
-  const myFriendsSet = new Set<string>(
-    Array.isArray(dbUsers[loginUser?.id || '']?.friends) ? dbUsers[loginUser?.id || ''].friends : []
-  );
-  allFriends.forEach((f) => {
-    if (f.user === loginUser.id) myFriendsSet.add(f.friend);
-    if (f.friend === loginUser.id) myFriendsSet.add(f.user);
-  });
-  const myFriendsArr = Array.from(myFriendsSet);
+  const myFriendsArr = useMemo(() => {
+    const set = new Set<string>(
+      Array.isArray(dbUsers[loginUser?.id || '']?.friends) ? dbUsers[loginUser?.id || ''].friends : []
+    );
+    allFriends.forEach((f) => {
+      if (f.user === loginUser?.id) set.add(f.friend);
+      if (f.friend === loginUser?.id) set.add(f.user);
+    });
+    return Array.from(set);
+  }, [dbUsers, loginUser?.id, allFriends]);
+
+  const myFriendsSet = useMemo(() => new Set<string>(myFriendsArr), [myFriendsArr]);
+
+  // Single-pass O(M) index for latest message per room (avoids O(R * M) per-row filter/sort)
+  const latestMsgByRoom = useMemo(() => {
+    const deletedSet = new Set(deletedDocIds);
+    const latestMap = new Map<string, any>();
+    for (let i = 0; i < allMessages.length; i++) {
+      const m = allMessages[i];
+      if (!m || !m.roomId || deletedSet.has(m.id)) continue;
+      const clearedAt = clearedRooms[m.roomId] || 0;
+      if ((m.time || 0) <= clearedAt) continue;
+      const existing = latestMap.get(m.roomId);
+      if (!existing || (m.time || 0) > (existing.time || 0)) {
+        latestMap.set(m.roomId, m);
+      }
+    }
+    return latestMap;
+  }, [allMessages, deletedDocIds, clearedRooms]);
+
+  const matchedUsers = useMemo(() => {
+    const q = friendIdInput.trim().toLowerCase();
+    if (!q) return [];
+    return Object.values(dbUsers).filter(
+      (u: any) =>
+        u &&
+        u.id &&
+        u.id !== loginUser?.id &&
+        (u.id.toLowerCase().includes(q) || (u.name && u.name.toLowerCase().includes(q)))
+    );
+  }, [dbUsers, friendIdInput, loginUser?.id]);
+
   const dmUnreadTotal = myFriendsArr.reduce(
     (acc, fId) => acc + getUnreadCount('dm_' + [loginUser.id, fId].sort().join('_')),
     0
@@ -278,41 +312,37 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                 {friendIdInput.trim().length > 0 && (
                   <div className={`mt-2 p-2 rounded-xl border ${styles.borderMain} max-h-40 overflow-y-auto space-y-1.5 ${styles.bgCardInner} text-xs`}>
                     <div className="text-[9px] font-black text-slate-400 uppercase px-1 mb-1 flex items-center gap-1"><Icon name="Search" size={10} /> ユーザーの検索結果</div>
-                    {Object.values(dbUsers)
-                      .filter((u: any) => u && u.id && u.id !== loginUser.id && (u.id.toLowerCase().includes(friendIdInput.toLowerCase()) || (u.name && u.name.toLowerCase().includes(friendIdInput.toLowerCase()))))
-                      .map((u: any) => {
-                        const isAlreadyFriend = myFriendsSet.has(u.id);
-                        return (
-                          <div key={u.id} className="flex items-center justify-between gap-2 p-1.5 rounded-lg hover:bg-purple-600/10">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              {renderAvatarBox(u.id, false, 'w-6 h-6 text-[8px]')}
-                              <div className="truncate text-left min-w-0 flex-1">
-                                <div className="font-extrabold text-[11px] flex items-center gap-1 min-w-0">
-                                  <span className="truncate">@{u.id}</span>
-                                  {u.isOfficial && <OfficialBadge verified={isOfficialUserVerified(u)} size={12} />}
-                                </div>
-                                <div className="text-[9px] opacity-70 truncate">{u.name || 'ユーザー'}</div>
+                    {matchedUsers.map((u: any) => {
+                      const isAlreadyFriend = myFriendsSet.has(u.id);
+                      return (
+                        <div key={u.id} className="flex items-center justify-between gap-2 p-1.5 rounded-lg hover:bg-purple-600/10">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {renderAvatarBox(u.id, false, 'w-6 h-6 text-[8px]')}
+                            <div className="truncate text-left min-w-0 flex-1">
+                              <div className="font-extrabold text-[11px] flex items-center gap-1 min-w-0">
+                                <span className="truncate">@{u.id}</span>
+                                {u.isOfficial && <OfficialBadge verified={isOfficialUserVerified(u)} size={12} />}
                               </div>
+                              <div className="text-[9px] opacity-70 truncate">{u.name || 'ユーザー'}</div>
                             </div>
-                            {isAlreadyFriend ? (
-                              <span className="text-[10px] text-emerald-500 font-bold px-1 select-none shrink-0">友達</span>
-                            ) : (
-                              <button
-                                onClick={async (e) => {
-                                  e.stopPropagation();
-                                  await handleAddFriendById(u.id, false);
-                                }}
-                                className="px-2 py-1 bg-purple-600 text-white font-extrabold rounded-lg text-[9px] border-0 cursor-pointer shrink-0"
-                              >
-                                追加
-                              </button>
-                            )}
                           </div>
-                        );
-                      })}
-                    {Object.values(dbUsers)
-                      .filter((u: any) => u && u.id && u.id !== loginUser.id && (u.id.toLowerCase().includes(friendIdInput.toLowerCase()) || (u.name && u.name.toLowerCase().includes(friendIdInput.toLowerCase()))))
-                      .length === 0 && (
+                          {isAlreadyFriend ? (
+                            <span className="text-[10px] text-emerald-500 font-bold px-1 select-none shrink-0">友達</span>
+                          ) : (
+                            <button
+                              onClick={async (e) => {
+                                e.stopPropagation();
+                                await handleAddFriendById(u.id, false);
+                              }}
+                              className="px-2 py-1 bg-purple-600 text-white font-extrabold rounded-lg text-[9px] border-0 cursor-pointer shrink-0"
+                            >
+                              追加
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {matchedUsers.length === 0 && (
                       <div className="text-center py-2 text-[10px] text-slate-400">該当するユーザーはいません</div>
                     )}
                   </div>
@@ -373,9 +403,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                     const unread = getUnreadCount(dmRoomId);
                     const isHiddenNow = isRoomHiddenInList(dmRoomId);
                     const clearedAt = clearedRooms[dmRoomId] || 0;
-                    const latestMsg = allMessages
-                      .filter((m) => m && m.roomId === dmRoomId && !deletedDocIds.includes(m.id) && (m.time || 0) > clearedAt)
-                      .sort((a, b) => (b.time || 0) - (a.time || 0))[0];
+                    const latestMsg = latestMsgByRoom.get(dmRoomId);
                     const previewText = latestMsg
                       ? (() => {
                           const dt = getDisplayMessageText(latestMsg);
@@ -449,7 +477,6 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                           ) : (
                             <>
                               {renderUnreadBadge(unread)}
-                              {isOnline && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shadow-sm animate-pulse"></span>}
                               <button
                                 type="button"
                                 onClick={(e) => {

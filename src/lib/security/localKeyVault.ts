@@ -37,9 +37,24 @@ function b64uToBytes(b64u: string): Uint8Array {
   return out;
 }
 
+let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
+let cachedMasterKeyPromise: Promise<CryptoKey | null> | null = null;
+const FALLBACK_JWK_KEY_ID = 'device_jwk_fallback_v1';
+
 function openVaultDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-  return new Promise((resolve) => {
+  if (cachedDbPromise) return cachedDbPromise;
+
+  cachedDbPromise = new Promise((resolve) => {
+    let settled = false;
+    const finish = (db: IDBDatabase | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (!db) cachedDbPromise = null;
+      resolve(db);
+    };
+    const timer = setTimeout(() => finish(null), 1500);
     try {
       const req = indexedDB.open(VAULT_DB_NAME, VAULT_DB_VERSION);
       req.onupgradeneeded = () => {
@@ -51,13 +66,24 @@ function openVaultDb(): Promise<IDBDatabase | null> {
           db.createObjectStore(STORE_BLOBS);
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-      req.onblocked = () => resolve(null);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onclose = () => {
+          cachedDbPromise = null;
+        };
+        db.onversionchange = () => {
+          try { db.close(); } catch {}
+          cachedDbPromise = null;
+        };
+        finish(db);
+      };
+      req.onerror = () => finish(null);
+      req.onblocked = () => finish(null);
     } catch {
-      resolve(null);
+      finish(null);
     }
   });
+  return cachedDbPromise;
 }
 
 function idbGet<T = any>(db: IDBDatabase, storeName: string, key: string): Promise<T | null> {
@@ -80,7 +106,9 @@ function idbPut(db: IDBDatabase, storeName: string, key: string, value: any): Pr
       const tx = db.transaction(storeName, 'readwrite');
       const store = tx.objectStore(storeName);
       const req = store.put(value, key);
-      req.onsuccess = () => resolve(true);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
       req.onerror = () => resolve(false);
     } catch {
       resolve(false);
@@ -94,7 +122,8 @@ function idbDelete(db: IDBDatabase, storeName: string, key: string): Promise<boo
       const tx = db.transaction(storeName, 'readwrite');
       const store = tx.objectStore(storeName);
       const req = store.delete(key);
-      req.onsuccess = () => resolve(true);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
       req.onerror = () => resolve(false);
     } catch {
       resolve(false);
@@ -102,40 +131,92 @@ function idbDelete(db: IDBDatabase, storeName: string, key: string): Promise<boo
   });
 }
 
+async function testAesKeyUsable(key: CryptoKey): Promise<boolean> {
+  try {
+    const iv = new Uint8Array(12);
+    await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new Uint8Array([1]));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function getOrCreateDeviceMasterKey(): Promise<CryptoKey | null> {
   if (typeof crypto === 'undefined' || !crypto.subtle) return null;
+  if (cachedMasterKeyPromise) return cachedMasterKeyPromise;
 
-  const db = await openVaultDb();
-  if (db) {
-    try {
-      const existing = await idbGet<CryptoKey>(db, STORE_KEYS, MASTER_KEY_ID);
-      if (existing) return existing;
+  cachedMasterKeyPromise = (async () => {
+    const db = await openVaultDb();
+    if (db) {
+      try {
+        const existing = await idbGet<CryptoKey>(db, STORE_KEYS, MASTER_KEY_ID);
+        if (existing && (await testAesKeyUsable(existing))) return existing;
 
-      // Generate strictly NON-EXTRACTABLE AES-256-GCM key (extractable: false)
-      const freshKey = await crypto.subtle.generateKey(
-        { name: 'AES-GCM', length: 256 },
-        false,
-        ['encrypt', 'decrypt']
-      );
-      const saved = await idbPut(db, STORE_KEYS, MASTER_KEY_ID, freshKey);
-      if (saved) return freshKey;
-    } catch {
-      // Fallback to in-memory non-extractable key below
+        const existingJwk = await idbGet<JsonWebKey>(db, STORE_KEYS, FALLBACK_JWK_KEY_ID);
+        if (existingJwk && existingJwk.kty === 'oct') {
+          const imported = await crypto.subtle.importKey(
+            'jwk',
+            existingJwk,
+            { name: 'AES-GCM', length: 256 },
+            false,
+            ['encrypt', 'decrypt']
+          );
+          if (await testAesKeyUsable(imported)) return imported;
+        }
+
+        // Primary: strictly NON-EXTRACTABLE AES-256-GCM key stored in IndexedDB
+        const freshKey = await crypto.subtle.generateKey(
+          { name: 'AES-GCM', length: 256 },
+          false,
+          ['encrypt', 'decrypt']
+        );
+        const saved = await idbPut(db, STORE_KEYS, MASTER_KEY_ID, freshKey);
+        if (saved) {
+          const verified = await idbGet<CryptoKey>(db, STORE_KEYS, MASTER_KEY_ID);
+          if (verified && (await testAesKeyUsable(verified))) {
+            return verified;
+          }
+        }
+
+        // Fallback for Safari/WebKit iFrames that fail cloning non-extractable CryptoKey into IndexedDB
+        const jwkKey = await crypto.subtle.generateKey(
+          { name: 'AES-GCM', length: 256 },
+          true,
+          ['encrypt', 'decrypt']
+        );
+        const exportedJwk = await crypto.subtle.exportKey('jwk', jwkKey);
+        const savedJwk = await idbPut(db, STORE_KEYS, FALLBACK_JWK_KEY_ID, exportedJwk);
+        if (savedJwk) {
+          return crypto.subtle.importKey(
+            'jwk',
+            exportedJwk,
+            { name: 'AES-GCM', length: 256 },
+            false,
+            ['encrypt', 'decrypt']
+          );
+        }
+      } catch {
+        // Fallback to in-memory non-extractable key below
+      }
     }
-  }
 
-  if (!inMemoryMasterKeyFallback.key) {
-    try {
-      inMemoryMasterKeyFallback.key = await crypto.subtle.generateKey(
-        { name: 'AES-GCM', length: 256 },
-        false,
-        ['encrypt', 'decrypt']
-      );
-    } catch {
-      return null;
+    if (!inMemoryMasterKeyFallback.key) {
+      try {
+        inMemoryMasterKeyFallback.key = await crypto.subtle.generateKey(
+          { name: 'AES-GCM', length: 256 },
+          false,
+          ['encrypt', 'decrypt']
+        );
+      } catch {
+        return null;
+      }
     }
-  }
-  return inMemoryMasterKeyFallback.key;
+    return inMemoryMasterKeyFallback.key;
+  })();
+
+  const result = await cachedMasterKeyPromise;
+  if (!result) cachedMasterKeyPromise = null;
+  return result;
 }
 
 export async function sealBytesInSecureVault(slotKey: string, plainBytes: Uint8Array, aadTag: string): Promise<boolean> {
