@@ -109,6 +109,9 @@ import {
   isE2eeText,
   isE2eeImage,
   extractUserE2eePubKey,
+  extractUserE2eePubKeyList,
+  loadPeerObservedPubKeys,
+  recordPeerObservedPubKey,
   getOrCreateUserE2eeKeyPair,
   exportUserE2eeBackup,
   importUserE2eeBackup,
@@ -1016,10 +1019,13 @@ export default function App() {
   const [loadedOlderRoomIds, setLoadedOlderRoomIds] = useState<Record<string, boolean>>({});
   const [myE2eeKeyPair, setMyE2eeKeyPair] = useState<StoredE2eeKeyPair | null>(null);
   const myE2eeKeyPairHistoryRef = useRef<StoredE2eeKeyPair[]>([]);
+  const [e2eeKeyHistoryVersion, setE2eeKeyHistoryVersion] = useState<number>(0);
   const [privateRoomE2eeKeys, setPrivateRoomE2eeKeys] = useState<Record<string, string>>({});
   const [decryptedMessages, setDecryptedMessages] = useState<Record<string, { t?: string; img?: string; failed?: boolean; legacyWeak?: boolean }>>({});
   const decryptedMessagesRef = useRef(decryptedMessages);
   useEffect(() => { decryptedMessagesRef.current = decryptedMessages; }, [decryptedMessages]);
+  const rawBookmarksRef = useRef<BookmarkItem[]>([]);
+  const [rawBookmarksVersion, setRawBookmarksVersion] = useState<number>(0);
   const hubPreviewFetchedAtRef = useRef<number>(0);
   const [currentRoomSafetyNumber, setCurrentRoomSafetyNumber] = useState<string>('');
   const [e2eeBackupImportInput, setE2eeBackupImportInput] = useState<string>('');
@@ -1594,6 +1600,7 @@ export default function App() {
   const sanitizePublicUserRecord = (u: any) => {
     if (!u || typeof u !== 'object') return u;
     const pubKey = extractUserE2eePubKey(u);
+    const pubHistory = extractUserE2eePubKeyList(u);
     const copy = { ...u };
     delete copy.pass;
     delete copy.secretQuestion;
@@ -1603,6 +1610,7 @@ export default function App() {
     delete copy.pushSubscription;
     delete copy.passkeys;
     if (pubKey) copy.e2eePubKey = pubKey;
+    if (pubHistory.length > 0) copy.e2eePubHistory = pubHistory;
     return copy;
   };
 
@@ -2530,6 +2538,16 @@ export default function App() {
                     if (cancelled) return;
                     safeStorage.setItem(`wase_vault_reverified_at_${activeLogin.id}`, String(Date.now()));
                     if (legacyDec.ok && legacyDec.keyPair) {
+                      myE2eeKeyPairHistoryRef.current = await getUserE2eeKeyPairHistory(activeLogin.id);
+                      setE2eeKeyHistoryVersion((v) => v + 1);
+                      if (vaultData.pubB64 && vaultData.pubB64 !== kp.pubB64) {
+                        setMyE2eeKeyPair(legacyDec.keyPair);
+                        if (legacyDec.roomKeys) setPrivateRoomE2eeKeys(legacyDec.roomKeys);
+                        setDecryptedMessages({});
+                        e2eePubSyncedRef.current = '';
+                      } else if (legacyDec.roomKeys) {
+                        setPrivateRoomE2eeKeys(legacyDec.roomKeys);
+                      }
                       setE2eeAutoSyncStatus('legacy_auto_detected');
                     } else if (vaultData.pubB64 === kp.pubB64) {
                       setE2eeAutoSyncStatus('zero_knowledge_synced');
@@ -3138,6 +3156,7 @@ export default function App() {
   useEffect(() => {
     const uid = fb.auth.currentUser?.uid || currentUser?.uid;
     if (!isDbReady || !currentUser || !loginUser?.id || !uid) {
+      rawBookmarksRef.current = [];
       setBookmarks([]);
       setBookmarkLists([]);
       return;
@@ -3166,17 +3185,8 @@ export default function App() {
         const list: BookmarkItem[] = [];
         snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() } as BookmarkItem));
         list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-        (async () => {
-          const kp = await getOrCreateUserE2eeKeyPair(loginUser.id);
-          const personalKey = await derivePersonalAesKey(kp);
-          const decList = personalKey
-            ? await Promise.all(
-                list.map((b) => decryptRecordFields(personalKey, b, ['previewText', 'note'], ['previewImg'], `bm:${loginUser.id}`))
-              )
-            : list;
-          setBookmarks(decList);
-          safeStorage.setItem(bmCacheKey, JSON.stringify(decList));
-        })();
+        rawBookmarksRef.current = list;
+        setRawBookmarksVersion((v) => v + 1);
       },
       (err: any) => console.warn('Bookmarks sub warning:', err)
     );
@@ -3198,6 +3208,47 @@ export default function App() {
       unsubLists();
     };
   }, [isDbReady, currentUser?.uid, loginUser?.id, bootTier2Ready]);
+
+  // Re-decrypt bookmarks whenever snapshot updates OR personal key/vault is restored
+  useEffect(() => {
+    if (!loginUser?.id || rawBookmarksRef.current.length === 0) return;
+    let cancelled = false;
+    const rawList = rawBookmarksRef.current;
+    const bmCacheKey = `wase_bookmarks_${loginUser.id}`;
+    (async () => {
+      const candidatePairs: StoredE2eeKeyPair[] = [];
+      const seen = new Set<string>();
+      const pushPair = (kp?: StoredE2eeKeyPair | null) => {
+        if (kp?.pubB64 && kp?.privJwk && !seen.has(kp.pubB64)) {
+          seen.add(kp.pubB64);
+          candidatePairs.push(kp);
+        }
+      };
+      pushPair(myE2eeKeyPair);
+      myE2eeKeyPairHistoryRef.current.forEach(pushPair);
+      if (candidatePairs.length === 0) {
+        const kp = await getOrCreateUserE2eeKeyPair(loginUser.id);
+        pushPair(kp);
+      }
+      const personalKeys = (await Promise.all(candidatePairs.map((kp) => derivePersonalAesKey(kp)))).filter(
+        (k): k is CryptoKey => Boolean(k)
+      );
+      if (cancelled) return;
+      let decList = rawList;
+      for (const pk of personalKeys) {
+        decList = await Promise.all(
+          decList.map((b) => decryptRecordFields(pk, b, ['previewText', 'note'], ['previewImg'], `bm:${loginUser.id}`))
+        );
+      }
+      if (!cancelled) {
+        setBookmarks(decList);
+        safeStorage.setItem(bmCacheKey, JSON.stringify(decList));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [loginUser?.id, rawBookmarksVersion, myE2eeKeyPair?.pubB64, e2eeKeyHistoryVersion]);
 
   // Real-time subscription for recipient-isolated Dedicated Notification Inbox (Tier-2 遅延開始)
   useEffect(() => {
@@ -4265,29 +4316,38 @@ export default function App() {
     if (!loginUser?.id) {
       setMyE2eeKeyPair(null);
       myE2eeKeyPairHistoryRef.current = [];
+      setE2eeKeyHistoryVersion((v) => v + 1);
       setPrivateRoomE2eeKeys({});
       setDecryptedMessages({});
       return;
     }
     let cancelled = false;
+    let retryTimer: any = null;
     setPrivateRoomE2eeKeys(loadPrivateRoomE2eeKeys(loginUser.id));
     myE2eeKeyPairHistoryRef.current = [];
-    (async () => {
+    const loadKeys = async (allowRetry: boolean) => {
       const [kp, hydratedRoomKeys, hist] = await Promise.all([
         getOrCreateUserE2eeKeyPair(loginUser.id),
         hydratePrivateRoomE2eeKeys(loginUser.id),
         getUserE2eeKeyPairHistory(loginUser.id),
       ]);
-      if (!cancelled) {
-        setPrivateRoomE2eeKeys((prev) => ({ ...prev, ...hydratedRoomKeys }));
-        myE2eeKeyPairHistoryRef.current = hist;
-        if (kp) {
-          setMyE2eeKeyPair(kp);
-        }
+      if (cancelled) return;
+      setPrivateRoomE2eeKeys((prev) => ({ ...prev, ...hydratedRoomKeys }));
+      myE2eeKeyPairHistoryRef.current = hist;
+      setE2eeKeyHistoryVersion((v) => v + 1);
+      if (kp) {
+        setMyE2eeKeyPair(kp);
       }
-    })();
+      if (allowRetry && kp?.ephemeral) {
+        retryTimer = setTimeout(() => {
+          if (!cancelled) void loadKeys(false);
+        }, 2500);
+      }
+    };
+    void loadKeys(true);
     return () => {
       cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
     };
   }, [loginUser?.id]);
 
@@ -4387,6 +4447,8 @@ export default function App() {
             if (cancelled) return;
 
             if (legacyDec.ok && legacyDec.keyPair) {
+              myE2eeKeyPairHistoryRef.current = await getUserE2eeKeyPairHistory(loginUser.id);
+              setE2eeKeyHistoryVersion((v) => v + 1);
               if (vaultData.pubB64 && vaultData.pubB64 !== myE2eeKeyPair.pubB64) {
                 setMyE2eeKeyPair(legacyDec.keyPair);
                 if (legacyDec.roomKeys) setPrivateRoomE2eeKeys(legacyDec.roomKeys);
@@ -4443,39 +4505,89 @@ export default function App() {
     }
   }, [isDbReady, loginUser?.id, e2eeCloudVaultChecked, e2eeAutoSyncStatus]);
 
-  // 自分のECDH公開鍵をFirestoreのusersドキュメントへ自動同期
-  // ※別端末のクラウド鍵ボールトが存在し未復元の場合は、元の公開鍵を上書きしない
+  // 自分のECDH公開鍵（および過去公開鍵履歴）をFirestoreのusersドキュメントへ自動同期
+  // ※別端末のクラウド鍵ボールトが存在し未復元の場合やIDB未保存の一時鍵では元の公開鍵を上書きしない
   const e2eePubSyncedRef = useRef<string>('');
+  const localHistoryPubSig = myE2eeKeyPairHistoryRef.current
+    .filter((h) => h && !h.ephemeral && h.pubB64)
+    .map((h) => h.pubB64)
+    .join(',');
+  const remoteUserPubSig = extractUserE2eePubKeyList(dbUsers?.[loginUser?.id]).join(',');
   useEffect(() => {
     if (!isDbReady || !loginUser?.id || !hasActiveFirebaseOwnership || !myE2eeKeyPair?.pubB64) return;
     if (!e2eeCloudVaultChecked) return;
+    if (myE2eeKeyPair.ephemeral) return;
+    if (e2eeAutoSyncStatus === 'needs_passphrase') return;
     if (e2eeCloudVault && e2eeCloudVault.pubB64 && e2eeCloudVault.pubB64 !== myE2eeKeyPair.pubB64) {
       return;
     }
-    const remoteUser = dbUsers?.[loginUser.id];
+    const remoteUser = dbUsersRef.current?.[loginUser.id];
     const existingRemotePub = extractUserE2eePubKey(remoteUser);
-    const syncToken = `${loginUser.id}:${myE2eeKeyPair.pubB64}`;
-    if (existingRemotePub === myE2eeKeyPair.pubB64) {
+    const remoteHistory = extractUserE2eePubKeyList(remoteUser);
+    const localHistPubs = myE2eeKeyPairHistoryRef.current
+      .filter((h) => h && !h.ephemeral && h.pubB64)
+      .map((h) => h.pubB64);
+    const needsSync =
+      existingRemotePub !== myE2eeKeyPair.pubB64 ||
+      !remoteHistory.includes(myE2eeKeyPair.pubB64) ||
+      localHistPubs.some((p) => !remoteHistory.includes(p));
+
+    const syncToken = `${loginUser.id}:${myE2eeKeyPair.pubB64}:${existingRemotePub}:${remoteHistory.join(',')}:${localHistPubs.join(',')}`;
+    if (!needsSync) {
       e2eePubSyncedRef.current = syncToken;
       return;
     }
     if (e2eePubSyncedRef.current === syncToken) return;
     e2eePubSyncedRef.current = syncToken;
 
-    const currentPushSub =
-      remoteUser?.pushSubscription && typeof remoteUser.pushSubscription === 'object'
-        ? remoteUser.pushSubscription
-        : {};
-    const nextPushSub = {
-      ...currentPushSub,
-      e2eePubKey: myE2eeKeyPair.pubB64,
-      e2eeUpdatedAt: Date.now(),
+    let cancelled = false;
+    (async () => {
+      try {
+        const userDocRef = getDocRef('users', loginUser.id);
+        const serverSnap: any = await fb.getDocFromServer(userDocRef).catch(() => null);
+        if (cancelled) return;
+        const freshRemoteData =
+          serverSnap && serverSnap.exists?.() ? serverSnap.data() : dbUsersRef.current?.[loginUser.id];
+        const currentPushSub =
+          freshRemoteData?.pushSubscription && typeof freshRemoteData.pushSubscription === 'object'
+            ? freshRemoteData.pushSubscription
+            : {};
+        const mergedPubHistory = Array.from(
+          new Set([
+            myE2eeKeyPair.pubB64,
+            ...localHistPubs,
+            ...extractUserE2eePubKeyList(freshRemoteData),
+          ])
+        ).slice(0, 8);
+        const nextPushSub = {
+          ...currentPushSub,
+          e2eePubKey: myE2eeKeyPair.pubB64,
+          e2eePubHistory: mergedPubHistory,
+          e2eeUpdatedAt: Date.now(),
+        };
+        await fb.upd(userDocRef, { pushSubscription: nextPushSub });
+      } catch (err: any) {
+        console.warn('E2EE public key sync warning:', err);
+        e2eePubSyncedRef.current = '';
+      }
+    })();
+
+    return () => {
+      cancelled = true;
     };
-    fb.upd(getDocRef('users', loginUser.id), { pushSubscription: nextPushSub }).catch((err: any) => {
-      console.warn('E2EE public key sync warning:', err);
-      e2eePubSyncedRef.current = '';
-    });
-  }, [isDbReady, loginUser?.id, hasActiveFirebaseOwnership, myE2eeKeyPair?.pubB64, e2eeCloudVaultChecked, e2eeCloudVault?.pubB64, dbUsers?.[loginUser?.id]?.pushSubscription?.e2eePubKey]);
+  }, [
+    isDbReady,
+    loginUser?.id,
+    hasActiveFirebaseOwnership,
+    myE2eeKeyPair?.pubB64,
+    myE2eeKeyPair?.ephemeral,
+    e2eeKeyHistoryVersion,
+    e2eeCloudVaultChecked,
+    e2eeCloudVault?.pubB64,
+    e2eeAutoSyncStatus,
+    remoteUserPubSig,
+    localHistoryPubSig,
+  ]);
 
   const currentRoomE2eeState = useMemo(() => {
     if (!loginUser?.id || !isE2eeSupported()) {
@@ -4492,7 +4604,8 @@ export default function App() {
     if (room.startsWith('dm_')) {
       const peerId = resolveDmPeerId(room, loginUser.id);
       const peerPubKey = peerId ? extractUserE2eePubKey(dbUsers?.[peerId]) : '';
-      const active = Boolean(myE2eeKeyPair?.pubB64 && peerPubKey);
+      const needsRestore = e2eeAutoSyncStatus === 'needs_passphrase';
+      const active = Boolean(myE2eeKeyPair?.pubB64 && peerPubKey && !needsRestore);
       return {
         supported: true,
         eligible: true,
@@ -4500,7 +4613,9 @@ export default function App() {
         mode: 'dm' as const,
         peerId,
         peerPubKey,
-        statusText: active
+        statusText: needsRestore
+          ? '別端末でバックアップしたE2EE秘密鍵が未復元です。「鍵を復元」からパスフレーズを入力すると過去のDMを復号でき、安全な暗号化通信が再開されます。'
+          : active
           ? 'ECDH P-256 + AES-256-GCM でゼロ知識暗号化中。秘密鍵は端末内のみにあり、ソースコードやサーバーからは一切解読できません。'
           : '相手がオンラインになると公開鍵が自動交換され、ゼロ知識E2EE（ECDH + AES-256-GCM）が開始されます。（待機中の送信はサーバー保存のみ）',
       };
@@ -4528,7 +4643,7 @@ export default function App() {
       peerPubKey: '',
       statusText: '公開ルーム・スレッドは誰でも閲覧できる公開スペースのため、E2EE対象外です（通信とDB難読化で保護されています）。',
     };
-  }, [room, loginUser?.id, dbUsers, myE2eeKeyPair?.pubB64, privateRoomE2eeKeys]);
+  }, [room, loginUser?.id, dbUsers, myE2eeKeyPair?.pubB64, privateRoomE2eeKeys, e2eeAutoSyncStatus]);
 
   // DM安全番号（12桁鍵指紋）を計算
   useEffect(() => {
@@ -4545,6 +4660,43 @@ export default function App() {
     };
   }, [room, currentRoomE2eeState.mode, currentRoomE2eeState.active, myE2eeKeyPair?.pubB64, currentRoomE2eeState.peerPubKey]);
 
+  const getAllPeerPubKeys = (peerId: string): string[] => {
+    if (!peerId || !loginUser?.id) return [];
+    const fromDb = extractUserE2eePubKeyList(dbUsers?.[peerId]);
+    const fromObs = loadPeerObservedPubKeys(loginUser.id, peerId);
+    const merged: string[] = [];
+    const seen = new Set<string>();
+    for (const k of [...fromDb, ...fromObs]) {
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        merged.push(k);
+      }
+    }
+    return merged.slice(0, 8);
+  };
+
+  // Observe and locally preserve peers' E2EE public keys so peer key rotation doesn't break past DM decryption
+  useEffect(() => {
+    if (!loginUser?.id || !dbUsers) return;
+    const peerIds = new Set<string>();
+    if (room.startsWith('dm_')) {
+      const p = resolveDmPeerId(room, loginUser.id);
+      if (p) peerIds.add(p);
+    }
+    allMessages.forEach((m) => {
+      if (typeof m?.roomId === 'string' && m.roomId.startsWith('dm_')) {
+        const p = resolveDmPeerId(m.roomId, loginUser.id, m.participants);
+        if (p) peerIds.add(p);
+      }
+    });
+    peerIds.forEach((pid) => {
+      const pubs = extractUserE2eePubKeyList(dbUsers[pid]);
+      if (pubs.length > 0) {
+        recordPeerObservedPubKey(loginUser.id, pid, pubs);
+      }
+    });
+  }, [loginUser?.id, dbUsers, room, allMessages]);
+
   const dmPeerKeysSignature = useMemo(() => {
     if (!loginUser?.id) return '';
     const peerIds = new Set<string>();
@@ -4560,7 +4712,7 @@ export default function App() {
     });
     return Array.from(peerIds)
       .sort()
-      .map((pid) => `${pid}:${extractUserE2eePubKey(dbUsers?.[pid])}`)
+      .map((pid) => `${pid}:${getAllPeerPubKeys(pid).join(',')}`)
       .join('|');
   }, [loginUser?.id, room, allMessages, dbUsers]);
 
@@ -4568,6 +4720,14 @@ export default function App() {
   const deriveAesKeyForRoom = async (targetRoomId: string, participants?: string[]): Promise<CryptoKey | null> => {
     if (!loginUser?.id || !isE2eeSupported() || !targetRoomId) return null;
     if (targetRoomId.startsWith('dm_')) {
+      // 別端末の鍵バックアップが未復元の間は、未公開の一時鍵で送信メッセージを上書き暗号化しない
+      if (
+        e2eeAutoSyncStatus === 'needs_passphrase' ||
+        myE2eeKeyPair?.ephemeral ||
+        (e2eeCloudVault?.pubB64 && myE2eeKeyPair?.pubB64 && e2eeCloudVault.pubB64 !== myE2eeKeyPair.pubB64)
+      ) {
+        return null;
+      }
       if (myE2eeKeyPair) {
         const peerId = resolveDmPeerId(targetRoomId, loginUser.id, participants);
         const peerPubKey = peerId ? extractUserE2eePubKey(dbUsers?.[peerId]) : '';
@@ -4605,8 +4765,8 @@ export default function App() {
   const getCandidateDmAesKeys = async (targetRoomId: string, participants?: string[]): Promise<CryptoKey[]> => {
     if (!loginUser?.id || !isE2eeSupported() || !targetRoomId.startsWith('dm_')) return [];
     const peerId = resolveDmPeerId(targetRoomId, loginUser.id, participants);
-    const peerPubKey = peerId ? extractUserE2eePubKey(dbUsers?.[peerId]) : '';
-    if (!peerPubKey) return [];
+    const peerPubKeys = peerId ? getAllPeerPubKeys(peerId) : [];
+    if (peerPubKeys.length === 0) return [];
     const candidatePairs: StoredE2eeKeyPair[] = [];
     const seenPubs = new Set<string>();
     const addPair = (kp?: StoredE2eeKeyPair | null) => {
@@ -4619,8 +4779,10 @@ export default function App() {
     myE2eeKeyPairHistoryRef.current.forEach(addPair);
     const keys: CryptoKey[] = [];
     for (const kp of candidatePairs) {
-      const derived = await deriveDmAesKey(kp, peerPubKey, targetRoomId);
-      if (derived) keys.push(derived);
+      for (const peerPub of peerPubKeys) {
+        const derived = await deriveDmAesKey(kp, peerPub, targetRoomId);
+        if (derived) keys.push(derived);
+      }
     }
     return keys;
   };
@@ -4679,7 +4841,7 @@ export default function App() {
     return { img: null, legacyWeak: false };
   };
 
-  // 受信・保存済みE2EEメッセージの自動復号（鍵未準備のまま失敗確定させず、開いているルームを最優先）
+  // 受信・保存済みE2EEメッセージの自動復号（鍵未準備のまま失敗確定させず、開いているルームを最優先＋逐次反映）
   useEffect(() => {
     if (!loginUser?.id || !isE2eeSupported()) return;
     const baseTargets = allMessages.filter(
@@ -4696,20 +4858,42 @@ export default function App() {
         });
     if (prioritizedTargets.length === 0) return;
 
+    const isDmVaultSettled =
+      e2eeCloudVaultChecked &&
+      e2eeAutoSyncStatus !== 'syncing' &&
+      e2eeAutoSyncStatus !== 'idle' &&
+      e2eeAutoSyncStatus !== 'needs_passphrase';
+
     let cancelled = false;
     (async () => {
-      const updates: Record<string, { t?: string; img?: string; failed?: boolean; legacyWeak?: boolean }> = {};
+      let pendingBatch: Record<string, { t?: string; img?: string; failed?: boolean; legacyWeak?: boolean }> = {};
+      let pendingCount = 0;
+      let flushedCurrentRoom = false;
+
+      const flushBatch = () => {
+        if (pendingCount === 0) return;
+        const snapshot = pendingBatch;
+        pendingBatch = {};
+        pendingCount = 0;
+        setDecryptedMessages((prev) => ({ ...prev, ...snapshot }));
+      };
+
       for (const m of prioritizedTargets) {
         if (cancelled) break;
+        const rid = String(m.roomId || '');
+        if (!flushedCurrentRoom && rid !== room && pendingCount > 0) {
+          flushedCurrentRoom = true;
+          flushBatch();
+        }
+
         const existing = decryptedMessagesRef.current[m.id];
         if (existing && !existing.failed) continue;
 
-        const rid = String(m.roomId || '');
         let keysReady = true;
         if (rid.startsWith('dm_')) {
           const peerId = resolveDmPeerId(rid, loginUser.id, m.participants);
-          const peerPub = peerId ? extractUserE2eePubKey(dbUsers?.[peerId]) : '';
-          keysReady = Boolean(myE2eeKeyPair && peerPub && e2eeAutoSyncStatus !== 'syncing');
+          const peerPubs = peerId ? getAllPeerPubKeys(peerId) : [];
+          keysReady = Boolean(isDmVaultSettled && myE2eeKeyPair && peerPubs.length > 0);
         } else if (rid.startsWith('pri_') && rid !== 'private_rooms') {
           keysReady = Boolean(privateRoomE2eeKeys[rid]?.trim() && e2eeAutoSyncStatus !== 'syncing');
         }
@@ -4742,18 +4926,33 @@ export default function App() {
           }
         }
         if (!failed || !existing?.failed) {
-          updates[m.id] = { t: plainText, img: plainImg, failed, legacyWeak };
+          pendingBatch[m.id] = { t: plainText, img: plainImg, failed, legacyWeak };
+          pendingCount++;
+          if (pendingCount >= 12) {
+            flushBatch();
+          }
         }
       }
-      if (!cancelled && Object.keys(updates).length > 0) {
-        setDecryptedMessages((prev) => ({ ...prev, ...updates }));
+      if (!cancelled) {
+        flushBatch();
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [allMessages, loginUser?.id, myE2eeKeyPair?.pubB64, privateRoomE2eeKeys, dmPeerKeysSignature, e2eeAutoSyncStatus, room, bootTier2Ready]);
+  }, [
+    allMessages,
+    loginUser?.id,
+    myE2eeKeyPair?.pubB64,
+    e2eeKeyHistoryVersion,
+    privateRoomE2eeKeys,
+    dmPeerKeysSignature,
+    e2eeAutoSyncStatus,
+    e2eeCloudVaultChecked,
+    room,
+    bootTier2Ready,
+  ]);
 
   const handleSavePrivateRoomE2eeKey = (targetRoomId: string, secret: string | null) => {
     if (!loginUser?.id) return;
@@ -4802,6 +5001,7 @@ export default function App() {
     }
     const freshKp = await getOrCreateUserE2eeKeyPair(loginUser.id);
     myE2eeKeyPairHistoryRef.current = await getUserE2eeKeyPairHistory(loginUser.id);
+    setE2eeKeyHistoryVersion((v) => v + 1);
     setMyE2eeKeyPair(freshKp);
     setDecryptedMessages({});
     setE2eeBackupImportInput('');
@@ -4880,6 +5080,7 @@ export default function App() {
         return;
       }
       myE2eeKeyPairHistoryRef.current = await getUserE2eeKeyPairHistory(loginUser.id);
+      setE2eeKeyHistoryVersion((v) => v + 1);
       setMyE2eeKeyPair(res.keyPair);
       if (res.roomKeys) setPrivateRoomE2eeKeys(res.roomKeys);
       setDecryptedMessages({});
@@ -4934,6 +5135,8 @@ export default function App() {
             passphrase: legacyPass,
           });
           if (legacyDec.ok && legacyDec.keyPair) {
+            myE2eeKeyPairHistoryRef.current = await getUserE2eeKeyPairHistory(loginUser.id);
+            setE2eeKeyHistoryVersion((v) => v + 1);
             if (vaultData.pubB64 !== myE2eeKeyPair.pubB64) {
               setMyE2eeKeyPair(legacyDec.keyPair);
               if (legacyDec.roomKeys) setPrivateRoomE2eeKeys(legacyDec.roomKeys);
@@ -4975,8 +5178,18 @@ export default function App() {
     if (!isE2eeText(m.t)) return String(m.t || '');
     const dec = decryptedMessages[m.id];
     if (dec && typeof dec.t === 'string') return dec.t;
-    if (dec?.failed) return '🔒 この端末の鍵では復号できません（設定または上部「鍵を復元」から復元）';
     const rid = String(m.roomId || '');
+    if (dec?.failed) {
+      return rid.startsWith('pri_')
+        ? '🔒 この部屋の合言葉では復号できません（上部「鍵を復元」から合言葉を確認）'
+        : '🔒 この端末の鍵では復号できません（設定または上部「鍵を復元」から復元）';
+    }
+    if (rid.startsWith('dm_') && e2eeAutoSyncStatus === 'needs_passphrase') {
+      return '🔑 別端末の鍵を復元すると表示できます（上部「鍵を復元」）';
+    }
+    if (rid.startsWith('pri_') && !privateRoomE2eeKeys[rid]?.trim()) {
+      return '🔒 合言葉（ルーム暗号化鍵）を設定すると表示できます';
+    }
     if (rid.startsWith('dm_') || rid.startsWith('pri_')) return '🔒 鍵を待機中...';
     return '🔒 復号中...';
   };
@@ -5035,7 +5248,9 @@ export default function App() {
   }, [roomAllMsgs, normalizedChatSearch, decryptedMessages]);
 
   const activeRoomHasUndecryptable = useMemo(() => {
-    return roomAllMsgs.some((m) => isE2eeText(m.t) && Boolean(decryptedMessages[m.id]?.failed));
+    return roomAllMsgs.some(
+      (m) => (isE2eeText(m.t) || isE2eeImage(m.img)) && Boolean(decryptedMessages[m.id]?.failed)
+    );
   }, [roomAllMsgs, decryptedMessages]);
 
   const activeTweetSpotlight = useMemo(() => {
@@ -7096,12 +7311,23 @@ export default function App() {
       typeof existingData?.e2eePubKey === 'string' && existingData.e2eePubKey.trim()
         ? existingData.e2eePubKey.trim()
         : undefined;
+    const preservedE2eePubHistory = Array.isArray(existingData?.e2eePubHistory)
+      ? existingData.e2eePubHistory.filter((k: any) => typeof k === 'string' && k.trim()).slice(0, 8)
+      : undefined;
+    const preservedE2eeUpdatedAt =
+      typeof existingData?.e2eeUpdatedAt === 'number' && Number.isFinite(existingData.e2eeUpdatedAt)
+        ? existingData.e2eeUpdatedAt
+        : undefined;
     return {
       endpoint: taggedNewSub.endpoint,
       keys: taggedNewSub.keys,
       deviceId,
       devices,
       ...(preservedE2eePubKey ? { e2eePubKey: preservedE2eePubKey } : {}),
+      ...(preservedE2eePubHistory && preservedE2eePubHistory.length > 0
+        ? { e2eePubHistory: preservedE2eePubHistory }
+        : {}),
+      ...(preservedE2eeUpdatedAt ? { e2eeUpdatedAt: preservedE2eeUpdatedAt } : {}),
       updatedAt: Date.now(),
     };
   };
@@ -7111,18 +7337,34 @@ export default function App() {
       typeof existingData?.e2eePubKey === 'string' && existingData.e2eePubKey.trim()
         ? existingData.e2eePubKey.trim()
         : undefined;
+    const preservedE2eePubHistory = Array.isArray(existingData?.e2eePubHistory)
+      ? existingData.e2eePubHistory.filter((k: any) => typeof k === 'string' && k.trim()).slice(0, 8)
+      : undefined;
+    const preservedE2eeUpdatedAt =
+      typeof existingData?.e2eeUpdatedAt === 'number' && Number.isFinite(existingData.e2eeUpdatedAt)
+        ? existingData.e2eeUpdatedAt
+        : undefined;
     const remaining = extractValidPushSubscriptions(existingData).filter(
       (s) => !expiredEndpoints.has(s.endpoint)
     );
+    const preservedE2eeFields = {
+      ...(preservedE2eePubKey ? { e2eePubKey: preservedE2eePubKey } : {}),
+      ...(preservedE2eePubHistory && preservedE2eePubHistory.length > 0
+        ? { e2eePubHistory: preservedE2eePubHistory }
+        : {}),
+      ...(preservedE2eeUpdatedAt ? { e2eeUpdatedAt: preservedE2eeUpdatedAt } : {}),
+    };
     if (remaining.length === 0) {
-      return preservedE2eePubKey ? { e2eePubKey: preservedE2eePubKey, updatedAt: Date.now() } : null;
+      return Object.keys(preservedE2eeFields).length > 0
+        ? { ...preservedE2eeFields, updatedAt: Date.now() }
+        : null;
     }
     return {
       endpoint: remaining[0].endpoint,
       keys: remaining[0].keys,
       ...(remaining[0].deviceId ? { deviceId: remaining[0].deviceId } : {}),
       devices: remaining,
-      ...(preservedE2eePubKey ? { e2eePubKey: preservedE2eePubKey } : {}),
+      ...preservedE2eeFields,
       updatedAt: Date.now(),
     };
   };
@@ -7221,9 +7463,12 @@ export default function App() {
         return;
       }
 
-      const currentUserDoc = dbUsers?.[loginUser.id] || loginUser;
+      const userDocRef = getDocRef('users', loginUser.id);
+      const serverSnap: any = await fb.getDocFromServer(userDocRef).catch(() => null);
+      const currentUserDoc =
+        serverSnap && serverSnap.exists?.() ? serverSnap.data() : dbUsersRef.current?.[loginUser.id] || loginUser;
       const mergedPushSub = mergeDevicePushSubscription(currentUserDoc?.pushSubscription, cleanSubscription);
-      await fb.upd(getDocRef('users', loginUser.id), {
+      await fb.upd(userDocRef, {
         pushSubscription: mergedPushSub
       });
       hasActiveWebPushSubRef.current = true;
@@ -7272,7 +7517,13 @@ export default function App() {
 
           hasActiveWebPushSubRef.current = true;
 
-          const existingData = (dbUsers?.[loginUser.id] || loginUser)?.pushSubscription;
+          const userDocRef = getDocRef('users', loginUser.id);
+          const serverSnap: any = await fb.getDocFromServer(userDocRef).catch(() => null);
+          if (cancelled) return;
+          const existingData =
+            (serverSnap && serverSnap.exists?.()
+              ? serverSnap.data()?.pushSubscription
+              : (dbUsersRef.current?.[loginUser.id] || loginUser)?.pushSubscription);
           const rawDeviceCount = Array.isArray(existingData?.devices) ? existingData.devices.length : 0;
           const hasUntaggedLegacyDevices =
             Array.isArray(existingData?.devices) &&
@@ -7290,7 +7541,7 @@ export default function App() {
             );
           if (!alreadySynced) {
             const mergedPushSub = mergeDevicePushSubscription(existingData, cleanSub);
-            await fb.upd(getDocRef('users', loginUser.id), {
+            await fb.upd(userDocRef, {
               pushSubscription: mergedPushSub,
             }).catch(() => {});
           }
@@ -7639,6 +7890,8 @@ export default function App() {
       } catch (encErr) {
         console.warn('E2EE encryption fallback:', encErr);
       }
+    } else if (room.startsWith('dm_') && e2eeAutoSyncStatus === 'needs_passphrase') {
+      showToast('🔑 別端末のE2EE鍵が未復元のため一時的に通常送信されました（「鍵を復元」で過去のDMも復号できます）');
     }
 
     const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: finalText, time: Date.now(), isAnonymous: isAnonymousPost, ...dmMeta };
@@ -12125,7 +12378,9 @@ export default function App() {
                     <span className="flex items-center gap-1.5 min-w-0 truncate">
                       <Icon name={currentRoomE2eeState.active ? 'ShieldCheck' : 'Shield'} size={13} className="shrink-0" />
                       <span className="truncate">
-                        {currentRoomE2eeState.active
+                        {currentRoomE2eeState.mode === 'dm' && e2eeAutoSyncStatus === 'needs_passphrase'
+                          ? '別端末の秘密鍵が未復元（「鍵を復元」で過去DMを表示）'
+                          : currentRoomE2eeState.active
                           ? (currentRoomE2eeState.mode === 'dm'
                               ? 'エンドツーエンド暗号化中 (ECDH + AES-256-GCM)'
                               : 'グループE2EE保護中 (AES-256-GCM)')
@@ -12138,10 +12393,15 @@ export default function App() {
                       {currentRoomE2eeState.active ? (currentRoomSafetyNumber ? '安全番号' : '詳細') : '設定'}
                     </span>
                   </button>
-                  {(e2eeAutoSyncStatus === 'needs_passphrase' || activeRoomHasUndecryptable) && (
+                  {((currentRoomE2eeState.mode === 'dm' && (e2eeAutoSyncStatus === 'needs_passphrase' || activeRoomHasUndecryptable)) ||
+                    (currentRoomE2eeState.mode === 'private' && (activeRoomHasUndecryptable || e2eeAutoSyncStatus === 'needs_passphrase'))) && (
                     <button
                       type="button"
-                      onClick={() => setIsSettingsOpen(true)}
+                      onClick={() =>
+                        currentRoomE2eeState.mode === 'private' && e2eeAutoSyncStatus !== 'needs_passphrase'
+                          ? setIsRoomSettingsOpen(true)
+                          : setIsSettingsOpen(true)
+                      }
                       className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-black border-0 cursor-pointer shrink-0 transition"
                     >
                       鍵を復元
@@ -12374,6 +12634,15 @@ export default function App() {
                                             />
                                           ) : displayMsgText.startsWith('data:') ? (
                                             sanitizeImageSrc(displayMsgText) ? <img src={sanitizeImageSrc(displayMsgText)!} loading="lazy" decoding="async" className="max-w-[110px] sm:max-w-[120px] rounded-lg" referrerPolicy="no-referrer" /> : null
+                                          ) : isE2eeImage(m.img) ? (
+                                            <span className="text-[11px] font-bold bg-slate-500/15 text-slate-600 dark:text-slate-300 px-2.5 py-1.5 rounded-xl border border-slate-500/25 select-none inline-flex items-center gap-1">
+                                              <Icon name="Lock" size={12} />
+                                              {decryptedMessages[m.id]?.failed
+                                                ? '暗号化スタンプを復号できません'
+                                                : e2eeAutoSyncStatus === 'needs_passphrase' && room.startsWith('dm_')
+                                                ? '別端末の鍵で復号できます'
+                                                : 'スタンプ鍵を待機中...'}
+                                            </span>
                                           ) : (
                                             <span className={`${isSingleEmoji(displayMsgText) ? 'sticker-text text-5xl' : 'text-sm font-black bg-purple-100/40 dark:bg-purple-950/20 text-purple-600 dark:text-purple-400 px-3 py-2 rounded-xl border border-purple-200/30 dark:border-purple-800/20'} select-none inline-block`}>
                                               {displayMsgText}
@@ -12381,6 +12650,24 @@ export default function App() {
                                           )
                                         ) : (
                                           <div className="space-y-1.5 min-w-0">
+                                            {!imgSrc && isE2eeImage(m.img) && (
+                                              <div
+                                                className={`px-3 py-2 rounded-xl text-[11px] font-bold flex items-center gap-1.5 border ${
+                                                  isMe
+                                                    ? 'bg-black/20 border-white/25 text-white/90'
+                                                    : 'bg-slate-500/10 border-slate-500/20 text-slate-500 dark:text-slate-300'
+                                                }`}
+                                              >
+                                                <Icon name="Lock" size={13} className="shrink-0" />
+                                                <span>
+                                                  {decryptedMessages[m.id]?.failed
+                                                    ? '暗号化画像を復号できません（上部「鍵を復元」）'
+                                                    : e2eeAutoSyncStatus === 'needs_passphrase' && room.startsWith('dm_')
+                                                    ? '別端末の鍵を復元すると画像を表示できます'
+                                                    : '暗号化画像の鍵を待機中...'}
+                                                </span>
+                                              </div>
+                                            )}
                                             {imgSrc && (
                                               isImageRevealed ? (
                                                 <div 
@@ -13216,6 +13503,8 @@ export default function App() {
                 showToast={showToast}
                 pendingScheduledMessageCount={scheduledPosts.filter((it) => it.kind === 'message').length}
                 onOpenScheduledModal={() => setIsScheduledModalOpen(true)}
+                e2eeNeedsRestore={e2eeAutoSyncStatus === 'needs_passphrase'}
+                onOpenE2eeRestore={() => setIsSettingsOpen(true)}
               />
             </Suspense>
           )}

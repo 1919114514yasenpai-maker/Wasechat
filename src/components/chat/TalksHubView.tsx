@@ -57,6 +57,8 @@ export interface TalksHubViewProps {
   showToast: (msg: string) => void;
   pendingScheduledMessageCount?: number;
   onOpenScheduledModal?: () => void;
+  e2eeNeedsRestore?: boolean;
+  onOpenE2eeRestore?: () => void;
 }
 
 const TalksHubView: React.FC<TalksHubViewProps> = ({
@@ -114,6 +116,8 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
   showToast,
   pendingScheduledMessageCount = 0,
   onOpenScheduledModal,
+  e2eeNeedsRestore = false,
+  onOpenE2eeRestore,
 }) => {
   const isOfficialUser = Boolean(loginUser && dbUsers[loginUser.id]?.isOfficial);
   const activeTalksTab: 'dm' | 'private' | 'public' | 'thread' = isOfficialUser
@@ -285,6 +289,23 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
           {/* === TAB 1: DM・友達 === */}
           {activeTalksTab === 'dm' && (
             <>
+              {e2eeNeedsRestore && onOpenE2eeRestore && (
+                <div className="mb-3 px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Icon name="Key" size={14} className="text-amber-500 shrink-0" />
+                    <span className="font-bold text-amber-800 dark:text-amber-200 text-[11px] leading-snug">
+                      別端末のE2EE鍵バックアップが未復元のため一部DMを復号できません
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenE2eeRestore}
+                    className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-black border-0 cursor-pointer shrink-0 transition"
+                  >
+                    鍵を復元
+                  </button>
+                </div>
+              )}
               <div className="mb-3 space-y-2">
                 <div className="flex gap-1.5">
                   <input value={friendIdInput} onChange={(e) => setFriendIdInput(e.target.value)} placeholder="相手のID..." className={`flex-1 p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-purple-500`} onKeyDown={(e) => { if (e.key === 'Enter') handleAddFriend(); }} />
