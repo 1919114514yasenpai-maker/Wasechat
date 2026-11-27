@@ -506,7 +506,7 @@ function decodeFirestoreValue(val: any): any {
   return undefined;
 }
 
-async function fetchFirestorePublicDocWithToken(
+export async function fetchFirestorePublicDocWithToken(
   projectId: string,
   bearerToken: string,
   collectionName: string,
@@ -529,7 +529,7 @@ async function fetchFirestorePublicDocWithToken(
   return out;
 }
 
-async function fetchFirestorePublicDoc(
+export async function fetchFirestorePublicDoc(
   sa: FirebaseServiceAccount,
   collectionName: string,
   docId: string

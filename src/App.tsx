@@ -137,6 +137,7 @@ import {
   deriveLegacyAutoVaultPassphrase,
   encryptKeyVaultForCloud,
   decryptKeyVaultFromCloud,
+  clearE2eeRuntimeCaches,
   type StoredE2eeKeyPair,
   type E2eeKeyVaultRecord,
 } from './lib/security/e2ee';
@@ -1021,7 +1022,7 @@ export default function App() {
   const myE2eeKeyPairHistoryRef = useRef<StoredE2eeKeyPair[]>([]);
   const [e2eeKeyHistoryVersion, setE2eeKeyHistoryVersion] = useState<number>(0);
   const [privateRoomE2eeKeys, setPrivateRoomE2eeKeys] = useState<Record<string, string>>({});
-  const [decryptedMessages, setDecryptedMessages] = useState<Record<string, { t?: string; img?: string; failed?: boolean; legacyWeak?: boolean }>>({});
+  const [decryptedMessages, setDecryptedMessages] = useState<Record<string, { t?: string; img?: string; failed?: boolean; legacyWeak?: boolean; cipherSig?: string }>>({});
   const decryptedMessagesRef = useRef(decryptedMessages);
   useEffect(() => { decryptedMessagesRef.current = decryptedMessages; }, [decryptedMessages]);
   const rawBookmarksRef = useRef<BookmarkItem[]>([]);
@@ -2541,11 +2542,13 @@ export default function App() {
                       myE2eeKeyPairHistoryRef.current = await getUserE2eeKeyPairHistory(activeLogin.id);
                       setE2eeKeyHistoryVersion((v) => v + 1);
                       if (vaultData.pubB64 && vaultData.pubB64 !== kp.pubB64) {
+                        clearE2eeRuntimeCaches();
                         setMyE2eeKeyPair(legacyDec.keyPair);
                         if (legacyDec.roomKeys) setPrivateRoomE2eeKeys(legacyDec.roomKeys);
                         setDecryptedMessages({});
                         e2eePubSyncedRef.current = '';
                       } else if (legacyDec.roomKeys) {
+                        clearE2eeRuntimeCaches();
                         setPrivateRoomE2eeKeys(legacyDec.roomKeys);
                       }
                       setE2eeAutoSyncStatus('legacy_auto_detected');
@@ -2692,25 +2695,71 @@ export default function App() {
       }
     }
 
-    const u8 = oS('rooms', list => { 
-      const dict:any={'public':'公開チャット部屋'}; 
-      const tDict:any={'public_24h':'スレッド'}; 
+    // rooms は権限に応じて安全に分割購読する（プライベートルームとpassHashを部外者へ公開しない）
+    const applyRoomsList = (list: any[]) => {
+      const dict: any = { 'public': '公開チャット部屋' };
+      const tDict: any = { 'public_24h': 'スレッド' };
       setAllRoomsList(list);
-      list.forEach(d=>{
-        if (!d.isPrivate) {
+      list.forEach((d) => {
+        if (d.isPrivate !== true) {
           if (d.isThread) tDict[d.id] = d.name || d.id;
           else dict[d.id] = d.name || d.id;
         }
-      }); 
-      setPublicRooms(dict); 
+      });
+      setPublicRooms(dict);
       setThreadRooms(tDict);
       safeStorage.setItem('wase_public_rooms', JSON.stringify(dict));
-    });
+    };
+
+    let u8Unsubs: Array<() => void> = [];
+    if (isAdminUser) {
+      u8Unsubs = [oS('rooms', (list) => applyRoomsList(list))];
+    } else {
+      const roomsMap = new Map<string, any>();
+      let pubPart: any[] = [];
+      let memberPart: any[] = [];
+      let creatorPart: any[] = [];
+      const flushRooms = () => {
+        roomsMap.clear();
+        [...pubPart, ...memberPart, ...creatorPart].forEach((d) => {
+          if (d?.id) roomsMap.set(d.id, d);
+        });
+        applyRoomsList(Array.from(roomsMap.values()));
+      };
+      const subRoomQuery = (q: any, assign: (arr: any[]) => void, label: string) =>
+        fb.onSnap(
+          q,
+          (snap: any) => {
+            let localDeleted: string[] = [];
+            try {
+              const s = safeStorage.getItem('wase_deleted_docs');
+              if (s) {
+                const parsed = JSON.parse(s);
+                if (Array.isArray(parsed)) localDeleted = parsed;
+              }
+            } catch {}
+            const items: any[] = [];
+            snap.forEach((doc: any) => {
+              if (!localDeleted.includes(doc.id)) items.push({ id: doc.id, ...doc.data() });
+            });
+            assign(items);
+            flushRooms();
+          },
+          (err: any) => console.warn(`Rooms sub (${label}) warning:`, err)
+        );
+      u8Unsubs.push(subRoomQuery(fb.query(getColRef('rooms'), fb.where('isPrivate', '==', false)), (arr) => { pubPart = arr; }, 'public'));
+      if (currentUser?.uid) {
+        u8Unsubs.push(subRoomQuery(fb.query(getColRef('rooms'), fb.where('memberUids', 'array-contains', currentUser.uid)), (arr) => { memberPart = arr; }, 'member'));
+      }
+      if (loginUser?.id) {
+        u8Unsubs.push(subRoomQuery(fb.query(getColRef('rooms'), fb.where('creator', '==', loginUser.id)), (arr) => { creatorPart = arr; }, 'creator'));
+      }
+    }
 
     return () => {
       if (u4Timer) clearTimeout(u4Timer);
       if (cancelUsersPersist) cancelUsersPersist();
-      [u4,u7,u8].forEach(f=>f());
+      [u4, u7, ...u8Unsubs].forEach((f) => f());
     };
   }, [isDbReady, currentUser, loginUser?.id, loginUser?.role, isAdmin]);
 
@@ -2795,13 +2844,40 @@ export default function App() {
     return () => { [u1_s, u3, u6].forEach(f => f()); };
   }, [isDbReady, currentUser, bootTier2Ready, lowDataMode]);
 
-  // タイムライン専用購読（もっと読み込む・低速回線検知・実測速度記録に対応）
+  // タイムライン専用購読（公開投稿＋自分の投稿のみ取得し、インデックス不要・高速起動・権限エラー防止）
   useEffect(() => {
     if (!isDbReady || !currentUser) return;
     timelineFetchStartRef.current = Date.now();
     const limitCount = (lowDataMode ? 12 : 25) + timelineLimitBoost;
-    const tQ = fb.query(getColRef('timeline'), fb.orderBy('time', 'desc'), fb.limit(limitCount));
-    const unsubTimeline = fb.onSnap(tQ, (snap: any) => {
+    let publicItems: any[] = [];
+    let mineItems: any[] = [];
+
+    const readDeletedIds = (): string[] => {
+      try {
+        const s = safeStorage.getItem('wase_deleted_docs');
+        if (s) {
+          const parsed = JSON.parse(s);
+          if (Array.isArray(parsed)) return parsed;
+        }
+      } catch {}
+      return [];
+    };
+
+    const mergeAndApplyTimeline = async () => {
+      const mergedMap = new Map<string, any>();
+      [...publicItems, ...mineItems].forEach((item) => {
+        if (item?.id) mergedMap.set(item.id, item);
+      });
+      const mergedList = Array.from(mergedMap.values()).sort((a, b) => (b.time || 0) - (a.time || 0));
+      const k = await deriveSharedScopeAesKey('timeline');
+      const decList = k
+        ? await Promise.all(mergedList.map((item) => decryptRecordFields(k, item, ['t'], ['img'], 'timeline')))
+        : mergedList;
+      setTweets(decList);
+      persistListLight('wase_tweets', decList, 30, safeStorage);
+    };
+
+    const handleBootMetrics = (snap: any) => {
       const elapsed = Date.now() - timelineFetchStartRef.current;
       if (!snap?.metadata?.fromCache) {
         setMeasuredBootLatencyMs((prev) => (prev === null ? elapsed : prev));
@@ -2820,29 +2896,62 @@ export default function App() {
           }
         } catch {}
       }
-      const list: any[] = [];
-      let localDeleted: string[] = [];
-      try {
-        const s = safeStorage.getItem('wase_deleted_docs');
-        if (s) { const parsed = JSON.parse(s); if (Array.isArray(parsed)) localDeleted = parsed; }
-      } catch {}
-      snap.forEach((doc: any) => {
-        if (!localDeleted.includes(doc.id)) list.push({ id: doc.id, ...doc.data() });
-      });
-      (async () => {
-        const k = await deriveSharedScopeAesKey('timeline');
-        const decList = k
-          ? await Promise.all(list.map((item) => decryptRecordFields(k, item, ['t'], ['img'], 'timeline')))
-          : list;
-        setTweets(decList);
-        persistListLight('wase_tweets', decList, 30, safeStorage);
-      })();
-    }, (err: any) => {
-      console.warn('Timeline sub warning:', err);
-      setInitialLoadSettled(true);
-    });
-    return () => unsubTimeline();
-  }, [isDbReady, currentUser, lowDataMode, timelineLimitBoost]);
+    };
+
+    const tPublicQ = fb.query(
+      getColRef('timeline'),
+      fb.where('visibility', '==', 'public'),
+      fb.orderBy(fb.documentId()),
+      fb.limitToLast(limitCount)
+    );
+    const unsubPublic = fb.onSnap(
+      tPublicQ,
+      (snap: any) => {
+        handleBootMetrics(snap);
+        const localDeleted = readDeletedIds();
+        const list: any[] = [];
+        snap.forEach((doc: any) => {
+          if (!localDeleted.includes(doc.id)) list.push({ id: doc.id, ...doc.data() });
+        });
+        publicItems = list;
+        void mergeAndApplyTimeline();
+      },
+      (err: any) => {
+        console.warn('Timeline public sub warning:', err);
+        setInitialLoadSettled(true);
+      }
+    );
+
+    let unsubMine: () => void = () => {};
+    if (loginUser?.id) {
+      const tMineQ = fb.query(
+        getColRef('timeline'),
+        fb.where('u', '==', loginUser.id),
+        fb.orderBy(fb.documentId()),
+        fb.limitToLast(lowDataMode ? 12 : 25)
+      );
+      unsubMine = fb.onSnap(
+        tMineQ,
+        (snap: any) => {
+          const localDeleted = readDeletedIds();
+          const list: any[] = [];
+          snap.forEach((doc: any) => {
+            if (!localDeleted.includes(doc.id)) list.push({ id: doc.id, ...doc.data() });
+          });
+          mineItems = list;
+          void mergeAndApplyTimeline();
+        },
+        (err: any) => {
+          console.warn('Timeline own sub warning:', err);
+        }
+      );
+    }
+
+    return () => {
+      unsubPublic();
+      unsubMine();
+    };
+  }, [isDbReady, currentUser, loginUser?.id, lowDataMode, timelineLimitBoost]);
 
   // ブログは「ブログ」画面を開いている時だけ購読する（初回起動時の大容量通信を削減）
   useEffect(() => {
@@ -3372,10 +3481,11 @@ export default function App() {
     });
   }, [isDbReady, currentUser?.uid, loginUser?.id, allMessages, polls.length, coinGifts.length]);
 
-  // Dynamic subscription for active room messages
+  // Dynamic subscription for active room messages (DMはparticipantUids単一インデックスクエリで厳格権限に適合させる)
   useEffect(() => {
     if (!isDbReady || !currentUser || !loginUser) return;
     if (['timeline', 'reels', 'news', 'shop', 'admin_settings', 'public', 'blog_view', 'notification_test', 'messages', 'public_rooms', 'thread_rooms', 'private_rooms', 'bookmarks'].includes(room)) return;
+    if (room.startsWith('dm_')) return;
 
     const q = fb.query(
       getColRef('messages'),
@@ -3402,18 +3512,19 @@ export default function App() {
     return () => unsub();
   }, [isDbReady, currentUser, loginUser?.id, room, lowDataMode]);
 
-  // DM通知用の単一リアルタイム購読（N+1リスナーを廃止し高速化）
+  // DM通知・アクティブDM表示用の単一リアルタイム購読（participantUids必須ルールに完全準拠・N+1廃止）
   useEffect(() => {
-    if (!isDbReady || !currentUser || !loginUser || !bootTier2Ready) return;
+    if (!isDbReady || !currentUser || !loginUser || (!bootTier2Ready && !room.startsWith('dm_'))) return;
     const uid = fb.auth.currentUser?.uid || currentUser?.uid || '';
     if (!uid) return;
+    const dmLimit = room.startsWith('dm_') ? (lowDataMode ? 40 : 120) : (lowDataMode ? 12 : 30);
 
     try {
       const dmPartQ = fb.query(
         getColRef('messages'),
         fb.where('participantUids', 'array-contains', uid),
         fb.orderBy(fb.documentId()),
-        fb.limitToLast(lowDataMode ? 12 : 30)
+        fb.limitToLast(dmLimit)
       );
       const unsubPart = fb.onSnap(dmPartQ, (snap: any) => {
         const list: any[] = [];
@@ -3434,9 +3545,9 @@ export default function App() {
     } catch {
       return undefined;
     }
-  }, [isDbReady, currentUser?.uid, loginUser?.id, lowDataMode, bootTier2Ready]);
+  }, [isDbReady, currentUser?.uid, loginUser?.id, room, lowDataMode, bootTier2Ready]);
 
-  // トークハブ表示時のみ各DM/プライベートルームの最新1件を20秒TTLで一括軽量取得（常時N+1リスナーを撲滅）
+  // トークハブ表示時のみ各プライベートルームの最新1件を20秒TTLで一括軽量取得（DMはdmPartQで同期済み）
   useEffect(() => {
     if (!isDbReady || !currentUser || !loginUser?.id || !bootTier2Ready) return;
     if (!['messages', 'public_rooms', 'private_rooms', 'thread_rooms'].includes(room)) return;
@@ -3444,16 +3555,11 @@ export default function App() {
     if (now - hubPreviewFetchedAtRef.current < 20000) return;
     hubPreviewFetchedAtRef.current = now;
 
-    const friendRoomIds = (allFriends || [])
-      .map((f: any) => (f?.user === loginUser.id ? f?.friend : f?.friend === loginUser.id ? f?.user : ''))
-      .filter((fId: string) => fId && fId !== loginUser.id)
-      .map((fId: string) => 'dm_' + [loginUser.id, fId].sort().join('_'));
-
     const priRoomIds = Array.isArray(joinedPrivateRooms)
       ? joinedPrivateRooms.filter((rId) => rId && rId.startsWith('pri_') && rId !== 'private_rooms')
       : [];
 
-    const targetRoomIds = Array.from(new Set([...friendRoomIds, ...priRoomIds])).slice(0, lowDataMode ? 10 : 20);
+    const targetRoomIds = Array.from(new Set(priRoomIds)).slice(0, lowDataMode ? 10 : 20);
     if (targetRoomIds.length === 0) return;
 
     let cancelled = false;
@@ -3489,7 +3595,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [isDbReady, currentUser?.uid, loginUser?.id, room, allFriends, joinedPrivateRooms, lowDataMode, bootTier2Ready]);
+  }, [isDbReady, currentUser?.uid, loginUser?.id, room, joinedPrivateRooms, lowDataMode, bootTier2Ready]);
 
   useEffect(() => {
     const isSuperAdmin = loginUser && ['Mutsu_0120', 'Mutsu_0120sub', 'wasechat_develop'].includes(loginUser.id);
@@ -3646,7 +3752,7 @@ export default function App() {
     if (!plainTextToSave && !plainImageToSave) return;
 
     const msgId = generateSecureId('msg');
-    const dmMeta = resolveDmParticipants(targetRoomId);
+    const dmMeta = await resolveDmParticipantsAsync(targetRoomId);
     let finalText = plainTextToSave;
     let finalImage: string | null = plainImageToSave;
     let didEncrypt = false;
@@ -4113,6 +4219,7 @@ export default function App() {
       await fb.setDoc(fb.doc(getColRef('rooms'), newId), {
         id: newId,
         name: sanitizeMessageText(name).slice(0, 64),
+        isPrivate: false,
         ...(isThread ? { isThread: true } : {}),
         creator: loginUser.id,
         time: Date.now(),
@@ -4394,7 +4501,7 @@ export default function App() {
     } catch {}
   }, [isDbReady, loginUser?.id, currentUser?.uid, bootTier2Ready]);
 
-  // ログイン時に本人限定DBの暗号化秘密鍵ボールトを確認（ゼロ知識保護：初回起動をブロックしないよう遅延＆検証キャッシュ）
+  // ログイン時に本人限定DBの暗号化秘密鍵ボールトを確認（ゼロ知識保護：サーバー優先取得・キャンセル競合防止・更新後も確実に復号同期）
   const e2eeAutoSyncedUserRef = useRef<string>('');
   useEffect(() => {
     if (!isDbReady || !loginUser?.id || !currentUser?.uid || !hasActiveFirebaseOwnership || !myE2eeKeyPair?.pubB64) {
@@ -4406,16 +4513,19 @@ export default function App() {
       }
       return;
     }
-    const syncKey = `${loginUser.id}:${currentUser.uid}`;
+    const syncKey = `${loginUser.id}:${currentUser.uid}:${myE2eeKeyPair.pubB64}`;
     if (e2eeAutoSyncedUserRef.current === syncKey) return;
-    e2eeAutoSyncedUserRef.current = syncKey;
 
     let cancelled = false;
     setE2eeAutoSyncStatus('syncing');
 
-    const runVaultCheck = async () => {
+    const runVaultCheck = async (attempt = 0) => {
       try {
-        const snap: any = await fb.getDoc(getDocRef('e2ee_key_vaults', loginUser.id));
+        const vaultRef = getDocRef('e2ee_key_vaults', loginUser.id);
+        let snap: any = await fb.getDocFromServer(vaultRef).catch(() => null);
+        if (!snap) {
+          snap = await fb.getDoc(vaultRef);
+        }
         if (cancelled) return;
 
         if (snap && snap.exists && snap.exists()) {
@@ -4426,13 +4536,10 @@ export default function App() {
             const legacyCacheKey = `wase_vault_legacy_chk_${loginUser.id}`;
             const cachedCheck = safeStorage.getItem(legacyCacheKey);
 
-            // 既にこのボールトが旧自動同期ではないと確認済みなら、25万回のPBKDF2を再実行しない
-            if (cachedCheck === vaultSig) {
-              if (vaultData.pubB64 && vaultData.pubB64 === myE2eeKeyPair.pubB64) {
-                setE2eeAutoSyncStatus('zero_knowledge_synced');
-              } else {
-                setE2eeAutoSyncStatus('needs_passphrase');
-              }
+            // 既にこのボールトが旧自動同期ではないと確認済みかつ鍵一致時のみPBKDF2をスキップ
+            if (cachedCheck === vaultSig && vaultData.pubB64 === myE2eeKeyPair.pubB64) {
+              setE2eeAutoSyncStatus('zero_knowledge_synced');
+              e2eeAutoSyncedUserRef.current = syncKey;
               if (!cancelled) setE2eeCloudVaultChecked(true);
               return;
             }
@@ -4450,14 +4557,17 @@ export default function App() {
               myE2eeKeyPairHistoryRef.current = await getUserE2eeKeyPairHistory(loginUser.id);
               setE2eeKeyHistoryVersion((v) => v + 1);
               if (vaultData.pubB64 && vaultData.pubB64 !== myE2eeKeyPair.pubB64) {
+                clearE2eeRuntimeCaches();
                 setMyE2eeKeyPair(legacyDec.keyPair);
                 if (legacyDec.roomKeys) setPrivateRoomE2eeKeys(legacyDec.roomKeys);
                 setDecryptedMessages({});
                 e2eePubSyncedRef.current = '';
               } else if (legacyDec.roomKeys) {
+                clearE2eeRuntimeCaches();
                 setPrivateRoomE2eeKeys(legacyDec.roomKeys);
               }
               setE2eeAutoSyncStatus('legacy_auto_detected');
+              e2eeAutoSyncedUserRef.current = `${loginUser.id}:${currentUser.uid}:${legacyDec.keyPair.pubB64}`;
             } else {
               try { safeStorage.setItem(legacyCacheKey, vaultSig); } catch {}
               if (vaultData.pubB64 && vaultData.pubB64 === myE2eeKeyPair.pubB64) {
@@ -4465,6 +4575,7 @@ export default function App() {
               } else {
                 setE2eeAutoSyncStatus('needs_passphrase');
               }
+              e2eeAutoSyncedUserRef.current = syncKey;
             }
             if (!cancelled) setE2eeCloudVaultChecked(true);
             return;
@@ -4476,18 +4587,27 @@ export default function App() {
         if (!cancelled) {
           setE2eeAutoSyncStatus('local_only');
           setE2eeCloudVaultChecked(true);
+          e2eeAutoSyncedUserRef.current = syncKey;
         }
       } catch (err: any) {
         if (cancelled) return;
-        const isPerm = String(err?.code || err?.message || '').includes('permission');
+        const msg = String(err?.code || err?.message || '');
+        const isPerm = msg.includes('permission');
+        if (!isPerm && attempt < 1) {
+          setTimeout(() => {
+            if (!cancelled) void runVaultCheck(attempt + 1);
+          }, 900);
+          return;
+        }
         setE2eeAutoSyncStatus(isPerm ? 'rules_pending' : 'local_only');
         setE2eeCloudVaultChecked(true);
+        if (!isPerm) e2eeAutoSyncedUserRef.current = syncKey;
       }
     };
 
     const delayTimer = setTimeout(() => {
-      if (!cancelled) void runVaultCheck();
-    }, 1200);
+      if (!cancelled) void runVaultCheck(0);
+    }, 350);
 
     return () => {
       cancelled = true;
@@ -4506,7 +4626,7 @@ export default function App() {
   }, [isDbReady, loginUser?.id, e2eeCloudVaultChecked, e2eeAutoSyncStatus]);
 
   // 自分のECDH公開鍵（および過去公開鍵履歴）をFirestoreのusersドキュメントへ自動同期
-  // ※別端末のクラウド鍵ボールトが存在し未復元の場合やIDB未保存の一時鍵では元の公開鍵を上書きしない
+  // ※別端末のクラウド鍵ボールトが未復元・待機中・一時鍵・復号ロック失敗時は元の公開鍵を上書きしない
   const e2eePubSyncedRef = useRef<string>('');
   const localHistoryPubSig = myE2eeKeyPairHistoryRef.current
     .filter((h) => h && !h.ephemeral && h.pubB64)
@@ -4516,8 +4636,8 @@ export default function App() {
   useEffect(() => {
     if (!isDbReady || !loginUser?.id || !hasActiveFirebaseOwnership || !myE2eeKeyPair?.pubB64) return;
     if (!e2eeCloudVaultChecked) return;
-    if (myE2eeKeyPair.ephemeral) return;
-    if (e2eeAutoSyncStatus === 'needs_passphrase') return;
+    if (myE2eeKeyPair.ephemeral || myE2eeKeyPair.vaultUnsealFailed) return;
+    if (['syncing', 'idle', 'rules_pending', 'needs_passphrase'].includes(e2eeAutoSyncStatus)) return;
     if (e2eeCloudVault && e2eeCloudVault.pubB64 && e2eeCloudVault.pubB64 !== myE2eeKeyPair.pubB64) {
       return;
     }
@@ -4581,6 +4701,7 @@ export default function App() {
     hasActiveFirebaseOwnership,
     myE2eeKeyPair?.pubB64,
     myE2eeKeyPair?.ephemeral,
+    myE2eeKeyPair?.vaultUnsealFailed,
     e2eeKeyHistoryVersion,
     e2eeCloudVaultChecked,
     e2eeCloudVault?.pubB64,
@@ -4860,13 +4981,16 @@ export default function App() {
 
     const isDmVaultSettled =
       e2eeCloudVaultChecked &&
+      !myE2eeKeyPair?.ephemeral &&
+      !myE2eeKeyPair?.vaultUnsealFailed &&
       e2eeAutoSyncStatus !== 'syncing' &&
       e2eeAutoSyncStatus !== 'idle' &&
+      e2eeAutoSyncStatus !== 'rules_pending' &&
       e2eeAutoSyncStatus !== 'needs_passphrase';
 
     let cancelled = false;
     (async () => {
-      let pendingBatch: Record<string, { t?: string; img?: string; failed?: boolean; legacyWeak?: boolean }> = {};
+      let pendingBatch: Record<string, { t?: string; img?: string; failed?: boolean; legacyWeak?: boolean; cipherSig?: string }> = {};
       let pendingCount = 0;
       let flushedCurrentRoom = false;
 
@@ -4886,8 +5010,9 @@ export default function App() {
           flushBatch();
         }
 
+        const cipherSig = `${String(m.t || '').slice(0, 40)}:${String(m.t || '').length}:${String(m.img || '').slice(0, 32)}:${String(m.img || '').length}:${m.editedAt || 0}`;
         const existing = decryptedMessagesRef.current[m.id];
-        if (existing && !existing.failed) continue;
+        if (existing && !existing.failed && existing.cipherSig === cipherSig) continue;
 
         let keysReady = true;
         if (rid.startsWith('dm_')) {
@@ -4926,7 +5051,7 @@ export default function App() {
           }
         }
         if (!failed || !existing?.failed) {
-          pendingBatch[m.id] = { t: plainText, img: plainImg, failed, legacyWeak };
+          pendingBatch[m.id] = { t: plainText, img: plainImg, failed, legacyWeak, cipherSig };
           pendingCount++;
           if (pendingCount >= 12) {
             flushBatch();
@@ -4945,6 +5070,8 @@ export default function App() {
     allMessages,
     loginUser?.id,
     myE2eeKeyPair?.pubB64,
+    myE2eeKeyPair?.ephemeral,
+    myE2eeKeyPair?.vaultUnsealFailed,
     e2eeKeyHistoryVersion,
     privateRoomE2eeKeys,
     dmPeerKeysSignature,
@@ -4957,6 +5084,7 @@ export default function App() {
   const handleSavePrivateRoomE2eeKey = (targetRoomId: string, secret: string | null) => {
     if (!loginUser?.id) return;
     const nextMap = savePrivateRoomE2eeKey(loginUser.id, targetRoomId, secret);
+    clearE2eeRuntimeCaches();
     setPrivateRoomE2eeKeys(nextMap);
     // 鍵変更時は該当ルームの復号キャッシュをクリアして再復号させる
     setDecryptedMessages((prev) => {
@@ -4999,6 +5127,7 @@ export default function App() {
       showToast(`⚠️ ${res.error || '復元に失敗しました'}`);
       return;
     }
+    clearE2eeRuntimeCaches();
     const freshKp = await getOrCreateUserE2eeKeyPair(loginUser.id);
     myE2eeKeyPairHistoryRef.current = await getUserE2eeKeyPairHistory(loginUser.id);
     setE2eeKeyHistoryVersion((v) => v + 1);
@@ -5079,6 +5208,7 @@ export default function App() {
         showToast(`⚠️ ${res.error || '復号に失敗しました'}`);
         return;
       }
+      clearE2eeRuntimeCaches();
       myE2eeKeyPairHistoryRef.current = await getUserE2eeKeyPairHistory(loginUser.id);
       setE2eeKeyHistoryVersion((v) => v + 1);
       setMyE2eeKeyPair(res.keyPair);
@@ -5123,7 +5253,8 @@ export default function App() {
     setE2eeVaultBusy(true);
     setE2eeAutoSyncStatus('syncing');
     try {
-      const snap: any = await fb.getDoc(getDocRef('e2ee_key_vaults', loginUser.id));
+      const vaultRef = getDocRef('e2ee_key_vaults', loginUser.id);
+      const snap: any = await fb.getDocFromServer(vaultRef).catch(() => fb.getDoc(vaultRef));
       if (snap && snap.exists && snap.exists()) {
         const vaultData = snap.data() as E2eeKeyVaultRecord;
         if (vaultData?.ciphertextB64) {
@@ -5135,6 +5266,7 @@ export default function App() {
             passphrase: legacyPass,
           });
           if (legacyDec.ok && legacyDec.keyPair) {
+            clearE2eeRuntimeCaches();
             myE2eeKeyPairHistoryRef.current = await getUserE2eeKeyPairHistory(loginUser.id);
             setE2eeKeyHistoryVersion((v) => v + 1);
             if (vaultData.pubB64 !== myE2eeKeyPair.pubB64) {
@@ -5294,15 +5426,28 @@ export default function App() {
     if (!isDbReady || !currentUser || !room || isSearchingOlderMessages) return;
     setIsSearchingOlderMessages(true);
     try {
-      const q = fb.query(
-        getColRef('messages'),
-        fb.where('roomId', '==', room),
-        fb.orderBy(fb.documentId()),
-        fb.limitToLast(250)
-      );
+      const isDmRoom = room.startsWith('dm_');
+      const q = isDmRoom
+        ? fb.query(
+            getColRef('messages'),
+            fb.where('participantUids', 'array-contains', currentUser.uid),
+            fb.orderBy(fb.documentId()),
+            fb.limitToLast(400)
+          )
+        : fb.query(
+            getColRef('messages'),
+            fb.where('roomId', '==', room),
+            fb.orderBy(fb.documentId()),
+            fb.limitToLast(250)
+          );
       const snap = await fb.getDocs(q);
       const list: any[] = [];
-      snap.forEach((d: any) => list.push({ id: d.id, ...d.data() }));
+      snap.forEach((d: any) => {
+        const data = d.data();
+        if (!isDmRoom || data?.roomId === room) {
+          list.push({ id: d.id, ...data });
+        }
+      });
       if (list.length > 0) {
         setAllMessages((prev) => {
           const merged = [...prev, ...list];
@@ -6154,7 +6299,7 @@ export default function App() {
       }
 
       if (!storedPass) {
-        setUiError("パスワード照合データを取得できませんでした。Firebaseコンソールで最新のFirestoreルールが公開されているかご確認ください。");
+        setUiError("セキュリティ強化によりクライアントからの旧パスワード引き継ぎは停止されました。登録済みメールアドレスでの認証、または管理者によるアカウント紐付けをご利用ください。");
         setIsPending(false);
         return;
       }
@@ -6192,7 +6337,12 @@ export default function App() {
       showToast(`アカウントの引き継ぎが完了しました！ (@${targetId})`);
     } catch (err: any) {
       console.error("Link account error:", err);
-      setUiError("引き継ぎエラー: " + (err.message || String(err)));
+      const msg = String(err?.message || err || '');
+      if (msg.includes('permission') || msg.includes('Missing or insufficient permissions')) {
+        setUiError("セキュリティ強化により、本人確認済みメール以外のアカウント引き継ぎはブロックされました。登録済みメールでの認証または管理者サポートをご利用ください。");
+      } else {
+        setUiError("引き継ぎエラー: " + msg);
+      }
     } finally {
       setIsPending(false);
     }
@@ -7201,11 +7351,9 @@ export default function App() {
     return base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   };
 
-  // 24/7 Serverless Web Push Gateway (Cloudflare Worker - 100% Free, No Credit Card, 0 Sleep)
-  const CLOUDFLARE_PUSH_API = 'https://wasechat-push.1919114514yasenpai.workers.dev/api/send-push';
-
+  // Authenticated Same-Origin Web Push Gateway (/api/send-push)
   const getPushApiUrl = () => {
-    return CLOUDFLARE_PUSH_API;
+    return '/api/send-push';
   };
 
   const extractValidPushSubscriptions = (pushSubData: any): { endpoint: string; keys: { p256dh: string; auth: string }; deviceId?: string }[] => {
@@ -7435,7 +7583,17 @@ export default function App() {
         showToast("Web Pushが利用できません（Safariの場合は「ホーム画面に追加」から起動してください）");
         return;
       }
-      const convertedKey = urlBase64ToUint8Array(VAPID_PUBLIC_KEY);
+      let activeVapidKey = VAPID_PUBLIC_KEY;
+      try {
+        const vapidResp = await fetch('/api/vapid-config');
+        if (vapidResp.ok) {
+          const vapidData = await vapidResp.json();
+          if (typeof vapidData?.publicKey === 'string' && vapidData.publicKey.length > 20) {
+            activeVapidKey = vapidData.publicKey;
+          }
+        }
+      } catch {}
+      const convertedKey = urlBase64ToUint8Array(activeVapidKey);
       
       let subscription;
       try {
@@ -7556,47 +7714,45 @@ export default function App() {
   }, [isDbReady, bootTier2Ready, loginUser?.id, hasActiveFirebaseOwnership, currentFbUid, notifPermission]);
 
   const postPushPayloadWithFailover = async (payload: string, keepalive = false) => {
-    const idToken = await fb.auth.currentUser?.getIdToken().catch(() => '');
-    const pushHeaders: Record<string, string> = {
-      'Content-Type': 'application/json',
-      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {})
-    };
+    const cfWorkerUrl = 'https://wasechat-push.1919114514yasenpai.workers.dev';
     try {
-      const r = await fetch(CLOUDFLARE_PUSH_API, {
+      const cfRes = await fetch(cfWorkerUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         ...(keepalive ? { keepalive: true } : {}),
         body: payload
       });
-      if (r.ok || r.status === 410 || r.status === 404) return r;
+      if (cfRes.ok) return cfRes;
     } catch {}
+
+    const idToken = await fb.auth.currentUser?.getIdToken().catch(() => '');
+    if (!idToken) return null;
     try {
-      const r = await fetch('/api/send-push', {
+      return await fetch('/api/send-push', {
         method: 'POST',
-        headers: pushHeaders,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
         ...(keepalive ? { keepalive: true } : {}),
         body: payload
       });
-      if (r.ok || r.status !== 404) return r;
-    } catch {}
-    return fetch('https://ais-dev-6ojzjvjuc57edlq5kzxhjo-554926909913.asia-northeast1.run.app/api/send-push', {
-      method: 'POST',
-      headers: pushHeaders,
-      ...(keepalive ? { keepalive: true } : {}),
-      body: payload
-    }).catch(() => null);
+    } catch {
+      return null;
+    }
   };
 
-  // 24/7 Serverless Web Push Sender with multi-device, room mute check & automatic failover
+  // Authenticated Web Push Sender with multi-device, room mute check & server-side verification
   const sendPushNotificationToUser = async (
     targetUserId: string,
     title: string,
     body: string,
     pushTag?: string,
-    roomId?: string
+    roomId?: string,
+    messageId?: string
   ) => {
     try {
-      if (!targetUserId) return;
+      if (!targetUserId || !loginUser?.id) return;
       let targetUserData = dbUsers?.[targetUserId];
       if (!targetUserData || !targetUserData.pushSubscription) {
         const targetUserSnap = await fb.getDoc(getDocRef('users', targetUserId));
@@ -7617,6 +7773,9 @@ export default function App() {
         subscriptions.map(async (subscription) => {
           const payload = JSON.stringify({
             subscription,
+            targetUserId,
+            senderUserId: loginUser.id,
+            ...(messageId ? { messageId } : {}),
             title,
             body,
             ...(pushTag ? { tag: pushTag } : {}),
@@ -7663,6 +7822,7 @@ export default function App() {
     const pushTag = msgDoc.id ? `msg_${msgDoc.id}` : `msg_${Date.now()}`;
     const pushedUserIds = new Set<string>();
     const senderLabel = msgDoc.isAnonymous ? '匿名' : `@${loginUser.id}`;
+    const verifiedMessageId = typeof msgDoc.id === 'string' && msgDoc.id.startsWith('msg_') ? msgDoc.id : undefined;
 
     // 1. DM push (handles IDs containing '_' cleanly)
     let dmTargetUserId = '';
@@ -7675,7 +7835,8 @@ export default function App() {
           `💬 ${senderLabel} (DM)`,
           displayText,
           pushTag,
-          msgDoc.roomId
+          msgDoc.roomId,
+          verifiedMessageId
         );
       }
     }
@@ -7716,7 +7877,8 @@ export default function App() {
           `🔔 ${senderLabel} からのメンション`,
           displayText,
           pushTag,
-          msgDoc.roomId
+          msgDoc.roomId,
+          verifiedMessageId
         );
       });
     }
@@ -7731,7 +7893,8 @@ export default function App() {
           `🔒 ${priRoomName}`,
           `${senderLabel}: ${displayText}`,
           pushTag,
-          msgDoc.roomId
+          msgDoc.roomId,
+          verifiedMessageId
         );
       });
     }
@@ -7803,12 +7966,41 @@ export default function App() {
     if (!peerId && dbUsers) {
       peerId = Object.keys(dbUsers).find((uid) => uid !== loginUser.id && ('dm_' + [loginUser.id, uid].sort().join('_')) === roomId) || '';
     }
-    if (!peerId) return {};
+    if (!peerId) {
+      peerId = resolveDmPeerId(roomId, loginUser.id);
+    }
+    if (!peerId || peerId === loginUser.id) return {};
     const peerDoc = dbUsers?.[peerId];
     const uidSet = new Set<string>([
       ...(currentUser?.uid ? [currentUser.uid] : []),
       ...(loginUser.authUid ? [loginUser.authUid] : []),
       ...(Array.isArray(loginUser.authUids) ? loginUser.authUids : []),
+      ...(peerDoc?.authUid ? [peerDoc.authUid] : []),
+      ...(Array.isArray(peerDoc?.authUids) ? peerDoc.authUids : [])
+    ].filter(Boolean));
+    return {
+      participants: [loginUser.id, peerId],
+      ...(uidSet.size > 0 ? { participantUids: Array.from(uidSet).slice(0, 20) } : {})
+    };
+  };
+
+  const resolveDmParticipantsAsync = async (roomId: string) => {
+    const syncMeta = resolveDmParticipants(roomId) as { participants?: string[]; participantUids?: string[] };
+    if (!roomId || !roomId.startsWith('dm_') || !loginUser?.id) return {};
+    const peerId = syncMeta.participants?.find((p) => p !== loginUser.id) || resolveDmPeerId(roomId, loginUser.id);
+    if (!peerId || peerId === loginUser.id) return syncMeta;
+    let peerDoc = dbUsers?.[peerId];
+    if (!peerDoc) {
+      try {
+        const snap = await fb.getDoc(getDocRef('users', peerId));
+        if (snap.exists()) peerDoc = snap.data();
+      } catch {}
+    }
+    const uidSet = new Set<string>([
+      ...(currentUser?.uid ? [currentUser.uid] : []),
+      ...(loginUser.authUid ? [loginUser.authUid] : []),
+      ...(Array.isArray(loginUser.authUids) ? loginUser.authUids : []),
+      ...(Array.isArray(syncMeta.participantUids) ? syncMeta.participantUids : []),
       ...(peerDoc?.authUid ? [peerDoc.authUid] : []),
       ...(Array.isArray(peerDoc?.authUids) ? peerDoc.authUids : [])
     ].filter(Boolean));
@@ -7848,7 +8040,7 @@ export default function App() {
     setChatSelectedImage(null);
     setReplyingToMsg(null);
     const msgId = generateSecureId('msg');
-    const dmMeta = resolveDmParticipants(room);
+    const dmMeta = await resolveDmParticipantsAsync(room);
 
     // E2EE有効ルーム（DM自動 / プライベートルーム鍵設定済み）は端末内で暗号化してから送信
     let finalText = plainTextToSave;
@@ -7899,12 +8091,14 @@ export default function App() {
 
     // 送信直後から遅延なく平文表示できるようローカル復号キャッシュへ即時登録
     if (didEncrypt) {
+      const sentCipherSig = `${String(finalText || '').slice(0, 40)}:${String(finalText || '').length}:${String(finalImage || '').slice(0, 32)}:${String(finalImage || '').length}:0`;
       setDecryptedMessages((prev) => ({
         ...prev,
         [msgId]: {
           t: isE2eeText(finalText) ? plainTextToSave : undefined,
           img: isE2eeImage(finalImage) ? (plainImageToSave || undefined) : undefined,
           failed: false,
+          cipherSig: sentCipherSig,
         },
       }));
     }
@@ -7958,7 +8152,7 @@ export default function App() {
     if (!loginUser) return;
     setIsStickerMenuOpen(false);
     const msgId = generateSecureId('msg');
-    const dmMeta = resolveDmParticipants(room);
+    const dmMeta = await resolveDmParticipantsAsync(room);
     const aesKey = await deriveAesKeyForRoom(
       room,
       Array.isArray((dmMeta as any)?.participants) ? ((dmMeta as any).participants as string[]) : undefined
@@ -8448,7 +8642,7 @@ export default function App() {
 
     const text = sanitizeMessageText(formatBookmarkShareText(list, items));
     const msgId = generateSecureId('msg');
-    const dmMeta = resolveDmParticipants(targetRoomId);
+    const dmMeta = await resolveDmParticipantsAsync(targetRoomId);
     const msgDoc: any = {
       id: msgId,
       roomId: targetRoomId,
@@ -8831,9 +9025,10 @@ export default function App() {
           await fb.upd(getDocRef('messages', msg.id), { t: finalText });
         }
         if (didEncrypt) {
+          const editedCipherSig = `${String(finalText || '').slice(0, 40)}:${String(finalText || '').length}:${String(msg.img || '').slice(0, 32)}:${String(msg.img || '').length}:${now}`;
           setDecryptedMessages((prev) => ({
             ...prev,
-            [msg.id]: { ...(prev[msg.id] || {}), t: cleanText, failed: false },
+            [msg.id]: { ...(prev[msg.id] || {}), t: cleanText, failed: false, cipherSig: editedCipherSig },
           }));
         }
         const updatedMsgs = allMessages.map((m) =>
@@ -9204,7 +9399,7 @@ export default function App() {
       let participantUids: string[] = [uid];
 
       if (targetRoomId.startsWith('dm_')) {
-        const dmMeta = resolveDmParticipants(targetRoomId) as any;
+        const dmMeta = (await resolveDmParticipantsAsync(targetRoomId)) as any;
         participantUids = Array.from(
           new Set([uid, ...(Array.isArray(dmMeta?.participantUids) ? dmMeta.participantUids : [])].filter(Boolean))
         ).slice(0, 200);
@@ -9242,7 +9437,7 @@ export default function App() {
       setPolls((prev) => [pollDoc, ...prev.filter((p) => p.id !== pollId)]);
 
       const msgId = generateSecureId('msg');
-      const dmMeta = resolveDmParticipants(targetRoomId);
+      const dmMeta = await resolveDmParticipantsAsync(targetRoomId);
       const msgDoc: any = {
         id: msgId,
         roomId: targetRoomId,
@@ -9684,6 +9879,7 @@ export default function App() {
     try {
       let roomData: any = null;
       let finalRoomId = rId;
+      const uid = fb.auth.currentUser?.uid || currentUser?.uid || '';
 
       if (rId.startsWith('pri_')) {
         const roomSnap = await fb.getDoc(getDocRef('rooms', rId));
@@ -9691,16 +9887,25 @@ export default function App() {
           roomData = roomSnap.data();
         }
       } else {
-        const q = fb.query(getColRef('rooms'), fb.where('name', '==', rId), fb.where('isPrivate', '==', true), fb.limit(1));
-        const snaps = await fb.getDocs(q);
-        if (!snaps.empty) {
-          finalRoomId = snaps.docs[0].id;
-          roomData = snaps.docs[0].data();
+        const matchedLocal = allRoomsList.find((r) => r?.isPrivate === true && r?.name === rId);
+        if (matchedLocal) {
+          finalRoomId = matchedLocal.id;
+          roomData = matchedLocal;
+        } else if (uid) {
+          const q = fb.query(getColRef('rooms'), fb.where('memberUids', 'array-contains', uid));
+          const snaps = await fb.getDocs(q);
+          snaps.forEach((docSnap: any) => {
+            const d = docSnap.data();
+            if (!roomData && d?.isPrivate === true && d?.name === rId) {
+              finalRoomId = docSnap.id;
+              roomData = d;
+            }
+          });
         }
       }
 
       if (!roomData) {
-        showToast("部屋が見つかりません。名前やIDが正しいか確認してください。");
+        showToast("部屋が見つからないか閲覧権限がありません。プライベートルームは作成者による招待が必要です。");
         return;
       }
       if (!roomData.isPrivate) {
@@ -9715,16 +9920,15 @@ export default function App() {
         }
       }
 
-      // Add user info to members and memberUids arrays in Firestore
-      try {
-        await fb.upd(getDocRef('rooms', finalRoomId), {
-          members: fb.arrayUnion(loginUser.id),
-          memberUids: fb.arrayUnion(currentUser.uid)
-        });
-      } catch (err) {
-        console.warn("Could not append member to room (possibly local fallback)", err);
+      const alreadyAuthorized =
+        roomData.creator === loginUser?.id ||
+        (uid && Array.isArray(roomData.memberUids) && roomData.memberUids.includes(uid));
+
+      if (!alreadyAuthorized) {
+        showToast("セキュリティ上、プライベートルームへの参加は作成者によるメンバー追加が必要です。");
+        return;
       }
-      
+
       setLeftPrivateRooms(prev => {
         const next = prev.filter(id => id !== finalRoomId);
         safeStorage.setItem('wasechat_left_private_rooms', JSON.stringify(next));
@@ -9740,8 +9944,13 @@ export default function App() {
       setJoinPrivatePass('');
       setIsPrivateMode(false);
       showToast(`「${roomData.name}」に入室しました！`);
-    } catch (e) {
-      showToast("入室に失敗しました");
+    } catch (e: any) {
+      const msg = String(e?.message || e || '');
+      if (msg.includes('permission') || msg.includes('Missing or insufficient permissions')) {
+        showToast("プライベートルームへの入室権限がありません。ルーム作成者に招待を依頼してください。");
+      } else {
+        showToast("入室に失敗しました");
+      }
     } finally {
       setIsPending(false);
     }
@@ -9777,17 +9986,13 @@ export default function App() {
         setIsMobileSidebarOpen(false);
         return;
       }
-      // 招待リンク経由のため passHash（合い言葉）チェックをスキップしてメンバー登録＆入室
       const uid = fb.auth.currentUser?.uid || currentUser?.uid || '';
-      if (uid) {
-        try {
-          await fb.upd(getDocRef('rooms', cleanId), {
-            members: fb.arrayUnion(loginUser.id),
-            memberUids: fb.arrayUnion(uid)
-          });
-        } catch (err) {
-          console.warn("Could not append invited member to room:", err);
-        }
+      const alreadyAuthorized =
+        roomData.creator === loginUser.id ||
+        (uid && Array.isArray(roomData.memberUids) && roomData.memberUids.includes(uid));
+      if (!alreadyAuthorized) {
+        showToast("作成者によるメンバー登録がまだ完了していません。ルーム作成者に再度招待を依頼してください。");
+        return;
       }
       setLeftPrivateRooms(prev => {
         const next = prev.filter(id => id !== cleanId);
@@ -9803,9 +10008,14 @@ export default function App() {
       setRoom(cleanId);
       setIsPrivateMode(false);
       setIsMobileSidebarOpen(false);
-      showToast(`「${roomData.name || cleanId}」に招待リンクから入室しました！`);
-    } catch {
-      showToast("招待リンクからの入室に失敗しました");
+      showToast(`「${roomData.name || cleanId}」に入室しました！`);
+    } catch (e: any) {
+      const msg = String(e?.message || e || '');
+      if (msg.includes('permission') || msg.includes('Missing or insufficient permissions')) {
+        showToast("プライベートルームの閲覧権限がありません。作成者にルーム設定から招待を依頼してください。");
+      } else {
+        showToast("招待リンクからの入室に失敗しました");
+      }
     } finally {
       setIsPending(false);
     }
@@ -14088,7 +14298,7 @@ export default function App() {
                 for (const followerId of followers) {
                   const dmRoomId = 'dm_' + [loginUser.id, followerId].sort().join('_');
                   const msgId = generateSecureId('msg');
-                  const dmMeta = resolveDmParticipants(dmRoomId);
+                  const dmMeta = await resolveDmParticipantsAsync(dmRoomId);
                   const msgDoc: any = {
                     id: msgId,
                     roomId: dmRoomId,
@@ -14127,12 +14337,34 @@ export default function App() {
             onInviteFriend={async (fId) => {
               setIsPending(true);
               try {
+                if (room.startsWith('pri_')) {
+                  let friendUids = resolveUserUids(fId);
+                  if (friendUids.length === 0) {
+                    const fSnap = await fb.getDoc(getDocRef('users', fId)).catch(() => null);
+                    if (fSnap && fSnap.exists()) {
+                      const fd = fSnap.data() || {};
+                      friendUids = Array.from(new Set([
+                        ...(fd.authUid ? [fd.authUid] : []),
+                        ...(Array.isArray(fd.authUids) ? fd.authUids : []),
+                      ].filter(Boolean))).slice(0, 20);
+                    }
+                  }
+                  if (friendUids.length === 0) {
+                    showToast(`@${fId} の認証UIDが未登録のためルームへ追加できません。`);
+                    setIsPending(false);
+                    return;
+                  }
+                  await fb.upd(getDocRef('rooms', room), {
+                    members: fb.arrayUnion(fId),
+                    memberUids: fb.arrayUnion(...friendUids),
+                  });
+                }
                 const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
                 const roomName = allRoomsList.find((r) => r.id === room)?.name || room;
                 const inviteUrl = `${typeof window !== 'undefined' ? window.location.origin : ''}/?inviteRoom=${encodeURIComponent(room)}`;
                 const plainInviteText = `プライベートルーム「${roomName}」に招待されました！下のリンクからパスワードなしで入室できます。\n${inviteUrl}`;
                 const msgId = generateSecureId('msg');
-                const dmMeta = resolveDmParticipants(dmRoomId);
+                const dmMeta = await resolveDmParticipantsAsync(dmRoomId);
                 let storedInviteText = plainInviteText;
                 try {
                   const dmAesKey = await deriveAesKeyForRoom(dmRoomId);
@@ -14152,10 +14384,15 @@ export default function App() {
                 };
                 await fb.setDoc(getDocRef('messages', msgId), msgDoc);
                 triggerPushForMessage(msgDoc, `📩 プライベートルーム「${roomName}」に招待されました`);
-                showToast(`${fId}さんに招待リンクDMを送信しました！`);
+                showToast(`${fId}さんをルームに追加し、招待リンクDMを送信しました！`);
                 setIsInviteModalOpen(false);
-              } catch {
-                showToast("招待に失敗しました");
+              } catch (err: any) {
+                const msg = String(err?.message || err || '');
+                if (msg.includes('permission') || msg.includes('Missing or insufficient permissions')) {
+                  showToast("メンバーの招待・追加はプライベートルームの作成者または管理者のみ実行できます。");
+                } else {
+                  showToast("招待に失敗しました");
+                }
               } finally {
                 setIsPending(false);
               }

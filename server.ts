@@ -9,6 +9,8 @@ import {
   constantTimeEqual,
   createFirebaseCustomToken,
   extractAuthDataFromAttestation,
+  fetchFirestorePublicDoc,
+  fetchFirestorePublicDocWithToken,
   isAllowedWebAuthnOrigin,
   isValidBase64Url,
   parseAuthData,
@@ -26,6 +28,15 @@ import {
   verifyPqSignature,
   verifyWebAuthnAssertionSignature
 } from "./src/lib/security/webauthnServer.ts";
+import {
+  extractRegisteredEndpointsFromUserDoc,
+  isSafePushEndpoint,
+  isTargetMutedForRoom,
+  SAFE_WASE_ID_REGEX,
+  sanitizePushRoomId,
+  sanitizePushUrl,
+  userDocMatchesUid
+} from "./src/lib/security/pushValidation.ts";
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -98,40 +109,18 @@ function checkApiRateLimit(req: any, bucket: string, maxReq: number, windowMs = 
   return true;
 }
 
-// Strict SSRF validation for Web Push endpoints (blocks internal metadata IPs, loopback, private LANs, and non-HTTPS URLs)
-function isSafePushEndpoint(endpoint: unknown): endpoint is string {
-  if (typeof endpoint !== "string" || endpoint.length < 12 || endpoint.length > 2048) return false;
-  let parsed: URL;
+// Set up VAPID details for Web Push protocol (prefer env secrets, auto-generate fallback if missing)
+let vapidPublicKey = (process.env.VAPID_PUBLIC_KEY || "").trim();
+let vapidPrivateKey = (process.env.VAPID_PRIVATE_KEY || "").trim();
+if (!vapidPublicKey || !vapidPrivateKey) {
   try {
-    parsed = new URL(endpoint);
+    const generated = webpush.generateVAPIDKeys();
+    vapidPublicKey = vapidPublicKey || generated.publicKey;
+    vapidPrivateKey = vapidPrivateKey || generated.privateKey;
   } catch {
-    return false;
+    vapidPublicKey = vapidPublicKey || "BOi7de_aQMsZZHYMcE3igrejg7T7xovJsaTb7W22KbaqNxp8gpGkni5EeVVHRfAwCdoeAHGSux8wXjmydAkOo6k";
   }
-  if (parsed.protocol !== "https:") return false;
-  const host = parsed.hostname.toLowerCase();
-  if (
-    host === "localhost" ||
-    host.endsWith(".local") ||
-    host.endsWith(".internal") ||
-    host === "metadata.google.internal" ||
-    /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ||
-    host.includes(":")
-  ) {
-    return false;
-  }
-  return (
-    host === "fcm.googleapis.com" ||
-    host === "updates.push.services.mozilla.com" ||
-    host === "push.api.opera.com" ||
-    host.endsWith(".push.apple.com") ||
-    host.endsWith(".notify.windows.com") ||
-    host.endsWith(".push.samsungosp.com")
-  );
 }
-
-// Set up VAPID details for Web Push protocol (prefer env secrets)
-const vapidPublicKey = (process.env.VAPID_PUBLIC_KEY || "BOi7de_aQMsZZHYMcE3igrejg7T7xovJsaTb7W22KbaqNxp8gpGkni5EeVVHRfAwCdoeAHGSux8wXjmydAkOo6k").trim();
-const vapidPrivateKey = (process.env.VAPID_PRIVATE_KEY || "").trim();
 let webPushConfigured = false;
 if (vapidPublicKey && vapidPrivateKey) {
   try {
@@ -145,6 +134,11 @@ if (vapidPublicKey && vapidPrivateKey) {
     console.warn("[PUSH GATEWAY] Invalid VAPID config:", (e as Error).message);
   }
 }
+
+app.get("/api/vapid-config", (_req, res) => {
+  res.set("Cache-Control", "no-store, no-cache, must-revalidate");
+  res.json({ publicKey: vapidPublicKey, configured: webPushConfigured });
+});
 
 // Explicitly serve sw.js with non-cacheable headers to avoid any browser or CDN caching
 app.get("/sw.js", (_req, res) => {
@@ -164,7 +158,7 @@ app.get(["/privacy", "/privacy/"], (_req, res) => {
   res.sendFile(filePath);
 });
 
-// Authenticated Web Push gateway (Firebase ID token verified, SSRF-protected & rate-limited)
+// Authenticated Web Push gateway (Firebase ID token verified, target-subscription & sender-action verified, URL allowlisted)
 app.post("/api/send-push", async (req: any, res: any) => {
   res.set("Cache-Control", "private, max-age=0, s-maxage=0, no-cache, no-store");
   if (!checkApiRateLimit(req, "push", 20)) {
@@ -174,8 +168,10 @@ app.post("/api/send-push", async (req: any, res: any) => {
   if (!authHeader.toLowerCase().startsWith("bearer ")) {
     return res.status(401).json({ error: "Push送信にはFirebase認証トークンが必要です" });
   }
+  const idToken = authHeader.slice(7).trim();
+  let decodedToken: { uid: string; email?: string };
   try {
-    await verifyFirebaseIdToken(authHeader.slice(7).trim(), "wasechat-c6d1f");
+    decodedToken = await verifyFirebaseIdToken(idToken, "wasechat-c6d1f");
   } catch (authErr: any) {
     return res.status(401).json({ error: authErr?.message || "認証トークンが無効です" });
   }
@@ -183,16 +179,102 @@ app.post("/api/send-push", async (req: any, res: any) => {
     return res.status(503).json({ error: "Web Pushサーバーキー(VAPID_PRIVATE_KEY)が未設定です" });
   }
 
-  const { subscription, title, body, delay, tag, url, roomId } = req.body || {};
+  const { subscription, title, body, delay, tag, url, roomId, targetUserId, senderUserId, messageId } = req.body || {};
   if (!subscription || typeof subscription !== "object" || !isSafePushEndpoint(subscription.endpoint)) {
     return res.status(400).json({ error: "許可されていない、または不正なPushサブスクリプションエンドポイントです" });
+  }
+
+  const cleanTargetId = typeof targetUserId === "string" ? targetUserId.trim() : "";
+  if (!SAFE_WASE_ID_REGEX.test(cleanTargetId)) {
+    return res.status(400).json({ error: "Push送信には有効なtargetUserIdが必要です" });
+  }
+
+  const safeRoomId = sanitizePushRoomId(roomId);
+  if (safeRoomId === null) {
+    return res.status(400).json({ error: "不正なroomId形式です" });
+  }
+
+  const safeUrl = sanitizePushUrl(url);
+  if (safeUrl === null) {
+    return res.status(400).json({ error: "許可されていない通知遷移先URLです（アプリ内相対パスのみ許可）" });
+  }
+
+  const sa = parseFirebaseServiceAccount(process.env as any);
+  const readPublicDoc = (col: string, id: string) =>
+    sa
+      ? fetchFirestorePublicDoc(sa, col, id)
+      : fetchFirestorePublicDocWithToken("wasechat-c6d1f", idToken, col, id);
+
+  let targetUserDoc: Record<string, any> | null = null;
+  try {
+    targetUserDoc = await readPublicDoc("users", cleanTargetId);
+  } catch (err: any) {
+    return res.status(403).json({ error: err?.message || "宛先ユーザー情報の検証に失敗しました" });
+  }
+  if (!targetUserDoc) {
+    return res.status(404).json({ error: "宛先ユーザーが見つかりません" });
+  }
+
+  const registeredEndpoints = extractRegisteredEndpointsFromUserDoc(targetUserDoc);
+  if (!registeredEndpoints.has(subscription.endpoint)) {
+    return res.status(403).json({ error: "指定されたPush購読先は対象ユーザーの登録済み端末と一致しません" });
+  }
+  if (safeRoomId && isTargetMutedForRoom(targetUserDoc, safeRoomId)) {
+    return res.status(403).json({ error: "対象ユーザーはこのルームの通知をミュートしています" });
+  }
+
+  const isSelfPush = userDocMatchesUid(targetUserDoc, decodedToken.uid);
+  if (!isSelfPush) {
+    const cleanSenderId = typeof senderUserId === "string" ? senderUserId.trim() : "";
+    const cleanMessageId = typeof messageId === "string" ? messageId.trim() : "";
+    if (!SAFE_WASE_ID_REGEX.test(cleanSenderId) || !safeRoomId || !/^msg_[a-zA-Z0-9_\-]{1,120}$/.test(cleanMessageId)) {
+      return res.status(403).json({ error: "他ユーザー宛てPushには有効な送信者・ルーム・メッセージIDの検証が必要です" });
+    }
+
+    const [senderDoc, senderBanDoc, msgDoc] = await Promise.all([
+      readPublicDoc("users", cleanSenderId).catch(() => null),
+      readPublicDoc("bans", cleanSenderId).catch(() => null),
+      readPublicDoc("messages", cleanMessageId).catch(() => null)
+    ]);
+    if (!senderDoc || !userDocMatchesUid(senderDoc, decodedToken.uid)) {
+      return res.status(403).json({ error: "送信者ユーザーIDの所有権を検証できませんでした" });
+    }
+    if (senderBanDoc?.banned === true) {
+      return res.status(403).json({ error: "利用制限中のアカウントからはPush送信できません" });
+    }
+    if (!msgDoc || msgDoc.u !== cleanSenderId || msgDoc.roomId !== safeRoomId) {
+      return res.status(403).json({ error: "メッセージの存在・送信者・ルーム整合性を検証できませんでした" });
+    }
+    if (typeof msgDoc.time !== "number" || Math.abs(Date.now() - msgDoc.time) > 5 * 60 * 1000) {
+      return res.status(403).json({ error: "古いメッセージに対するPush送信は許可されていません" });
+    }
+
+    if (safeRoomId.startsWith("dm_")) {
+      const dmParticipants = Array.isArray(msgDoc.participants) ? msgDoc.participants : [];
+      const expectedDmA = `dm_${cleanSenderId}_${cleanTargetId}`;
+      const expectedDmB = `dm_${cleanTargetId}_${cleanSenderId}`;
+      const isDmMatch =
+        (dmParticipants.includes(cleanSenderId) && dmParticipants.includes(cleanTargetId)) ||
+        safeRoomId === expectedDmA ||
+        safeRoomId === expectedDmB;
+      if (!isDmMatch) {
+        return res.status(403).json({ error: "対象ユーザーはこのDMの参加者ではありません" });
+      }
+    } else if (safeRoomId.startsWith("pri_")) {
+      const priRoomDoc = await readPublicDoc("rooms", safeRoomId).catch(() => null);
+      const members = Array.isArray(priRoomDoc?.members) ? priRoomDoc.members : [];
+      const creator = typeof priRoomDoc?.creator === "string" ? priRoomDoc.creator : "";
+      const senderAuthorized = members.includes(cleanSenderId) || creator === cleanSenderId;
+      const targetAuthorized = members.includes(cleanTargetId) || creator === cleanTargetId;
+      if (!priRoomDoc || !senderAuthorized || !targetAuthorized) {
+        return res.status(403).json({ error: "送信者または受信者がプライベートルームのメンバーではありません" });
+      }
+    }
   }
 
   const safeTitle = stripControlChars(title || "Wasechat", 100) || "Wasechat";
   const safeBody = stripControlChars(body || "新着メッセージがあります", 500) || "新着メッセージがあります";
   const safeTag = typeof tag === "string" ? stripControlChars(tag, 120) : "";
-  const safeRoomId = typeof roomId === "string" && /^[a-zA-Z0-9_\-]{1,128}$/.test(roomId.trim()) ? roomId.trim() : "";
-  const safeUrl = typeof url === "string" && url.startsWith("/") && !url.startsWith("//") ? stripControlChars(url, 200) : "";
   const boundedDelay = typeof delay === "number" && Number.isFinite(delay) && delay > 0 ? Math.min(delay, 15000) : 0;
 
   const payload = JSON.stringify({
@@ -200,7 +282,7 @@ app.post("/api/send-push", async (req: any, res: any) => {
     body: safeBody,
     ...(safeTag ? { tag: safeTag } : {}),
     ...(safeRoomId ? { roomId: safeRoomId } : {}),
-    ...(safeUrl ? { url: safeUrl } : {})
+    url: safeUrl
   });
 
   // Configure explicit APNs headers for immediate high-priority delivery on iOS/iPadOS PWA Web Push.

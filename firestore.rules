@@ -64,9 +64,29 @@ service cloud.firestore {
     function isPrivateRoomMember(appId, roomId) {
       return isSignedIn() &&
              isValidId(roomId) &&
-             exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(roomId)) &&
-             (!('memberUids' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(roomId)).data) ||
-              request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(roomId)).data.memberUids);
+             exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(roomId)) && (
+               ('memberUids' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(roomId)).data &&
+                get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(roomId)).data.memberUids is list &&
+                request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(roomId)).data.memberUids) ||
+               ('creator' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(roomId)).data &&
+                ownsCustomId(appId, get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(roomId)).data.creator))
+             );
+    }
+
+    function isReadableTweet(appId, data) {
+      return !('visibility' in data) ||
+             data.visibility == null ||
+             data.visibility == 'public' ||
+             ownsCustomId(appId, data.u) ||
+             isAdmin(appId);
+    }
+
+    function isReadableRoom(appId, data) {
+      return !('isPrivate' in data) ||
+             data.isPrivate != true ||
+             ('memberUids' in data && data.memberUids is list && request.auth.uid in data.memberUids) ||
+             ('creator' in data && ownsCustomId(appId, data.creator)) ||
+             isAdmin(appId);
     }
 
     // -------------------------------------------------------------------------
@@ -657,15 +677,6 @@ service cloud.firestore {
               'unlockedFrames', 'appliedTweetFrameId', 'appliedBlogFrameId',
               'following', 'timelineVisibility', 'mutedRooms'
             ])) ||
-          // Legacy account migration ONLY: strictly blocks any account that already holds an authUid, is migrated, or is a root admin
-          (request.auth.token.firebase.sign_in_provider != 'anonymous' &&
-           !(userId in ['Mutsu_0120', 'Mutsu_0120sub', 'wasechat_develop']) &&
-           (!('authUid' in existing()) || existing().authUid == null || existing().authUid == '') &&
-           !('isMigrated' in existing() && existing().isMigrated == true) &&
-           !('disabledLegacyLogin' in existing() && existing().disabledLegacyLogin == true) &&
-           !('authProvider' in existing() && existing().authProvider in ['google', 'password']) &&
-           incoming().authUid == request.auth.uid &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'authUids', 'email', 'authProvider', 'isMigrated', 'disabledLegacyLogin'])) ||
           // Verified-email cross-device ownership sync: preserves existing authUids and requires Firebase-verified matching email
           (request.auth.token.firebase.sign_in_provider != 'anonymous' &&
            'email' in request.auth.token &&
@@ -684,21 +695,11 @@ service cloud.firestore {
       }
 
       // -- USER SECRETS --
-      // Strict access: owners/admins always allowed; non-owners blocked from anonymous auth, root admins, bound authUid accounts, and migrated accounts
+      // Strict access: strictly restricted to verified account owners and admins (no client-side legacy secret reads)
       match /users_secrets/{userId} {
         allow get: if isSignedIn() && isValidId(userId) && (
           ownsCustomId(appId, userId) ||
-          isAdmin(appId) ||
-          (request.auth.token.firebase.sign_in_provider != 'anonymous' &&
-           !(userId in ['Mutsu_0120', 'Mutsu_0120sub', 'wasechat_develop']) &&
-           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)) &&
-           (!('authUid' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data) ||
-            get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.authUid == null ||
-            get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.authUid == '') &&
-           !('isMigrated' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data &&
-             get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.isMigrated == true) &&
-           !('disabledLegacyLogin' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data &&
-             get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.disabledLegacyLogin == true))
+          isAdmin(appId)
         );
         allow create: if isSignedIn() && isValidId(userId) && isValidUserSecret(incoming()) && (ownsCustomId(appId, userId) || isAdmin(appId));
         allow update: if isSignedIn() && isValidId(userId) && isValidUserSecret(incoming()) && (ownsCustomId(appId, userId) || isAdmin(appId));
@@ -731,12 +732,11 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(msgId) && (
           (!existing().roomId.matches('^dm_.*') && !existing().roomId.matches('^pri_.*')) ||
           (existing().roomId.matches('^dm_.*') && (
-            !('participantUids' in existing()) ||
-            request.auth.uid in existing().participantUids ||
+            ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids) ||
             ownsCustomId(appId, existing().u)
           )) ||
           (existing().roomId.matches('^pri_.*') && (
-            ('participantUids' in existing() && request.auth.uid in existing().participantUids) ||
+            ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids) ||
             isPrivateRoomMember(appId, existing().roomId) ||
             ownsCustomId(appId, existing().u)
           )) ||
@@ -745,11 +745,12 @@ service cloud.firestore {
         allow list: if isSignedIn() && (
           (!resource.data.roomId.matches('^dm_.*') && !resource.data.roomId.matches('^pri_.*')) ||
           (resource.data.roomId.matches('^dm_.*') && (
-            !('participantUids' in resource.data) ||
+            'participantUids' in resource.data &&
+            resource.data.participantUids is list &&
             request.auth.uid in resource.data.participantUids
           )) ||
           (resource.data.roomId.matches('^pri_.*') && (
-            ('participantUids' in resource.data && request.auth.uid in resource.data.participantUids) ||
+            ('participantUids' in resource.data && resource.data.participantUids is list && request.auth.uid in resource.data.participantUids) ||
             isPrivateRoomMember(appId, resource.data.roomId)
           )) ||
           isAdmin(appId)
@@ -764,6 +765,9 @@ service cloud.firestore {
                            incoming().participants is list &&
                            incoming().participants.size() == 2 &&
                            incoming().u in incoming().participants &&
+                           'participantUids' in incoming() &&
+                           incoming().participantUids is list &&
+                           request.auth.uid in incoming().participantUids &&
                            (incoming().roomId == 'dm_' + incoming().participants[0] + '_' + incoming().participants[1] ||
                             incoming().roomId == 'dm_' + incoming().participants[1] + '_' + incoming().participants[0])
                          )) &&
@@ -788,8 +792,8 @@ service cloud.firestore {
            incoming().u == existing().u &&
            incoming().roomId == existing().roomId &&
            incoming().time == existing().time &&
-           (!existing().roomId.matches('^dm_.*') || !('participantUids' in existing()) || request.auth.uid in existing().participantUids) &&
-           (!existing().roomId.matches('^pri_.*') || isPrivateRoomMember(appId, existing().roomId) || ('participantUids' in existing() && request.auth.uid in existing().participantUids))) ||
+           (!existing().roomId.matches('^dm_.*') || ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids)) &&
+           (!existing().roomId.matches('^pri_.*') || isPrivateRoomMember(appId, existing().roomId) || ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids))) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['reactions']) &&
            incoming().id == existing().id &&
            incoming().u == existing().u &&
@@ -798,8 +802,8 @@ service cloud.firestore {
            (!('reactions' in existing()) || existing().reactions == null
              ? incoming().reactions.size() <= 1
              : incoming().reactions.diff(existing().reactions).affectedKeys().size() <= 1) &&
-           (!existing().roomId.matches('^dm_.*') || !('participantUids' in existing()) || request.auth.uid in existing().participantUids) &&
-           (!existing().roomId.matches('^pri_.*') || isPrivateRoomMember(appId, existing().roomId) || ('participantUids' in existing() && request.auth.uid in existing().participantUids)))
+           (!existing().roomId.matches('^dm_.*') || ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids)) &&
+           (!existing().roomId.matches('^pri_.*') || isPrivateRoomMember(appId, existing().roomId) || ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids)))
         );
         allow delete: if isSignedIn() && isValidId(msgId) && (
           ownsCustomId(appId, existing().u) ||
@@ -819,8 +823,8 @@ service cloud.firestore {
 
       // -- TIMELINE --
       match /timeline/{tweetId} {
-        allow get: if isSignedIn() && isValidId(tweetId);
-        allow list: if isSignedIn();
+        allow get: if isSignedIn() && isValidId(tweetId) && (resource == null || isReadableTweet(appId, existing()));
+        allow list: if isSignedIn() && isReadableTweet(appId, resource.data);
         allow create: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && ownsCustomId(appId, incoming().u);
         allow update: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && (
           (incoming().diff(existing()).affectedKeys().hasOnly(['likes']) &&
@@ -874,18 +878,23 @@ service cloud.firestore {
 
       // -- ROOMS --
       match /rooms/{roomId} {
-        allow get: if isSignedIn() && isValidId(roomId);
-        allow list: if isSignedIn();
-        allow create: if isSignedIn() && isValidId(roomId) && isValidRoom(incoming()) && ('creator' in incoming()) && ownsCustomId(appId, incoming().creator);
+        allow get: if isSignedIn() && isValidId(roomId) && (resource == null || isReadableRoom(appId, existing()));
+        allow list: if isSignedIn() && isReadableRoom(appId, resource.data);
+        allow create: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidRoom(incoming()) &&
+                         ('creator' in incoming()) &&
+                         ownsCustomId(appId, incoming().creator) &&
+                         (!('isPrivate' in incoming()) || incoming().isPrivate != true || (
+                           'memberUids' in incoming() &&
+                           incoming().memberUids is list &&
+                           request.auth.uid in incoming().memberUids
+                         ));
         allow update: if isSignedIn() && isValidId(roomId) && isValidRoom(incoming()) && (
           (!('id' in existing()) || incoming().id == existing().id) &&
           (!('creator' in existing()) || incoming().creator == existing().creator)
         ) && (
-          (ownsCustomId(appId, existing().creator)) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['members', 'memberUids']) &&
-           (!('members' in existing()) || incoming().members.hasAll(existing().members)) &&
-           (!('memberUids' in existing()) || incoming().memberUids.hasAll(existing().memberUids)) &&
-           request.auth.uid in incoming().memberUids) ||
+          ('creator' in existing() && ownsCustomId(appId, existing().creator)) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['members', 'memberUids']) &&
            'memberUids' in existing() &&
            existing().memberUids is list &&

@@ -39,10 +39,22 @@ function b64uToBytes(b64u: string): Uint8Array {
 
 let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
 let cachedPersistentMasterKeyPromise: Promise<CryptoKey | null> | null = null;
+let persistRequested = false;
 const FALLBACK_JWK_KEY_ID = 'device_jwk_fallback_v1';
+
+function requestBrowserStoragePersistence(): void {
+  if (persistRequested) return;
+  persistRequested = true;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.persist === 'function') {
+      navigator.storage.persist().catch(() => {});
+    }
+  } catch {}
+}
 
 function openVaultDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  requestBrowserStoragePersistence();
   if (cachedDbPromise) return cachedDbPromise;
 
   cachedDbPromise = new Promise((resolve) => {
@@ -133,6 +145,20 @@ function idbDelete(db: IDBDatabase, storeName: string, key: string): Promise<boo
   });
 }
 
+function idbCount(db: IDBDatabase, storeName: string): Promise<number> {
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(storeName, 'readonly');
+      const store = tx.objectStore(storeName);
+      const req = store.count();
+      req.onsuccess = () => resolve(typeof req.result === 'number' ? req.result : 0);
+      req.onerror = () => resolve(-1);
+    } catch {
+      resolve(-1);
+    }
+  });
+}
+
 async function testAesKeyUsable(key: CryptoKey): Promise<boolean> {
   try {
     const iv = new Uint8Array(12);
@@ -143,28 +169,50 @@ async function testAesKeyUsable(key: CryptoKey): Promise<boolean> {
   }
 }
 
+async function readExistingMasterKey(db: IDBDatabase): Promise<CryptoKey | null> {
+  const existing = await idbGet<CryptoKey>(db, STORE_KEYS, MASTER_KEY_ID);
+  if (existing && (await testAesKeyUsable(existing))) return existing;
+
+  const existingJwk = await idbGet<JsonWebKey>(db, STORE_KEYS, FALLBACK_JWK_KEY_ID);
+  if (existingJwk && existingJwk.kty === 'oct') {
+    try {
+      const imported = await crypto.subtle.importKey(
+        'jwk',
+        existingJwk,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['encrypt', 'decrypt']
+      );
+      if (await testAesKeyUsable(imported)) return imported;
+    } catch {}
+  }
+  return null;
+}
+
 async function getPersistentDeviceMasterKey(db: IDBDatabase): Promise<CryptoKey | null> {
   if (typeof crypto === 'undefined' || !crypto.subtle) return null;
   if (cachedPersistentMasterKeyPromise) return cachedPersistentMasterKeyPromise;
 
   cachedPersistentMasterKeyPromise = (async () => {
     try {
-      const existing = await idbGet<CryptoKey>(db, STORE_KEYS, MASTER_KEY_ID);
-      if (existing && (await testAesKeyUsable(existing))) return existing;
+      const firstTry = await readExistingMasterKey(db);
+      if (firstTry) return firstTry;
 
-      const existingJwk = await idbGet<JsonWebKey>(db, STORE_KEYS, FALLBACK_JWK_KEY_ID);
-      if (existingJwk && existingJwk.kty === 'oct') {
-        const imported = await crypto.subtle.importKey(
-          'jwk',
-          existingJwk,
-          { name: 'AES-GCM', length: 256 },
-          false,
-          ['encrypt', 'decrypt']
-        );
-        if (await testAesKeyUsable(imported)) return imported;
+      // Retry once after brief yield in case of transient WebKit IDB contention during SW update
+      await new Promise((r) => setTimeout(r, 120));
+      const secondTry = await readExistingMasterKey(db);
+      if (secondTry) return secondTry;
+
+      // Guard: NEVER overwrite existing master keys or create a mismatched key if blobs or keys already exist!
+      const [blobCount, keyCount] = await Promise.all([
+        idbCount(db, STORE_BLOBS),
+        idbCount(db, STORE_KEYS),
+      ]);
+      if (blobCount !== 0 || keyCount !== 0) {
+        return null;
       }
 
-      // Primary: strictly NON-EXTRACTABLE AES-256-GCM key stored in IndexedDB
+      // Primary: strictly NON-EXTRACTABLE AES-256-GCM key stored in IndexedDB (fresh vault only)
       const freshKey = await crypto.subtle.generateKey(
         { name: 'AES-GCM', length: 256 },
         false,
@@ -271,19 +319,29 @@ export async function sealBytesInSecureVault(slotKey: string, plainBytes: Uint8A
 export async function unsealBytesFromSecureVaultWithStatus(
   slotKey: string,
   aadTag: string
-): Promise<{ bytes: Uint8Array | null; persistent: boolean }> {
+): Promise<{ bytes: Uint8Array | null; persistent: boolean; blobPresent: boolean }> {
   const resolved = await resolveDeviceMasterKey();
-  if (!resolved) return { bytes: null, persistent: false };
+  if (!resolved) return { bytes: null, persistent: false, blobPresent: false };
 
   let record: EncryptedVaultBlob | null = null;
   if (resolved.db && resolved.persistent) {
     record = await idbGet<EncryptedVaultBlob>(resolved.db, STORE_BLOBS, slotKey);
   }
+  if (!record && !resolved.persistent) {
+    // Check raw IDB slot existence even when master key fell back to memory
+    const rawDb = await openVaultDb();
+    if (rawDb) {
+      const idbRec = await idbGet<EncryptedVaultBlob>(rawDb, STORE_BLOBS, slotKey);
+      if (idbRec && idbRec.v === 1 && idbRec.ivB64 && idbRec.ctB64) {
+        return { bytes: null, persistent: false, blobPresent: true };
+      }
+    }
+  }
   if (!record) {
     record = inMemoryBlobFallback.get(slotKey) || null;
   }
   if (!record || record.v !== 1 || !record.ivB64 || !record.ctB64) {
-    return { bytes: null, persistent: resolved.persistent };
+    return { bytes: null, persistent: resolved.persistent, blobPresent: false };
   }
 
   try {
@@ -295,9 +353,9 @@ export async function unsealBytesFromSecureVaultWithStatus(
       resolved.key,
       ct as BufferSource
     );
-    return { bytes: new Uint8Array(plainBuf), persistent: resolved.persistent };
+    return { bytes: new Uint8Array(plainBuf), persistent: resolved.persistent, blobPresent: true };
   } catch {
-    return { bytes: null, persistent: resolved.persistent };
+    return { bytes: null, persistent: resolved.persistent, blobPresent: true };
   }
 }
 
@@ -323,13 +381,13 @@ export async function sealJsonInSecureVault(slotKey: string, value: unknown, aad
 export async function unsealJsonFromSecureVaultWithStatus<T = any>(
   slotKey: string,
   aadTag: string
-): Promise<{ value: T | null; persistent: boolean }> {
+): Promise<{ value: T | null; persistent: boolean; blobPresent: boolean }> {
   const res = await unsealBytesFromSecureVaultWithStatus(slotKey, aadTag);
-  if (!res.bytes) return { value: null, persistent: res.persistent };
+  if (!res.bytes) return { value: null, persistent: res.persistent, blobPresent: res.blobPresent };
   try {
-    return { value: JSON.parse(new TextDecoder().decode(res.bytes)) as T, persistent: res.persistent };
+    return { value: JSON.parse(new TextDecoder().decode(res.bytes)) as T, persistent: res.persistent, blobPresent: true };
   } catch {
-    return { value: null, persistent: res.persistent };
+    return { value: null, persistent: res.persistent, blobPresent: true };
   }
 }
 

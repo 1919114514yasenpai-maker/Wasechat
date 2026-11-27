@@ -34,6 +34,7 @@ export interface StoredE2eeKeyPair {
   privJwk: JsonWebKey;
   createdAt: number;
   ephemeral?: boolean;
+  vaultUnsealFailed?: boolean;
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
@@ -242,11 +243,17 @@ export async function getOrCreateUserE2eeKeyPair(userId: string): Promise<Stored
   const idbSlot = `${IDB_USER_KEYPAIR_PREFIX}${userId}`;
   const storageKey = USER_KEYPAIR_STORAGE_PREFIX + userId;
   let idbAvailable = false;
+  let blobExistsUnsealed = false;
 
-  // 1. Check encrypted IndexedDB vault first
+  // 1. Check encrypted IndexedDB vault first (retry once if blob exists but failed transiently)
   try {
-    const sealedRes = await unsealJsonFromSecureVaultWithStatus<StoredE2eeKeyPair>(idbSlot, userId);
+    let sealedRes = await unsealJsonFromSecureVaultWithStatus<StoredE2eeKeyPair>(idbSlot, userId);
+    if (sealedRes.blobPresent && !sealedRes.value) {
+      await new Promise((r) => setTimeout(r, 200));
+      sealedRes = await unsealJsonFromSecureVaultWithStatus<StoredE2eeKeyPair>(idbSlot, userId);
+    }
     idbAvailable = sealedRes.persistent;
+    blobExistsUnsealed = sealedRes.blobPresent && !sealedRes.value;
     const sealed = sealedRes.value;
     if (sealed && sealed.v === 1 && sealed.pubB64 && sealed.privJwk && sealed.pubJwk) {
       const cleanSealed: StoredE2eeKeyPair = {
@@ -272,7 +279,9 @@ export async function getOrCreateUserE2eeKeyPair(userId: string): Promise<Stored
     if (saved) {
       const parsed = JSON.parse(saved) as StoredE2eeKeyPair;
       if (parsed && parsed.v === 1 && parsed.pubB64 && parsed.privJwk && parsed.pubJwk) {
-        const sealRes = await sealJsonInSecureVaultWithStatus(idbSlot, parsed, userId);
+        const sealRes = blobExistsUnsealed
+          ? { ok: false, persistent: false }
+          : await sealJsonInSecureVaultWithStatus(idbSlot, parsed, userId);
         const migrated: StoredE2eeKeyPair = {
           ...parsed,
           ...(sealRes.persistent ? {} : { ephemeral: false }),
@@ -288,9 +297,9 @@ export async function getOrCreateUserE2eeKeyPair(userId: string): Promise<Stored
   } catch {}
 
   // If we already created an ephemeral in-memory keypair earlier while IDB was still unreachable,
-  // either promote it cleanly now that IDB is open, or reuse the same ephemeral keypair in-session.
+  // either promote it cleanly now that IDB is open (only if no unsealed blob exists), or reuse it.
   if (memCached?.pubB64 && memCached?.privJwk && memCached?.pubJwk && memCached.ephemeral) {
-    if (idbAvailable) {
+    if (idbAvailable && !blobExistsUnsealed) {
       const promoted: StoredE2eeKeyPair = {
         v: 1,
         userId: memCached.userId || userId,
@@ -309,7 +318,7 @@ export async function getOrCreateUserE2eeKeyPair(userId: string): Promise<Stored
     return memCached;
   }
 
-  // 3. Generate fresh ECDH P-256 keypair and store strictly in encrypted IndexedDB vault + memory
+  // 3. Generate fresh ECDH P-256 keypair; if an unsealed blob exists in IDB, keep in memory only so disk is not clobbered
   try {
     const kp = await crypto.subtle.generateKey(
       { name: 'ECDH', namedCurve: 'P-256' },
@@ -329,6 +338,15 @@ export async function getOrCreateUserE2eeKeyPair(userId: string): Promise<Stored
       privJwk,
       createdAt: Date.now(),
     };
+    if (blobExistsUnsealed) {
+      const ephemeralRecord: StoredE2eeKeyPair = {
+        ...baseRecord,
+        ephemeral: true,
+        vaultUnsealFailed: true,
+      };
+      memoryKeyPairCache.set(userId, ephemeralRecord);
+      return ephemeralRecord;
+    }
     const sealRes = await sealJsonInSecureVaultWithStatus(idbSlot, baseRecord, userId);
     const record: StoredE2eeKeyPair = sealRes.persistent
       ? baseRecord
@@ -405,6 +423,7 @@ export async function importUserE2eeBackup(
     await recordUserE2eeKeyPairHistory(userId, record);
     safeStorage.removeItem(USER_KEYPAIR_STORAGE_PREFIX + userId);
     derivedKeyCache.clear();
+    decryptResultCache.clear();
     return { ok: true, pubB64: record.pubB64 };
   } catch {
     return { ok: false, error: 'バックアップコードの読み込みに失敗しました' };
@@ -765,6 +784,11 @@ export async function encryptImageWithinLimit(
 
 const decryptResultCache = new Map<string, Record<string, any>>();
 
+export function clearE2eeRuntimeCaches(): void {
+  derivedKeyCache.clear();
+  decryptResultCache.clear();
+}
+
 export async function decryptRecordFields<T extends Record<string, any>>(
   aesKey: CryptoKey | null,
   item: T,
@@ -773,8 +797,12 @@ export async function decryptRecordFields<T extends Record<string, any>>(
   aad: string
 ): Promise<T> {
   if (!item || !aesKey) return item;
-  const textSig = textFields.map((f) => `${f}:${typeof item[f] === 'string' ? item[f].slice(0, 40) : ''}`).join('|');
-  const imgSig = imgFields.map((f) => `${f}:${typeof item[f] === 'string' ? item[f].slice(0, 40) : ''}`).join('|');
+  const textSig = textFields
+    .map((f) => `${f}:${typeof item[f] === 'string' ? `${item[f].slice(0, 48)}:${item[f].length}` : ''}`)
+    .join('|');
+  const imgSig = imgFields
+    .map((f) => `${f}:${typeof item[f] === 'string' ? `${item[f].slice(0, 48)}:${item[f].length}` : ''}`)
+    .join('|');
   const cacheKey = `${aad}|${item.id || ''}|${textSig}|${imgSig}`;
   const cached = decryptResultCache.get(cacheKey);
   if (cached) {
@@ -1047,6 +1075,7 @@ export async function decryptKeyVaultFromCloud(params: {
     safeStorage.removeItem(ROOM_KEYS_STORAGE_PREFIX + userId);
 
     derivedKeyCache.clear();
+    decryptResultCache.clear();
     return { ok: true, keyPair, roomKeys: mergedRoomKeys };
   } catch {
     return { ok: false, error: 'パスフレーズが違うため復号できませんでした' };

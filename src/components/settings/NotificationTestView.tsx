@@ -189,6 +189,8 @@ export const NotificationTestView: React.FC<NotificationTestViewProps> = ({
                   showToast("🚨 5秒後にサーバーから本物のWeb Pushを送信します。すぐにホーム画面に戻してください！（※タスクキルはしないでください）");
                   const testPayload = JSON.stringify({
                     subscription: sub,
+                    targetUserId: loginUser.id,
+                    senderUserId: loginUser.id,
                     title: '💬 @Mutsu_0120 (DM)',
                     body: '新着DM: 「24時間いつでも届く本物のバックグラウンドプッシュ通知のテスト成功です！🎉」',
                     tag: 'test_push_' + Date.now(),

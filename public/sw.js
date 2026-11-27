@@ -1,5 +1,5 @@
-const ASSETS_CACHE = 'wasechat-assets-v4';
-const SHELL_CACHE = 'wasechat-shell-v4';
+const ASSETS_CACHE = 'wasechat-assets-v5';
+const SHELL_CACHE = 'wasechat-shell-v5';
 const SHELL_PRECACHE_URLS = ['/', '/manifest.json'];
 
 self.addEventListener('install', (event) => {
@@ -117,6 +117,30 @@ function hashPushKey(str) {
   return (h >>> 0).toString(36);
 }
 
+// Strict same-origin relative path & roomId sanitizer to prevent open redirect / external URL injection
+function sanitizeRoomId(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  return /^[a-zA-Z0-9_\-]{1,128}$/.test(trimmed) ? trimmed : '';
+}
+
+function sanitizeNotificationUrl(rawUrl, fallbackRoomId) {
+  const safeRoom = sanitizeRoomId(fallbackRoomId);
+  const defaultPath = safeRoom ? '/?room=' + encodeURIComponent(safeRoom) : '/';
+  if (typeof rawUrl !== 'string') return defaultPath;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || !trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('\\')) {
+    return defaultPath;
+  }
+  try {
+    const resolved = new URL(trimmed, self.location.origin);
+    if (resolved.origin !== self.location.origin) return '/';
+    return (resolved.pathname || '/') + (resolved.search || '');
+  } catch {
+    return '/';
+  }
+}
+
 // Background Push Notification handling
 self.addEventListener('push', (event) => {
   let data = { title: 'Wasechat', body: '新着通知があります！', url: '/' };
@@ -135,11 +159,8 @@ self.addEventListener('push', (event) => {
       ? data.tag.trim()
       : 'wasechat-' + hashPushKey(String(data.title || '') + '|' + String(data.body || '')) + '-' + timeBucket;
 
-  const rawRoomId = typeof data.roomId === 'string' && data.roomId.trim() ? data.roomId.trim() : '';
-  const targetUrl =
-    (typeof data.url === 'string' && data.url.trim())
-      ? data.url.trim()
-      : (rawRoomId ? '/?room=' + encodeURIComponent(rawRoomId) : '/');
+  const rawRoomId = sanitizeRoomId(data.roomId);
+  const targetUrl = sanitizeNotificationUrl(data.url, rawRoomId);
 
   const isTestPush =
     Boolean(data.isTest) ||
@@ -203,14 +224,16 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
   const notifData = (event.notification && event.notification.data) || {};
-  let roomId = typeof notifData.roomId === 'string' ? notifData.roomId.trim() : '';
-  let targetUrl = typeof notifData.url === 'string' && notifData.url.trim() ? notifData.url.trim() : '/';
+  let roomId = sanitizeRoomId(notifData.roomId);
+  let targetUrl = sanitizeNotificationUrl(notifData.url, roomId);
 
   if (!roomId && targetUrl) {
     try {
       const parsed = new URL(targetUrl, self.location.origin);
-      const qRoom = parsed.searchParams.get('room');
-      if (qRoom) roomId = qRoom.trim();
+      if (parsed.origin === self.location.origin) {
+        const qRoom = sanitizeRoomId(parsed.searchParams.get('room') || parsed.searchParams.get('inviteRoom'));
+        if (qRoom) roomId = qRoom;
+      }
     } catch {}
   }
   if (roomId && targetUrl === '/') {

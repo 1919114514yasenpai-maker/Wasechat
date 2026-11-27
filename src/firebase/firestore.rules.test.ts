@@ -337,7 +337,7 @@ describe('Wasechat Security Fortress Rules', () => {
   });
 
   // [16] Room Membership Protection & Reply Schema Validation
-  it('Payload [16] - Should deny kicking room members and enforce reply schema', async () => {
+  it('Payload [16] - Should deny self-joining or kicking room members, allow creator invite & self-leave, and enforce reply schema', async () => {
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       const db = ctx.firestore();
       await db.doc(`${rootPath}/users/creator_u`).set({ id: 'creator_u', authUid: 'creator_uid', time: 0 });
@@ -353,16 +353,26 @@ describe('Wasechat Security Fortress Rules', () => {
       });
     });
 
+    const creatorCtx = testEnv.authenticatedContext('creator_uid');
     const joinerCtx = testEnv.authenticatedContext('joiner_uid');
-    // Cannot drop existing creator from members
+    // Outsider cannot kick creator or arbitrarily self-join
     await assertFails(joinerCtx.firestore().doc(`${rootPath}/rooms/pri_1`).update({
       members: ['joiner_u'],
       memberUids: ['joiner_uid']
     }));
-    // Valid join appending self is allowed
-    await assertSucceeds(joinerCtx.firestore().doc(`${rootPath}/rooms/pri_1`).update({
+    await assertFails(joinerCtx.firestore().doc(`${rootPath}/rooms/pri_1`).update({
       members: ['creator_u', 'joiner_u'],
       memberUids: ['creator_uid', 'joiner_uid']
+    }));
+    // Creator can add member
+    await assertSucceeds(creatorCtx.firestore().doc(`${rootPath}/rooms/pri_1`).update({
+      members: ['creator_u', 'joiner_u'],
+      memberUids: ['creator_uid', 'joiner_uid']
+    }));
+    // Joined member can remove themselves
+    await assertSucceeds(joinerCtx.firestore().doc(`${rootPath}/rooms/pri_1`).update({
+      members: ['creator_u'],
+      memberUids: ['creator_uid']
     }));
     // Oversized or malformed reply is denied
     await assertFails(joinerCtx.firestore().doc(`${rootPath}/replies/r1`).set({
@@ -930,6 +940,140 @@ describe('Wasechat Security Fortress Rules', () => {
     // Bob cannot alter Alice's tweet visibility
     await assertFails(bobCtx.firestore().doc(`${rootPath}/timeline/tweet_priv_1`).update({
       visibility: 'public'
+    }));
+  });
+
+  // [28] Legacy Profile Unverified UID Binding & users_secrets Isolation
+  it('Payload [28] - Should deny client-side unverified legacy UID binding and non-owner users_secrets reads', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/legacy_target`).set({
+        id: 'legacy_target',
+        authProvider: 'legacy',
+        time: 1000
+      });
+      await db.doc(`${rootPath}/users_secrets/legacy_target`).set({
+        pass: 'a'.repeat(128),
+        masterKey: ''
+      });
+    });
+
+    const attackerCtx = testEnv.authenticatedContext('attacker_uid');
+    // Non-owner cannot read legacy users_secrets doc
+    await assertFails(attackerCtx.firestore().doc(`${rootPath}/users_secrets/legacy_target`).get());
+    // Unverified client cannot hijack legacy profile by binding authUid
+    await assertFails(attackerCtx.firestore().doc(`${rootPath}/users/legacy_target`).update({
+      authUid: 'attacker_uid',
+      authUids: ['attacker_uid'],
+      isMigrated: true
+    }));
+  });
+
+  // [29] Non-Public Timeline Confidentiality
+  it('Payload [29] - Should deny reading non-public timeline posts to other users while allowing public and author reads', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', time: 0 });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', time: 0 });
+      await db.doc(`${rootPath}/admins/admin_uid`).set({ role: 'admin', userId: 'admin_u', time: 0 });
+      await db.doc(`${rootPath}/timeline/tweet_public`).set({
+        id: 'tweet_public',
+        u: 'alice',
+        t: 'Public post',
+        visibility: 'public',
+        time: 1000
+      });
+      await db.doc(`${rootPath}/timeline/tweet_mutual`).set({
+        id: 'tweet_mutual',
+        u: 'alice',
+        t: 'Mutual-only post',
+        visibility: 'mutual',
+        time: 1001
+      });
+    });
+
+    const aliceCtx = testEnv.authenticatedContext('alice_uid');
+    const bobCtx = testEnv.authenticatedContext('bob_uid');
+    const adminCtx = testEnv.authenticatedContext('admin_uid');
+
+    // Bob can read public post and query visibility == 'public'
+    await assertSucceeds(bobCtx.firestore().doc(`${rootPath}/timeline/tweet_public`).get());
+    await assertSucceeds(
+      bobCtx.firestore().collection(`${rootPath}/timeline`).where('visibility', '==', 'public').get()
+    );
+
+    // Bob cannot read Alice's mutual-only post or blanket-list all timeline docs
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/timeline/tweet_mutual`).get());
+    await assertFails(bobCtx.firestore().collection(`${rootPath}/timeline`).get());
+
+    // Author Alice and Admin can read the non-public post
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/timeline/tweet_mutual`).get());
+    await assertSucceeds(
+      aliceCtx.firestore().collection(`${rootPath}/timeline`).where('u', '==', 'alice').get()
+    );
+    await assertSucceeds(adminCtx.firestore().doc(`${rootPath}/timeline/tweet_mutual`).get());
+  });
+
+  // [30] Private Room Read Protection & Strict DM participantUids Enforcement
+  it('Payload [30] - Should deny outsiders from reading private rooms (passHash) and deny DM creation without participantUids', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', time: 0 });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', time: 0 });
+      await db.doc(`${rootPath}/users/eve`).set({ id: 'eve', authUid: 'eve_uid', time: 0 });
+      await db.doc(`${rootPath}/rooms/public_room_1`).set({
+        id: 'public_room_1',
+        name: 'Public Lounge',
+        isPrivate: false,
+        creator: 'alice',
+        time: 1000
+      });
+      await db.doc(`${rootPath}/rooms/pri_secret`).set({
+        id: 'pri_secret',
+        name: 'Secret Group',
+        isPrivate: true,
+        passHash: 'secret_hash_value',
+        creator: 'alice',
+        members: ['alice'],
+        memberUids: ['alice_uid'],
+        time: 1000
+      });
+    });
+
+    const aliceCtx = testEnv.authenticatedContext('alice_uid');
+    const eveCtx = testEnv.authenticatedContext('eve_uid');
+
+    // Eve cannot read private room or blanket-list rooms
+    await assertFails(eveCtx.firestore().doc(`${rootPath}/rooms/pri_secret`).get());
+    await assertFails(eveCtx.firestore().collection(`${rootPath}/rooms`).get());
+    // Eve can list public rooms
+    await assertSucceeds(
+      eveCtx.firestore().collection(`${rootPath}/rooms`).where('isPrivate', '==', false).get()
+    );
+    // Member Alice can read private room and query memberUids
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/rooms/pri_secret`).get());
+    await assertSucceeds(
+      aliceCtx.firestore().collection(`${rootPath}/rooms`).where('memberUids', 'array-contains', 'alice_uid').get()
+    );
+
+    // Alice cannot create a DM message omitting participantUids
+    await assertFails(aliceCtx.firestore().doc(`${rootPath}/messages/dm_msg_no_uids`).set({
+      id: 'dm_msg_no_uids',
+      u: 'alice',
+      t: 'Missing UIDs',
+      time: Date.now(),
+      roomId: 'dm_alice_bob',
+      participants: ['alice', 'bob']
+    }));
+    // Valid DM message with participantUids succeeds
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/messages/dm_msg_valid`).set({
+      id: 'dm_msg_valid',
+      u: 'alice',
+      t: 'Valid DM',
+      time: Date.now(),
+      roomId: 'dm_alice_bob',
+      participants: ['alice', 'bob'],
+      participantUids: ['alice_uid', 'bob_uid']
     }));
   });
 });
