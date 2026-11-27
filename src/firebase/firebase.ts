@@ -15,6 +15,7 @@ import {
   linkWithPopup,
   linkWithCredential
 } from "firebase/auth";
+import { initializeAppCheck, ReCaptchaEnterpriseProvider, getToken, type AppCheck } from "firebase/app-check";
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, addDoc, getDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, limit, limitToLast, documentId, getDocFromServer, increment, where, getDocs, deleteField, arrayUnion, runTransaction, serverTimestamp, writeBatch } from "firebase/firestore";
 
 const firebaseConfig = {
@@ -29,6 +30,42 @@ const firebaseConfig = {
 };
 
 const app = initializeApp(firebaseConfig);
+
+const APP_CHECK_SITE_KEY =
+  (typeof import.meta !== "undefined" && (import.meta as any).env?.VITE_FIREBASE_APP_CHECK_SITE_KEY) ||
+  "6LekozQuAAAAAOz7z7fPltG3gqu_alxURko_-E1d";
+
+export const appCheck: AppCheck | null = (() => {
+  if (typeof window === "undefined" || !APP_CHECK_SITE_KEY) return null;
+  try {
+    const debugToken =
+      typeof import.meta !== "undefined" && (import.meta as any).env?.VITE_FIREBASE_APP_CHECK_DEBUG_TOKEN;
+    if (debugToken) {
+      (window as any).FIREBASE_APPCHECK_DEBUG_TOKEN = debugToken === "true" ? true : String(debugToken);
+    }
+    return initializeAppCheck(app, {
+      provider: new ReCaptchaEnterpriseProvider(APP_CHECK_SITE_KEY),
+      isTokenAutoRefreshEnabled: true,
+    });
+  } catch (err) {
+    console.warn("Firebase App Check initialization skipped:", err);
+    return null;
+  }
+})();
+
+export async function getAppCheckToken(): Promise<string> {
+  if (!appCheck) return "";
+  try {
+    const res = await Promise.race([
+      getToken(appCheck, false),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+    ]);
+    return res?.token || "";
+  } catch {
+    return "";
+  }
+}
+
 export const auth = getAuth(app);
 
 export const db = (() => {

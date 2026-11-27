@@ -75,7 +75,7 @@ app.use((req, res, next) => {
     res.setHeader("Vary", "Origin");
     if (isTrustedServerOrigin(origin)) {
       res.setHeader("Access-Control-Allow-Origin", origin);
-      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Firebase-AppCheck");
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
       res.setHeader("Access-Control-Max-Age", "600");
     } else if (req.path.startsWith("/api/")) {
@@ -199,11 +199,14 @@ app.post("/api/send-push", async (req: any, res: any) => {
     return res.status(400).json({ error: "許可されていない通知遷移先URLです（アプリ内相対パスのみ許可）" });
   }
 
+  const appCheckHeader = typeof req.headers["x-firebase-appcheck"] === "string"
+    ? req.headers["x-firebase-appcheck"].trim()
+    : "";
   const sa = parseFirebaseServiceAccount(process.env as any);
   const readPublicDoc = (col: string, id: string) =>
     sa
       ? fetchFirestorePublicDoc(sa, col, id)
-      : fetchFirestorePublicDocWithToken("wasechat-c6d1f", idToken, col, id);
+      : fetchFirestorePublicDocWithToken("wasechat-c6d1f", idToken, col, id, appCheckHeader);
 
   let targetUserDoc: Record<string, any> | null = null;
   try {

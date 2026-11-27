@@ -510,12 +510,15 @@ export async function fetchFirestorePublicDocWithToken(
   projectId: string,
   bearerToken: string,
   collectionName: string,
-  docId: string
+  docId: string,
+  appCheckToken?: string
 ): Promise<Record<string, any> | null> {
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/artifacts/${FIREBASE_APP_ID}/public/data/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
-  const resp = await fetch(url, {
-    headers: { Authorization: `Bearer ${bearerToken}` }
-  });
+  const headers: Record<string, string> = { Authorization: `Bearer ${bearerToken}` };
+  if (appCheckToken) {
+    headers['X-Firebase-AppCheck'] = appCheckToken;
+  }
+  const resp = await fetch(url, { headers });
   if (resp.status === 404) return null;
   if (!resp.ok) {
     throw new Error(`Firestore検証読み取りエラー (${resp.status})`);

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
-import { fb, testConnection } from './firebase/firebase';
+import { fb, getAppCheckToken, testConnection } from './firebase/firebase';
 import Icon from './components/common/Icon';
 import { safeStorage } from './lib/storage/storage';
 import {
@@ -7727,12 +7727,14 @@ export default function App() {
 
     const idToken = await fb.auth.currentUser?.getIdToken().catch(() => '');
     if (!idToken) return null;
+    const appCheckToken = await getAppCheckToken();
     try {
       return await fetch('/api/send-push', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`
+          Authorization: `Bearer ${idToken}`,
+          ...(appCheckToken ? { 'X-Firebase-AppCheck': appCheckToken } : {})
         },
         ...(keepalive ? { keepalive: true } : {}),
         body: payload
