@@ -109,18 +109,10 @@ function checkApiRateLimit(req: any, bucket: string, maxReq: number, windowMs = 
   return true;
 }
 
-// Set up VAPID details for Web Push protocol (prefer env secrets, auto-generate fallback if missing)
-let vapidPublicKey = (process.env.VAPID_PUBLIC_KEY || "").trim();
-let vapidPrivateKey = (process.env.VAPID_PRIVATE_KEY || "").trim();
-if (!vapidPublicKey || !vapidPrivateKey) {
-  try {
-    const generated = webpush.generateVAPIDKeys();
-    vapidPublicKey = vapidPublicKey || generated.publicKey;
-    vapidPrivateKey = vapidPrivateKey || generated.privateKey;
-  } catch {
-    vapidPublicKey = vapidPublicKey || "BOi7de_aQMsZZHYMcE3igrejg7T7xovJsaTb7W22KbaqNxp8gpGkni5EeVVHRfAwCdoeAHGSux8wXjmydAkOo6k";
-  }
-}
+// Set up VAPID details for Web Push protocol (keep canonical public key so Cloudflare Worker stays compatible)
+const DEFAULT_VAPID_PUBLIC_KEY = "BOi7de_aQMsZZHYMcE3igrejg7T7xovJsaTb7W22KbaqNxp8gpGkni5EeVVHRfAwCdoeAHGSux8wXjmydAkOo6k";
+const vapidPublicKey = (process.env.VAPID_PUBLIC_KEY || DEFAULT_VAPID_PUBLIC_KEY).trim();
+const vapidPrivateKey = (process.env.VAPID_PRIVATE_KEY || "").trim();
 let webPushConfigured = false;
 if (vapidPublicKey && vapidPrivateKey) {
   try {

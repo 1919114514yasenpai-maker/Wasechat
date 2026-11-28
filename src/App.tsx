@@ -7583,18 +7583,22 @@ export default function App() {
         showToast("Web Pushが利用できません（Safariの場合は「ホーム画面に追加」から起動してください）");
         return;
       }
-      let activeVapidKey = VAPID_PUBLIC_KEY;
+      const convertedKey = urlBase64ToUint8Array(VAPID_PUBLIC_KEY);
+
       try {
-        const vapidResp = await fetch('/api/vapid-config');
-        if (vapidResp.ok) {
-          const vapidData = await vapidResp.json();
-          if (typeof vapidData?.publicKey === 'string' && vapidData.publicKey.length > 20) {
-            activeVapidKey = vapidData.publicKey;
+        const existingSub = await reg.pushManager.getSubscription();
+        const existingKeyBuf = existingSub?.options?.applicationServerKey;
+        if (existingSub && existingKeyBuf) {
+          const existingBytes = new Uint8Array(existingKeyBuf);
+          const mismatch =
+            existingBytes.length !== convertedKey.length ||
+            existingBytes.some((b, idx) => b !== convertedKey[idx]);
+          if (mismatch) {
+            await existingSub.unsubscribe().catch(() => {});
           }
         }
       } catch {}
-      const convertedKey = urlBase64ToUint8Array(activeVapidKey);
-      
+
       let subscription;
       try {
         subscription = await reg.pushManager.subscribe({
@@ -7661,11 +7665,22 @@ export default function App() {
           }
           if (!reg || !reg.pushManager || cancelled) return;
 
+          const expectedKeyBytes = urlBase64ToUint8Array(VAPID_PUBLIC_KEY);
           let browserSub = await reg.pushManager.getSubscription().catch(() => null);
+          if (browserSub?.options?.applicationServerKey) {
+            const actualBytes = new Uint8Array(browserSub.options.applicationServerKey);
+            const keyMismatch =
+              actualBytes.length !== expectedKeyBytes.length ||
+              actualBytes.some((b, idx) => b !== expectedKeyBytes[idx]);
+            if (keyMismatch) {
+              await browserSub.unsubscribe().catch(() => {});
+              browserSub = null;
+            }
+          }
           if (!browserSub) {
             browserSub = await reg.pushManager.subscribe({
               userVisibleOnly: true,
-              applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
+              applicationServerKey: expectedKeyBytes,
             }).catch(() => null);
           }
           if (!browserSub || cancelled) return;
@@ -7715,33 +7730,49 @@ export default function App() {
 
   const postPushPayloadWithFailover = async (payload: string, keepalive = false) => {
     const cfWorkerUrl = 'https://wasechat-push.1919114514yasenpai.workers.dev';
+    let cfRes: Response | null = null;
     try {
-      const cfRes = await fetch(cfWorkerUrl, {
+      cfRes = await fetch(cfWorkerUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         ...(keepalive ? { keepalive: true } : {}),
         body: payload
       });
-      if (cfRes.ok) return cfRes;
-    } catch {}
+    } catch {
+      if (keepalive) {
+        try {
+          cfRes = await fetch(cfWorkerUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: payload
+          });
+        } catch {}
+      }
+    }
+    if (cfRes && (cfRes.ok || cfRes.status === 410)) {
+      return cfRes;
+    }
 
     const idToken = await fb.auth.currentUser?.getIdToken().catch(() => '');
-    if (!idToken) return null;
-    const appCheckToken = await getAppCheckToken();
-    try {
-      return await fetch('/api/send-push', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-          ...(appCheckToken ? { 'X-Firebase-AppCheck': appCheckToken } : {})
-        },
-        ...(keepalive ? { keepalive: true } : {}),
-        body: payload
-      });
-    } catch {
-      return null;
+    if (idToken) {
+      const appCheckToken = await getAppCheckToken();
+      try {
+        const localRes = await fetch('/api/send-push', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+            ...(appCheckToken ? { 'X-Firebase-AppCheck': appCheckToken } : {})
+          },
+          ...(keepalive ? { keepalive: true } : {}),
+          body: payload
+        });
+        if (localRes.ok || localRes.status === 410 || !cfRes) {
+          return localRes;
+        }
+      } catch {}
     }
+    return cfRes;
   };
 
   // Authenticated Web Push Sender with multi-device, room mute check & server-side verification
