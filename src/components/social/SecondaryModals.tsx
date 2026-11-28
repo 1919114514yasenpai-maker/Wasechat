@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import Icon from '../common/Icon';
 import OfficialBadge, { isOfficialUserVerified } from '../common/OfficialBadge';
 import { sanitizeImageSrc } from '../../lib/security/quantumCrypto';
+import { sanitizeVideoSrc } from '../../lib/media/videoCompress';
 import {
   TimelineLockBadge,
   canViewUserTimeline,
@@ -881,22 +882,28 @@ export const SelectedReelTweetModal: React.FC<SelectedReelTweetModalProps> = ({
       style={getCustomInlineStyle('card')}
     >
       <div className="flex-1 bg-black/95 flex items-center justify-center max-h-[50dvh] md:max-h-full col-span-2">
-        {typeof selectedReelTweet.img === 'string' && selectedReelTweet.img.startsWith('/api/video-proxy?') ? (
-          <video
-            src={selectedReelTweet.img}
-            controls
-            playsInline
-            preload="metadata"
-            className="max-w-full max-h-full bg-black"
-          />
-        ) : (
-          <img
-            src={selectedReelTweet.img}
-            onClick={() => setZoomedImage(selectedReelTweet.img)}
-            className="max-w-full max-h-full object-contain cursor-zoom-in hover:scale-[1.01] transition duration-300"
-            referrerPolicy="no-referrer"
-          />
-        )}
+        {(() => {
+          const safeReelModalVideo = sanitizeVideoSrc(selectedReelTweet.img);
+          if (safeReelModalVideo) {
+            return (
+              <video
+                src={safeReelModalVideo}
+                controls
+                playsInline
+                preload="metadata"
+                className="max-w-full max-h-full bg-black"
+              />
+            );
+          }
+          return (
+            <img
+              src={sanitizeImageSrc(selectedReelTweet.img) || selectedReelTweet.img}
+              onClick={() => setZoomedImage(selectedReelTweet.img)}
+              className="max-w-full max-h-full object-contain cursor-zoom-in hover:scale-[1.01] transition duration-300"
+              referrerPolicy="no-referrer"
+            />
+          );
+        })()}
       </div>
 
       <div className="w-full md:w-96 flex flex-col h-full border-t md:border-t-0 md:border-l border-slate-205 dark:border-slate-800 p-5 overflow-y-auto no-scrollbar justify-between">

@@ -6,6 +6,7 @@ import {
   parseDateTimeLocalInput,
   type ScheduledPostItem,
 } from '../../lib/social/draftsAndSchedule';
+import { isVideoMediaSrc } from '../../lib/media/videoCompress';
 
 export interface ScheduledPostsModalProps {
   isOpen: boolean;
@@ -171,8 +172,8 @@ const ScheduledPostsModal: React.FC<ScheduledPostsModalProps> = ({
                       </p>
                       {item.img && (
                         <span className="inline-flex items-center gap-1 text-[10px] font-bold text-purple-500">
-                          <Icon name={typeof item.img === 'string' && item.img.startsWith('/api/video-proxy?') ? 'Play' : 'Image'} size={11} />
-                          {typeof item.img === 'string' && item.img.startsWith('/api/video-proxy?') ? '動画添付あり' : '画像添付あり'}
+                          <Icon name={isVideoMediaSrc(item.img) ? 'Play' : 'Image'} size={11} />
+                          {isVideoMediaSrc(item.img) ? '動画添付あり' : '画像添付あり'}
                         </span>
                       )}
                     </div>

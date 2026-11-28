@@ -1,0 +1,11 @@
+name = "wasechat-video"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+[vars]
+B2_BUCKET_NAME = "Wasechatmovie"
+B2_ENDPOINT = "https://s3.us-east-005.backblazeb2.com"
+B2_REGION = "us-east-005"
+FIREBASE_PROJECT_ID = "wasechat-c6d1f"
+ALLOWED_ORIGINS = "https://wasechat-c6d1f.web.app,https://wasechat-c6d1f.firebaseapp.com,https://*.run.app,http://localhost:3000,http://127.0.0.1:3000"

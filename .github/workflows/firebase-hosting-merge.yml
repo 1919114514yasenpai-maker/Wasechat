@@ -33,6 +33,7 @@ jobs:
         run: npm run build
         env:
           VITE_CLOUDFLARE_PASSKEY_URL: ${{ vars.VITE_CLOUDFLARE_PASSKEY_URL || secrets.VITE_CLOUDFLARE_PASSKEY_URL || '' }}
+          VITE_CLOUDFLARE_VIDEO_URL: ${{ vars.VITE_CLOUDFLARE_VIDEO_URL || secrets.VITE_CLOUDFLARE_VIDEO_URL || '' }}
 
       - name: Verify Firebase Credentials
         run: |
