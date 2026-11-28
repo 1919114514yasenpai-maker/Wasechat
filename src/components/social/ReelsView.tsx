@@ -7,6 +7,7 @@ import {
   getEffectiveTweetVisibility,
 } from '../../lib/social/timelinePrivacyHelpers';
 import { sanitizeImageSrc } from '../../lib/security/quantumCrypto';
+import { isVideoMediaSrc, sanitizeVideoSrc } from '../../lib/media/videoCompress';
 import {
   getCardFrameInlineStyle,
   getReactionEntries,
@@ -99,7 +100,7 @@ const ReelsView: React.FC<ReelsViewProps> = ({
         <div className="flex items-center justify-between mb-4 shrink-0 flex-wrap gap-3">
           <div className="flex items-center gap-3 flex-wrap">
             <h3 className="text-base font-black flex items-center gap-2 text-purple-650 dark:text-purple-400">
-              <Icon name="Tv" size={20} /> 画像リール
+              <Icon name="Tv" size={20} /> 画像・動画リール
             </h3>
             <div className="flex items-center gap-1 p-1 rounded-xl bg-black/5 dark:bg-white/5 text-[11px] font-black">
               <button
@@ -129,7 +130,7 @@ const ReelsView: React.FC<ReelsViewProps> = ({
             className="min-h-[40px] py-2 px-4 bg-[#7c3aed] text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow select-none hover:bg-purple-700 cursor-pointer border-0"
             style={getCustomInlineStyle('primary')}
           >
-            <Icon name="Camera" size={14} /> 画像を投稿する
+            <Icon name="Camera" size={14} /> 画像・動画を投稿する
           </button>
         </div>
 
@@ -152,7 +153,9 @@ const ReelsView: React.FC<ReelsViewProps> = ({
                 const isInWindow = Math.abs(idx - activeSlideIdx) <= 2;
                 const isReelRevealed = !lowDataMode || !!revealedImageIds[reelKey];
                 const safeReelImg = isInWindow ? sanitizeImageSrc(t.img) : null;
-                const reelKb = isInWindow ? estimateDataUrlKb(safeReelImg) : null;
+                const safeReelVideo = isInWindow ? sanitizeVideoSrc(t.img) : null;
+                const isReelVideo = Boolean(safeReelVideo);
+                const reelKb = isInWindow && !isReelVideo ? estimateDataUrlKb(safeReelImg) : null;
                 const frameStyle = getCardFrameInlineStyle(t.frameId, shopFrames, theme);
                 const reactions = getReactionEntries(t.stickerReactions).slice(0, 3);
                 const likeCount = t.likes ? Object.keys(t.likes).length : 0;
@@ -172,29 +175,43 @@ const ReelsView: React.FC<ReelsViewProps> = ({
                     className="snap-item relative w-full h-[70dvh] max-h-[800px] min-h-[400px] max-w-lg mx-auto bg-black rounded-3xl overflow-hidden cursor-pointer shadow-lg group hover:ring-2 hover:ring-purple-500 transition-all flex flex-col justify-end border border-white/10"
                     style={frameStyle?.borderColor ? { borderColor: frameStyle.borderColor, borderWidth: '2px' } : undefined}
                   >
-                    {isInWindow && safeReelImg ? (
+                    {isInWindow && (safeReelVideo || safeReelImg) ? (
                       isReelRevealed ? (
-                        <img
-                          src={safeReelImg}
-                          loading="lazy"
-                          decoding="async"
-                          className="absolute inset-0 w-full h-full object-contain md:object-cover group-hover:scale-[1.02] transition duration-500"
-                          referrerPolicy="no-referrer"
-                          alt={t.t || '画像リール'}
-                        />
+                        isReelVideo && safeReelVideo ? (
+                          <video
+                            src={safeReelVideo}
+                            controls
+                            playsInline
+                            loop
+                            preload="metadata"
+                            onClick={(e) => e.stopPropagation()}
+                            className="absolute inset-0 w-full h-full object-contain bg-black"
+                          />
+                        ) : (
+                          <img
+                            src={safeReelImg!}
+                            loading="lazy"
+                            decoding="async"
+                            className="absolute inset-0 w-full h-full object-contain md:object-cover group-hover:scale-[1.02] transition duration-500"
+                            referrerPolicy="no-referrer"
+                            alt={t.t || '画像リール'}
+                          />
+                        )
                       ) : (
                         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-900/95 text-slate-200 px-6 text-center">
                           <div className="p-3 rounded-2xl bg-purple-500/20 text-purple-300">
-                            <Icon name="Image" size={28} />
+                            <Icon name={isReelVideo ? 'Play' : 'Image'} size={28} />
                           </div>
                           <span className="text-xs font-black">
-                            タップして画像を表示（通信節約中{reelKb ? `・約${reelKb}KB` : ''}）
+                            {isReelVideo
+                              ? 'タップして動画を再生（通信節約中）'
+                              : `タップして画像を表示（通信節約中${reelKb ? `・約${reelKb}KB` : ''}）`}
                           </span>
                         </div>
                       )
                     ) : (
                       <div className="absolute inset-0 bg-slate-950/90 flex items-center justify-center text-slate-600">
-                        <Icon name="Image" size={28} />
+                        <Icon name={isVideoMediaSrc(t.img) ? 'Play' : 'Image'} size={28} />
                       </div>
                     )}
 

@@ -881,12 +881,22 @@ export const SelectedReelTweetModal: React.FC<SelectedReelTweetModalProps> = ({
       style={getCustomInlineStyle('card')}
     >
       <div className="flex-1 bg-black/95 flex items-center justify-center max-h-[50dvh] md:max-h-full col-span-2">
-        <img
-          src={selectedReelTweet.img}
-          onClick={() => setZoomedImage(selectedReelTweet.img)}
-          className="max-w-full max-h-full object-contain cursor-zoom-in hover:scale-[1.01] transition duration-300"
-          referrerPolicy="no-referrer"
-        />
+        {typeof selectedReelTweet.img === 'string' && selectedReelTweet.img.startsWith('/api/video-proxy?') ? (
+          <video
+            src={selectedReelTweet.img}
+            controls
+            playsInline
+            preload="metadata"
+            className="max-w-full max-h-full bg-black"
+          />
+        ) : (
+          <img
+            src={selectedReelTweet.img}
+            onClick={() => setZoomedImage(selectedReelTweet.img)}
+            className="max-w-full max-h-full object-contain cursor-zoom-in hover:scale-[1.01] transition duration-300"
+            referrerPolicy="no-referrer"
+          />
+        )}
       </div>
 
       <div className="w-full md:w-96 flex flex-col h-full border-t md:border-t-0 md:border-l border-slate-205 dark:border-slate-800 p-5 overflow-y-auto no-scrollbar justify-between">

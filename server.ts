@@ -4,6 +4,7 @@ import compression from "compression";
 import express from "express";
 import path from "path";
 import webpush from "web-push";
+import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import {
   bytesToBase64Url,
   constantTimeEqual,
@@ -75,7 +76,7 @@ app.use((req, res, next) => {
     res.setHeader("Vary", "Origin");
     if (isTrustedServerOrigin(origin)) {
       res.setHeader("Access-Control-Allow-Origin", origin);
-      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Firebase-AppCheck");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Firebase-AppCheck, X-Video-Filename");
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
       res.setHeader("Access-Control-Max-Age", "600");
     } else if (req.path.startsWith("/api/")) {
@@ -681,6 +682,183 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
     });
   } catch (err: any) {
     return res.status(400).json({ error: err?.message || "Passkey login verification failed" });
+  }
+});
+
+// Backblaze B2 S3-Compatible Video Upload & Secure Proxy Support (Private Bucket compatible)
+const b2Bucket = (process.env.B2_BUCKET_NAME || "Wasechatmovie").trim();
+const b2Endpoint = (process.env.B2_ENDPOINT || "https://s3.us-east-005.backblazeb2.com").trim();
+const b2KeyId = (process.env.B2_KEY_ID || "").trim();
+const b2AppKey = (process.env.B2_APPLICATION_KEY || "").trim();
+
+let s3Client: S3Client | null = null;
+if (b2KeyId && b2AppKey) {
+  try {
+    s3Client = new S3Client({
+      region: "us-east-005",
+      endpoint: b2Endpoint,
+      credentials: {
+        accessKeyId: b2KeyId,
+        secretAccessKey: b2AppKey
+      },
+      forcePathStyle: true
+    });
+  } catch (e) {
+    console.warn("[B2] Failed to initialize S3Client:", (e as Error).message);
+  }
+}
+
+const ALLOWED_VIDEO_MIME_TYPES = new Set([
+  "video/mp4",
+  "video/webm",
+  "video/quicktime",
+  "video/x-m4v"
+]);
+
+function normalizeAllowedVideoMime(raw: unknown): string | null {
+  const clean = String(raw || "").split(";")[0].trim().toLowerCase();
+  if (ALLOWED_VIDEO_MIME_TYPES.has(clean)) return clean;
+  return null;
+}
+
+app.post(
+  "/api/upload-video",
+  express.raw({ type: ["video/*", "application/octet-stream"], limit: "50mb" }),
+  express.json({ limit: "50mb" }),
+  async (req: any, res: any) => {
+    if (!checkApiRateLimit(req, "upload", 10)) {
+      return res.status(429).json({ error: "アップロード回数が上限に達しました。しばらく待ってから再試行してください。" });
+    }
+    const authHeader = String(req.headers.authorization || "").trim();
+    if (!authHeader.toLowerCase().startsWith("bearer ")) {
+      return res.status(401).json({ error: "認証が必要です" });
+    }
+    const idToken = authHeader.slice(7).trim();
+    try {
+      await verifyFirebaseIdToken(idToken, "wasechat-c6d1f");
+    } catch {
+      return res.status(401).json({ error: "認証トークンが無効です" });
+    }
+
+    if (!s3Client) {
+      return res.status(503).json({ error: "Backblaze B2の認証情報(B2_KEY_ID, B2_APPLICATION_KEY)がサーバーに設定されていません。" });
+    }
+
+    let buffer: Buffer | null = null;
+    let rawFilename = "";
+    let resolvedMime: string | null = null;
+
+    if (Buffer.isBuffer(req.body)) {
+      buffer = req.body;
+      rawFilename = String(req.headers["x-video-filename"] || "").trim();
+      resolvedMime = normalizeAllowedVideoMime(req.headers["content-type"]);
+    } else if (req.body && typeof req.body === "object") {
+      const { filename, contentType, data: base64Data } = req.body;
+      if (typeof base64Data === "string" && base64Data.length > 0) {
+        const mimeMatch = base64Data.match(/^data:([^;]+);base64,/i);
+        resolvedMime = normalizeAllowedVideoMime(contentType || mimeMatch?.[1]);
+        buffer = Buffer.from(base64Data.replace(/^data:[^;]+;base64,/, ""), "base64");
+        rawFilename = typeof filename === "string" ? filename : "";
+      }
+    }
+
+    if (!buffer || buffer.length === 0) {
+      return res.status(400).json({ error: "動画データが見つかりません" });
+    }
+    if (buffer.length > 50 * 1024 * 1024) {
+      return res.status(400).json({ error: "ファイルサイズが大きすぎます (最大50MB)" });
+    }
+
+    const finalMime = resolvedMime || "video/mp4";
+    const extByMime =
+      finalMime === "video/webm" ? "webm" : finalMime === "video/quicktime" ? "mov" : "mp4";
+    const baseName = (rawFilename || `video_${Date.now()}.${extByMime}`)
+      .replace(/[^a-zA-Z0-9_.-]/g, "_")
+      .slice(-80);
+    const safeName = /\.(mp4|webm|mov|m4v)$/i.test(baseName) ? baseName : `${baseName}.${extByMime}`;
+    const fileKey = `videos/${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${safeName}`;
+
+    try {
+      await s3Client.send(
+        new PutObjectCommand({
+          Bucket: b2Bucket,
+          Key: fileKey,
+          Body: buffer,
+          ContentType: finalMime,
+          CacheControl: "public, max-age=31536000, immutable"
+        })
+      );
+
+      const videoUrl = `/api/video-proxy?key=${encodeURIComponent(fileKey)}`;
+      return res.json({ success: true, url: videoUrl, fileKey, bytes: buffer.length });
+    } catch (err: any) {
+      console.error("B2 upload error:", err);
+      return res.status(500).json({ error: err?.message || "動画のアップロードに失敗しました" });
+    }
+  }
+);
+
+app.get("/api/video-proxy", async (req: any, res: any) => {
+  const fileKey = String(req.query.key || "").trim();
+  if (
+    !fileKey ||
+    fileKey.includes("..") ||
+    fileKey.startsWith("/") ||
+    !/^videos\/[a-zA-Z0-9_.-]{1,200}$/.test(fileKey)
+  ) {
+    return res.status(400).json({ error: "不正なファイルキーです" });
+  }
+
+  if (!s3Client) {
+    return res.status(503).json({ error: "Backblaze B2が未設定です" });
+  }
+
+  const rawRange = typeof req.headers.range === "string" ? req.headers.range.trim() : "";
+  const validRange = /^bytes=\d*-\d*$/i.test(rawRange) ? rawRange : undefined;
+
+  try {
+    const command = new GetObjectCommand({
+      Bucket: b2Bucket,
+      Key: fileKey,
+      ...(validRange ? { Range: validRange } : {})
+    });
+    const s3Response = await s3Client.send(command);
+    if (!s3Response.Body) {
+      return res.status(404).json({ error: "動画が見つかりません" });
+    }
+
+    const safeMime = normalizeAllowedVideoMime(s3Response.ContentType) || "video/mp4";
+    res.setHeader("Content-Type", safeMime);
+    res.setHeader("Accept-Ranges", "bytes");
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    if (s3Response.ContentLength !== undefined) {
+      res.setHeader("Content-Length", String(s3Response.ContentLength));
+    }
+    if (s3Response.ContentRange) {
+      res.setHeader("Content-Range", s3Response.ContentRange);
+      res.status(206);
+    }
+
+    const stream = s3Response.Body as any;
+    if (typeof stream.pipe === "function") {
+      stream.pipe(res);
+    } else if (stream instanceof ReadableStream) {
+      const reader = stream.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        res.write(value);
+      }
+      res.end();
+    } else {
+      res.send(Buffer.from(await stream.transformToByteArray()));
+    }
+  } catch (err: any) {
+    if (err?.$metadata?.httpStatusCode === 416 || err?.name === "InvalidRange") {
+      return res.status(416).end();
+    }
+    console.error("B2 proxy error:", err);
+    return res.status(404).json({ error: "動画の取得に失敗しました" });
   }
 });
 

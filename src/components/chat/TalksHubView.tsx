@@ -431,7 +431,9 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                           if (dt && dt.startsWith('__custom_emoji__')) return 'オリジナル絵文字';
                           if (dt === '__custom_sticker__' || latestMsg.isSticker) return 'スタンプ';
                           if (dt) return dt;
-                          if (latestMsg.img) return '画像';
+                          if (latestMsg.img) {
+                            return typeof latestMsg.img === 'string' && latestMsg.img.startsWith('/api/video-proxy?') ? '動画' : '画像';
+                          }
                           return 'メッセージ';
                         })()
                       : clearedAt > 0

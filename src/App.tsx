@@ -105,6 +105,14 @@ import {
   randomBytes
 } from './lib/security/quantumCrypto';
 import {
+  isVideoFile,
+  isVideoMediaSrc,
+  sanitizeVideoSrc,
+  compressVideoSmart,
+  uploadVideoToB2,
+  formatBytesCompact,
+} from './lib/media/videoCompress';
+import {
   isE2eeSupported,
   isE2eeText,
   isE2eeImage,
@@ -1164,8 +1172,81 @@ export default function App() {
 
   const [selectedImage, setSelectedImage] = useState<any>(null);
   const [isCompressing, setIsCompressing] = useState(false);
+  const [mediaUploadStatus, setMediaUploadStatus] = useState<string>('');
   const [uiError, setUiError] = useState('');
   const [isPending, setIsPending] = useState(false);
+
+  const handleMediaFileSelect = async (file: File | undefined | null, target: 'chat' | 'timeline') => {
+    if (!file) return;
+    const applyTarget = (val: string | null) => {
+      if (target === 'chat') setChatSelectedImage(val);
+      else setSelectedImage(val);
+    };
+
+    if (!isVideoFile(file)) {
+      const reader = new FileReader();
+      reader.onload = async (ev: any) => {
+        const comp = await compressImage(ev.target.result, lowDataMode);
+        applyTarget(comp);
+      };
+      reader.readAsDataURL(file);
+      return;
+    }
+
+    if (isCompressing) {
+      showToast('別の動画を処理中です。完了までお待ちください。');
+      return;
+    }
+
+    if (!loginUser || !fb.auth.currentUser) {
+      showToast('動画のアップロードにはログインが必要です');
+      return;
+    }
+
+    setIsCompressing(true);
+    setMediaUploadStatus('動画を読み込み中...');
+    try {
+      const compressed = await compressVideoSmart(file, {
+        lowDataMode,
+        onProgress: (pct) => {
+          setMediaUploadStatus(`動画を軽量化中 ${pct}%`);
+        },
+      });
+
+      const idToken = await fb.auth.currentUser.getIdToken();
+      const appCheckToken = await getAppCheckToken().catch(() => undefined);
+      setMediaUploadStatus('動画をアップロード中 0%');
+
+      const uploaded = await uploadVideoToB2(
+        compressed.blob,
+        `wasechat_${Date.now()}.${compressed.extension}`,
+        idToken,
+        appCheckToken || undefined,
+        (pct) => {
+          setMediaUploadStatus(`動画をアップロード中 ${pct}%`);
+        }
+      );
+
+      applyTarget(uploaded.url);
+      const origLabel = formatBytesCompact(compressed.originalBytes);
+      const compLabel = formatBytesCompact(compressed.compressedBytes);
+      if (compressed.didCompress && compressed.originalBytes > compressed.compressedBytes) {
+        const savedPct = Math.max(
+          1,
+          Math.round((1 - compressed.compressedBytes / compressed.originalBytes) * 100)
+        );
+        showToast(`🎬 動画を軽量化しました (${origLabel} → ${compLabel} / -${savedPct}%)`);
+      } else {
+        showToast(`🎬 動画を準備しました (${compLabel})`);
+      }
+    } catch (err: any) {
+      console.error('Video upload/compression failed:', err);
+      showToast(`⚠️ 動画処理エラー: ${err?.message || 'アップロードに失敗しました'}`);
+    } finally {
+      setIsCompressing(false);
+      setMediaUploadStatus('');
+    }
+  };
   
   // Google / Email / Passkey 認証 & 引き継ぎ用 State
   const [authTab, setAuthTab] = useState<'google' | 'email' | 'passkey'>('google');
@@ -7849,9 +7930,10 @@ export default function App() {
         if (decRes.text !== null) resolvedBody = decRes.text;
       } catch {}
     }
+    const isVideoAttachment = isVideoMediaSrc(msgDoc.img);
     const displayText = msgDoc.isSticker
       ? "スタンプを送信しました 🎨"
-      : (resolvedBody && !isE2eeText(resolvedBody) ? resolvedBody : "画像を送信しました 📷");
+      : (resolvedBody && !isE2eeText(resolvedBody) ? resolvedBody : isVideoAttachment ? "動画を送信しました 🎬" : "画像を送信しました 📷");
     const pushTag = msgDoc.id ? `msg_${msgDoc.id}` : `msg_${Date.now()}`;
     const pushedUserIds = new Set<string>();
     const senderLabel = msgDoc.isAnonymous ? '匿名' : `@${loginUser.id}`;
@@ -10887,18 +10969,34 @@ export default function App() {
           )}
           {sanitizeImageSrc(t.img) && (() => {
             const safeImg = sanitizeImageSrc(t.img)!;
+            const safeVid = sanitizeVideoSrc(safeImg);
             const isRevealed = !lowDataMode || !!revealedImageIds[t.id];
-            const kb = estimateDataUrlKb(safeImg);
+            const kb = safeVid ? null : estimateDataUrlKb(safeImg);
             return isRevealed ? (
-              <div 
-                onClick={(e) => { e.stopPropagation(); setZoomedImage(safeImg); }} 
-                className={`w-full overflow-hidden rounded-xl border ${styles.borderMain} bg-black/5 mb-4 max-h-[380px] flex items-center justify-center cursor-zoom-in group/zoom relative`}
-              >
-                <img src={safeImg} loading="lazy" decoding="async" className="w-full h-auto max-h-[380px] object-contain rounded-xl transition duration-300 group-hover/zoom:scale-[1.01]" referrerPolicy="no-referrer" />
-                <div className="absolute top-3 right-3 bg-black/60 backdrop-blur-xs text-white p-2 rounded-full opacity-0 group-hover/zoom:opacity-100 transition duration-200 pointer-events-none shadow-md">
-                  <Icon name="Maximize2" size={14} />
+              safeVid ? (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className={`w-full overflow-hidden rounded-xl border ${styles.borderMain} bg-black mb-4 flex items-center justify-center`}
+                >
+                  <video
+                    src={safeVid}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    className="w-full max-h-[420px] rounded-xl bg-black"
+                  />
                 </div>
-              </div>
+              ) : (
+                <div 
+                  onClick={(e) => { e.stopPropagation(); setZoomedImage(safeImg); }} 
+                  className={`w-full overflow-hidden rounded-xl border ${styles.borderMain} bg-black/5 mb-4 max-h-[380px] flex items-center justify-center cursor-zoom-in group/zoom relative`}
+                >
+                  <img src={safeImg} loading="lazy" decoding="async" className="w-full h-auto max-h-[380px] object-contain rounded-xl transition duration-300 group-hover/zoom:scale-[1.01]" referrerPolicy="no-referrer" />
+                  <div className="absolute top-3 right-3 bg-black/60 backdrop-blur-xs text-white p-2 rounded-full opacity-0 group-hover/zoom:opacity-100 transition duration-200 pointer-events-none shadow-md">
+                    <Icon name="Maximize2" size={14} />
+                  </div>
+                </div>
+              )
             ) : (
               <button
                 type="button"
@@ -10908,8 +11006,8 @@ export default function App() {
                 }}
                 className={`w-full mb-4 px-4 py-3 rounded-xl border ${styles.borderMain} ${styles.bgCardInner} hover:border-purple-400 text-xs font-black flex items-center justify-center gap-2 text-slate-600 dark:text-slate-300 cursor-pointer transition`}
               >
-                <Icon name="Image" size={15} className="text-purple-500" />
-                <span>画像を表示（通信節約中{kb ? `・約${kb}KB` : ''}）</span>
+                <Icon name={safeVid ? 'Play' : 'Image'} size={15} className="text-purple-500" />
+                <span>{safeVid ? '動画を再生（通信節約中）' : `画像を表示（通信節約中${kb ? `・約${kb}KB` : ''}）`}</span>
               </button>
             );
           })()}
@@ -11430,7 +11528,7 @@ export default function App() {
               {renderUnreadBadge(unreadTalksHub, "absolute -top-1 -right-1")}
             </button>
 
-            {[{i:'timeline',n:'Sparkles',l:'タイムライン'},{i:'reels',n:'Tv',l:'画像リール'},{i:'blog_view',n:'BookOpen',l:'ブログ'},{i:'news',n:'Megaphone',l:'公式ニュース'},{i:'shop',n:'Store',l:'着せ替え・スタンプ'},{i:'notification_test',n:'BellRing',l:'iPad通知テスト'}]
+            {[{i:'timeline',n:'Sparkles',l:'タイムライン'},{i:'reels',n:'Tv',l:'画像・動画リール'},{i:'blog_view',n:'BookOpen',l:'ブログ'},{i:'news',n:'Megaphone',l:'公式ニュース'},{i:'shop',n:'Store',l:'着せ替え・スタンプ'},{i:'notification_test',n:'BellRing',l:'iPad通知テスト'}]
               .map(m => {
                 const isActive = m.i === 'timeline' ? (room === 'timeline' && timelineTab !== 'bookmarks') : room === m.i;
                 return (
@@ -11554,7 +11652,7 @@ export default function App() {
                 {renderUnreadBadge(unreadTalksHub)}
               </button>
 
-              {[{i:'timeline',n:'Sparkles',l:'タイムライン'},{i:'reels',n:'Tv',l:'画像リール'},{i:'blog_view',n:'BookOpen',l:'ブログ'},{i:'news',n:'Megaphone',l:'公式ニュース'},{i:'shop',n:'Store',l:'着せ替え・スタンプ'},{i:'notification_test',n:'BellRing',l:'iPad通知テスト'}].map(m=>{
+              {[{i:'timeline',n:'Sparkles',l:'タイムライン'},{i:'reels',n:'Tv',l:'画像・動画リール'},{i:'blog_view',n:'BookOpen',l:'ブログ'},{i:'news',n:'Megaphone',l:'公式ニュース'},{i:'shop',n:'Store',l:'着せ替え・スタンプ'},{i:'notification_test',n:'BellRing',l:'iPad通知テスト'}].map(m=>{
                 const isActive = m.i === 'timeline' ? (room === 'timeline' && timelineTab !== 'bookmarks') : room === m.i;
                 return (
                   <button
@@ -12911,17 +13009,33 @@ export default function App() {
                                                 </span>
                                               </div>
                                             )}
-                                            {imgSrc && (
-                                              isImageRevealed ? (
-                                                <div 
-                                                  onClick={(e) => { 
-                                                    e.stopPropagation(); 
-                                                    setZoomedImage(imgSrc); 
-                                                  }} 
-                                                  className="relative inline-block cursor-zoom-in overflow-hidden rounded-xl max-w-full"
-                                                >
-                                                  <img src={imgSrc} loading="lazy" decoding="async" className="max-w-full max-h-48 object-contain select-none transition duration-200 hover:opacity-95" referrerPolicy="no-referrer" />
-                                                </div>
+                                            {imgSrc && (() => {
+                                              const safeMsgVideo = sanitizeVideoSrc(imgSrc);
+                                              return isImageRevealed ? (
+                                                safeMsgVideo ? (
+                                                  <div
+                                                    onClick={(e) => e.stopPropagation()}
+                                                    className="relative overflow-hidden rounded-xl max-w-full bg-black"
+                                                  >
+                                                    <video
+                                                      src={safeMsgVideo}
+                                                      controls
+                                                      playsInline
+                                                      preload="metadata"
+                                                      className="max-w-full max-h-64 rounded-xl bg-black"
+                                                    />
+                                                  </div>
+                                                ) : (
+                                                  <div 
+                                                    onClick={(e) => { 
+                                                      e.stopPropagation(); 
+                                                      setZoomedImage(imgSrc); 
+                                                    }} 
+                                                    className="relative inline-block cursor-zoom-in overflow-hidden rounded-xl max-w-full"
+                                                  >
+                                                    <img src={imgSrc} loading="lazy" decoding="async" className="max-w-full max-h-48 object-contain select-none transition duration-200 hover:opacity-95" referrerPolicy="no-referrer" />
+                                                  </div>
+                                                )
                                               ) : (
                                                 <button
                                                   type="button"
@@ -12935,11 +13049,11 @@ export default function App() {
                                                       : 'bg-slate-500/10 border-slate-500/20 text-slate-600 dark:text-slate-300 hover:bg-slate-500/20'
                                                   }`}
                                                 >
-                                                  <Icon name="Image" size={14} />
-                                                  <span>画像を表示（通信節約中）</span>
+                                                  <Icon name={safeMsgVideo ? 'Play' : 'Image'} size={14} />
+                                                  <span>{safeMsgVideo ? '動画を再生（通信節約中）' : '画像を表示（通信節約中）'}</span>
                                                 </button>
-                                              )
-                                            )}
+                                              );
+                                            })()}
                                             {displayMsgText && (() => {
                                               const parsedReply = parseQuotedReplyMessage(displayMsgText);
                                               if (parsedReply) {
@@ -13165,7 +13279,7 @@ export default function App() {
                       className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl bg-purple-500/10 text-purple-600 dark:text-purple-400 border-0 cursor-pointer active:scale-95 transition"
                     >
                       <Icon name="Image" size={18} />
-                      <span className="text-[10px] font-black">画像</span>
+                      <span className="text-[10px] font-black">画像・動画</span>
                     </button>
                     {isPollGiftRoom && (
                       <button
@@ -13345,22 +13459,27 @@ export default function App() {
                       </button>
                     </div>
                   )}
-                  {chatSelectedImage && (
+                  {mediaUploadStatus && (
+                    <div className="absolute bottom-full mb-3 left-2 sm:left-4 px-3 py-1.5 rounded-2xl bg-purple-600 text-white text-xs font-black flex items-center gap-2 z-[45] shadow-lg">
+                      <Icon name="Loader2" size={14} className="animate-spin" />
+                      <span>{mediaUploadStatus}</span>
+                    </div>
+                  )}
+                  {chatSelectedImage && !mediaUploadStatus && (
                     <div className="absolute bottom-full mb-3 left-2 sm:left-4 p-2 rounded-2xl bg-black/80 flex items-center gap-2 z-[45] shadow-lg">
-                      <img src={chatSelectedImage} className="max-h-16 rounded-lg pointer-events-none" />
+                      {isVideoMediaSrc(chatSelectedImage) ? (
+                        <video src={chatSelectedImage} controls playsInline muted className="max-h-20 rounded-lg bg-black" />
+                      ) : (
+                        <img src={chatSelectedImage} className="max-h-16 rounded-lg pointer-events-none" />
+                      )}
                       <button onClick={()=>setChatSelectedImage(null)} className="p-1 bg-rose-500 text-white rounded-full hover:bg-rose-600 border-0 cursor-pointer flex"><Icon name="X" size={10} /></button>
                     </div>
                   )}
 
-                  <input ref={chatFileInputRef} type="file" accept="image/*" className="hidden" onChange={(e:any)=>{
+                  <input ref={chatFileInputRef} type="file" accept="image/*,video/*" className="hidden" onChange={(e:any)=>{
                     const file = e.target.files?.[0];
-                    if(file) {
-                      const reader = new FileReader();
-                      reader.onload=async (ev:any)=>{
-                        const comp = await compressImage(ev.target.result, lowDataMode);
-                        setChatSelectedImage(comp);
-                      };
-                      reader.readAsDataURL(file);
+                    if (file) {
+                      handleMediaFileSelect(file, 'chat');
                     }
                     e.target.value = '';
                   }}/>
@@ -13389,7 +13508,7 @@ export default function App() {
 
                   <button onClick={()=>{ setIsStickerMenuOpen(!isStickerMenuOpen); setIsMobileAttachTrayOpen(false); }} className="p-1.5 sm:p-2.5 text-slate-500 hover:text-amber-500 bg-transparent border-0 cursor-pointer shrink-0" aria-label="スタンプ"><Icon name="Smile" size={20}/></button>
                   
-                  <button onClick={()=>chatFileInputRef.current?.click()} className="hidden sm:inline-flex p-2.5 text-slate-500 hover:text-purple-500 bg-transparent border-0 cursor-pointer shrink-0" aria-label="画像送信">
+                  <button onClick={()=>chatFileInputRef.current?.click()} className="hidden sm:inline-flex p-2.5 text-slate-500 hover:text-purple-500 bg-transparent border-0 cursor-pointer shrink-0" aria-label="画像・動画送信" title="画像・動画送信">
                     <Icon name="Image" size={17}/>
                   </button>
 
@@ -14012,7 +14131,22 @@ export default function App() {
                 </div>
               </div>
             </div>
-            {selectedImage && <div className="relative inline-block ml-16 mb-4 mt-2"><img src={selectedImage} className="max-h-28 rounded-xl"/><button onClick={()=>setSelectedImage(null)} className="absolute -top-2 -right-2 bg-red-500 text-white p-1 rounded-full"><Icon name="X" size={10}/></button></div>}
+            {mediaUploadStatus && (
+              <div className="ml-16 mb-3 mt-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-purple-500/15 text-purple-600 dark:text-purple-300 text-xs font-black">
+                <Icon name="Loader2" size={14} className="animate-spin" />
+                <span>{mediaUploadStatus}</span>
+              </div>
+            )}
+            {selectedImage && !mediaUploadStatus && (
+              <div className="relative inline-block ml-16 mb-4 mt-2">
+                {isVideoMediaSrc(selectedImage) ? (
+                  <video src={selectedImage} controls playsInline muted className="max-h-36 rounded-xl bg-black" />
+                ) : (
+                  <img src={selectedImage} className="max-h-28 rounded-xl"/>
+                )}
+                <button onClick={()=>setSelectedImage(null)} className="absolute -top-2 -right-2 bg-red-500 text-white p-1 rounded-full"><Icon name="X" size={10}/></button>
+              </div>
+            )}
             {!isAnonymousPost ? (
               <div className={`mt-3 px-3 py-2.5 rounded-2xl border ${styles.borderMain} ${styles.bgCardInner} space-y-1.5`}>
                 <div className="flex items-center justify-between gap-2">
@@ -14194,7 +14328,7 @@ export default function App() {
               )}
               <div className="flex items-center gap-1.5 sm:gap-2.5 pl-1 flex-wrap">
                 <button onClick={()=>setIsTweetStickerMenuOpen(!isTweetStickerMenuOpen)} className={`p-2.5 ${theme==='dark'?'text-slate-300 hover:bg-white/5':'text-slate-605 hover:bg-slate-100'} rounded-xl text-amber-500`}><Icon name="Smile" size={18}/></button>
-                <button onClick={()=>fileInputRef.current?.click()} className={`p-2.5 ${theme==='dark'?'text-slate-300 hover:bg-white/5':'text-slate-605 hover:bg-slate-100'} rounded-xl`}><Icon name="Image" size={18}/><input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={(e:any)=>{ const file = e.target.files[0]; if(file) { const reader = new FileReader(); reader.onload=async (ev:any)=>{ const comp = await compressImage(ev.target.result, lowDataMode); setSelectedImage(comp); }; reader.readAsDataURL(file); } }}/></button>
+                <button onClick={()=>fileInputRef.current?.click()} className={`p-2.5 ${theme==='dark'?'text-slate-300 hover:bg-white/5':'text-slate-605 hover:bg-slate-100'} rounded-xl`} title="画像・動画を追加"><Icon name="Image" size={18}/><input ref={fileInputRef} type="file" accept="image/*,video/*" className="hidden" onChange={(e:any)=>{ const file = e.target.files?.[0]; if(file) { handleMediaFileSelect(file, 'timeline'); } e.target.value = ''; }}/></button>
                 <button
                   type="button"
                   onClick={() => {
