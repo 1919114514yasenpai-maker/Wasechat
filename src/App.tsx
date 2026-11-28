@@ -7729,7 +7729,7 @@ export default function App() {
   }, [isDbReady, bootTier2Ready, loginUser?.id, hasActiveFirebaseOwnership, currentFbUid, notifPermission]);
 
   const postPushPayloadWithFailover = async (payload: string, keepalive = false) => {
-    const cfWorkerUrl = 'https://wasechat-push.1919114514yasenpai.workers.dev';
+    const cfWorkerUrl = 'https://wasechat-push.1919114514yasenpai.workers.dev/send-push';
     let cfRes: Response | null = null;
     try {
       cfRes = await fetch(cfWorkerUrl, {
@@ -13683,6 +13683,7 @@ export default function App() {
                 extractCleanSubFromBrowser={extractCleanSubFromBrowser}
                 extractValidPushSubscriptions={extractValidPushSubscriptions}
                 postPushPayloadWithFailover={postPushPayloadWithFailover}
+                expectedVapidPublicKey={VAPID_PUBLIC_KEY}
                 showToast={showToast}
               />
             </Suspense>

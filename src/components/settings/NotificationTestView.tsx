@@ -17,6 +17,7 @@ export interface NotificationTestViewProps {
   extractCleanSubFromBrowser: (sub: any) => any;
   extractValidPushSubscriptions: (data: any) => any[];
   postPushPayloadWithFailover: (payload: string, keepalive?: boolean) => Promise<Response | null>;
+  expectedVapidPublicKey?: string;
   showToast: (msg: string) => void;
 }
 
@@ -35,6 +36,7 @@ export const NotificationTestView: React.FC<NotificationTestViewProps> = ({
   extractCleanSubFromBrowser,
   extractValidPushSubscriptions,
   postPushPayloadWithFailover,
+  expectedVapidPublicKey,
   showToast,
 }) => {
   const getDocRef = (colName: string, docId: string) => fb.doc(fb.db, 'artifacts', appId, 'public', 'data', colName, docId);
@@ -166,7 +168,26 @@ export const NotificationTestView: React.FC<NotificationTestViewProps> = ({
                     }
                     const localSub = reg?.pushManager ? await reg.pushManager.getSubscription() : null;
                     if (localSub) {
-                      sub = extractCleanSubFromBrowser(localSub);
+                      let keyMismatch = false;
+                      if (expectedVapidPublicKey && localSub.options?.applicationServerKey) {
+                        const pad = '='.repeat((4 - (expectedVapidPublicKey.length % 4)) % 4);
+                        const b64 = (expectedVapidPublicKey + pad).replace(/-/g, '+').replace(/_/g, '/');
+                        const raw = window.atob(b64);
+                        const actual = new Uint8Array(localSub.options.applicationServerKey);
+                        keyMismatch =
+                          actual.length !== raw.length ||
+                          actual.some((byte, idx) => byte !== raw.charCodeAt(idx));
+                      }
+                      if (keyMismatch) {
+                        await localSub.unsubscribe().catch(() => {});
+                        await Promise.resolve(subscribeToWebPush());
+                        const refreshedSub = reg?.pushManager ? await reg.pushManager.getSubscription() : null;
+                        if (refreshedSub) {
+                          sub = extractCleanSubFromBrowser(refreshedSub);
+                        }
+                      } else {
+                        sub = extractCleanSubFromBrowser(localSub);
+                      }
                     }
                   }
                 } catch {}
@@ -203,7 +224,9 @@ export const NotificationTestView: React.FC<NotificationTestViewProps> = ({
                         showToast("❌ プッシュサーバーへ接続できませんでした");
                         return;
                       }
-                      if (!res.ok) {
+                      if (res.ok) {
+                        showToast("✅ Pushサーバーへの送信は成功しました（通知が表示されない場合は端末の通知設定またはiPad PWAの再読み込みをご確認ください）");
+                      } else {
                         let errorMsg = "";
                         try {
                           const text = await res.text();
@@ -219,7 +242,7 @@ export const NotificationTestView: React.FC<NotificationTestViewProps> = ({
                         if (res.status === 410 || errorMsg.includes("expired") || errorMsg.includes("gone") || errorMsg.includes("invalid")) {
                           showToast("❌ 送信失敗: 古いまたは無効な購読です。「24時間バックグラウンド通知を有効にする」をもう一度タップして、最新の鍵で購読を更新してください！ ⚠️");
                         } else {
-                          showToast(`❌ プッシュ送信エラー: ${errorMsg}`);
+                          showToast(`❌ プッシュ送信エラー (${res.status}): ${errorMsg}`);
                         }
                       }
                     })
