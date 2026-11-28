@@ -882,6 +882,9 @@ if (!isFirebaseFunction) {
         },
         appType: "spa",
       });
+      app.use("/api", (req, res, next) => {
+        next();
+      });
       app.use(vite.middlewares);
     } else {
       const distPath = path.join(process.cwd(), "dist");
