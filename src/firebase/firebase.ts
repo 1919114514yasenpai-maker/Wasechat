@@ -38,10 +38,9 @@ const APP_CHECK_SITE_KEY =
 export const appCheck: AppCheck | null = (() => {
   if (typeof window === "undefined" || !APP_CHECK_SITE_KEY) return null;
   try {
-    const debugToken =
-      typeof import.meta !== "undefined" && (import.meta as any).env?.VITE_FIREBASE_APP_CHECK_DEBUG_TOKEN;
-    if (debugToken) {
-      (window as any).FIREBASE_APPCHECK_DEBUG_TOKEN = debugToken === "true" ? true : String(debugToken);
+    // Generate a browser-local debug token; never embed a token in a bundle.
+    if (import.meta.env.DEV && import.meta.env.VITE_FIREBASE_APP_CHECK_DEBUG === "true") {
+      (window as any).FIREBASE_APPCHECK_DEBUG_TOKEN = true;
     }
     return initializeAppCheck(app, {
       provider: new ReCaptchaEnterpriseProvider(APP_CHECK_SITE_KEY),

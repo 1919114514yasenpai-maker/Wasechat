@@ -22,7 +22,7 @@ describe('Wasechat Security Fortress Rules', () => {
     testEnv = await initializeTestEnvironment({
       projectId: PROJECT_ID,
       firestore: {
-        rules: readFileSync('firestore.rules', 'utf8'),
+        rules: readFileSync(process.env.FIRESTORE_RULES_PATH ?? 'firestore.rules', 'utf8'),
         host: '127.0.0.1',
         port: 8080,
       },
@@ -35,6 +35,44 @@ describe('Wasechat Security Fortress Rules', () => {
 
   beforeEach(async () => {
     await testEnv.clearFirestore();
+  });
+
+  it.each(['pass', 'secretQuestion', 'secretAnswer', 'masterKey'])(
+    'keeps %s out of new or updated profiles',
+    async (field) => {
+      const uid = 'profile_owner_uid';
+      const profile = { id: 'profile_owner', authUid: uid, time: 1 };
+      const path = `${rootPath}/users/${profile.id}`;
+      const owner = testEnv.authenticatedContext(uid).firestore().doc(path);
+      const adminUid = 'profile_admin_uid';
+      await testEnv.withSecurityRulesDisabled(async (context) => {
+        await context.firestore().doc(`${rootPath}/admins/${adminUid}`).set({ active: true });
+      });
+      const admin = testEnv.authenticatedContext(adminUid).firestore().doc(path);
+
+      await assertFails(owner.set({ ...profile, [field]: 'synthetic-value' }));
+      await assertSucceeds(owner.set(profile));
+      await assertFails(owner.update({ [field]: 'synthetic-value' }));
+      await assertFails(admin.update({ [field]: 'synthetic-value' }));
+    },
+  );
+
+  it('allows normal profile updates and cleanup on an existing legacy profile', async () => {
+    const path = `${rootPath}/users/legacy_profile`;
+    const uid = 'legacy_profile_uid';
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await context.firestore().doc(path).set({
+        id: 'legacy_profile', authUid: uid, time: 1,
+        pass: 'synthetic-legacy-value', masterKey: 'synthetic-legacy-key',
+      });
+    });
+    const owner = testEnv.authenticatedContext(uid).firestore().doc(path);
+    await assertFails(owner.update({ pass: 'synthetic-replacement' }));
+    await assertSucceeds(owner.update({ name: 'Updated profile' }));
+    await assertSucceeds(owner.set({ id: 'legacy_profile', authUid: uid, time: 1, name: 'Clean profile' }));
+    const profile = (await owner.get()).data();
+    expect(profile).not.toHaveProperty('pass');
+    expect(profile).not.toHaveProperty('masterKey');
   });
 
   // [1] Identity Spoofing (なりすましユーザー登録)
@@ -1077,6 +1115,3 @@ describe('Wasechat Security Fortress Rules', () => {
     }));
   });
 });
-
-
-

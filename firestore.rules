@@ -157,6 +157,18 @@ service cloud.firestore {
              (!('mutedRooms' in data) || (data.mutedRooms is map && data.mutedRooms.size() <= 200));
     }
 
+    function legacyProfileSecretFields() {
+      return ['pass', 'secretQuestion', 'secretAnswer', 'masterKey'];
+    }
+
+    // Keep unrelated updates compatible while legacy records are cleaned up.
+    // Only removal is allowed; new or changed secrets belong in users_secrets.
+    function doesNotWriteLegacyProfileSecrets() {
+      let changes = incoming().diff(existing());
+      return !changes.addedKeys().hasAny(legacyProfileSecretFields()) &&
+             !changes.changedKeys().hasAny(legacyProfileSecretFields());
+    }
+
     function isValidAdminUserUpdate(data) {
       return (!('id' in data) || data.id == null || (data.id is string && data.id.size() <= 48 && data.id.matches('^[a-zA-Z0-9_\\-]+$'))) &&
              (!('isOfficial' in data) || data.isOfficial is bool) &&
@@ -599,6 +611,7 @@ service cloud.firestore {
         allow create: if isSignedIn() &&
                          isValidId(userId) &&
                          isValidUser(incoming()) &&
+                         !incoming().keys().hasAny(legacyProfileSecretFields()) &&
                          userId == incoming().id &&
                          incoming().authUid == request.auth.uid &&
                          !('isAdmin' in incoming()) &&
@@ -608,6 +621,7 @@ service cloud.firestore {
                          (!('coins' in incoming()) || (incoming().coins is number && incoming().coins >= 0 && incoming().coins <= 50));
         allow update: if isSignedIn() &&
                          isValidId(userId) &&
+                         doesNotWriteLegacyProfileSecrets() &&
                          (!('id' in existing()) || existing().id == null || incoming().id == existing().id) && (
           // Admin override (also supports legacy user docs that may predate newer schema fields)
           (isAdmin(appId) && isValidAdminUserUpdate(incoming())) ||
@@ -675,7 +689,8 @@ service cloud.firestore {
               'passkeys', 'roleName', 'roleColor', 'roles', 'subIntro', 'authUid', 'authUids', 'email', 'authProvider',
               'isMigrated', 'disabledLegacyLogin', 'coins', 'unlockedStickers', 'unlockedThemes', 'unlockedTemplates',
               'unlockedFrames', 'appliedTweetFrameId', 'appliedBlogFrameId',
-              'following', 'timelineVisibility', 'mutedRooms'
+               'following', 'timelineVisibility', 'mutedRooms',
+               'pass', 'secretQuestion', 'secretAnswer', 'masterKey'
             ])) ||
           // Verified-email cross-device ownership sync: preserves existing authUids and requires Firebase-verified matching email
           (request.auth.token.firebase.sign_in_provider != 'anonymous' &&
