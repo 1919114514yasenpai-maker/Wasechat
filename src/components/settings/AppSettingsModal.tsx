@@ -85,6 +85,9 @@ export interface AppSettingsModalProps {
   onOpenProfile: () => void;
   onOpenBugReport: () => void;
   onOpenPolicyDoc: (doc: 'terms' | 'privacy') => void;
+  mode?: 'modal' | 'page';
+  initialTab?: 'general' | 'notifications';
+  notificationTestSection?: React.ReactNode;
 }
 
 export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
@@ -148,7 +151,15 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   onOpenProfile,
   onOpenBugReport,
   onOpenPolicyDoc,
+  mode = 'modal',
+  initialTab = 'general',
+  notificationTestSection,
 }) => {
+  const [activeSettingsTab, setActiveSettingsTab] = React.useState<'general' | 'notifications'>(initialTab);
+  React.useEffect(() => {
+    setActiveSettingsTab(initialTab);
+  }, [initialTab]);
+
   const knownUids = Array.from(
     new Set(
       [
@@ -165,16 +176,49 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   const hasEmailProvider = Boolean(currentUser?.providerData?.some((p: any) => p.providerId === 'password'));
 
   const availableThemes = shopThemes.length > 0 ? shopThemes : DEFAULT_THEMES;
+  const isPageMode = mode === 'page';
 
-  return (
-    <div className="fixed inset-0 bg-black/85 flex items-center justify-center z-[250] p-4 animate-fadeIn">
-      <div className={`p-6 rounded-3xl w-full max-w-md shadow-2xl flex flex-col max-h-[90dvh] border ${styles.bgCard} ${styles.borderMain}`} style={customCardStyle}>
+  const cardInner = (
+    <>
         <div className={`flex justify-between items-center border-b pb-3 mb-4 shrink-0 ${styles.borderMain}`}>
-          <h3 className="font-extrabold text-base flex items-center gap-2"><Icon name="Settings" /> アプリ設定</h3>
-          <button onClick={onClose} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"><Icon name="X" /></button>
+          <h3 className="font-extrabold text-base sm:text-lg flex items-center gap-2"><Icon name="Settings" /> アプリ設定</h3>
+          {!isPageMode && (
+            <button onClick={onClose} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"><Icon name="X" /></button>
+          )}
         </div>
 
-        <div className="space-y-4 overflow-y-auto pr-2 flex-1 min-h-0">
+        {notificationTestSection && (
+          <div className={`grid grid-cols-2 gap-1.5 p-1 rounded-2xl mb-4 shrink-0 border ${styles.borderMain} ${theme === 'dark' ? 'bg-slate-800/70' : 'bg-slate-100'}`}>
+            <button
+              type="button"
+              onClick={() => setActiveSettingsTab('general')}
+              className={`py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 border-0 cursor-pointer transition ${
+                activeSettingsTab === 'general'
+                  ? 'bg-purple-600 text-white shadow-sm'
+                  : 'bg-transparent text-slate-500 dark:text-slate-300 hover:text-purple-500'
+              }`}
+            >
+              <Icon name="Settings" size={14} /> 基本・セキュリティ
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSettingsTab('notifications')}
+              className={`py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 border-0 cursor-pointer transition ${
+                activeSettingsTab === 'notifications'
+                  ? 'bg-purple-600 text-white shadow-sm'
+                  : 'bg-transparent text-slate-500 dark:text-slate-300 hover:text-purple-500'
+              }`}
+            >
+              <Icon name="BellRing" size={14} /> 通知テスト・連携
+            </button>
+          </div>
+        )}
+
+        <div className={`space-y-4 ${isPageMode ? '' : 'overflow-y-auto pr-2 flex-1 min-h-0'}`}>
+          {activeSettingsTab === 'notifications' && notificationTestSection ? (
+            notificationTestSection
+          ) : (
+            <>
           <div className="p-4 bg-purple-500/10 border border-purple-500/20 rounded-2xl flex flex-col items-center text-center space-y-2">
             <div className="w-12 h-12 bg-purple-600 rounded-full flex items-center justify-center text-white mb-1">
               <Icon name="Share2" size={24} />
@@ -714,7 +758,26 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
               プライバシーポリシー
             </a>
           </div>
+            </>
+          )}
         </div>
+    </>
+  );
+
+  if (isPageMode) {
+    return (
+      <div className="flex-1 overflow-y-auto animate-fadeIn p-3 sm:p-5 md:p-8 w-full min-h-0">
+        <div className={`max-w-3xl mx-auto p-5 sm:p-6 rounded-3xl shadow-xl border flex flex-col ${styles.bgCard} ${styles.borderMain}`} style={customCardStyle}>
+          {cardInner}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="fixed inset-0 bg-black/85 flex items-center justify-center z-[250] p-4 animate-fadeIn">
+      <div className={`p-6 rounded-3xl w-full max-w-md shadow-2xl flex flex-col max-h-[90dvh] border ${styles.bgCard} ${styles.borderMain}`} style={customCardStyle}>
+        {cardInner}
       </div>
     </div>
   );

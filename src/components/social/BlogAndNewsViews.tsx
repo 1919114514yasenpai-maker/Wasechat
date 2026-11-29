@@ -106,7 +106,7 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
       <div className="max-w-2xl mx-auto space-y-4">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <h2 className="text-xl font-black flex items-center gap-2">
-            <Icon name="Edit3" /> ブログを書く
+            <Icon name="Edit3" /> 発信する（記事を書く）
             {editingDraftId && (
               <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500">
                 下書き編集中
@@ -738,7 +738,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
         ) : (
           <div className="space-y-6">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <h2 className="text-xl font-black flex items-center gap-2"><Icon name="BookOpen" /> ブログ</h2>
+              <h2 className="text-xl font-black flex items-center gap-2"><Icon name="BookOpen" /> 発信する</h2>
               <div className="flex items-center gap-2">
                 {scheduledCount > 0 && onOpenScheduledModal && (
                   <button
@@ -762,7 +762,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
                 )}
                 <button onClick={onWriteBlog} className="p-2.5 bg-purple-600/10 text-purple-600 rounded-xl hover:bg-purple-600/20 transition-colors border-0 cursor-pointer flex items-center gap-1.5 text-xs font-black">
                   <Icon name="Edit3" size={18} />
-                  <span className="hidden sm:inline">書く</span>
+                  <span className="hidden sm:inline">発信する</span>
                 </button>
               </div>
             </div>

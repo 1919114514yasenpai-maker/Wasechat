@@ -372,8 +372,8 @@ const compressImage = (base64Str: string, isLowData = false): Promise<string> =>
       const canvas = document.createElement("canvas");
       let width = img.width;
       let height = img.height;
-      const MAX_WIDTH = isLowData ? 480 : 720;
-      const MAX_HEIGHT = isLowData ? 480 : 720;
+      const MAX_WIDTH = isLowData ? 400 : 600;
+      const MAX_HEIGHT = isLowData ? 400 : 600;
 
       if (width > height) {
         if (width > MAX_WIDTH) {
@@ -396,7 +396,7 @@ const compressImage = (base64Str: string, isLowData = false): Promise<string> =>
         ctx.drawImage(img, 0, 0, width, height);
       }
       const mime = supportsWebpEncoding() ? 'image/webp' : 'image/jpeg';
-      const quality = isLowData ? 0.48 : 0.62;
+      const quality = isLowData ? 0.40 : 0.54;
       let compressed = canvas.toDataURL(mime, quality);
       if (mime === 'image/webp' && compressed.length > base64Str.length) {
         compressed = canvas.toDataURL('image/jpeg', quality);
@@ -2864,9 +2864,9 @@ export default function App() {
       console.warn("oQ Warning/Fallback:", qName, err);
     });
 
-    const rQ = fb.query(getColRef('replies'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 15 : 35));
-    const sQ = fb.query(getColRef('stories'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 6 : 15));
-    const nQ = fb.query(getColRef('news'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 6 : 20));
+    const rQ = fb.query(getColRef('replies'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 10 : 30));
+    const sQ = fb.query(getColRef('stories'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 5 : 12));
+    const nQ = fb.query(getColRef('news'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 5 : 15));
 
     const u1_s = oQ(sQ, (list) => {
       (async () => {
@@ -2929,7 +2929,7 @@ export default function App() {
   useEffect(() => {
     if (!isDbReady || !currentUser) return;
     timelineFetchStartRef.current = Date.now();
-    const limitCount = (lowDataMode ? 12 : 25) + timelineLimitBoost;
+    const limitCount = (lowDataMode ? 10 : 20) + timelineLimitBoost;
     let publicItems: any[] = [];
     let mineItems: any[] = [];
 
@@ -3009,7 +3009,7 @@ export default function App() {
         getColRef('timeline'),
         fb.where('u', '==', loginUser.id),
         fb.orderBy(fb.documentId()),
-        fb.limitToLast(lowDataMode ? 12 : 25)
+        fb.limitToLast(lowDataMode ? 10 : 20)
       );
       unsubMine = fb.onSnap(
         tMineQ,
@@ -3037,7 +3037,7 @@ export default function App() {
   // ブログは「ブログ」画面を開いている時だけ購読する（初回起動時の大容量通信を削減）
   useEffect(() => {
     if (!isDbReady || !currentUser || room !== 'blog_view') return;
-    const bQ = fb.query(getColRef('blogs'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 8 : 15));
+    const bQ = fb.query(getColRef('blogs'), fb.orderBy('time', 'desc'), fb.limit(lowDataMode ? 6 : 12));
     const unsubBlogs = fb.onSnap(bQ, (snap: any) => {
       const list: any[] = [];
       let localDeleted: string[] = [];
@@ -3068,6 +3068,7 @@ export default function App() {
     const needsShopCatalog =
       room === 'shop' ||
       room === 'sticker_maker' ||
+      room === 'settings_page' ||
       isStickerMenuOpen ||
       isTweetStickerMenuOpen ||
       isSettingsOpen ||
@@ -10712,6 +10713,7 @@ export default function App() {
     let passBase = true;
     if (timelineTab === 'following') passBase = (t.u === loginUser?.id || myFollowingList.includes(t.u));
     if (timelineTab === 'recommended') passBase = (t.likes && Object.keys(t.likes).length > 0);
+    if (timelineTab === 'media') passBase = isVideoMediaSrc(t.img);
     
     if (!passBase) return false;
     if (selectedHashTag && !(t.t && t.t.includes(selectedHashTag)) && !(t.challengeTag && `#${t.challengeTag}` === selectedHashTag)) return false;
@@ -10806,7 +10808,7 @@ export default function App() {
             : isPinned
             ? 'border-2 border-purple-500/80 shadow-lg bg-purple-500/5'
             : ''
-        } transition-all duration-300 rounded-2xl p-5 flex flex-col justify-between w-full relative animate-fadeIn mb-3.5`}
+        } transition-all duration-300 rounded-2xl p-5 flex flex-col justify-between w-full relative animate-fadeIn mb-3.5 [content-visibility:auto] [contain-intrinsic-size:auto_220px]`}
         style={{ ...getCustomInlineStyle('card'), ...(cardFrameStyle || {}) }}
       >
         {isMentioningMe && (
@@ -10957,7 +10959,7 @@ export default function App() {
           {t.isSticker ? (
             <div className="mb-4 pl-1">
               {t.t.startsWith('data:') ? (
-                sanitizeImageSrc(t.t) ? <img src={sanitizeImageSrc(t.t)!} className="max-w-[120px] rounded-lg" referrerPolicy="no-referrer" /> : null
+                sanitizeImageSrc(t.t) ? <img src={sanitizeImageSrc(t.t)!} loading="lazy" decoding="async" className="max-w-[120px] rounded-lg" referrerPolicy="no-referrer" /> : null
               ) : (
                 <span className={`${isSingleEmoji(t.t) ? 'text-5xl' : 'text-sm font-black bg-purple-100/40 dark:bg-purple-950/20 text-purple-600 dark:text-purple-400 px-3 py-2 rounded-xl border border-purple-200/30 dark:border-purple-800/20'} select-none inline-block`}>
                   {t.t}
@@ -10982,7 +10984,7 @@ export default function App() {
                     src={safeVid}
                     controls
                     playsInline
-                    preload="metadata"
+                    preload={lowDataMode ? 'none' : 'metadata'}
                     className="w-full max-h-[420px] rounded-xl bg-black"
                   />
                 </div>
@@ -11522,15 +11524,19 @@ export default function App() {
                 setSelectedBlog(null);
               }}
               className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${isTalksHubActive ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg}`}
-              title={isOfficialAccount ? "トーク・友達" : "トーク・友達（DM・個室・公開・スレッド）"}
+              title={isOfficialAccount ? "つながる" : "つながる（DM・個室・公開・スレッド）"}
             >
               <Icon name="MessageSquare" size={18} />
               {renderUnreadBadge(unreadTalksHub, "absolute -top-1 -right-1")}
             </button>
 
-            {[{i:'timeline',n:'Sparkles',l:'タイムライン'},{i:'reels',n:'Tv',l:'画像・動画リール'},{i:'blog_view',n:'BookOpen',l:'ブログ'},{i:'news',n:'Megaphone',l:'公式ニュース'},{i:'shop',n:'Store',l:'着せ替え・スタンプ'},{i:'notification_test',n:'BellRing',l:'iPad通知テスト'}]
+            {[{i:'timeline',n:'Sparkles',l:'見つける'},{i:'blog_view',n:'BookOpen',l:'発信する'},{i:'news',n:'Megaphone',l:'公式ニュース'},{i:'shop',n:'Store',l:'着せ替え・スタンプ'},{i:'settings_page',n:'Settings',l:'設定'}]
               .map(m => {
-                const isActive = m.i === 'timeline' ? (room === 'timeline' && timelineTab !== 'bookmarks') : room === m.i;
+                const isActive = m.i === 'timeline'
+                  ? (room === 'timeline' && timelineTab !== 'bookmarks')
+                  : m.i === 'settings_page'
+                  ? (room === 'settings_page' || room === 'notification_test')
+                  : room === m.i;
                 return (
                   <button
                     key={m.i}
@@ -11570,7 +11576,7 @@ export default function App() {
                 </span>
               )}
             </button>
-            <button onClick={() => { setIsSettingsOpen(true); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`} title="設定・シェア"><Icon name="Settings" size={18} /></button>
+            <button onClick={() => { handleShareApp(); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`} title="アプリをシェア"><Icon name="Share2" size={18} /></button>
             {isAdmin && <button onClick={() => { setRoom('admin_settings'); setIsMobileSidebarOpen(false); }} className={`p-2.5 rounded-xl flex items-center justify-center transition ${room === 'admin_settings' ? activeBg : linkTextTheme + ' ' + hoverBg}`} title="管理者設定"><Icon name="Shield" size={18} /></button>}
           </div>
 
@@ -11643,7 +11649,7 @@ export default function App() {
                 <span className="flex items-center gap-2.5 min-w-0 truncate">
                   <Icon name="MessageSquare" className="shrink-0" />
                   <span className="truncate">
-                    トーク・友達
+                    つながる
                     {!isOfficialAccount && (
                       <span className="ml-1 text-[9.5px] font-bold opacity-65">（DM・個室・公開・スレ）</span>
                     )}
@@ -11652,8 +11658,12 @@ export default function App() {
                 {renderUnreadBadge(unreadTalksHub)}
               </button>
 
-              {[{i:'timeline',n:'Sparkles',l:'タイムライン'},{i:'reels',n:'Tv',l:'画像・動画リール'},{i:'blog_view',n:'BookOpen',l:'ブログ'},{i:'news',n:'Megaphone',l:'公式ニュース'},{i:'shop',n:'Store',l:'着せ替え・スタンプ'},{i:'notification_test',n:'BellRing',l:'iPad通知テスト'}].map(m=>{
-                const isActive = m.i === 'timeline' ? (room === 'timeline' && timelineTab !== 'bookmarks') : room === m.i;
+              {[{i:'timeline',n:'Sparkles',l:'見つける'},{i:'blog_view',n:'BookOpen',l:'発信する'},{i:'news',n:'Megaphone',l:'公式ニュース'},{i:'shop',n:'Store',l:'着せ替え・スタンプ'},{i:'settings_page',n:'Settings',l:'設定'}].map(m=>{
+                const isActive = m.i === 'timeline'
+                  ? (room === 'timeline' && timelineTab !== 'bookmarks')
+                  : m.i === 'settings_page'
+                  ? (room === 'settings_page' || room === 'notification_test')
+                  : room === m.i;
                 return (
                   <button
                     key={m.i}
@@ -11726,7 +11736,7 @@ export default function App() {
                   )}
                 </button>
 
-                <button onClick={()=>{setIsSettingsOpen(true);setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${linkTextTheme} ${hoverBg}`}><Icon name="Settings" /> 設定・シェア</button>
+                <button onClick={()=>{handleShareApp();setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${linkTextTheme} ${hoverBg}`}><Icon name="Share2" /> アプリをシェア</button>
 
                 {isAdmin && <button onClick={()=>{setRoom('admin_settings');setIsMobileSidebarOpen(false);}} className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${room==='admin_settings' ? activeBg : linkTextTheme + ' ' + hoverBg}`}><Icon name="Shield" /> 管理者設定</button>}
               </div>
@@ -11765,6 +11775,134 @@ export default function App() {
     (room === 'public' || room === 'public_24h' || room.startsWith('room_') || (room.startsWith('pri_') && room !== 'private_rooms') || room.startsWith('dm_') || (!!publicRooms[room] && room !== 'public_rooms') || (!!threadRooms[room] && room !== 'thread_rooms'));
 
   const isPollGiftRoom = room.startsWith('dm_') || (room.startsWith('pri_') && room !== 'private_rooms');
+
+  const notificationTestNode = (
+    <Suspense fallback={<div className="py-8 text-center text-xs font-bold text-slate-400">読み込み中...</div>}>
+      <NotificationTestView
+        embedded
+        appId={appId}
+        styles={styles}
+        customCardStyle={getCustomInlineStyle('card')}
+        customBgStyle={getCustomInlineStyle('bg')}
+        customPrimaryStyle={getCustomInlineStyle('primary')}
+        loginUser={loginUser}
+        notifPermission={notifPermission}
+        setNotifPermission={setNotifPermission}
+        requestNotificationPermissionSafely={requestNotificationPermissionSafely}
+        subscribeToWebPush={subscribeToWebPush}
+        showOsNotificationSafely={showOsNotificationSafely}
+        extractCleanSubFromBrowser={extractCleanSubFromBrowser}
+        extractValidPushSubscriptions={extractValidPushSubscriptions}
+        postPushPayloadWithFailover={postPushPayloadWithFailover}
+        expectedVapidPublicKey={VAPID_PUBLIC_KEY}
+        showToast={showToast}
+      />
+    </Suspense>
+  );
+
+  const appSettingsSharedProps = {
+    theme,
+    styles,
+    customCardStyle: getCustomInlineStyle('card'),
+    handleShareApp,
+    notificationDuration,
+    onChangeNotificationDuration: (v: number) => {
+      setNotificationDuration(v);
+      safeStorage.setItem('wase_toast_duration', String(v));
+      showToast(`通知の表示時間を${v / 1000}秒に変更しました`);
+    },
+    loginUser,
+    activeUserAuthRecord,
+    isPending,
+    handleUpdateTimelineVisibility,
+    currentUser,
+    settingsEmailInput,
+    setSettingsEmailInput,
+    settingsEmailPassInput,
+    setSettingsEmailPassInput,
+    settingsLinkError,
+    settingsLinkSuccess,
+    handleLinkCurrentAccountWithEmail,
+    handleLinkCurrentAccountWithGoogle,
+    onSendVerifyEmail: async () => {
+      try {
+        await fb.sendVerifyEmail(currentUser);
+        showToast(`確認メールを ${currentUser.email} に送信しました 📧`);
+      } catch (err: any) {
+        showToast("確認メール送信エラー: " + (err.message || String(err)));
+      }
+    },
+    savedSecretQuestionLabel,
+    settingsSecretQuestion,
+    setSettingsSecretQuestion,
+    settingsSecretAnswer,
+    setSettingsSecretAnswer,
+    showSettingsSecretAnswer,
+    setShowSettingsSecretAnswer,
+    onSaveSecretQuestion: async () => {
+      const q = settingsSecretQuestion.trim();
+      const a = settingsSecretAnswer.trim();
+      if (!q || !a) return showToast('質問と回答を入力してください');
+      if (!ensureUidOwnershipForWrite('秘密の質問設定')) return;
+      setIsPending(true);
+      try {
+        await fb.setDoc(
+          getDocRef('users_secrets', loginUser.id),
+          { secretQuestion: q, secretAnswer: hashNewInput(a) },
+          { merge: true }
+        );
+        setSavedSecretQuestionLabel(q);
+        setSettingsSecretQuestion('');
+        setSettingsSecretAnswer('');
+        showToast('秘密の質問を設定しました！');
+      } catch (e: any) {
+        showToast(formatFirestoreWriteError(e, '秘密の質問の設定に失敗しました。'));
+      } finally {
+        setIsPending(false);
+      }
+    },
+    savedPasskeys,
+    passkeyAttachmentMode,
+    setPasskeyAttachmentMode,
+    handleRegisterPasskey,
+    handleDeletePasskey,
+    shopThemes,
+    activeCustomTheme,
+    onToggleCustomTheme: (themeItem: any, isApplied: boolean) => {
+      if (isApplied) {
+        setActiveCustomTheme(null);
+        safeStorage.removeItem('wasechat_custom_theme');
+        showToast('着せ替えを解除しました');
+      } else {
+        setActiveCustomTheme(themeItem);
+        safeStorage.setItem('wasechat_custom_theme', JSON.stringify(themeItem));
+        showToast(`${themeItem.name}を適用しました`);
+      }
+    },
+    toggleTheme,
+    lowDataMode,
+    toggleLowDataMode,
+    myE2eeKeyPair,
+    e2eeAutoSyncStatus,
+    e2eeCloudVault,
+    e2eeVaultBusy,
+    e2eeVaultPassphrase,
+    setE2eeVaultPassphrase,
+    showE2eeVaultPass,
+    setShowE2eeVaultPass,
+    e2eeBackupImportInput,
+    setE2eeBackupImportInput,
+    handleDeleteKeyVaultFromCloud,
+    handleCheckCloudVaultStatus,
+    handleCopyE2eeText,
+    handleBackupKeyVaultToCloud,
+    handleRestoreKeyVaultFromCloud,
+    handleExportE2eeBackup,
+    handleImportE2eeBackup,
+    onOpenBugReport: () => setIsBugReportModalOpen(true),
+    onOpenPolicyDoc: (doc: 'terms' | 'privacy') => setActivePolicyDoc(doc),
+    notificationTestSection: notificationTestNode,
+  };
 
   return (
     <div className={`fixed inset-0 pwa-app-shell flex overflow-hidden ${styles.bgMain} font-sans transition-colors duration-300`} style={getCustomInlineStyle('bg')}>
@@ -11809,15 +11947,17 @@ export default function App() {
               )}
               <button onClick={()=>setIsMobileSidebarOpen(true)} className={`${isChatRoom ? 'hidden' : 'md:hidden flex'} p-1.5 sm:p-2 rounded-xl border border-purple-500 bg-[#7c3aed] hover:bg-purple-700 text-white transition shadow-md items-center justify-center font-bold shrink-0`} style={getCustomInlineStyle('primary')} aria-label="メニュー"><Icon name="Menu" size={17}/></button>
               <div className="font-black text-sm sm:text-[16px] tracking-wide truncate min-w-0">
-                {room==='timeline'?(timelineTab==='bookmarks'?'ブックマーク':'タイムライン')
-                :room==='messages'?'トーク・友達'
-                :room==='public_rooms'?'トーク・友達'
-                :room==='thread_rooms'?'トーク・友達'
-                :room==='private_rooms'?'トーク・友達'
+                {room==='timeline'?(timelineTab==='bookmarks'?'ブックマーク':'見つける')
+                :room==='messages'?'つながる'
+                :room==='public_rooms'?'つながる'
+                :room==='thread_rooms'?'つながる'
+                :room==='private_rooms'?'つながる'
+                :room==='reels'?'見つける'
+                :room==='blog_view'?'発信する'
+                :room==='settings_page' || room==='notification_test'?'設定'
                 :room==='shop'?'ショップ'
                 :room==='news'?'公式ニュース'
                 :room==='sticker_maker'?'自作スタンプスタジオ'
-                :room==='notification_test'?'iPad通知テスト'
                 :resolveRoomDisplayName(room)||publicRooms[room]||threadRooms[room]||'トークルーム'}
               </div>
             </div>
@@ -12064,12 +12204,35 @@ export default function App() {
                     <button onClick={()=>setTimelineTab('all')} className={`flex-1 min-w-[78px] pb-3 transition-all border-b-2 flex items-center justify-center gap-1 whitespace-nowrap ${timelineTab==='all'?'border-purple-600 text-purple-600 dark:text-purple-400 font-bold':'border-transparent text-slate-400'}`} style={timelineTab==='all'?getCustomInlineStyle('primaryBorder'):{}}><Icon name="Globe" size={12}/>すべて</button>
                     <button onClick={()=>setTimelineTab('recommended')} className={`flex-1 min-w-[74px] pb-3 transition-all border-b-2 flex items-center justify-center gap-1 whitespace-nowrap ${timelineTab==='recommended'?'border-purple-600 text-purple-600 dark:text-purple-400 font-bold':'border-transparent text-slate-400'}`} style={timelineTab==='recommended'?getCustomInlineStyle('primaryBorder'):{}}><Icon name="Sparkles" size={12}/>おすすめ</button>
                     <button onClick={()=>setTimelineTab('following')} className={`flex-1 min-w-[92px] pb-3 transition-all border-b-2 flex items-center justify-center gap-1 whitespace-nowrap ${timelineTab==='following'?'border-purple-600 text-purple-600 dark:text-purple-400 font-bold':'border-transparent text-slate-400'}`} style={timelineTab==='following'?getCustomInlineStyle('primaryBorder'):{}}><Icon name="Heart" size={12}/>フォロー中 ({myFollowingList.length})</button>
+                    <button onClick={()=>setTimelineTab('media')} className={`flex-1 min-w-[74px] pb-3 transition-all border-b-2 flex items-center justify-center gap-1 whitespace-nowrap ${timelineTab==='media'?'border-purple-600 text-purple-600 dark:text-purple-400 font-bold':'border-transparent text-slate-400'}`} style={timelineTab==='media'?getCustomInlineStyle('primaryBorder'):{}}><Icon name="Tv" size={12}/>動画・リール</button>
                   </div>
                 </div>
               )}
 
-              {/* 検索フォーム + 鍵垢公開範囲 */}
-              <div className={`p-3 border-b shrink-0 z-10 ${styles.headerClass} bg-slate-50/50 dark:bg-slate-905_opacity/10`} style={getCustomInlineStyle('card')}>
+              {timelineTab === 'media' ? (
+                <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">リールを読み込み中...</div>}>
+                  <ReelsView
+                    tweets={tweets}
+                    deletedDocIds={deletedDocIds}
+                    loginUser={loginUser}
+                    dbUsers={dbUsers}
+                    lowDataMode={lowDataMode}
+                    revealedImageIds={revealedImageIds}
+                    setRevealedImageIds={setRevealedImageIds}
+                    setSelectedReelTweet={setSelectedReelTweet}
+                    onOpenImagePost={() => { setIsTweetFormOpen(true); setIsAnonymousPost(false); }}
+                    renderAvatarBox={renderAvatarBox}
+                    estimateDataUrlKb={estimateDataUrlKb}
+                    getCustomInlineStyle={getCustomInlineStyle}
+                    shopFrames={shopFrames}
+                    shopStickerPacks={shopStickerPacks}
+                    theme={theme}
+                  />
+                </Suspense>
+              ) : (
+                <>
+                  {/* 検索フォーム + 鍵垢公開範囲 */}
+                  <div className={`p-3 border-b shrink-0 z-10 ${styles.headerClass} bg-slate-50/50 dark:bg-slate-905_opacity/10`} style={getCustomInlineStyle('card')}>
                 <div className="max-w-xl mx-auto flex items-center gap-2">
                   <div className="relative flex-1 flex items-center min-w-0">
                     <span className="absolute left-3 text-slate-400"><Icon name="Search" size={14} /></span>
@@ -12566,7 +12729,7 @@ export default function App() {
                       })()}
                       {filteredTweets.filter(t => t.id !== pinnedTweetId).map(t => renderTweetCard(t, false))}
                       {filteredTweets.length===0 && <div className="text-center py-16 text-xs text-slate-400">投稿がありません。</div>}
-                      {tweets.length >= (lowDataMode ? 12 : 25) + timelineLimitBoost && (
+                      {tweets.length >= (lowDataMode ? 10 : 20) + timelineLimitBoost && (
                         <div className="flex justify-center pt-2 pb-4">
                           <button
                             type="button"
@@ -12591,6 +12754,8 @@ export default function App() {
                   <Icon name="ArrowUp" size={20} />
                 </button>
               </div>
+                </>
+              )}
             </div>
           )}
 
@@ -13778,32 +13943,21 @@ export default function App() {
                 setTheme={setTheme}
                 showToast={showToast}
                 onBackToHome={() => setRoom('timeline')}
-                onOpenSettings={() => setIsSettingsOpen(true)}
+                onOpenSettings={() => setRoom('settings_page')}
                 shopStickerPacks={shopStickerPacks}
                 shopThemes={shopThemes}
               />
             </Suspense>
           )}
 
-          {room === 'notification_test' && (
-            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">読み込み中...</div>}>
-              <NotificationTestView
-                appId={appId}
-                styles={styles}
-                customCardStyle={getCustomInlineStyle('card')}
-                customBgStyle={getCustomInlineStyle('bg')}
-                customPrimaryStyle={getCustomInlineStyle('primary')}
-                loginUser={loginUser}
-                notifPermission={notifPermission}
-                setNotifPermission={setNotifPermission}
-                requestNotificationPermissionSafely={requestNotificationPermissionSafely}
-                subscribeToWebPush={subscribeToWebPush}
-                showOsNotificationSafely={showOsNotificationSafely}
-                extractCleanSubFromBrowser={extractCleanSubFromBrowser}
-                extractValidPushSubscriptions={extractValidPushSubscriptions}
-                postPushPayloadWithFailover={postPushPayloadWithFailover}
-                expectedVapidPublicKey={VAPID_PUBLIC_KEY}
-                showToast={showToast}
+          {(room === 'settings_page' || room === 'notification_test') && (
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">設定を読み込み中...</div>}>
+              <AppSettingsModal
+                mode="page"
+                initialTab={room === 'notification_test' ? 'notifications' : 'general'}
+                {...appSettingsSharedProps}
+                onClose={() => setRoom('timeline')}
+                onOpenProfile={() => setProfileTarget(loginUser?.id)}
               />
             </Suspense>
           )}
@@ -13867,7 +14021,7 @@ export default function App() {
                 pendingScheduledMessageCount={scheduledPosts.filter((it) => it.kind === 'message').length}
                 onOpenScheduledModal={() => setIsScheduledModalOpen(true)}
                 e2eeNeedsRestore={e2eeAutoSyncStatus === 'needs_passphrase'}
-                onOpenE2eeRestore={() => setIsSettingsOpen(true)}
+                onOpenE2eeRestore={() => setRoom('settings_page')}
               />
             </Suspense>
           )}
@@ -13929,7 +14083,7 @@ export default function App() {
         </div>
 
         {/* Mobile Floating Post Button on Timeline */}
-        {room === 'timeline' && timelineTab !== 'bookmarks' && (
+        {room === 'timeline' && timelineTab !== 'bookmarks' && timelineTab !== 'media' && (
           <button
             type="button"
             onClick={() => setIsTweetFormOpen(true)}
@@ -13975,17 +14129,17 @@ export default function App() {
               style={getCustomInlineStyle('card')}
             >
               <div className="h-14 grid grid-cols-5 items-center px-1">
-                {/* 1. Home / Timeline */}
+                {/* 1. 見つける (Timeline + Reels) */}
                 <button 
                   type="button"
                   onClick={() => { setRoom('timeline'); if (timelineTab === 'bookmarks') setTimelineTab('all'); setSelectedBlog(null); }}
                   className={`flex flex-col items-center justify-center gap-0.5 h-full bg-transparent border-0 cursor-pointer ${room === 'timeline' && timelineTab !== 'bookmarks' ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
                 >
-                  <Icon name="Home" size={20} />
-                  <span className="text-[10px] leading-tight">ホーム</span>
+                  <Icon name="Sparkles" size={20} />
+                  <span className="text-[10px] leading-tight">見つける</span>
                 </button>
 
-                {/* 2. Unified Talks Hub (DM・プライベート・公開) */}
+                {/* 2. つながる (Talks Hub) */}
                 <button 
                   type="button"
                   onClick={() => { setRoom('messages'); setSelectedBlog(null); }}
@@ -13999,27 +14153,27 @@ export default function App() {
                       </span>
                     )}
                   </div>
-                  <span className="text-[10px] leading-tight">トーク</span>
+                  <span className="text-[10px] leading-tight">つながる</span>
                 </button>
 
-                {/* 3. Reels */}
-                <button 
-                  type="button"
-                  onClick={() => { setRoom('reels'); setSelectedBlog(null); }}
-                  className={`flex flex-col items-center justify-center gap-0.5 h-full bg-transparent border-0 cursor-pointer ${room === 'reels' ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
-                >
-                  <Icon name="Tv" size={20} />
-                  <span className="text-[10px] leading-tight">リール</span>
-                </button>
-
-                {/* 4. Blog */}
+                {/* 3. 発信する (Blog) */}
                 <button 
                   type="button"
                   onClick={() => { setRoom('blog_view'); setSelectedBlog(null); }}
                   className={`flex flex-col items-center justify-center gap-0.5 h-full bg-transparent border-0 cursor-pointer ${room === 'blog_view' ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
                 >
                   <Icon name="BookOpen" size={20} />
-                  <span className="text-[10px] leading-tight">ブログ</span>
+                  <span className="text-[10px] leading-tight">発信する</span>
+                </button>
+
+                {/* 4. 設定 */}
+                <button 
+                  type="button"
+                  onClick={() => { setRoom('settings_page'); setSelectedBlog(null); }}
+                  className={`flex flex-col items-center justify-center gap-0.5 h-full bg-transparent border-0 cursor-pointer ${(room === 'settings_page' || room === 'notification_test') ? 'text-purple-600 dark:text-purple-400 font-extrabold' : 'text-slate-500 dark:text-slate-400 font-medium'}`}
+                >
+                  <Icon name="Settings" size={20} />
+                  <span className="text-[10px] leading-tight">設定</span>
                 </button>
 
                 {/* 5. Menu Drawer */}
@@ -14952,111 +15106,13 @@ export default function App() {
       {isSettingsOpen && (
         <Suspense fallback={null}>
           <AppSettingsModal
-            theme={theme}
-            styles={styles}
-            customCardStyle={getCustomInlineStyle('card')}
+            mode="modal"
+            {...appSettingsSharedProps}
             onClose={() => setIsSettingsOpen(false)}
-            handleShareApp={handleShareApp}
-            notificationDuration={notificationDuration}
-            onChangeNotificationDuration={(v) => {
-              setNotificationDuration(v);
-              safeStorage.setItem('wase_toast_duration', String(v));
-              showToast(`通知の表示時間を${v / 1000}秒に変更しました`);
-            }}
-            loginUser={loginUser}
-            activeUserAuthRecord={activeUserAuthRecord}
-            isPending={isPending}
-            handleUpdateTimelineVisibility={handleUpdateTimelineVisibility}
-            currentUser={currentUser}
-            settingsEmailInput={settingsEmailInput}
-            setSettingsEmailInput={setSettingsEmailInput}
-            settingsEmailPassInput={settingsEmailPassInput}
-            setSettingsEmailPassInput={setSettingsEmailPassInput}
-            settingsLinkError={settingsLinkError}
-            settingsLinkSuccess={settingsLinkSuccess}
-            handleLinkCurrentAccountWithEmail={handleLinkCurrentAccountWithEmail}
-            handleLinkCurrentAccountWithGoogle={handleLinkCurrentAccountWithGoogle}
-            onSendVerifyEmail={async () => {
-              try {
-                await fb.sendVerifyEmail(currentUser);
-                showToast(`確認メールを ${currentUser.email} に送信しました 📧`);
-              } catch (err: any) {
-                showToast("確認メール送信エラー: " + (err.message || String(err)));
-              }
-            }}
-            savedSecretQuestionLabel={savedSecretQuestionLabel}
-            settingsSecretQuestion={settingsSecretQuestion}
-            setSettingsSecretQuestion={setSettingsSecretQuestion}
-            settingsSecretAnswer={settingsSecretAnswer}
-            setSettingsSecretAnswer={setSettingsSecretAnswer}
-            showSettingsSecretAnswer={showSettingsSecretAnswer}
-            setShowSettingsSecretAnswer={setShowSettingsSecretAnswer}
-            onSaveSecretQuestion={async () => {
-              const q = settingsSecretQuestion.trim();
-              const a = settingsSecretAnswer.trim();
-              if (!q || !a) return showToast('質問と回答を入力してください');
-              if (!ensureUidOwnershipForWrite('秘密の質問設定')) return;
-              setIsPending(true);
-              try {
-                await fb.setDoc(
-                  getDocRef('users_secrets', loginUser.id),
-                  { secretQuestion: q, secretAnswer: hashNewInput(a) },
-                  { merge: true }
-                );
-                setSavedSecretQuestionLabel(q);
-                setSettingsSecretQuestion('');
-                setSettingsSecretAnswer('');
-                showToast('秘密の質問を設定しました！');
-              } catch (e: any) {
-                showToast(formatFirestoreWriteError(e, '秘密の質問の設定に失敗しました。'));
-              } finally {
-                setIsPending(false);
-              }
-            }}
-            savedPasskeys={savedPasskeys}
-            passkeyAttachmentMode={passkeyAttachmentMode}
-            setPasskeyAttachmentMode={setPasskeyAttachmentMode}
-            handleRegisterPasskey={handleRegisterPasskey}
-            handleDeletePasskey={handleDeletePasskey}
-            shopThemes={shopThemes}
-            activeCustomTheme={activeCustomTheme}
-            onToggleCustomTheme={(themeItem, isApplied) => {
-              if (isApplied) {
-                setActiveCustomTheme(null);
-                safeStorage.removeItem('wasechat_custom_theme');
-                showToast('着せ替えを解除しました');
-              } else {
-                setActiveCustomTheme(themeItem);
-                safeStorage.setItem('wasechat_custom_theme', JSON.stringify(themeItem));
-                showToast(`${themeItem.name}を適用しました`);
-              }
-            }}
-            toggleTheme={toggleTheme}
-            lowDataMode={lowDataMode}
-            toggleLowDataMode={toggleLowDataMode}
-            myE2eeKeyPair={myE2eeKeyPair}
-            e2eeAutoSyncStatus={e2eeAutoSyncStatus}
-            e2eeCloudVault={e2eeCloudVault}
-            e2eeVaultBusy={e2eeVaultBusy}
-            e2eeVaultPassphrase={e2eeVaultPassphrase}
-            setE2eeVaultPassphrase={setE2eeVaultPassphrase}
-            showE2eeVaultPass={showE2eeVaultPass}
-            setShowE2eeVaultPass={setShowE2eeVaultPass}
-            e2eeBackupImportInput={e2eeBackupImportInput}
-            setE2eeBackupImportInput={setE2eeBackupImportInput}
-            handleDeleteKeyVaultFromCloud={handleDeleteKeyVaultFromCloud}
-            handleCheckCloudVaultStatus={handleCheckCloudVaultStatus}
-            handleCopyE2eeText={handleCopyE2eeText}
-            handleBackupKeyVaultToCloud={handleBackupKeyVaultToCloud}
-            handleRestoreKeyVaultFromCloud={handleRestoreKeyVaultFromCloud}
-            handleExportE2eeBackup={handleExportE2eeBackup}
-            handleImportE2eeBackup={handleImportE2eeBackup}
             onOpenProfile={() => {
               setIsSettingsOpen(false);
               setProfileTarget(loginUser?.id);
             }}
-            onOpenBugReport={() => setIsBugReportModalOpen(true)}
-            onOpenPolicyDoc={(doc) => setActivePolicyDoc(doc)}
           />
         </Suspense>
       )}

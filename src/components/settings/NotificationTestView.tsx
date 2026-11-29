@@ -19,6 +19,7 @@ export interface NotificationTestViewProps {
   postPushPayloadWithFailover: (payload: string, keepalive?: boolean) => Promise<Response | null>;
   expectedVapidPublicKey?: string;
   showToast: (msg: string) => void;
+  embedded?: boolean;
 }
 
 export const NotificationTestView: React.FC<NotificationTestViewProps> = ({
@@ -38,13 +39,12 @@ export const NotificationTestView: React.FC<NotificationTestViewProps> = ({
   postPushPayloadWithFailover,
   expectedVapidPublicKey,
   showToast,
+  embedded = false,
 }) => {
   const getDocRef = (colName: string, docId: string) => fb.doc(fb.db, 'artifacts', appId, 'public', 'data', colName, docId);
 
-  return (
-    <div className="flex-1 overflow-y-auto animate-fadeIn p-4 md:p-6 pb-0 md:pb-0 w-full relative min-h-0 flex flex-col">
-      <div className="max-w-3xl mx-auto w-full space-y-6 flex-1 flex flex-col pb-0">
-        <div className={`${styles.bgCard} border ${styles.borderMain} rounded-3xl p-6 shadow-xl`} style={customCardStyle}>
+  const content = (
+        <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl ${embedded ? 'p-4 sm:p-5' : 'rounded-3xl p-6 shadow-xl'}`} style={customCardStyle}>
           <div className="flex items-center gap-3 border-b pb-4 mb-4 border-slate-200 dark:border-slate-800">
             <span className="p-3 bg-gradient-to-br from-purple-500 to-indigo-600 rounded-2xl text-white shadow-lg">
               <Icon name="BellRing" size={24} />
@@ -263,6 +263,16 @@ export const NotificationTestView: React.FC<NotificationTestViewProps> = ({
             </button>
           </div>
         </div>
+  );
+
+  if (embedded) {
+    return <div className="space-y-4">{content}</div>;
+  }
+
+  return (
+    <div className="flex-1 overflow-y-auto animate-fadeIn p-4 md:p-6 pb-0 md:pb-0 w-full relative min-h-0 flex flex-col">
+      <div className="max-w-3xl mx-auto w-full space-y-6 flex-1 flex flex-col pb-0">
+        {content}
       </div>
     </div>
   );

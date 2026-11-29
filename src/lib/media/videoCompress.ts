@@ -130,7 +130,7 @@ export async function compressVideoSmart(
 ): Promise<CompressedVideoResult> {
   const {
     lowDataMode = false,
-    maxEdgePx = lowDataMode ? 854 : 1280,
+    maxEdgePx = lowDataMode ? 640 : 960,
     maxDurationSec = 120,
     onProgress,
   } = options;
@@ -238,9 +238,9 @@ export async function compressVideoSmart(
       return buildOriginalResult(width, height, durationSec);
     }
 
-    const targetEdge = lowDataMode ? Math.min(maxEdgePx, 854) : maxEdgePx;
+    const targetEdge = lowDataMode ? Math.min(maxEdgePx, 640) : maxEdgePx;
     // If video is already very small and fits within target resolution, keep original quality cleanly
-    if (originalBytes <= 1.2 * 1024 * 1024 && Math.max(width, height) <= targetEdge) {
+    if (originalBytes <= 1.0 * 1024 * 1024 && Math.max(width, height) <= targetEdge) {
       return buildOriginalResult(width, height, durationSec);
     }
 
@@ -260,11 +260,11 @@ export async function compressVideoSmart(
     }
 
     const targetFps = lowDataMode ? 24 : 30;
-    const areaRatio = (targetW * targetH) / (1280 * 720);
+    const areaRatio = (targetW * targetH) / (960 * 540);
     const videoBitsPerSecond = lowDataMode
-      ? Math.round(Math.min(750_000, Math.max(220_000, 580_000 * areaRatio)))
-      : Math.round(Math.min(1_350_000, Math.max(380_000, 950_000 * areaRatio)));
-    const audioBitsPerSecond = lowDataMode ? 48_000 : 64_000;
+      ? Math.round(Math.min(500_000, Math.max(180_000, 320_000 * areaRatio)))
+      : Math.round(Math.min(950_000, Math.max(280_000, 650_000 * areaRatio)));
+    const audioBitsPerSecond = lowDataMode ? 32_000 : 48_000;
 
     const canvasStream = canvas.captureStream(targetFps);
     const combinedTracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];

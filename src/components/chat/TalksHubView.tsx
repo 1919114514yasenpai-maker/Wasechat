@@ -196,7 +196,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
       ? '公開チャット'
       : activeTalksTab === 'thread'
       ? '公開スレッド'
-      : 'トーク・友達';
+      : 'つながる';
 
   const hiddenFriendsArr = myFriendsArr.filter((fId) => {
     const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
