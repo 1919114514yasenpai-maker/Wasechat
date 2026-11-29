@@ -839,7 +839,10 @@ service cloud.firestore {
       // -- TIMELINE --
       match /timeline/{tweetId} {
         allow get: if isSignedIn() && isValidId(tweetId) && (resource == null || isReadableTweet(appId, existing()));
-        allow list: if isSignedIn() && isReadableTweet(appId, resource.data);
+        // Queries must prove explicit public visibility or that the caller owns the author ID.
+        // Legacy visibility defaults apply only to individual document reads.
+        allow list: if isSignedIn() && (resource.data.visibility == 'public' ||
+                     ownsCustomId(appId, resource.data.u) || isAdmin(appId));
         allow create: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && ownsCustomId(appId, incoming().u);
         allow update: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && (
           (incoming().diff(existing()).affectedKeys().hasOnly(['likes']) &&
@@ -894,7 +897,11 @@ service cloud.firestore {
       // -- ROOMS --
       match /rooms/{roomId} {
         allow get: if isSignedIn() && isValidId(roomId) && (resource == null || isReadableRoom(appId, existing()));
-        allow list: if isSignedIn() && isReadableRoom(appId, resource.data);
+        // Match the public, member and creator filters used by the room list.
+        // Legacy privacy defaults apply only to individual document reads.
+        allow list: if isSignedIn() && (resource.data.isPrivate == false ||
+                     request.auth.uid in resource.data.memberUids ||
+                     ownsCustomId(appId, resource.data.creator) || isAdmin(appId));
         allow create: if isSignedIn() &&
                          isValidId(roomId) &&
                          isValidRoom(incoming()) &&

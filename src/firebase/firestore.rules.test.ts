@@ -1036,9 +1036,9 @@ describe('Wasechat Security Fortress Rules', () => {
 
     // Bob can read public post and query visibility == 'public'
     await assertSucceeds(bobCtx.firestore().doc(`${rootPath}/timeline/tweet_public`).get());
-    await assertSucceeds(
-      bobCtx.firestore().collection(`${rootPath}/timeline`).where('visibility', '==', 'public').get()
-    );
+    const publicPosts = await assertSucceeds(bobCtx.firestore().collection(`${rootPath}/timeline`)
+      .where('visibility', '==', 'public').get());
+    expect(publicPosts.docs.map((doc) => doc.id)).toEqual(['tweet_public']);
 
     // Bob cannot read Alice's mutual-only post or blanket-list all timeline docs
     await assertFails(bobCtx.firestore().doc(`${rootPath}/timeline/tweet_mutual`).get());
@@ -1046,9 +1046,9 @@ describe('Wasechat Security Fortress Rules', () => {
 
     // Author Alice and Admin can read the non-public post
     await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/timeline/tweet_mutual`).get());
-    await assertSucceeds(
-      aliceCtx.firestore().collection(`${rootPath}/timeline`).where('u', '==', 'alice').get()
-    );
+    const ownPosts = await assertSucceeds(aliceCtx.firestore().collection(`${rootPath}/timeline`)
+      .where('u', '==', 'alice').get());
+    expect(ownPosts.docs.map((doc) => doc.id).sort()).toEqual(['tweet_mutual', 'tweet_public']);
     await assertSucceeds(adminCtx.firestore().doc(`${rootPath}/timeline/tweet_mutual`).get());
   });
 
@@ -1072,31 +1072,35 @@ describe('Wasechat Security Fortress Rules', () => {
         isPrivate: true,
         passHash: 'secret_hash_value',
         creator: 'alice',
-        members: ['alice'],
-        memberUids: ['alice_uid'],
+        members: ['alice', 'bob'],
+        memberUids: ['alice_uid', 'bob_uid'],
         time: 1000
       });
     });
 
     const aliceCtx = testEnv.authenticatedContext('alice_uid');
+    const bobCtx = testEnv.authenticatedContext('bob_uid');
     const eveCtx = testEnv.authenticatedContext('eve_uid');
 
     // Eve cannot read private room or blanket-list rooms
     await assertFails(eveCtx.firestore().doc(`${rootPath}/rooms/pri_secret`).get());
     await assertFails(eveCtx.firestore().collection(`${rootPath}/rooms`).get());
     // Eve can list public rooms
-    await assertSucceeds(
-      eveCtx.firestore().collection(`${rootPath}/rooms`).where('isPrivate', '==', false).get()
-    );
-    // Member Alice can read private room and query memberUids
-    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/rooms/pri_secret`).get());
-    await assertSucceeds(
-      aliceCtx.firestore().collection(`${rootPath}/rooms`).where('memberUids', 'array-contains', 'alice_uid').get()
-    );
+    const publicRooms = await assertSucceeds(eveCtx.firestore().collection(`${rootPath}/rooms`)
+      .where('isPrivate', '==', false).get());
+    expect(publicRooms.docs.map((doc) => doc.id)).toEqual(['public_room_1']);
+    // Exercise membership independently of room creation.
+    await assertSucceeds(bobCtx.firestore().doc(`${rootPath}/rooms/pri_secret`).get());
+    const joinedRooms = await assertSucceeds(bobCtx.firestore().collection(`${rootPath}/rooms`)
+      .where('memberUids', 'array-contains', 'bob_uid').get());
+    expect(joinedRooms.docs.map((doc) => doc.id)).toEqual(['pri_secret']);
+    const createdRooms = await assertSucceeds(aliceCtx.firestore().collection(`${rootPath}/rooms`)
+      .where('creator', '==', 'alice').get());
+    expect(createdRooms.docs.map((doc) => doc.id).sort()).toEqual(['pri_secret', 'public_room_1']);
 
     // Alice cannot create a DM message omitting participantUids
-    await assertFails(aliceCtx.firestore().doc(`${rootPath}/messages/dm_msg_no_uids`).set({
-      id: 'dm_msg_no_uids',
+    await assertFails(aliceCtx.firestore().doc(`${rootPath}/messages/msg_dm_no_uids`).set({
+      id: 'msg_dm_no_uids',
       u: 'alice',
       t: 'Missing UIDs',
       time: Date.now(),
@@ -1104,8 +1108,8 @@ describe('Wasechat Security Fortress Rules', () => {
       participants: ['alice', 'bob']
     }));
     // Valid DM message with participantUids succeeds
-    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/messages/dm_msg_valid`).set({
-      id: 'dm_msg_valid',
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/messages/msg_dm_valid`).set({
+      id: 'msg_dm_valid',
       u: 'alice',
       t: 'Valid DM',
       time: Date.now(),
