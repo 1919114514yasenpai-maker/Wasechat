@@ -34,8 +34,6 @@ export interface UseAuthHandlersParams {
   setIsLinkModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
   transferIdInput: string;
   setTransferIdInput: React.Dispatch<React.SetStateAction<string>>;
-  transferPassInput: string;
-  setTransferPassInput: React.Dispatch<React.SetStateAction<string>>;
   newWaseIdInput: string;
   setNewWaseIdInput: React.Dispatch<React.SetStateAction<string>>;
 
@@ -64,9 +62,8 @@ export interface UseAuthHandlersParams {
 export function useAuthHandlers(p: UseAuthHandlersParams) {
   const syncAccountLinkViaServer = async (params: {
     idToken: string;
-    mode: 'email_sync' | 'link_self' | 'link_legacy';
+    mode: 'email_sync' | 'link_self';
     targetUserId?: string;
-    legacyPassword?: string;
     previousIdToken?: string;
   }) => {
     const resp = await fetch('/api/account/link-sync', {
@@ -78,7 +75,6 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
       body: JSON.stringify({
         mode: params.mode,
         ...(params.targetUserId ? { targetUserId: params.targetUserId } : {}),
-        ...(params.legacyPassword ? { legacyPassword: params.legacyPassword } : {}),
         ...(params.previousIdToken ? { previousIdToken: params.previousIdToken } : {}),
       }),
     });
@@ -550,9 +546,8 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
     if (!p.pendingAuthUser) return;
     p.setUiError('');
     const targetId = p.transferIdInput.trim();
-    const inputPass = p.transferPassInput.trim();
-    if (!targetId || !inputPass) {
-      p.setUiError('引き継ぎたいIDと以前のパスワードを入力してください。');
+    if (!targetId) {
+      p.setUiError('引き継ぎたいIDを入力してください。');
       return;
     }
     p.setIsPending(true);
@@ -560,9 +555,8 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
       const idToken = await p.pendingAuthUser.getIdToken();
       const res = await syncAccountLinkViaServer({
         idToken,
-        mode: 'link_legacy',
+        mode: 'link_self',
         targetUserId: targetId,
-        legacyPassword: inputPass,
       });
       const snap = await fb.getDoc(getDocRef('users', targetId));
       const baseData: any = snap.exists() ? { id: snap.id, ...snap.data() } : { id: targetId };
@@ -572,7 +566,6 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
       p.setIsLinkModalOpen(false);
       p.setPendingAuthUser(null);
       p.setTransferIdInput('');
-      p.setTransferPassInput('');
       p.showToast(`アカウントの引き継ぎが完了しました！ (@${targetId})`);
     } catch (err: any) {
       console.error('Link account error:', err);

@@ -110,38 +110,6 @@ export const hashNewInput = (str: string): string => {
   return pqSaltedHashSecret(str);
 };
 
-export const checkPassword = (inputPass: string, storedPass: string): boolean => {
-  if (!storedPass || !inputPass) return false;
-  const trimmed = inputPass.trim();
-  const raw = inputPass;
-  const stored = String(storedPass);
-  if (stored.startsWith('v4:')) {
-    return verifyPqSaltedSecret(trimmed, stored) || verifyPqSaltedSecret(raw, stored);
-  }
-  const storedLower = stored.toLowerCase();
-  if (!isSecureHashFormat(storedLower)) return false;
-
-  // 1. Legacy v3 stretched hash (SHA3-512 x 4096)
-  const pqcTrimmed = pqHashSecret(trimmed);
-  const pqcRaw = pqHashSecret(raw);
-  if (constantTimeStringEqual(storedLower, pqcTrimmed) || constantTimeStringEqual(storedLower, pqcRaw)) return true;
-
-  // 2. Legacy Salted SHA-256 (v2/v1) & pre-migration SHA-256
-  const v2Trimmed = hashSHA256('wasechat_salt_v2_' + trimmed);
-  const v2Raw = hashSHA256('wasechat_salt_v2_' + raw);
-  if (constantTimeStringEqual(storedLower, v2Trimmed) || constantTimeStringEqual(storedLower, v2Raw)) return true;
-
-  const v1Trimmed = hashSHA256('wasechat_salt_' + trimmed);
-  const v1Raw = hashSHA256('wasechat_salt_' + raw);
-  if (constantTimeStringEqual(storedLower, v1Trimmed) || constantTimeStringEqual(storedLower, v1Raw)) return true;
-
-  const pTrimmed = hashSHA256(trimmed);
-  const pRaw = hashSHA256(raw);
-  if (constantTimeStringEqual(storedLower, pTrimmed) || constantTimeStringEqual(storedLower, pRaw)) return true;
-
-  return false;
-};
-
 export const checkAnswer = (inputAnswer: string, storedAnswer: string): boolean => {
   if (!storedAnswer || !inputAnswer) return false;
   const trimmedInput = inputAnswer.trim();

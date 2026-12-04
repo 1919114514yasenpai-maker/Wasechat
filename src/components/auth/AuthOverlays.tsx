@@ -55,8 +55,6 @@ export interface AuthOverlaysProps {
   setTransferMode: React.Dispatch<React.SetStateAction<'link' | 'create'>>;
   transferIdInput: string;
   setTransferIdInput: (v: string) => void;
-  transferPassInput: string;
-  setTransferPassInput: (v: string) => void;
   newWaseIdInput: string;
   setNewWaseIdInput: (v: string) => void;
   handleConfirmLinkAccount: () => Promise<void>;
@@ -120,8 +118,6 @@ export const AuthOverlays: React.FC<AuthOverlaysProps> = ({
   setTransferMode,
   transferIdInput,
   setTransferIdInput,
-  transferPassInput,
-  setTransferPassInput,
   newWaseIdInput,
   setNewWaseIdInput,
   handleConfirmLinkAccount,
@@ -199,8 +195,6 @@ export const AuthOverlays: React.FC<AuthOverlaysProps> = ({
             setUiError={setUiError}
             transferIdInput={transferIdInput}
             setTransferIdInput={setTransferIdInput}
-            transferPassInput={transferPassInput}
-            setTransferPassInput={setTransferPassInput}
             newWaseIdInput={newWaseIdInput}
             setNewWaseIdInput={setNewWaseIdInput}
             isPending={isPending}

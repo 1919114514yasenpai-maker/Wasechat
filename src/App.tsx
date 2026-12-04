@@ -703,7 +703,6 @@ export default function App() {
   const [isLinkModalOpen, setIsLinkModalOpen] = useState(false);
   const [pendingAuthUser, setPendingAuthUser] = useState<any>(null);
   const [transferIdInput, setTransferIdInput] = useState('');
-  const [transferPassInput, setTransferPassInput] = useState('');
   const [newWaseIdInput, setNewWaseIdInput] = useState('');
   const [transferMode, setTransferMode] = useState<'link' | 'create'>('link');
   const [isLinkPromptDismissed, setIsLinkPromptDismissed] = useState(false);
@@ -1652,8 +1651,6 @@ export default function App() {
     setIsLinkModalOpen,
     transferIdInput,
     setTransferIdInput,
-    transferPassInput,
-    setTransferPassInput,
     newWaseIdInput,
     setNewWaseIdInput,
     passkeyAttachmentMode,
@@ -6985,8 +6982,6 @@ export default function App() {
     setTransferMode,
     transferIdInput,
     setTransferIdInput,
-    transferPassInput,
-    setTransferPassInput,
     newWaseIdInput,
     setNewWaseIdInput,
     handleConfirmLinkAccount,

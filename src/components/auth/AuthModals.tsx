@@ -375,8 +375,6 @@ export interface LinkAccountModalProps {
   setUiError: (v: string) => void;
   transferIdInput: string;
   setTransferIdInput: (v: string) => void;
-  transferPassInput: string;
-  setTransferPassInput: (v: string) => void;
   newWaseIdInput: string;
   setNewWaseIdInput: (v: string) => void;
   isPending: boolean;
@@ -395,8 +393,6 @@ export const LinkAccountModal: React.FC<LinkAccountModalProps> = ({
   setUiError,
   transferIdInput,
   setTransferIdInput,
-  transferPassInput,
-  setTransferPassInput,
   newWaseIdInput,
   setNewWaseIdInput,
   isPending,
@@ -460,15 +456,8 @@ export const LinkAccountModal: React.FC<LinkAccountModalProps> = ({
                 placeholder="例: mutsu_0120"
               />
             </div>
-            <div>
-              <label className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">以前のパスワード</label>
-              <input
-                type="password"
-                className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`}
-                value={transferPassInput}
-                onChange={(e) => setTransferPassInput(e.target.value)}
-                placeholder="以前設定していたパスワード"
-              />
+            <div className="p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl text-[10px] font-bold text-amber-600 dark:text-amber-400 leading-relaxed">
+              旧Wase IDのパスワード認証は廃止されました。以前のIDに登録済みのメールアドレス、またはGoogleアカウントと一致する場合のみ引き継げます。
             </div>
             <button
               onClick={handleConfirmLinkAccount}

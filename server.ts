@@ -31,7 +31,6 @@ import {
   verifyPqSignature,
   verifyWebAuthnAssertionSignature
 } from "./src/lib/security/webauthnServer.ts";
-import { checkPassword } from "./src/lib/security/passwordHash.ts";
 import {
   extractPushSubscriptionObjectsFromUserDoc,
   extractRegisteredEndpointsFromUserDoc,
@@ -1615,7 +1614,9 @@ app.post("/api/account/link-sync", async (req: any, res: any) => {
 
   const body = req.body || {};
   const mode = typeof body.mode === "string" ? body.mode.trim() : "link_self";
-  const legacyPassword = typeof body.legacyPassword === "string" ? body.legacyPassword.slice(0, 256) : "";
+  if (mode !== "email_sync" && mode !== "link_self") {
+    return res.status(400).json({ linked: false, error: "旧Wase IDパスワードによる連携は廃止されました" });
+  }
   const previousIdToken = typeof body.previousIdToken === "string" ? body.previousIdToken.trim() : "";
 
   try {
@@ -1771,22 +1772,6 @@ app.post("/api/account/link-sync", async (req: any, res: any) => {
             authorized = true;
           }
         } catch {}
-      }
-    }
-
-    if (!authorized && legacyPassword) {
-      const hasLinkedUid =
-        (typeof userDoc.authUid === "string" && userDoc.authUid.trim().length > 0) ||
-        (Array.isArray(userDoc.authUids) && userDoc.authUids.length > 0);
-      if (!hasLinkedUid && !userDoc.disabledLegacyLogin) {
-        const secretDoc = await fetchFirestorePublicDoc(sa, "users_secrets", targetUserId).catch(() => null);
-        const storedPass =
-          (typeof secretDoc?.pass === "string" && secretDoc.pass) ||
-          (typeof userDoc.pass === "string" && userDoc.pass) ||
-          "";
-        if (storedPass && checkPassword(legacyPassword, storedPass)) {
-          authorized = true;
-        }
       }
     }
 
