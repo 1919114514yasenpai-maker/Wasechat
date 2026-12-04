@@ -1,5 +1,6 @@
 import {
   buildPrefilledQuestionFormUrl,
+  buildQaReplyMailtoUrl,
   buildQaSpreadsheetCsv,
   buildQaSpreadsheetTsv,
   formatQaBugPayload,
@@ -96,8 +97,11 @@ describe('googleWorkspaceQa helpers (no-custom-domain architecture)', () => {
       id: 'qa_1700000000000_abcd',
       u: 'taro_wase',
       t: payload,
-      status: 'Open',
+      status: 'Resolved',
       time: 1700000000000,
+      adminReply: '基本設定から復元パスフレーズを設定してください。',
+      repliedAt: 1700003600000,
+      repliedBy: 'admin_a',
     };
     expect(isQaSubmissionDoc(doc)).toBe(true);
     const row = parseQaBugDoc(doc)!;
@@ -106,14 +110,24 @@ describe('googleWorkspaceQa helpers (no-custom-domain architecture)', () => {
     expect(row.userId).toBe('taro_wase');
     expect(row.category).toBe('安全機能・セキュリティ');
     expect(row.questionBody).toContain('E2EEの鍵のバックアップ');
+    expect(row.adminReply).toBe('基本設定から復元パスフレーズを設定してください。');
+    expect(row.repliedBy).toBe('admin_a');
+    expect(row.repliedAtLabel).not.toBe('');
 
     const csv = buildQaSpreadsheetCsv([row]);
     expect(csv).toContain('回答ID');
+    expect(csv).toContain('運営の返答');
     expect(csv).toContain('user@waseda.jp');
+    expect(csv).toContain('基本設定から復元パスフレーズ');
 
     const tsv = buildQaSpreadsheetTsv([row]);
     expect(tsv.split('\n')).toHaveLength(2);
-    expect(tsv).toContain('未対応');
+    expect(tsv).toContain('対応済み');
+    expect(tsv).toContain('admin_a');
+
+    const mailto = buildQaReplyMailtoUrl(row, '回答テスト');
+    expect(mailto).toContain('mailto:user%40waseda.jp');
+    expect(mailto).toContain(encodeURIComponent('回答テスト'));
   });
 
   test('generateAppsScriptSetupCode embeds current admin emails and Form/Sheet setup', () => {

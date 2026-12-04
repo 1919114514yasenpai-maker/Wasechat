@@ -3,7 +3,9 @@ import Icon from '../common/Icon';
 import {
   QA_QUESTION_CATEGORIES,
   buildPrefilledQuestionFormUrl,
+  getQaStatusLabel,
   isAllowedGoogleFormUrl,
+  type QaQuestionRow,
   type QaWorkspaceConfig,
 } from '../../lib/workspace/googleWorkspaceQa';
 
@@ -29,6 +31,7 @@ export interface SafetyFaqSectionProps {
   onOpenBugReport?: () => void;
   onBackToGeneral?: () => void;
   qaWorkspaceConfig?: QaWorkspaceConfig | null;
+  myQaQuestions?: QaQuestionRow[];
   loginUserId?: string;
   registeredEmail?: string;
   onCopyText?: (text: string, label: string) => void;
@@ -191,6 +194,7 @@ export const SafetyFaqSection: React.FC<SafetyFaqSectionProps> = ({
   onOpenBugReport,
   onBackToGeneral,
   qaWorkspaceConfig = null,
+  myQaQuestions = [],
   loginUserId = '',
   registeredEmail = '',
   onCopyText,
@@ -441,6 +445,96 @@ export const SafetyFaqSection: React.FC<SafetyFaqSectionProps> = ({
               </button>
             </div>
           </form>
+        )}
+
+        {(loginUserId || myQaQuestions.length > 0) && (
+          <div className={`pt-3 mt-2 border-t space-y-2.5 ${styles.borderMain}`}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-black text-purple-700 dark:text-purple-300">
+                <Icon name="CornerUpLeft" size={14} />
+                <span>送信した質問・運営からの返答</span>
+                <span className="text-[10.5px] font-bold text-slate-400">
+                  ({myQaQuestions.length}件)
+                </span>
+              </div>
+              {myQaQuestions.some((q) => Boolean(q.adminReply)) && (
+                <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-[10px] font-black">
+                  返答あり
+                </span>
+              )}
+            </div>
+
+            {myQaQuestions.length === 0 ? (
+              <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                送信した質問はまだありません。上のフォームから送信すると、運営からの返答がここに表示されます。
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {myQaQuestions.map((q) => (
+                  <div
+                    key={q.id}
+                    className={`p-3 rounded-xl border space-y-2 ${styles.bgInput} ${styles.borderMain}`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="px-2 py-0.5 rounded-md bg-purple-500/10 text-purple-600 dark:text-purple-300 text-[10px] font-black">
+                          {q.category}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
+                            q.status === 'Resolved'
+                              ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                              : q.status === 'In Progress'
+                                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                                : 'bg-slate-500/15 text-slate-500 dark:text-slate-300'
+                          }`}
+                        >
+                          {getQaStatusLabel(q.status)}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        {q.submittedAtLabel || '-'}
+                      </span>
+                    </div>
+
+                    <p className="text-xs font-bold whitespace-pre-wrap break-words leading-relaxed">
+                      {q.questionBody}
+                    </p>
+
+                    {q.adminReply ? (
+                      <div
+                        className={`p-2.5 rounded-xl border space-y-1 ${
+                          isDark
+                            ? 'bg-emerald-950/35 border-emerald-700/50 text-emerald-100'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] font-black text-emerald-600 dark:text-emerald-300">
+                          <span className="inline-flex items-center gap-1">
+                            <Icon name="ShieldCheck" size={12} /> 運営からの返答
+                            {q.repliedBy ? ` (@${q.repliedBy})` : ''}
+                          </span>
+                          {q.repliedAtLabel && (
+                            <span className="font-mono text-[10px] opacity-80">
+                              {q.repliedAtLabel}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs font-bold whitespace-pre-wrap break-words leading-relaxed">
+                          {q.adminReply}
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="text-[10.5px] font-bold text-slate-400 flex items-center gap-1">
+                        <Icon name="Clock" size={11} />
+                        <span>運営が確認中です。返答が届くと通知ボックスにもお知らせされます。</span>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         )}
       </div>
 

@@ -3,6 +3,7 @@ import Icon from '../common/Icon';
 import { fb } from '../../firebase/firebase';
 import {
   QA_WORKSPACE_DOC_ID,
+  buildQaReplyMailtoUrl,
   buildQaSpreadsheetCsv,
   buildQaSpreadsheetTsv,
   generateAppsScriptSetupCode,
@@ -22,6 +23,7 @@ import {
   type QaWorkspaceConfig,
   type ResolvedAdminContact,
 } from '../../lib/workspace/googleWorkspaceQa';
+import { generateSecureId, sanitizeMessageText } from '../../lib/security/quantumCrypto';
 
 export interface WorkspaceQaPanelProps {
   styles: any;
@@ -78,6 +80,10 @@ export const WorkspaceQaPanel: React.FC<WorkspaceQaPanelProps> = ({
   const [syncingGas, setSyncingGas] = useState(false);
   const [showScriptPreview, setShowScriptPreview] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [replyTargetRow, setReplyTargetRow] = useState<QaQuestionRow | null>(null);
+  const [replyDraft, setReplyDraft] = useState('');
+  const [replyStatusInput, setReplyStatusInput] = useState<'Open' | 'In Progress' | 'Resolved'>('Resolved');
+  const [savingReply, setSavingReply] = useState(false);
 
   useEffect(() => {
     if (!qaWorkspaceConfig) return;
@@ -171,7 +177,8 @@ export const WorkspaceQaPanel: React.FC<WorkspaceQaPanelProps> = ({
         row.userId.toLowerCase().includes(q) ||
         row.email.toLowerCase().includes(q) ||
         row.category.toLowerCase().includes(q) ||
-        row.questionBody.toLowerCase().includes(q)
+        row.questionBody.toLowerCase().includes(q) ||
+        row.adminReply.toLowerCase().includes(q)
       );
     });
   }, [qaRows, statusFilter, searchQuery]);
@@ -299,6 +306,9 @@ export const WorkspaceQaPanel: React.FC<WorkspaceQaPanelProps> = ({
           category: r.category,
           questionBody: r.questionBody,
           statusLabel: getQaStatusLabel(r.status),
+          adminReply: r.adminReply || '',
+          repliedAtLabel: r.repliedAtLabel || '',
+          repliedBy: r.repliedBy || '',
         }));
       }
       const res = await postToGasWebApp(cleanGasUrl, payload);
@@ -354,6 +364,83 @@ export const WorkspaceQaPanel: React.FC<WorkspaceQaPanelProps> = ({
       showToast(formatFirestoreWriteError(err, '設定クリアに失敗しました'));
     } finally {
       setIsPending(false);
+    }
+  };
+
+  const openReplyEditor = (row: QaQuestionRow) => {
+    setReplyTargetRow(row);
+    setReplyDraft(row.adminReply || '');
+    if (row.status === 'In Progress') {
+      setReplyStatusInput('In Progress');
+    } else {
+      setReplyStatusInput('Resolved');
+    }
+  };
+
+  const handleSaveReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!replyTargetRow || savingReply) return;
+    const cleanReply = replyDraft.trim().slice(0, 1500);
+    if (!cleanReply) {
+      showToast('返答内容を入力してください');
+      return;
+    }
+    if (!ensureUidOwnershipForWrite('質問への返答送信')) return;
+    setSavingReply(true);
+    try {
+      const nowTs = Date.now();
+      const responderId = loginUser?.id || currentFbUid || 'admin';
+      await fb.upd(getDocRef('bugs', replyTargetRow.id), {
+        adminReply: cleanReply,
+        repliedAt: nowTs,
+        repliedBy: responderId,
+        status: replyStatusInput,
+      });
+
+      let notifiedInApp = false;
+      if (replyTargetRow.userId && replyTargetRow.userId !== 'anon' && currentFbUid && loginUser?.id) {
+        const targetUser = dbUsers?.[replyTargetRow.userId];
+        const recipientUid =
+          (typeof targetUser?.authUid === 'string' && targetUser.authUid) ||
+          (Array.isArray(targetUser?.authUids) && typeof targetUser.authUids[0] === 'string'
+            ? targetUser.authUids[0]
+            : '');
+        if (recipientUid) {
+          try {
+            const notifId = generateSecureId('notif');
+            const cleanExcerpt = sanitizeMessageText(cleanReply).trim().slice(0, 120) || '運営から返答があります';
+            await fb.setDoc(getDocRef('inbox_notifications', notifId), {
+              id: notifId,
+              recipientId: replyTargetRow.userId,
+              recipientUid,
+              senderId: loginUser.id,
+              senderUid: currentFbUid,
+              type: 'qa_reply',
+              sourceId: replyTargetRow.id,
+              roomName: '安全機能・FAQ',
+              excerpt: cleanExcerpt,
+              isAnonymous: false,
+              isRead: false,
+              createdAt: nowTs,
+            });
+            notifiedInApp = true;
+          } catch (notifErr) {
+            console.warn('QA reply notification skipped:', notifErr);
+          }
+        }
+      }
+
+      showToast(
+        notifiedInApp
+          ? `@${replyTargetRow.userId} へ返答を保存し、アプリ内通知を送信しました`
+          : '返答を保存しました（FAQ画面に反映されます）'
+      );
+      setReplyTargetRow(null);
+      setReplyDraft('');
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, '返答の送信に失敗しました'));
+    } finally {
+      setSavingReply(false);
     }
   };
 
@@ -529,28 +616,31 @@ export const WorkspaceQaPanel: React.FC<WorkspaceQaPanelProps> = ({
           </div>
         </div>
 
-        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 max-h-80 overflow-y-auto">
-          <table className="w-full text-left border-collapse min-w-[780px] text-xs">
+        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 max-h-96 overflow-y-auto">
+          <table className="w-full text-left border-collapse min-w-[920px] text-xs">
             <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800 text-[10px] uppercase text-slate-500 font-black z-10">
               <tr>
                 <th className="p-2.5 border-b border-slate-200 dark:border-slate-700">送信日時</th>
                 <th className="p-2.5 border-b border-slate-200 dark:border-slate-700">メールアドレス</th>
                 <th className="p-2.5 border-b border-slate-200 dark:border-slate-700">Wasechat ID</th>
                 <th className="p-2.5 border-b border-slate-200 dark:border-slate-700">カテゴリ</th>
-                <th className="p-2.5 border-b border-slate-200 dark:border-slate-700 min-w-[240px]">質問内容</th>
+                <th className="p-2.5 border-b border-slate-200 dark:border-slate-700 min-w-[220px]">質問内容</th>
+                <th className="p-2.5 border-b border-slate-200 dark:border-slate-700 min-w-[200px]">運営の返答</th>
                 <th className="p-2.5 border-b border-slate-200 dark:border-slate-700">対応ステータス</th>
-                <th className="p-2.5 border-b border-slate-200 dark:border-slate-700 text-right">削除</th>
+                <th className="p-2.5 border-b border-slate-200 dark:border-slate-700 text-right">操作</th>
               </tr>
             </thead>
             <tbody>
               {filteredQaRows.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="p-6 text-center text-xs text-slate-400 font-bold">
+                  <td colSpan={8} className="p-6 text-center text-xs text-slate-400 font-bold">
                     条件に一致する質問はまだありません。「設定 ＞ 安全機能・FAQ」の質問フォームから送信された質問がリアルタイムで表示されます。
                   </td>
                 </tr>
               ) : (
-                filteredQaRows.map((row) => (
+                filteredQaRows.map((row) => {
+                  const mailtoUrl = buildQaReplyMailtoUrl(row, row.adminReply);
+                  return (
                   <tr
                     key={row.id}
                     className="border-b border-slate-200 dark:border-slate-800 last:border-0 hover:bg-slate-50 dark:hover:bg-slate-800/30 align-top"
@@ -574,6 +664,24 @@ export const WorkspaceQaPanel: React.FC<WorkspaceQaPanelProps> = ({
                     <td className="p-2.5 whitespace-pre-wrap leading-relaxed font-medium break-words">
                       {row.questionBody}
                     </td>
+                    <td className="p-2.5 leading-relaxed">
+                      {row.adminReply ? (
+                        <div className="space-y-1">
+                          <p className="whitespace-pre-wrap break-words text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                            {row.adminReply}
+                          </p>
+                          <div className="text-[10px] text-slate-400 font-mono">
+                            {row.repliedBy ? `@${row.repliedBy}` : ''}
+                            {row.repliedBy && row.repliedAtLabel ? ' · ' : ''}
+                            {row.repliedAtLabel}
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="inline-flex px-2 py-0.5 rounded-md bg-slate-500/10 text-slate-400 text-[10px] font-bold">
+                          未返信
+                        </span>
+                      )}
+                    </td>
                     <td className="p-2.5">
                       <select
                         value={row.status}
@@ -593,25 +701,46 @@ export const WorkspaceQaPanel: React.FC<WorkspaceQaPanelProps> = ({
                         <option value="Resolved">対応済み</option>
                       </select>
                     </td>
-                    <td className="p-2.5 text-right">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            await fb.del(getDocRef('bugs', row.id));
-                            showToast('質問を削除しました');
-                          } catch (err: any) {
-                            showToast(formatFirestoreWriteError(err, '削除に失敗しました'));
-                          }
-                        }}
-                        className="p-1.5 rounded-lg bg-rose-500/10 text-rose-500 hover:bg-rose-500/20 border-0 cursor-pointer"
-                        title="削除"
-                      >
-                        <Icon name="Trash2" size={13} />
-                      </button>
+                    <td className="p-2.5 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openReplyEditor(row)}
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black border-0 cursor-pointer inline-flex items-center gap-1 transition"
+                          title={row.adminReply ? '返答を編集' : '返答する'}
+                        >
+                          <Icon name={row.adminReply ? 'Edit3' : 'CornerUpLeft'} size={12} />
+                          <span>{row.adminReply ? '編集' : '返答'}</span>
+                        </button>
+                        {mailtoUrl && (
+                          <a
+                            href={mailtoUrl}
+                            className="p-1.5 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-300 hover:bg-sky-500/25 inline-flex items-center justify-center no-underline"
+                            title="メールアプリで返信"
+                          >
+                            <Icon name="Mail" size={13} />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await fb.del(getDocRef('bugs', row.id));
+                              showToast('質問を削除しました');
+                            } catch (err: any) {
+                              showToast(formatFirestoreWriteError(err, '削除に失敗しました'));
+                            }
+                          }}
+                          className="p-1.5 rounded-lg bg-rose-500/10 text-rose-500 hover:bg-rose-500/20 border-0 cursor-pointer"
+                          title="削除"
+                        >
+                          <Icon name="Trash2" size={13} />
+                        </button>
+                      </div>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -826,6 +955,138 @@ export const WorkspaceQaPanel: React.FC<WorkspaceQaPanelProps> = ({
           </div>
         </div>
       </details>
+
+      {replyTargetRow && (
+        <div
+          className="fixed inset-0 z-[125] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => !savingReply && setReplyTargetRow(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl max-w-lg w-full p-5 shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto`}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-700 pb-3">
+              <h5 className="font-black text-sm text-emerald-600 dark:text-emerald-400 flex items-center gap-2">
+                <Icon name="CornerUpLeft" size={16} /> 質問に返答する
+              </h5>
+              <button
+                type="button"
+                disabled={savingReply}
+                onClick={() => setReplyTargetRow(null)}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 bg-transparent border-0 cursor-pointer"
+                aria-label="閉じる"
+              >
+                <Icon name="X" size={18} />
+              </button>
+            </div>
+
+            <div className={`p-3 rounded-xl border space-y-2 ${styles.bgInput} ${styles.borderMain}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-black text-purple-600 dark:text-purple-300">
+                    @{replyTargetRow.userId}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-purple-500/10 text-purple-600 dark:text-purple-300 text-[10px] font-black">
+                    {replyTargetRow.category}
+                  </span>
+                </div>
+                <span className="text-[10px] font-mono text-slate-400">
+                  {replyTargetRow.submittedAtLabel || '-'}
+                </span>
+              </div>
+              {replyTargetRow.email && (
+                <div className="text-[11px] font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                  連絡先: {replyTargetRow.email}
+                </div>
+              )}
+              <div className="text-xs font-medium whitespace-pre-wrap break-words leading-relaxed pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
+                {replyTargetRow.questionBody}
+              </div>
+            </div>
+
+            {replyTargetRow.userId && replyTargetRow.userId !== 'anon' ? (
+              <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 flex items-start gap-2">
+                <Icon name="Bell" size={14} className="mt-0.5 shrink-0" />
+                <span>
+                  返答を保存すると、@{replyTargetRow.userId} の「設定 ＞ 安全機能・FAQ」に表示され、通知ボックスにもリアルタイム通知が届きます。
+                </span>
+              </div>
+            ) : (
+              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] font-bold text-amber-700 dark:text-amber-300 flex items-start gap-2">
+                <Icon name="AlertTriangle" size={14} className="mt-0.5 shrink-0" />
+                <span>
+                  未ログイン（ゲスト）送信のためアプリ内通知は送れません。連絡用メールアドレスがある場合は下の「メールアプリで返信」もご利用ください。
+                </span>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveReply} className="space-y-3">
+              <div className="space-y-1">
+                <label className="text-[10.5px] font-black text-slate-500 dark:text-slate-300 block">
+                  返答メッセージ
+                </label>
+                <textarea
+                  value={replyDraft}
+                  onChange={(e) => setReplyDraft(e.target.value)}
+                  rows={4}
+                  maxLength={1500}
+                  placeholder="質問者への回答内容を入力してください..."
+                  className={`w-full px-3 py-2 rounded-xl text-xs font-bold border outline-none resize-y ${styles.bgInput} ${styles.borderMain} focus:border-emerald-500`}
+                  required
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[10.5px] font-black text-slate-500 dark:text-slate-300 block">
+                  返答後の対応ステータス
+                </label>
+                <select
+                  value={replyStatusInput}
+                  onChange={(e) => setReplyStatusInput(e.target.value as 'Open' | 'In Progress' | 'Resolved')}
+                  className={`w-full px-3 py-2 rounded-xl text-xs font-bold border outline-none ${styles.bgInput} ${styles.borderMain}`}
+                >
+                  <option value="Resolved">対応済み（回答完了）</option>
+                  <option value="In Progress">対応中（追加確認あり）</option>
+                  <option value="Open">未対応のまま下書き保存</option>
+                </select>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <div>
+                  {buildQaReplyMailtoUrl(replyTargetRow, replyDraft) && (
+                    <a
+                      href={buildQaReplyMailtoUrl(replyTargetRow, replyDraft)}
+                      className={`px-3 py-2 rounded-xl border text-xs font-black inline-flex items-center gap-1.5 no-underline ${styles.bgInput} ${styles.borderMain} text-sky-600 dark:text-sky-300`}
+                    >
+                      <Icon name="Mail" size={13} /> メールアプリで返信
+                    </a>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={savingReply}
+                    onClick={() => setReplyTargetRow(null)}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold border cursor-pointer ${styles.bgInput} ${styles.borderMain}`}
+                  >
+                    キャンセル
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingReply || !replyDraft.trim()}
+                    className="px-4 py-2 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white border-0 cursor-pointer inline-flex items-center gap-1.5"
+                  >
+                    <Icon name="Send" size={13} />
+                    {savingReply ? '送信中...' : '返答を保存して送信'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {confirmResetOpen && (
         <div

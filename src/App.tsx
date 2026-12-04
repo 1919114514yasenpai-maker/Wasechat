@@ -20,6 +20,9 @@ import { useCreatorEconomy } from './hooks/useCreatorEconomy';
 import {
   QA_QUESTION_DOC_PREFIX,
   formatQaBugPayload,
+  isQaSubmissionDoc,
+  parseQaBugDoc,
+  type QaQuestionRow,
   type QaWorkspaceConfig,
 } from './lib/workspace/googleWorkspaceQa';
 const AppSettingsModal = React.lazy(() => import('./components/settings/AppSettingsModal'));
@@ -951,6 +954,7 @@ export default function App() {
   const markedReadRef = useRef<Set<string>>(new Set());
 
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'general' | 'faq'>('general');
   const [threadRooms, setThreadRooms] = useState<any>({});
   const [lineContextMenuMsg, setLineContextMenuMsg] = useState<any | null>(null);
   const [isThreadRoomModalOpen, setIsThreadRoomModalOpen] = useState(false);
@@ -4395,6 +4399,12 @@ export default function App() {
 
   const handleNavigateInboxItem = async (item: InboxNotificationItem) => {
     setNotificationsOpen(false);
+    if (item.type === 'qa_reply') {
+      setSelectedBlog(null);
+      setSettingsInitialTab('faq');
+      setRoom('settings_page');
+      return;
+    }
     if (item.type === 'mention_message' && item.roomId) {
       setSelectedBlog(null);
       setRoom(item.roomId);
@@ -4452,6 +4462,21 @@ export default function App() {
     () => notifications.filter((s) => !isUserBlocked(blockedUsers, s?.u, loginUser?.id)),
     [notifications, blockedUsers, loginUser?.id]
   );
+
+  const myQaQuestions = useMemo<QaQuestionRow[]>(() => {
+    if (!loginUser?.id) return [];
+    return (bugs || [])
+      .filter((doc) => doc?.u === loginUser.id && isQaSubmissionDoc(doc))
+      .map((doc) => parseQaBugDoc(doc))
+      .filter((row): row is QaQuestionRow => Boolean(row))
+      .sort((a, b) => b.submittedAtMs - a.submittedAtMs);
+  }, [bugs, loginUser?.id]);
+
+  useEffect(() => {
+    if (room !== 'settings_page' && settingsInitialTab !== 'general') {
+      setSettingsInitialTab('general');
+    }
+  }, [room, settingsInitialTab]);
 
   const unreadInboxCount =
     visibleInboxNotifications.filter((n) => !n.isRead).length +
@@ -7184,6 +7209,7 @@ export default function App() {
     blockedUsersMap: blockedUsers,
     onUnblockUser: (uid: string) => { void handleToggleBlockUser(uid, false); },
     qaWorkspaceConfig,
+    myQaQuestions,
     onSubmitQaQuestion: async (payload: { email: string; category: string; questionBody: string }) => {
       const cleanBody = String(payload.questionBody || '').trim();
       if (!cleanBody) {
@@ -7686,7 +7712,7 @@ export default function App() {
             <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">設定を読み込み中...</div>}>
               <AppSettingsModal
                 mode="page"
-                initialTab={room === 'notification_test' ? 'notifications' : 'general'}
+                initialTab={room === 'notification_test' ? 'notifications' : settingsInitialTab}
                 {...appSettingsSharedProps}
                 onClose={() => setRoom('timeline')}
                 onOpenProfile={() => setProfileTarget(loginUser?.id)}

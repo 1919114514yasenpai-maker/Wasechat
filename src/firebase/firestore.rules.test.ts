@@ -1350,4 +1350,92 @@ describe('Wasechat Security Fortress Rules', () => {
       e2eeUpdatedAt: Date.now()
     }));
   });
+
+  // [34] Q&A Submission Read Isolation & Admin Reply Notifications
+  it('Payload [34] - Should allow owner to read own Q&A replies, block cross-user/anon bug reads, and restrict qa_reply notifications to admins', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/admins/admin_uid`).set({ role: 'admin', userId: 'admin_u', time: 0 });
+      await db.doc(`${rootPath}/users/admin_u`).set({ id: 'admin_u', authUid: 'admin_uid', isAdmin: true, role: 'admin', time: 0 });
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', time: 0 });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', time: 0 });
+      await db.doc(`${rootPath}/bugs/qa_anon_1`).set({
+        u: 'anon',
+        t: '[質問フォーム]\nメール: secret@example.com\nカテゴリ: その他\n\n匿名質問',
+        status: 'Open',
+        time: 1000,
+      });
+    });
+
+    const adminCtx = testEnv.authenticatedContext('admin_uid');
+    const aliceCtx = testEnv.authenticatedContext('alice_uid');
+    const bobCtx = testEnv.authenticatedContext('bob_uid');
+
+    // Alice submits her Q&A question
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/bugs/qa_alice_1`).set({
+      u: 'alice',
+      t: '[質問フォーム]\nメール: alice@example.com\nカテゴリ: 安全機能・セキュリティ\n\nE2EEについて質問です',
+      status: 'Open',
+      time: 2000,
+    }));
+
+    // Alice cannot pre-forge an adminReply on create
+    await assertFails(aliceCtx.firestore().doc(`${rootPath}/bugs/qa_alice_forged`).set({
+      u: 'alice',
+      t: 'forged',
+      status: 'Resolved',
+      adminReply: 'fake reply',
+      time: 2001,
+    }));
+
+    // Alice can read & list her own Q&A doc, but CANNOT read Bob/anon docs or blanket-list all bugs
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/bugs/qa_alice_1`).get());
+    await assertSucceeds(aliceCtx.firestore().collection(`${rootPath}/bugs`).where('u', '==', 'alice').get());
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/bugs/qa_alice_1`).get());
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/bugs/qa_anon_1`).get());
+    await assertFails(bobCtx.firestore().collection(`${rootPath}/bugs`).where('u', '==', 'anon').get());
+    await assertFails(bobCtx.firestore().collection(`${rootPath}/bugs`).get());
+
+    // Bob cannot update Alice's question with a fake reply
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/bugs/qa_alice_1`).update({
+      adminReply: 'fake',
+      status: 'Resolved',
+    }));
+
+    // Admin CAN reply to Alice's question and send qa_reply notification
+    await assertSucceeds(adminCtx.firestore().doc(`${rootPath}/bugs/qa_alice_1`).update({
+      adminReply: '設定画面からパスフレーズを保存できます。',
+      repliedAt: 3000,
+      repliedBy: 'admin_u',
+      status: 'Resolved',
+    }));
+    await assertSucceeds(adminCtx.firestore().doc(`${rootPath}/inbox_notifications/notif_qa_1`).set({
+      id: 'notif_qa_1',
+      recipientId: 'alice',
+      recipientUid: 'alice_uid',
+      senderId: 'admin_u',
+      senderUid: 'admin_uid',
+      type: 'qa_reply',
+      sourceId: 'qa_alice_1',
+      roomName: '安全機能・FAQ',
+      excerpt: '設定画面からパスフレーズを保存できます。',
+      isAnonymous: false,
+      isRead: false,
+      createdAt: 3000,
+    }));
+
+    // Non-admin Bob cannot spoof a qa_reply notification
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/inbox_notifications/notif_qa_spoof`).set({
+      id: 'notif_qa_spoof',
+      recipientId: 'alice',
+      recipientUid: 'alice_uid',
+      senderId: 'bob',
+      senderUid: 'bob_uid',
+      type: 'qa_reply',
+      sourceId: 'qa_alice_1',
+      excerpt: 'fake admin reply',
+      isRead: false,
+      createdAt: 3001,
+    }));
+  });
 });

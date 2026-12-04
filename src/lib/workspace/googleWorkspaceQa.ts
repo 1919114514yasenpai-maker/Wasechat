@@ -18,6 +18,9 @@ export const QA_SHEET_HEADERS = [
   'カテゴリ',
   '質問内容',
   '対応ステータス',
+  '運営の返答',
+  '返答日時',
+  '返答者',
 ] as const;
 
 export interface QaWorkspaceConfig {
@@ -63,6 +66,10 @@ export interface QaQuestionRow {
   category: string;
   questionBody: string;
   status: 'Open' | 'In Progress' | 'Resolved' | string;
+  adminReply: string;
+  repliedAtMs: number;
+  repliedAtLabel: string;
+  repliedBy: string;
 }
 
 export function normalizeEmail(raw: unknown): string {
@@ -362,6 +369,9 @@ export function parseQaBugDoc(doc: any): QaQuestionRow | null {
   }
 
   const ts = typeof doc.time === 'number' && doc.time > 0 ? doc.time : 0;
+  const repliedAtMs = typeof doc.repliedAt === 'number' && doc.repliedAt > 0 ? doc.repliedAt : 0;
+  const adminReply = typeof doc.adminReply === 'string' ? doc.adminReply.trim() : '';
+  const repliedBy = typeof doc.repliedBy === 'string' ? doc.repliedBy.trim() : '';
   return {
     id: String(doc.id || ''),
     submittedAtMs: ts,
@@ -371,6 +381,12 @@ export function parseQaBugDoc(doc: any): QaQuestionRow | null {
     category,
     questionBody,
     status: String(doc.status || 'Open'),
+    adminReply,
+    repliedAtMs,
+    repliedAtLabel: repliedAtMs
+      ? new Date(repliedAtMs).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' })
+      : '',
+    repliedBy,
   };
 }
 
@@ -378,6 +394,29 @@ export function getQaStatusLabel(status: string): string {
   if (status === 'In Progress') return '対応中';
   if (status === 'Resolved') return '対応済み';
   return '未対応';
+}
+
+export function buildQaReplyMailtoUrl(
+  row: Pick<QaQuestionRow, 'email' | 'category' | 'questionBody' | 'userId'>,
+  replyDraft?: string
+): string {
+  const safeEmail = normalizeEmail(row.email);
+  if (!safeEmail) return '';
+  const subject = `[Wasechat運営] ご質問への回答（${row.category || 'お問い合わせ'}）`;
+  const lines: string[] = [];
+  if (row.userId && row.userId !== 'anon') {
+    lines.push(`@${row.userId} 様`, '');
+  }
+  if (replyDraft && replyDraft.trim()) {
+    lines.push(replyDraft.trim(), '');
+  } else {
+    lines.push('お問い合わせありがとうございます。Wasechat運営より回答いたします。', '');
+  }
+  lines.push('--- お問い合わせ内容 ---');
+  lines.push(`カテゴリ: ${row.category || 'その他'}`);
+  lines.push(String(row.questionBody || '').slice(0, 600));
+  const body = lines.join('\n');
+  return `mailto:${encodeURIComponent(safeEmail)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
 function escapeCsvField(val: string): string {
@@ -399,6 +438,9 @@ export function buildQaSpreadsheetCsv(rows: QaQuestionRow[]): string {
       r.category,
       r.questionBody,
       getQaStatusLabel(r.status),
+      r.adminReply || '',
+      r.repliedAtLabel || '',
+      r.repliedBy || '',
     ]
       .map((cell) => escapeCsvField(cell))
       .join(',')
@@ -418,6 +460,9 @@ export function buildQaSpreadsheetTsv(rows: QaQuestionRow[]): string {
       r.category,
       r.questionBody,
       getQaStatusLabel(r.status),
+      r.adminReply || '',
+      r.repliedAtLabel || '',
+      r.repliedBy || '',
     ]
       .map((cell) => cleanCell(cell))
       .join('\t')
@@ -615,7 +660,7 @@ function doPost(e) {
       const sheet = ss.getSheetByName('Wasechatアプリ質問') || ss.insertSheet('Wasechatアプリ質問');
       const rows = Array.isArray(body.rows) ? body.rows : [];
       sheet.clearContents();
-      const header = ['回答ID', '送信日時', 'メールアドレス', 'Wasechat ID', 'カテゴリ', '質問内容', '対応ステータス'];
+      const header = ['回答ID', '送信日時', 'メールアドレス', 'Wasechat ID', 'カテゴリ', '質問内容', '対応ステータス', '運営の返答', '返答日時', '返答者'];
       const values = [header].concat(rows.map(function(r) {
         return [
           String(r.id || ''),
@@ -624,7 +669,10 @@ function doPost(e) {
           String(r.userId || ''),
           String(r.category || ''),
           String(r.questionBody || ''),
-          String(r.statusLabel || '未対応')
+          String(r.statusLabel || '未対応'),
+          String(r.adminReply || ''),
+          String(r.repliedAtLabel || ''),
+          String(r.repliedBy || '')
         ];
       }));
       sheet.getRange(1, 1, values.length, header.length).setValues(values);

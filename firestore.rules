@@ -581,7 +581,7 @@ service cloud.firestore {
              data.recipientUid is string && data.recipientUid.size() >= 1 && data.recipientUid.size() <= 128 &&
              data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 48 && data.senderId.matches('^[a-zA-Z0-9_\\-]+$') &&
              data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
-             data.type in ['mention_tweet', 'mention_reply', 'mention_message', 'reply_tweet', 'like_tweet', 'cheer_tweet', 'cheer_blog', 'sticker_react'] &&
+             data.type in ['mention_tweet', 'mention_reply', 'mention_message', 'reply_tweet', 'like_tweet', 'cheer_tweet', 'cheer_blog', 'sticker_react', 'qa_reply'] &&
              data.sourceId is string && data.sourceId.size() >= 1 && data.sourceId.size() <= 128 && data.sourceId.matches('^[a-zA-Z0-9_\\-]+$') &&
              (!('parentId' in data) || (data.parentId is string && data.parentId.size() <= 128 && data.parentId.matches('^[a-zA-Z0-9_\\-]+$'))) &&
              (!('roomId' in data) || (data.roomId is string && data.roomId.size() <= 128)) &&
@@ -1327,8 +1327,16 @@ service cloud.firestore {
         allow read, write: if isAdmin(appId);
       }
       match /bugs/{bugId} {
+        allow get: if isSignedIn() && isValidId(bugId) && (
+          isAdmin(appId) ||
+          (resource != null && resource.data.u != 'anon' && ownsCustomId(appId, resource.data.u))
+        );
+        allow list: if isSignedIn() && (
+          isAdmin(appId) ||
+          (resource.data.u != 'anon' && ownsCustomId(appId, resource.data.u))
+        );
         allow create: if isSignedIn() && isValidId(bugId) && isValidBug(incoming()) && (incoming().u == 'anon' || ownsCustomId(appId, incoming().u));
-        allow read, write: if isAdmin(appId);
+        allow update, delete: if isAdmin(appId) && isValidId(bugId);
       }
 
       match /stamp_applications/{id} {
@@ -1562,7 +1570,8 @@ service cloud.firestore {
                          incoming().id == notifId &&
                          incoming().senderUid == request.auth.uid &&
                          incoming().isRead == false &&
-                         incoming().senderId != incoming().recipientId &&
+                         (incoming().type != 'qa_reply' || isAdmin(appId)) &&
+                         (incoming().senderId != incoming().recipientId || incoming().type == 'qa_reply') &&
                          ownsCustomId(appId, incoming().senderId) &&
                          exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().recipientId)) &&
                          (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().recipientId)).data.authUid == incoming().recipientUid ||

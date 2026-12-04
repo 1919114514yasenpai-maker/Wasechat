@@ -11,7 +11,8 @@ export type InboxNotificationType =
   | 'like_tweet'
   | 'cheer_tweet'
   | 'cheer_blog'
-  | 'sticker_react';
+  | 'sticker_react'
+  | 'qa_reply';
 
 export interface InboxNotificationItem {
   id: string;
@@ -364,6 +365,8 @@ export const NotificationInboxModal: React.FC<NotificationInboxModalProps> = ({
         return { label: 'があなたのブログにコインエールを送りました', icon: 'Coins', iconColor: 'text-amber-500' };
       case 'sticker_react':
         return { label: 'がスタンプリアクションしました', icon: 'Smile', iconColor: 'text-purple-500' };
+      case 'qa_reply':
+        return { label: '（運営）があなたの質問に返答しました', icon: 'MessageSquare', iconColor: 'text-emerald-500' };
     }
   };
 

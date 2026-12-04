@@ -6,7 +6,8 @@ export type InboxNotificationType =
   | 'like_tweet'
   | 'cheer_tweet'
   | 'cheer_blog'
-  | 'sticker_react';
+  | 'sticker_react'
+  | 'qa_reply';
 
 export interface InboxNotificationItem {
   id: string;

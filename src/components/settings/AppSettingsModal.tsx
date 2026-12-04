@@ -15,7 +15,7 @@ import {
 } from '../../lib/security/e2ee';
 import { DEFAULT_THEMES } from '../../lib/constants/appDefaults';
 import { getBlockedUserIds, type BlockedUsersMap } from '../../lib/social/blockHelpers';
-import { type QaWorkspaceConfig } from '../../lib/workspace/googleWorkspaceQa';
+import { type QaQuestionRow, type QaWorkspaceConfig } from '../../lib/workspace/googleWorkspaceQa';
 import { APP_VERSION_BETA, APP_VERSION_LTS, getAppVersionLabel, isBetaChannel } from '../../lib/constants/appVersion';
 import SafetyFaqSection from './SafetyFaqSection';
 
@@ -92,6 +92,7 @@ export interface AppSettingsModalProps {
   blockedUsersMap?: BlockedUsersMap;
   onUnblockUser?: (userId: string) => void;
   qaWorkspaceConfig?: QaWorkspaceConfig | null;
+  myQaQuestions?: QaQuestionRow[];
   onSubmitQaQuestion?: (payload: {
     email: string;
     category: string;
@@ -166,6 +167,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   blockedUsersMap = {},
   onUnblockUser,
   qaWorkspaceConfig = null,
+  myQaQuestions = [],
   onSubmitQaQuestion,
   mode = 'modal',
   initialTab = 'general',
@@ -255,6 +257,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
               onOpenBugReport={onOpenBugReport}
               onBackToGeneral={() => setActiveSettingsTab('general')}
               qaWorkspaceConfig={qaWorkspaceConfig}
+              myQaQuestions={myQaQuestions}
               loginUserId={loginUser?.id || ''}
               registeredEmail={registeredEmail}
               onCopyText={handleCopyE2eeText}

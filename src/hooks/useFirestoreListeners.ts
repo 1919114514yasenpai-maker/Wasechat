@@ -1415,17 +1415,19 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
           if (newestUnread) {
             const who = newestUnread.isAnonymous ? '匿名ユーザー' : `@${newestUnread.senderId}`;
             const actionText =
-              newestUnread.type === 'mention_tweet' ||
-              newestUnread.type === 'mention_reply' ||
-              newestUnread.type === 'mention_message'
-                ? 'あなたをメンションしました'
-                : newestUnread.type === 'reply_tweet'
-                ? 'あなたの投稿に返信しました'
-                : newestUnread.type === 'cheer_tweet' || newestUnread.type === 'cheer_blog'
-                ? 'あなたにコインエールを送りました'
-                : newestUnread.type === 'sticker_react'
-                ? 'あなたの投稿にスタンプリアクションしました'
-                : 'あなたの投稿にいいねしました';
+              newestUnread.type === 'qa_reply'
+                ? '（運営）があなたの質問に返答しました'
+                : newestUnread.type === 'mention_tweet' ||
+                    newestUnread.type === 'mention_reply' ||
+                    newestUnread.type === 'mention_message'
+                  ? 'あなたをメンションしました'
+                  : newestUnread.type === 'reply_tweet'
+                    ? 'あなたの投稿に返信しました'
+                    : newestUnread.type === 'cheer_tweet' || newestUnread.type === 'cheer_blog'
+                      ? 'あなたにコインエールを送りました'
+                      : newestUnread.type === 'sticker_react'
+                        ? 'あなたの投稿にスタンプリアクションしました'
+                        : 'あなたの投稿にいいねしました';
             p.showToast(`🔔 ${who} が${actionText}`);
           }
         }
@@ -1636,13 +1638,36 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     };
   }, [p.isDbReady, p.currentUser?.uid, p.loginUser?.id, p.room, p.joinedPrivateRooms, p.lowDataMode, p.bootTier2Ready]);
 
-  // 管理者用レポート購読
+  // 管理者用レポート＆質問／一般ユーザー自身の質問履歴購読
   useEffect(() => {
-    if (!p.isDbReady || !p.currentUser || !p.isAdmin) {
+    if (!p.isDbReady || !p.currentUser) {
       p.setReports([]);
       p.setBugs([]);
       return;
     }
+
+    if (!p.isAdmin) {
+      p.setReports([]);
+      if (!p.bootTier2Ready || !p.loginUser?.id || p.loginUser.id === 'anon' || !p.hasActiveFirebaseOwnership) {
+        p.setBugs([]);
+        return;
+      }
+      const unsubOwnBugs = fb.onSnap(
+        fb.query(getColRef('bugs'), fb.where('u', '==', p.loginUser.id)),
+        (snap: any) => {
+          const list: any[] = [];
+          snap.forEach((doc: any) => list.push({ id: doc.id, status: 'Open', ...doc.data() }));
+          p.setBugs(list);
+        },
+        (err: any) => {
+          console.warn('Own bugs/QA sub warning:', err);
+        }
+      );
+      return () => {
+        unsubOwnBugs();
+      };
+    }
+
     const unsub = fb.onSnap(
       getColRef('reports'),
       (snap: any) => {
@@ -1692,7 +1717,7 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
       unsub();
       unsubBugs();
     };
-  }, [p.isDbReady, p.currentUser, p.loginUser?.id, p.isAdmin]);
+  }, [p.isDbReady, p.currentUser, p.loginUser?.id, p.isAdmin, p.hasActiveFirebaseOwnership, p.bootTier2Ready]);
 
   // 自身の非公開プロフィールデータ購読 (users_private/{id}) + 旧フィールドの自動移行
   useEffect(() => {
