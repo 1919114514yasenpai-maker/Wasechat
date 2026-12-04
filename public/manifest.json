@@ -1,0 +1,17 @@
+{
+  "name": "Wasechat",
+  "short_name": "Wasechat",
+  "description": "Wasechat - 暗号化ペアチャット・タイムライン・スタンプSNS",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f1f5f9",
+  "theme_color": "#7c3aed",
+  "icons": [
+    {
+      "src": "/pwa_icon_512.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,712 @@
+import React, { useMemo, useState } from 'react';
+import Icon from '../common/Icon';
+import { fb } from '../../firebase/firebase';
+import { STICKER_PACKS, DEFAULT_THEMES, DEFAULT_STICKERS } from '../../lib/constants/appDefaults';
+import {
+  DEFAULT_CARD_FRAMES,
+  getCardFrameInlineStyle,
+  isFrameUnlocked,
+  type ShopFrameItem,
+} from '../../lib/social/creatorEconomy';
+
+export interface ShopViewProps {
+  appId: string;
+  styles: any;
+  theme?: string;
+  loginUser: any;
+  isAdmin: boolean;
+  isPending: boolean;
+  setIsPending: (v: boolean) => void;
+  shopTab: string;
+  setShopTab: (tab: string) => void;
+  shopStickerPacks: any[];
+  shopThemes: any[];
+  shopFrames?: ShopFrameItem[];
+  activeCustomTheme: any;
+  activeTweetFrameId?: string | null;
+  activeBlogFrameId?: string | null;
+  lowDataMode?: boolean;
+  onToggleLowDataMode?: () => void;
+  onApplyCustomTheme: (themeItem: any) => void;
+  onOpenStickerMaker: () => void;
+  onOpenFrameCreator?: () => void;
+  handleBuySticker: (packId: string, price: number) => void;
+  handleBuyTheme: (themeId: string, price: number, themeItem: any) => void;
+  onBuyFrame?: (frame: ShopFrameItem) => void;
+  onApplyFrame?: (scope: 'tweet' | 'blog', frameId: string | null) => void;
+  onInspectItem?: (kind: 'sticker' | 'theme' | 'frame', item: any) => void;
+  onOpenCreator?: (creatorId: string) => void;
+  onOpenMissions?: () => void;
+  renderUserLabel: (userId: string) => React.ReactNode;
+  showToast: (msg: string) => void;
+}
+
+type SortMode = 'popular' | 'newest' | 'price_asc' | 'price_desc';
+
+export const ShopView: React.FC<ShopViewProps> = ({
+  appId,
+  styles,
+  theme = 'light',
+  loginUser,
+  isAdmin,
+  shopTab,
+  setShopTab,
+  shopStickerPacks,
+  shopThemes,
+  shopFrames = [],
+  activeCustomTheme,
+  activeTweetFrameId = null,
+  activeBlogFrameId = null,
+  lowDataMode = false,
+  onToggleLowDataMode,
+  onApplyCustomTheme,
+  onOpenStickerMaker,
+  onOpenFrameCreator,
+  handleBuySticker,
+  handleBuyTheme,
+  onBuyFrame,
+  onApplyFrame,
+  onInspectItem,
+  onOpenCreator,
+  onOpenMissions,
+  renderUserLabel,
+  setIsPending,
+  showToast,
+}) => {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortMode, setSortMode] = useState<SortMode>('popular');
+
+  const getDocRef = (colName: string, docId: string) =>
+    fb.doc(fb.db, 'artifacts', appId, 'public', 'data', colName, docId);
+
+  const mergedStickers = useMemo(() => {
+    const base = shopStickerPacks.length > 0 ? shopStickerPacks : DEFAULT_STICKERS;
+    const map = new Map<string, any>();
+    [...DEFAULT_STICKERS, ...base].forEach((p) => {
+      if (p?.id) map.set(p.id, p);
+    });
+    return Array.from(map.values());
+  }, [shopStickerPacks]);
+
+  const mergedThemes = useMemo(() => {
+    const base = shopThemes.length > 0 ? shopThemes : DEFAULT_THEMES;
+    const map = new Map<string, any>();
+    [...DEFAULT_THEMES, ...base].forEach((t) => {
+      if (t?.id) map.set(t.id, t);
+    });
+    return Array.from(map.values());
+  }, [shopThemes]);
+
+  const mergedFrames = useMemo(() => {
+    const map = new Map<string, ShopFrameItem>();
+    [...DEFAULT_CARD_FRAMES, ...shopFrames].forEach((f) => {
+      if (f?.id) map.set(f.id, f);
+    });
+    return Array.from(map.values());
+  }, [shopFrames]);
+
+  const filterAndSort = <T extends { name?: string; creator?: string; price?: number; salesCount?: number; time?: number }>(
+    list: T[]
+  ): T[] => {
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = q
+      ? list.filter(
+          (item) =>
+            String(item.name || '').toLowerCase().includes(q) ||
+            String(item.creator || '').toLowerCase().includes(q)
+        )
+      : [...list];
+
+    filtered.sort((a, b) => {
+      if (sortMode === 'price_asc') return Number(a.price || 0) - Number(b.price || 0);
+      if (sortMode === 'price_desc') return Number(b.price || 0) - Number(a.price || 0);
+      if (sortMode === 'newest') return Number(b.time || 0) - Number(a.time || 0);
+      return Number(b.salesCount || 0) - Number(a.salesCount || 0);
+    });
+    return filtered;
+  };
+
+  const sortedStickers = useMemo(() => filterAndSort(mergedStickers), [mergedStickers, searchQuery, sortMode]);
+  const sortedThemes = useMemo(() => filterAndSort(mergedThemes), [mergedThemes, searchQuery, sortMode]);
+  const sortedFrames = useMemo(() => filterAndSort(mergedFrames), [mergedFrames, searchQuery, sortMode]);
+
+  const featuredEntries = useMemo(() => {
+    const all = [
+      ...sortedFrames.slice(0, 4).map((item) => ({ kind: 'frame' as const, item })),
+      ...sortedStickers.slice(0, 4).map((item) => ({ kind: 'sticker' as const, item })),
+      ...sortedThemes.slice(0, 4).map((item) => ({ kind: 'theme' as const, item })),
+    ];
+    return all.sort((a, b) => Number(b.item?.salesCount || 0) - Number(a.item?.salesCount || 0));
+  }, [sortedFrames, sortedStickers, sortedThemes]);
+
+  const renderCreatorCredit = (creator?: string) => {
+    if (!creator) return null;
+    if (onOpenCreator) {
+      return (
+        <button
+          type="button"
+          onClick={() => onOpenCreator(creator)}
+          className={`text-[11px] font-bold ${styles.textMuted} hover:text-purple-500 transition bg-transparent border-0 p-0 cursor-pointer flex items-center gap-1 truncate mb-2 text-left`}
+        >
+          <span>制作: @{creator}</span>
+          <Icon name="ChevronRight" size={12} className="opacity-70 shrink-0" />
+        </button>
+      );
+    }
+    return (
+      <div className="text-[11px] font-bold text-slate-400 mb-2 truncate">
+        作: {renderUserLabel(creator)}
+      </div>
+    );
+  };
+
+  const renderFrameCard = (frame: ShopFrameItem) => {
+    const isUnlocked = isFrameUnlocked(loginUser, frame.id, frame.price);
+    const isCreator = loginUser?.id === frame.creator;
+    const isTweetActive = activeTweetFrameId === frame.id;
+    const isBlogActive = activeBlogFrameId === frame.id;
+    const previewStyle = getCardFrameInlineStyle(frame.id, mergedFrames, theme);
+
+    return (
+      <div
+        key={`frame_${frame.id}`}
+        className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-4 flex flex-col justify-between transition hover:border-purple-500/40`}
+      >
+        <div>
+          <div className="flex items-start justify-between gap-2 mb-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="text-2xl select-none shrink-0">{frame.icon || '🖼️'}</span>
+              <div className="min-w-0">
+                <h4 className="font-black text-sm truncate">{frame.name}</h4>
+                <div className="text-[11px] text-amber-500 font-extrabold flex items-center gap-1.5 tabular-nums">
+                  <span>{frame.price === 0 ? '無料解放' : `${frame.price} コイン`}</span>
+                  {typeof frame.salesCount === 'number' && frame.salesCount > 0 && (
+                    <span className={styles.textMuted}>· {frame.salesCount}件利用</span>
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              {onInspectItem && (
+                <button
+                  type="button"
+                  onClick={() => onInspectItem('frame', frame)}
+                  className={`min-h-[34px] px-2.5 rounded-xl border ${styles.borderMain} ${styles.bgCardInner} hover:border-purple-500 text-[11px] font-bold cursor-pointer`}
+                >
+                  詳細
+                </button>
+              )}
+              {(isCreator || isAdmin) && frame.creator && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (confirm('このフレームの公開を停止しますか？')) {
+                      try {
+                        setIsPending(true);
+                        await fb.del(getDocRef('shop_frames', frame.id));
+                        showToast('フレームの公開を停止しました');
+                      } catch (e: any) {
+                        showToast('公開停止エラー: ' + (e?.message || '権限不足'));
+                      } finally {
+                        setIsPending(false);
+                      }
+                    }
+                  }}
+                  className="min-h-[34px] min-w-[34px] flex items-center justify-center text-rose-500 hover:bg-rose-500/10 rounded-lg bg-transparent border-0 cursor-pointer transition"
+                  title="公開停止"
+                >
+                  <Icon name="Trash2" size={14} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {renderCreatorCredit(frame.creator)}
+
+          {/* Live 0KB CSS Frame Preview */}
+          <div
+            className="p-3 rounded-xl border mb-3 space-y-1 transition-all"
+            style={previewStyle}
+          >
+            <div className="flex items-center justify-between text-[11px] font-black" style={{ color: frame.frameConfig.accent }}>
+              <span>{frame.icon} {frame.frameConfig.badgeLabel || 'Frame'}</span>
+              <span className="opacity-75">0KB CSS</span>
+            </div>
+            <p className="text-[11px] opacity-80 leading-snug line-clamp-1">
+              タイムライン投稿やブログ記事に美しく映える装飾枠です
+            </p>
+          </div>
+        </div>
+
+        {isUnlocked ? (
+          <div className="grid grid-cols-2 gap-1.5 mt-1">
+            <button
+              type="button"
+              onClick={() => onApplyFrame?.('tweet', isTweetActive ? null : frame.id)}
+              className={`min-h-[40px] px-2 rounded-xl text-[11px] font-black border cursor-pointer transition ${
+                isTweetActive
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-300'
+                  : `${styles.bgCardInner} ${styles.borderMain} hover:border-purple-500`
+              }`}
+            >
+              {isTweetActive ? '✓ 投稿枠を解除' : '投稿枠に設定'}
+            </button>
+            <button
+              type="button"
+              onClick={() => onApplyFrame?.('blog', isBlogActive ? null : frame.id)}
+              className={`min-h-[40px] px-2 rounded-xl text-[11px] font-black border cursor-pointer transition ${
+                isBlogActive
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-300'
+                  : `${styles.bgCardInner} ${styles.borderMain} hover:border-purple-500`
+              }`}
+            >
+              {isBlogActive ? '✓ ブログ枠を解除' : 'ブログ枠に設定'}
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onBuyFrame?.(frame)}
+            className="w-full min-h-[42px] mt-1 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 select-none border-0 cursor-pointer tabular-nums"
+          >
+            <Icon name="Coins" size={14} /> {frame.price} コインで獲得
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  const renderStickerCard = (pack: any) => {
+    const isUnlocked = Boolean(loginUser?.unlockedStickers?.[pack.id]) || pack.price === 0;
+    const isCreator = loginUser?.id === pack.creator;
+    return (
+      <div
+        key={`sticker_${pack.id}`}
+        className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-4 flex flex-col justify-between transition hover:border-purple-500/40`}
+      >
+        <div>
+          <div className="flex items-start justify-between gap-2 mb-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {pack.imageUrl ? (
+                <img
+                  src={pack.imageUrl}
+                  alt={pack.name}
+                  className="w-8 h-8 object-contain rounded-lg border border-slate-200 dark:border-slate-800 shrink-0"
+                  loading="lazy"
+                />
+              ) : (
+                <span className="text-3xl select-none shrink-0">{pack.icon || '😀'}</span>
+              )}
+              <div className="min-w-0">
+                <h4 className="font-bold text-sm truncate">{pack.name}</h4>
+                <div className="text-[11px] text-amber-500 font-extrabold flex items-center gap-1.5 tabular-nums">
+                  <span>{pack.price === 0 ? '無料' : `🪙 ${pack.price} コイン`}</span>
+                  {typeof pack.salesCount === 'number' && pack.salesCount > 0 && (
+                    <span className={styles.textMuted}>· {pack.salesCount}件獲得</span>
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              {onInspectItem && (
+                <button
+                  type="button"
+                  onClick={() => onInspectItem('sticker', pack)}
+                  className={`min-h-[34px] px-2.5 rounded-xl border ${styles.borderMain} ${styles.bgCardInner} hover:border-purple-500 text-[11px] font-bold cursor-pointer`}
+                >
+                  詳細
+                </button>
+              )}
+              {(isCreator || isAdmin) && pack.creator && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (confirm('公開を停止しますか？')) {
+                      try {
+                        setIsPending(true);
+                        await fb.del(getDocRef('shop_stickers', pack.id));
+                        const rawId = pack.id.replace('pack_', '');
+                        try {
+                          await fb.upd(getDocRef('stamp_applications', rawId), { status: 'cancelled' });
+                        } catch {}
+                        showToast('公開を停止しました');
+                      } catch (e: any) {
+                        let msg = e?.message || String(e);
+                        try {
+                          const p = JSON.parse(msg);
+                          if (p?.error) msg = p.error;
+                        } catch {}
+                        showToast('公開停止エラー: ' + msg);
+                      } finally {
+                        setIsPending(false);
+                      }
+                    }
+                  }}
+                  className="min-h-[34px] min-w-[34px] flex items-center justify-center text-rose-500 hover:bg-rose-500/10 rounded-lg bg-transparent border-0 cursor-pointer transition"
+                  title="公開停止"
+                >
+                  <Icon name="Trash2" size={14} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {renderCreatorCredit(pack.creator)}
+
+          <div className="grid grid-cols-6 gap-2 bg-black/5 dark:bg-white/5 p-2 rounded-xl select-none items-center justify-center">
+            {(pack.items || []).slice(0, 6).map((x: string, i: number) => {
+              const isDataImg = typeof x === 'string' && (x.startsWith('data:') || x.startsWith('http'));
+              return (
+                <span key={i} className="text-center text-lg flex items-center justify-center h-8 w-8 mx-auto">
+                  {isDataImg ? (
+                    lowDataMode ? (
+                      <span className="text-base">{pack.icon || '🎨'}</span>
+                    ) : (
+                      <img src={x} alt="" className="max-h-full max-w-full object-contain rounded" loading="lazy" referrerPolicy="no-referrer" />
+                    )
+                  ) : (
+                    x
+                  )}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+        {isUnlocked ? (
+          <button
+            type="button"
+            onClick={() => onInspectItem?.('sticker', pack)}
+            className="w-full min-h-[42px] mt-4 bg-purple-500/10 text-purple-600 dark:text-purple-300 border border-purple-500/20 rounded-xl text-xs font-black select-none cursor-pointer"
+          >
+            解放済み（プレビュー）
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => handleBuySticker(pack.id, pack.price)}
+            className="w-full min-h-[42px] mt-4 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 select-none border-0 cursor-pointer tabular-nums"
+          >
+            <Icon name="Coins" size={14} /> {pack.price} コインで獲得
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  const renderThemeCard = (themeItem: any) => {
+    const isUnlocked = Boolean(loginUser?.unlockedThemes?.[themeItem.id]);
+    const isApplied = activeCustomTheme?.id === themeItem.id;
+    const isCreator = loginUser?.id === themeItem.creator;
+    return (
+      <div
+        key={`theme_${themeItem.id}`}
+        className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-4 flex flex-col justify-between transition hover:border-purple-500/40 relative overflow-hidden`}
+      >
+        <div>
+          <div className="flex items-start justify-between gap-2 mb-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {themeItem.imageUrl ? (
+                <img
+                  src={themeItem.imageUrl}
+                  alt={themeItem.name}
+                  className="w-8 h-8 rounded-full border border-slate-200 dark:border-slate-800 object-cover shrink-0"
+                  loading="lazy"
+                />
+              ) : (
+                <span className="text-3xl select-none shrink-0" style={{ color: themeItem.themeConfig?.primary }}>
+                  {themeItem.icon || '🎨'}
+                </span>
+              )}
+              <div className="min-w-0">
+                <h4 className="font-bold text-sm truncate">{themeItem.name}</h4>
+                <div className="text-[11px] text-amber-500 font-extrabold flex items-center gap-1.5 tabular-nums">
+                  <span>🪙 {themeItem.price} コイン</span>
+                  {typeof themeItem.salesCount === 'number' && themeItem.salesCount > 0 && (
+                    <span className={styles.textMuted}>· {themeItem.salesCount}件獲得</span>
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              {onInspectItem && (
+                <button
+                  type="button"
+                  onClick={() => onInspectItem('theme', themeItem)}
+                  className={`min-h-[34px] px-2.5 rounded-xl border ${styles.borderMain} ${styles.bgCardInner} hover:border-purple-500 text-[11px] font-bold cursor-pointer`}
+                >
+                  詳細
+                </button>
+              )}
+              {(isCreator || isAdmin) && themeItem.creator && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (confirm('公開を停止しますか？')) {
+                      try {
+                        setIsPending(true);
+                        await fb.del(getDocRef('shop_themes', themeItem.id));
+                        const rawId = themeItem.id.replace('theme_', '');
+                        try {
+                          await fb.upd(getDocRef('stamp_applications', rawId), { status: 'cancelled' });
+                        } catch {}
+                        showToast('公開を停止しました');
+                      } catch (e: any) {
+                        let msg = e?.message || String(e);
+                        try {
+                          const p = JSON.parse(msg);
+                          if (p?.error) msg = p.error;
+                        } catch {}
+                        showToast('公開停止エラー: ' + msg);
+                      } finally {
+                        setIsPending(false);
+                      }
+                    }
+                  }}
+                  className="min-h-[34px] min-w-[34px] flex items-center justify-center text-rose-500 hover:bg-rose-500/10 rounded-lg bg-transparent border-0 cursor-pointer transition"
+                  title="公開停止"
+                >
+                  <Icon name="Trash2" size={14} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {renderCreatorCredit(themeItem.creator)}
+
+          <div className="flex items-center gap-1.5 mb-2 select-none">
+            <div className="w-5 h-5 rounded-full border border-slate-300/60" style={{ backgroundColor: themeItem.themeConfig?.primary || '#7c3aed' }} />
+            <div className="w-5 h-5 rounded-full border border-slate-300/60" style={{ backgroundColor: themeItem.themeConfig?.bgDark || '#000000' }} />
+            <div className="w-5 h-5 rounded-full border border-slate-300/60" style={{ backgroundColor: themeItem.themeConfig?.headerDark || '#1a1a1a' }} />
+          </div>
+        </div>
+
+        {isApplied ? (
+          <button
+            type="button"
+            className="w-full min-h-[42px] mt-3 bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 rounded-xl text-xs font-black cursor-not-allowed flex items-center justify-center gap-1 select-none"
+            disabled
+          >
+            <Icon name="Check" size={14} /> 適用中
+          </button>
+        ) : isUnlocked ? (
+          <button
+            type="button"
+            onClick={() => onApplyCustomTheme(themeItem)}
+            className="w-full min-h-[42px] mt-3 bg-[#7c3aed] hover:bg-[#6d28d9] text-white rounded-xl text-xs font-black flex items-center justify-center gap-1 select-none border-0 cursor-pointer"
+          >
+            <Icon name="Paintbrush" size={13} /> テーマを適用
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => handleBuyTheme(themeItem.id, themeItem.price, themeItem)}
+            className="w-full min-h-[42px] mt-3 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1 select-none border-0 cursor-pointer tabular-nums"
+          >
+            <Icon name="Coins" size={13} /> {themeItem.price} コインで獲得＆適用
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-0 md:pb-0 w-full relative min-h-0">
+      <div className="max-w-4xl mx-auto w-full flex-1 flex flex-col overflow-hidden">
+        {/* Header Bar */}
+        <div className="flex items-start sm:items-center justify-between mb-3 shrink-0 flex-wrap gap-3">
+          <div>
+            <h3 className="text-base font-black flex items-center gap-2 text-purple-600 dark:text-purple-400">
+              <Icon name="Store" size={20} /> クリエイターショップ
+            </h3>
+            <p className={`text-xs ${styles.textMuted} mt-0.5 font-bold tabular-nums`}>
+              所持コイン: 🪙 {(loginUser?.coins || 0).toLocaleString()} 枚
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenMissions && (
+              <button
+                type="button"
+                onClick={onOpenMissions}
+                className="min-h-[40px] px-3 rounded-xl text-xs font-black bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-300 border-0 cursor-pointer flex items-center gap-1.5 transition"
+              >
+                <Icon name="Trophy" size={14} /> ミッション
+              </button>
+            )}
+            {onOpenFrameCreator && (
+              <button
+                type="button"
+                onClick={onOpenFrameCreator}
+                className={`min-h-[40px] px-3 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${styles.bgCard} border ${styles.borderMain} hover:border-purple-500 cursor-pointer`}
+              >
+                <Icon name="Layout" size={14} /> フレーム出品
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenStickerMaker}
+              className={`min-h-[40px] px-3 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${styles.bgCard} border ${styles.borderMain} hover:border-purple-500 cursor-pointer`}
+            >
+              <Icon name="PlusCircle" size={14} /> スタンプ制作
+            </button>
+          </div>
+        </div>
+
+        {/* Category Tabs + Search/Sort Toolbar */}
+        <div className="space-y-2.5 mb-4 shrink-0">
+          <div className="grid grid-cols-4 gap-1.5">
+            {[
+              { id: 'featured', label: '注目・人気', icon: 'Sparkles' },
+              { id: 'stickers', label: 'スタンプ', icon: 'Smile' },
+              { id: 'frames', label: 'フレーム', icon: 'Layout' },
+              { id: 'themes', label: 'きせかえ', icon: 'Palette' },
+            ].map((t) => {
+              const active = shopTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setShopTab(t.id)}
+                  className={`min-h-[42px] px-2 rounded-xl text-xs font-black transition flex items-center justify-center gap-1.5 cursor-pointer border ${
+                    active
+                      ? 'bg-purple-600 border-purple-600 text-white shadow-sm'
+                      : `${styles.bgCard} ${styles.borderMain} hover:border-purple-400`
+                  }`}
+                >
+                  <Icon name={t.icon} size={13} />
+                  <span className="truncate">{t.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[180px]">
+              <Icon name="Search" size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="作品名・@クリエイターIDで検索..."
+                className={`w-full pl-9 pr-3 py-2 rounded-xl text-xs font-bold border outline-none ${styles.bgInput} focus:border-purple-500`}
+              />
+            </div>
+            <select
+              value={sortMode}
+              onChange={(e) => setSortMode(e.target.value as SortMode)}
+              className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold border outline-none cursor-pointer ${styles.bgInput}`}
+              aria-label="並び替え"
+            >
+              <option value="popular">人気順</option>
+              <option value="newest">新着順</option>
+              <option value="price_asc">価格が安い順</option>
+              <option value="price_desc">価格が高い順</option>
+            </select>
+            {onToggleLowDataMode && (
+              <button
+                type="button"
+                onClick={onToggleLowDataMode}
+                className={`min-h-[36px] px-3 rounded-xl text-xs font-bold border cursor-pointer flex items-center gap-1 ${
+                  lowDataMode
+                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-600 dark:text-emerald-300'
+                    : `${styles.bgCard} ${styles.borderMain}`
+                }`}
+              >
+                <Icon name="Zap" size={13} />
+                <span>{lowDataMode ? '省通信中' : '省通信'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Content List */}
+        <div className="flex-1 overflow-y-auto space-y-4 pr-1 pb-6">
+          {shopTab === 'featured' && (
+            <div className="space-y-4">
+              {featuredEntries.length === 0 ? (
+                <div className="py-16 text-center text-xs text-slate-400 font-bold">一致するショップ作品がありません</div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {featuredEntries.map((entry) =>
+                    entry.kind === 'frame'
+                      ? renderFrameCard(entry.item)
+                      : entry.kind === 'sticker'
+                      ? renderStickerCard(entry.item)
+                      : renderThemeCard(entry.item)
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {shopTab === 'stickers' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {!searchQuery.trim() &&
+                STICKER_PACKS.map((pack) => (
+                  <div key={pack.id} className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-4 flex flex-col justify-between`}>
+                    <div>
+                      <div className="flex items-center gap-3 mb-3">
+                        <span className="text-3xl select-none">{pack.icon}</span>
+                        <div>
+                          <h4 className="font-bold text-sm">{pack.name}</h4>
+                          <span className="text-[11px] text-emerald-500 font-extrabold flex items-center gap-0.5">
+                            <Icon name="Check" size={11} /> 無料解放中
+                          </span>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-6 gap-2 bg-black/5 dark:bg-white/5 p-2 rounded-xl select-none items-center justify-center">
+                        {pack.items.slice(0, 6).map((x: string, i: number) => (
+                          <span key={i} className="text-center text-lg flex items-center justify-center h-8 w-8 mx-auto">
+                            {x.startsWith('data:') ? (
+                              <img src={x} alt="" className="max-h-full max-w-full object-contain rounded" loading="lazy" referrerPolicy="no-referrer" />
+                            ) : (
+                              x
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="w-full min-h-[40px] mt-4 bg-slate-500/10 text-slate-400 border border-transparent rounded-xl text-xs font-black cursor-not-allowed select-none"
+                      disabled
+                    >
+                      すべて解放されています
+                    </button>
+                  </div>
+                ))}
+
+              {sortedStickers.map((pack: any) => renderStickerCard(pack))}
+            </div>
+          )}
+
+          {shopTab === 'frames' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {sortedFrames.length === 0 ? (
+                <div className="sm:col-span-2 py-16 text-center text-xs text-slate-400 font-bold">
+                  該当するカードフレームが見つかりません
+                </div>
+              ) : (
+                sortedFrames.map((frame) => renderFrameCard(frame))
+              )}
+            </div>
+          )}
+
+          {shopTab === 'themes' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {sortedThemes.length === 0 ? (
+                <div className="sm:col-span-2 py-16 text-center text-xs text-slate-400 font-bold">
+                  該当するきせかえテーマが見つかりません
+                </div>
+              ) : (
+                sortedThemes.map((themeItem: any) => renderThemeCard(themeItem))
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default ShopView;
+

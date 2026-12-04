@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="ja" class="dark">
+  <head>
+    <script>
+      (function() {
+        var errRegex = /script error|resizeobserver|extension|cross-origin|unhandled rejection/i;
+        
+        function shouldIgnore(msg, filename) {
+          var sMsg = String(msg || "");
+          var sFilename = String(filename || "");
+          if (errRegex.test(sMsg)) return true;
+          if (sMsg === "[object Event]") return true;
+          if (sMsg === "Script error.") return true;
+          if (sFilename.indexOf("chrome-extension") !== -1 || sFilename.indexOf("moz-extension") !== -1) return true;
+          return false;
+        }
+
+        // Intercept via capturing phase of event listeners to suppress error propagation
+        window.addEventListener('error', function(e) {
+          var msg = e.message || "";
+          var filename = e.filename || "";
+          if (shouldIgnore(msg, filename)) {
+            // Silently suppress cross-origin/benign errors to avoid UI warning notifications
+            e.stopImmediatePropagation();
+            e.preventDefault();
+            return true;
+          }
+        }, true);
+
+        window.addEventListener('unhandledrejection', function(e) {
+          var reason = e.reason && (e.reason.message || e.reason) || "";
+          var sReason = String(reason);
+          if (shouldIgnore(sReason)) {
+            // Silently suppress cross-origin/benign promise rejection to avoid UI warning notifications
+            e.stopImmediatePropagation();
+            e.preventDefault();
+            return true;
+          }
+        }, true);
+
+        // Define legacy handler as fallback
+        window.onerror = function(msg, src, line, col, err) {
+          if (shouldIgnore(msg, src)) {
+            return true;
+          }
+          return false;
+        };
+      })();
+    </script>
+    <meta charset="UTF-8" />
+    <meta http-equiv="X-Content-Type-Options" content="nosniff" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <link rel="dns-prefetch" href="https://firestore.googleapis.com" />
+    <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
+    <link rel="dns-prefetch" href="https://identitytoolkit.googleapis.com" />
+    <link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin />
+    <link rel="dns-prefetch" href="https://securetoken.googleapis.com" />
+    <link rel="preconnect" href="https://securetoken.googleapis.com" crossorigin />
+    
+    <!-- PWA & iOS/iPadOS Web Push Support -->
+    <link rel="manifest" href="/manifest.json" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Wasechat" />
+    <link rel="apple-touch-icon" href="/pwa_icon_512.jpg" />
+    <script>
+      (function() {
+        try {
+          var isStandalone = window.navigator.standalone === true ||
+            (window.matchMedia && (
+              window.matchMedia('(display-mode: standalone)').matches ||
+              window.matchMedia('(display-mode: fullscreen)').matches
+            ));
+          if (isStandalone) {
+            document.documentElement.classList.add('is-pwa-standalone');
+          }
+        } catch (e) {}
+      })();
+    </script>
+    
+    <title>Wasechat - 暗号化ペアチャット・タイムライン・スタンプSNS</title>
+    
+    <script>
+      // Service Worker Registration for PWA & Push Notifications (non-blocking)
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('/sw.js')
+            .then((registration) => {
+              setTimeout(() => {
+                try { registration.update(); } catch (e) {}
+              }, 4000);
+            })
+            .catch(() => {});
+        });
+      }
+    </script>
+    
+    <!-- SEO Meta Tags -->
+    <meta name="description" content="Wasechat（ワセチャット）は、暗号化ペアチャット、公開タイムライン、スタンプショップや高度な着せ替え機能を備えた、安心・安全に繋がれる次世代コミュニケーションSNSです。" />
+    <meta name="keywords" content="Wasechat, ワセチャット, わせちゃっと, チャットアプリ, ペアチャット, 暗号化チャット, SNS, タイムライン, スタンプ, 着せ替え" />
+    <meta name="author" content="Wasechat Official" />
+    <meta name="robots" content="index, follow" />
+    
+    <!-- Google Search Console Verification -->
+    <meta name="google-site-verification" content="-dP8VnsMv0JSofr8G2yY01pJAVS81uV042XPFnHtV2w" />
+
+    <!-- Open Graph (OGP) / Facebook -->
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://wasechat-c6d1f.web.app/" />
+    <meta property="og:title" content="Wasechat - 暗号化ペアチャット・タイムライン・スタンプSNS" />
+    <meta property="og:description" content="暗号化ペアチャット、タイムライン、スタンプ、カスタム着せ替えが楽しめる安心設計のコミュニケーションSNS「Wasechat」！" />
+
+    <!-- Twitter -->
+    <meta property="twitter:card" content="summary_large_image" />
+    <meta property="twitter:url" content="https://wasechat-c6d1f.web.app/" />
+    <meta property="twitter:title" content="Wasechat - 暗号化ペアチャット・タイムライン・スタンプSNS" />
+    <meta property="twitter:description" content="暗号化ペアチャット、タイムライン、スタンプ、カスタム着せ替えが楽しめる安心設計のコミュニケーションSNS「Wasechat」！" />
+
+    <!-- Canonical Link -->
+    <link rel="canonical" href="https://wasechat-c6d1f.web.app/" />
+    <style>
+      html, body {
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        background-color: #f1f5f9;
+        -webkit-text-size-adjust: 100%;
+      }
+      #root {
+        height: 100%;
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      /* Dark mode support */
+      html.dark, html.dark body {
+        background-color: #080c14 !important;
+      }
+      .boot-splash {
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        font-family: system-ui, -apple-system, sans-serif;
+        color: #475569;
+      }
+      html.dark .boot-splash {
+        color: #cbd5e1;
+      }
+      .boot-splash-badge {
+        width: 52px;
+        height: 52px;
+        border-radius: 16px;
+        background: linear-gradient(135deg, #6366f1, #9333ea);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #fff;
+        font-weight: 900;
+        font-size: 24px;
+        box-shadow: 0 10px 25px rgba(124, 58, 237, 0.28);
+      }
+      .boot-splash-bar {
+        width: 112px;
+        height: 3px;
+        border-radius: 999px;
+        background: rgba(148, 163, 184, 0.25);
+        overflow: hidden;
+        position: relative;
+      }
+      .boot-splash-bar::after {
+        content: "";
+        position: absolute;
+        left: -45%;
+        top: 0;
+        width: 45%;
+        height: 100%;
+        border-radius: 999px;
+        background: #8b5cf6;
+        animation: bootSlide 1s ease-in-out infinite;
+      }
+      @keyframes bootSlide {
+        0% { left: -45%; }
+        100% { left: 100%; }
+      }
+      /* Fix iOS/iPadOS standalone PWA bottom safe-area white gap */
+      @media all and (display-mode: standalone) {
+        html, body, #root {
+          height: 100lvh;
+          height: max(100lvh, calc(100dvh + env(safe-area-inset-bottom, 0px)));
+          min-height: -webkit-fill-available;
+        }
+      }
+      html.is-pwa-standalone,
+      html.is-pwa-standalone body,
+      html.is-pwa-standalone #root {
+        height: 100lvh;
+        height: max(100lvh, calc(100dvh + env(safe-area-inset-bottom, 0px)));
+        min-height: -webkit-fill-available;
+      }
+    </style>
+  </head>
+  <body class="transition-colors duration-300 overflow-hidden m-0 p-0 h-full w-full">
+    <div id="root" class="w-full h-full relative overflow-hidden">
+      <div class="boot-splash" aria-label="読み込み中">
+        <div class="boot-splash-badge">W</div>
+        <div style="font-weight:900;font-size:15px;letter-spacing:-0.02em;">Wasechat</div>
+        <div class="boot-splash-bar"></div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

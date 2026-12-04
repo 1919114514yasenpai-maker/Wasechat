@@ -1,0 +1,46 @@
+name: Deploy to Firebase Hosting on PR
+
+on:
+  pull_request:
+
+permissions:
+  checks: write
+  contents: read
+  pull-requests: write
+
+jobs:
+  build_and_preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+
+      - name: Build project
+        run: npm run build
+
+      - name: Verify Firebase Credentials
+        run: |
+          if [ -z "$FIREBASE_SECRET" ]; then
+            echo "::error title=Missing Secret::GitHub Secret 'FIREBASE_SERVICE_ACCOUNT_WASECHAT_C6D1F' is not set in Settings > Secrets and variables > Actions."
+            echo "Please see README_GITHUB_DEPLOY.md for setup instructions."
+            exit 1
+          fi
+        env:
+          FIREBASE_SECRET: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_WASECHAT_C6D1F || secrets.FIREBASE_SERVICE_ACCOUNT }}
+
+      - name: Deploy preview to Firebase Hosting
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_WASECHAT_C6D1F || secrets.FIREBASE_SERVICE_ACCOUNT }}
+          projectId: wasechat-c6d1f

@@ -1,0 +1,283 @@
+const ASSETS_CACHE = 'wasechat-assets-v5';
+const SHELL_CACHE = 'wasechat-shell-v5';
+const SHELL_PRECACHE_URLS = ['/', '/manifest.json'];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(SHELL_CACHE)
+      .then((cache) => cache.addAll(SHELL_PRECACHE_URLS).catch(() => {}))
+      .then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((k) => k !== ASSETS_CACHE && k !== SHELL_CACHE)
+            .map((k) => caches.delete(k))
+        )
+      )
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+
+  let url;
+  try {
+    url = new URL(req.url);
+  } catch {
+    return;
+  }
+
+  // Never intercept cross-origin APIs (Firestore/Firebase/Google) or local /api/ or /sw.js
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/') || url.pathname === '/sw.js') return;
+
+  // 1. Hashed Vite bundles (/assets/*): Cache-First -> zero cellular transfer on repeat loads
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.open(ASSETS_CACHE).then(async (cache) => {
+        const cached = await cache.match(req);
+        if (cached) return cached;
+        const resp = await fetch(req);
+        if (resp && resp.status === 200 && resp.type === 'basic') {
+          cache.put(req, resp.clone()).catch(() => {});
+        }
+        return resp;
+      })
+    );
+    return;
+  }
+
+  // 2. App shell navigation: Network-First with fast 650ms timeout fallback to cache for slow/throttled lines
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(SHELL_CACHE);
+        try {
+          const networkPromise = fetch(req).then((resp) => {
+            if (resp && resp.status === 200 && resp.type === 'basic') {
+              cache.put('/', resp.clone()).catch(() => {});
+            }
+            return resp;
+          });
+          const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(null), 650));
+          const winner = await Promise.race([networkPromise, timeoutPromise]);
+          if (winner) return winner;
+          const cached = (await cache.match(req)) || (await cache.match('/'));
+          if (cached) return cached;
+          return await networkPromise;
+        } catch {
+          const cached = (await cache.match(req)) || (await cache.match('/'));
+          if (cached) return cached;
+          return Response.error();
+        }
+      })()
+    );
+    return;
+  }
+
+  // 3. Lightweight static shell files (manifest, icon, terms, privacy): Stale-While-Revalidate
+  if (
+    url.pathname === '/manifest.json' ||
+    url.pathname === '/pwa_icon_512.jpg' ||
+    url.pathname === '/terms' ||
+    url.pathname === '/privacy'
+  ) {
+    event.respondWith(
+      caches.open(SHELL_CACHE).then(async (cache) => {
+        const cached = await cache.match(req);
+        const fetchPromise = fetch(req)
+          .then((resp) => {
+            if (resp && resp.status === 200 && resp.type === 'basic') {
+              cache.put(req, resp.clone()).catch(() => {});
+            }
+            return resp;
+          })
+          .catch(() => cached);
+        return cached || fetchPromise;
+      })
+    );
+  }
+});
+
+// Deterministic short hash for deduplicating identical pushes when tag is absent
+function hashPushKey(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+// Strict same-origin relative path & roomId sanitizer to prevent open redirect / external URL injection
+function sanitizeRoomId(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  return /^[a-zA-Z0-9_\-]{1,128}$/.test(trimmed) ? trimmed : '';
+}
+
+function sanitizeNotificationUrl(rawUrl, fallbackRoomId) {
+  const safeRoom = sanitizeRoomId(fallbackRoomId);
+  const defaultPath = safeRoom ? '/?room=' + encodeURIComponent(safeRoom) : '/';
+  if (typeof rawUrl !== 'string') return defaultPath;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || !trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('\\')) {
+    return defaultPath;
+  }
+  try {
+    const resolved = new URL(trimmed, self.location.origin);
+    if (resolved.origin !== self.location.origin) return '/';
+    return (resolved.pathname || '/') + (resolved.search || '');
+  } catch {
+    return '/';
+  }
+}
+
+// Background Push Notification handling
+self.addEventListener('push', (event) => {
+  let data = { title: 'Wasechat', body: '新着通知があります！', url: '/' };
+  if (event.data) {
+    try {
+      data = { ...data, ...event.data.json() };
+    } catch (e) {
+      data = { ...data, body: event.data.text() };
+    }
+  }
+
+  const iconUrl = self.location.origin + '/pwa_icon_512.jpg';
+  const timeBucket = Math.floor(Date.now() / 20000);
+  const stableTag =
+    (typeof data.tag === 'string' && data.tag.trim())
+      ? data.tag.trim()
+      : 'wasechat-' + hashPushKey(String(data.title || '') + '|' + String(data.body || '')) + '-' + timeBucket;
+
+  const rawRoomId = sanitizeRoomId(data.roomId);
+  const targetUrl = sanitizeNotificationUrl(data.url, rawRoomId);
+
+  const isTestPush =
+    Boolean(data.isTest) ||
+    stableTag.toLowerCase().includes('test') ||
+    String(data.title || '').includes('テスト');
+
+  const options = {
+    body: data.body,
+    icon: iconUrl,
+    tag: stableTag,
+    renotify: false,
+    data: {
+      dateOfArrival: Date.now(),
+      url: targetUrl,
+      roomId: rawRoomId
+    }
+  };
+
+  event.waitUntil(
+    (async () => {
+      if (!isTestPush) {
+        try {
+          const clientList = await self.clients.matchAll({
+            type: 'window',
+            includeUncontrolled: true
+          });
+          const hasVisibleClient = clientList.some((client) => {
+            try {
+              if (new URL(client.url).origin !== self.location.origin) return false;
+              return client.visibilityState === 'visible' || client.focused === true;
+            } catch {
+              return false;
+            }
+          });
+          if (hasVisibleClient) {
+            return;
+          }
+        } catch {}
+      }
+
+      try {
+        await self.registration.showNotification(data.title, options);
+      } catch (err) {
+        console.error("Safely caught showNotification error, retrying with minimalist configuration:", err);
+        await self.registration.showNotification(data.title, {
+          body: data.body,
+          icon: iconUrl,
+          tag: stableTag,
+          data: {
+            url: targetUrl,
+            roomId: rawRoomId
+          }
+        });
+      }
+    })()
+  );
+});
+
+// Click action on the notification
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+
+  const notifData = (event.notification && event.notification.data) || {};
+  let roomId = sanitizeRoomId(notifData.roomId);
+  let targetUrl = sanitizeNotificationUrl(notifData.url, roomId);
+
+  if (!roomId && targetUrl) {
+    try {
+      const parsed = new URL(targetUrl, self.location.origin);
+      if (parsed.origin === self.location.origin) {
+        const qRoom = sanitizeRoomId(parsed.searchParams.get('room') || parsed.searchParams.get('inviteRoom'));
+        if (qRoom) roomId = qRoom;
+      }
+    } catch {}
+  }
+  if (roomId && targetUrl === '/') {
+    targetUrl = '/?room=' + encodeURIComponent(roomId);
+  }
+  const absoluteTargetUrl = new URL(targetUrl, self.location.origin).href;
+
+  event.waitUntil(
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        try {
+          if (new URL(client.url).origin === self.location.origin) {
+            if (roomId && typeof client.postMessage === 'function') {
+              client.postMessage({ type: 'OPEN_ROOM', roomId, url: targetUrl });
+            }
+            if ('focus' in client) {
+              return client.focus();
+            }
+          }
+        } catch {}
+      }
+      if (clients.openWindow) {
+        return clients.openWindow(absoluteTargetUrl);
+      }
+    })
+  );
+});
+
+// Handle custom scheduled notification from the app
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.action === 'schedule-notification') {
+    const delay = event.data.delay || 5000;
+    const title = event.data.title || 'Wasechat タイマー通知';
+    const body = event.data.body || '通知センターへのテスト通知です！';
+    
+    const iconUrl = self.location.origin + '/pwa_icon_512.jpg';
+    // Use self.registration to trigger the notification
+    setTimeout(() => {
+      self.registration.showNotification(title, {
+        body: body,
+        icon: iconUrl,
+        badge: iconUrl,
+        vibrate: [100, 50, 100],
+      });
+    }, delay);
+  }
+});

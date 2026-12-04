@@ -1,0 +1,1458 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -------------------------------------------------------------------------
+    // 0. GLOBAL SAFETY NET
+    // -------------------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. GLOBAL HELPERS
+    // -------------------------------------------------------------------------
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function matchesAuthUidInUserData(userData) {
+      return ('authUid' in userData && userData.authUid == request.auth.uid) ||
+             ('authUids' in userData && request.auth.uid in userData.authUids);
+    }
+
+    function isAdminUserDoc(appId, adminUserId) {
+      return exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(adminUserId)) &&
+             matchesAuthUidInUserData(get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(adminUserId)).data);
+    }
+
+    // Admin check: explicit admins doc OR verified bootstrapped admin email OR verified ownership of designated root admin docs
+    function isAdmin(appId) {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/admins/$(request.auth.uid)) ||
+        ('email' in request.auth.token &&
+         request.auth.token.email == 'aimutsu0120@gmail.com' &&
+         'email_verified' in request.auth.token &&
+         request.auth.token.email_verified == true) ||
+        isAdminUserDoc(appId, 'Mutsu_0120') ||
+        isAdminUserDoc(appId, 'Mutsu_0120sub') ||
+        isAdminUserDoc(appId, 'wasechat_develop')
+      );
+    }
+
+    // Helper to verify that the user owns the custom ID 'u'
+    function ownsCustomId(appId, customId) {
+      return isSignedIn() &&
+             isValidId(customId) &&
+             exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)) &&
+             matchesAuthUidInUserData(get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(customId)).data);
+    }
+
+    function isPrivateRoomMember(appId, roomId) {
+      return isSignedIn() &&
+             isValidId(roomId) &&
+             exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(roomId)) && (
+               ('memberUids' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(roomId)).data &&
+                get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(roomId)).data.memberUids is list &&
+                request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(roomId)).data.memberUids) ||
+               ('creator' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(roomId)).data &&
+                ownsCustomId(appId, get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(roomId)).data.creator))
+             );
+    }
+
+    function isReadableTweet(appId, data) {
+      return !('visibility' in data) ||
+             data.visibility == null ||
+             data.visibility == 'public' ||
+             ownsCustomId(appId, data.u) ||
+             isAdmin(appId);
+    }
+
+    function isReadableRoom(appId, data) {
+      return !('isPrivate' in data) ||
+             data.isPrivate != true ||
+             ('memberUids' in data && data.memberUids is list && request.auth.uid in data.memberUids) ||
+             ('creator' in data && ownsCustomId(appId, data.creator)) ||
+             isAdmin(appId);
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. ENTITY VALIDATORS (Strict Schema)
+    // -------------------------------------------------------------------------
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['id', 'time']) &&
+             data.keys().hasOnly([
+               'id', 'authUid', 'name', 'coins', 'role', 'isAdmin',
+               'unlockedStickers', 'unlockedThemes', 'unlockedTemplates', 'currentTheme',
+               'status', 'statusMsg', 'avatar', 'avatarUrl', 'time', 'authUids',
+               'pinnedTweet', 'pushSubscription', 'lastReadTimes',
+               'lastActive', 'lastNewsBonusTime', 'lastNewsBonusAt',
+               'lastShareBonusTime', 'lastShareBonusAt', 'passkeys',
+               'roleName', 'roleColor', 'roles', 'subIntro', 'ownsCustomId',
+               'email', 'authProvider', 'isMigrated', 'disabledLegacyLogin', 'lastGiftTxId',
+               'isOfficial', 'isOfficialVerified', 'avatarResetReason', 'avatarResetAt', 'avatarResetBy', 'avatarResetAckAt',
+               'following', 'followers', 'timelineVisibility', 'mutedRooms',
+               'unlockedFrames', 'appliedTweetFrameId', 'appliedBlogFrameId',
+               'lastCheerTxId', 'lastMissionKey', 'lastTweetMissionAt',
+               'lastBlogMissionAt', 'lastReactMissionAt', 'missionHistory',
+               'pass', 'secretQuestion', 'secretAnswer', 'masterKey'
+             ]) &&
+             data.id is string && data.id.size() <= 48 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+             (!('authUid' in data) || (data.authUid is string && data.authUid.size() <= 128)) &&
+             data.time is number &&
+             (!('name' in data) || (data.name is string && data.name.size() <= 64)) &&
+             (!('coins' in data) || (data.coins is number && data.coins >= 0 && data.coins <= 100000000)) &&
+             (!('isAdmin' in data) || data.isAdmin is bool) &&
+             (!('isOfficial' in data) || data.isOfficial is bool) &&
+             (!('isOfficialVerified' in data) || data.isOfficialVerified is bool) &&
+             (!('role' in data) || (data.role is string && data.role.size() <= 32)) &&
+             (!('status' in data) || (data.status is string && data.status.size() <= 140)) &&
+             (!('statusMsg' in data) || (data.statusMsg is string && data.statusMsg.size() <= 140)) &&
+             (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 64)) &&
+             (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 300000)) &&
+             (!('avatarResetReason' in data) || (data.avatarResetReason is string && data.avatarResetReason.size() <= 900)) &&
+             (!('avatarResetAt' in data) || (data.avatarResetAt is number && data.avatarResetAt >= 0)) &&
+             (!('avatarResetBy' in data) || (data.avatarResetBy is string && data.avatarResetBy.size() <= 48)) &&
+             (!('avatarResetAckAt' in data) || (data.avatarResetAckAt is number && data.avatarResetAckAt >= 0)) &&
+             (!('lastNewsBonusTime' in data) || (data.lastNewsBonusTime is string && data.lastNewsBonusTime.size() <= 32)) &&
+             (!('lastNewsBonusAt' in data) || data.lastNewsBonusAt is timestamp) &&
+             (!('lastShareBonusTime' in data) || (data.lastShareBonusTime is string && data.lastShareBonusTime.size() <= 32)) &&
+             (!('lastShareBonusAt' in data) || data.lastShareBonusAt is timestamp) &&
+             (!('lastGiftTxId' in data) || (data.lastGiftTxId is string && data.lastGiftTxId.size() <= 128)) &&
+             (!('lastCheerTxId' in data) || (data.lastCheerTxId is string && data.lastCheerTxId.size() <= 128)) &&
+             (!('lastMissionKey' in data) || (data.lastMissionKey is string && data.lastMissionKey.size() <= 64)) &&
+             (!('lastTweetMissionAt' in data) || data.lastTweetMissionAt is timestamp) &&
+             (!('lastBlogMissionAt' in data) || data.lastBlogMissionAt is timestamp) &&
+             (!('lastReactMissionAt' in data) || data.lastReactMissionAt is timestamp) &&
+             (!('missionHistory' in data) || (data.missionHistory is map && data.missionHistory.size() <= 50)) &&
+             (!('unlockedStickers' in data) || (data.unlockedStickers is map && data.unlockedStickers.size() <= 200)) &&
+             (!('unlockedThemes' in data) || (data.unlockedThemes is map && data.unlockedThemes.size() <= 200)) &&
+             (!('unlockedTemplates' in data) || (data.unlockedTemplates is map && data.unlockedTemplates.size() <= 50)) &&
+             (!('unlockedFrames' in data) || (data.unlockedFrames is map && data.unlockedFrames.size() <= 100)) &&
+             (!('appliedTweetFrameId' in data) || data.appliedTweetFrameId == null || (data.appliedTweetFrameId is string && data.appliedTweetFrameId.size() <= 64)) &&
+             (!('appliedBlogFrameId' in data) || data.appliedBlogFrameId == null || (data.appliedBlogFrameId is string && data.appliedBlogFrameId.size() <= 64)) &&
+             (!('passkeys' in data) || (data.passkeys is list && data.passkeys.size() <= 10 && (data.passkeys.size() == 0 || (data.passkeys[0] is map && 'id' in data.passkeys[0] && data.passkeys[0].id is string && data.passkeys[0].id.size() <= 512)))) &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 128)) &&
+             (!('authProvider' in data) || (data.authProvider in ['google', 'password', 'anonymous', 'legacy'])) &&
+             (!('isMigrated' in data) || data.isMigrated is bool) &&
+             (!('disabledLegacyLogin' in data) || data.disabledLegacyLogin is bool) &&
+             (!('authUids' in data) || (data.authUids is list && data.authUids.size() <= 10 && (data.authUids.size() == 0 || data.authUids[0] is string))) &&
+             (!('following' in data) || (data.following is map && data.following.size() <= 1000)) &&
+             (!('followers' in data) || (data.followers is map && data.followers.size() <= 1000)) &&
+             (!('timelineVisibility' in data) || (data.timelineVisibility in ['public', 'mutual', 'followers', 'following'])) &&
+             (!('mutedRooms' in data) || (data.mutedRooms is map && data.mutedRooms.size() <= 200));
+    }
+
+    function legacyProfileSecretFields() {
+      return ['pass', 'secretQuestion', 'secretAnswer', 'masterKey'];
+    }
+
+    // Keep unrelated updates compatible while legacy records are cleaned up.
+    // Only removal is allowed; new or changed secrets belong in users_secrets.
+    function doesNotWriteLegacyProfileSecrets() {
+      let changes = incoming().diff(existing());
+      return !changes.addedKeys().hasAny(legacyProfileSecretFields()) &&
+             !changes.changedKeys().hasAny(legacyProfileSecretFields());
+    }
+
+    function isValidAdminUserUpdate(data) {
+      return (!('id' in data) || data.id == null || (data.id is string && data.id.size() <= 48 && data.id.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+             (!('isOfficial' in data) || data.isOfficial is bool) &&
+             (!('isOfficialVerified' in data) || data.isOfficialVerified is bool) &&
+             (!('isAdmin' in data) || data.isAdmin is bool) &&
+             (!('role' in data) || data.role == null || (data.role is string && data.role.size() <= 32)) &&
+             (!('coins' in data) || data.coins == null || (data.coins is number && data.coins >= 0 && data.coins <= 100000000)) &&
+             (!('avatarUrl' in data) || data.avatarUrl == null || (data.avatarUrl is string && data.avatarUrl.size() <= 900000)) &&
+             (!('avatarResetReason' in data) || data.avatarResetReason == null || (data.avatarResetReason is string && data.avatarResetReason.size() <= 900)) &&
+             (!('avatarResetAt' in data) || data.avatarResetAt == null || (data.avatarResetAt is number && data.avatarResetAt >= 0)) &&
+             (!('avatarResetBy' in data) || data.avatarResetBy == null || (data.avatarResetBy is string && data.avatarResetBy.size() <= 48)) &&
+             (!('roles' in data) || data.roles == null || (data.roles is list && data.roles.size() <= 20));
+    }
+
+    function isValidUserSecret(data) {
+      return data.keys().size() >= 1 &&
+             data.keys().hasOnly(['pass', 'secretQuestion', 'secretAnswer', 'masterKey']) &&
+             (!('pass' in data) || (data.pass is string && data.pass.size() <= 128)) &&
+             (!('secretQuestion' in data) || (data.secretQuestion is string && data.secretQuestion.size() <= 600)) &&
+             (!('secretAnswer' in data) || (data.secretAnswer is string && data.secretAnswer.size() <= 256)) &&
+             (!('masterKey' in data) || (data.masterKey is string && data.masterKey.size() <= 128));
+    }
+
+    function isValidE2eeKeyVault(data) {
+      return data.keys().hasAll(['v', 'userId', 'ownerUid', 'pubB64', 'kdf', 'iterations', 'saltB64', 'ivB64', 'ciphertextB64', 'updatedAt']) &&
+             data.keys().hasOnly(['v', 'userId', 'ownerUid', 'pubB64', 'kdf', 'iterations', 'saltB64', 'ivB64', 'ciphertextB64', 'updatedAt']) &&
+             data.v == 1 &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 48 && data.userId.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 && data.ownerUid == request.auth.uid &&
+             data.pubB64 is string && data.pubB64.size() >= 40 && data.pubB64.size() <= 128 &&
+             data.kdf == 'PBKDF2-SHA256' &&
+             data.iterations is int && data.iterations >= 100000 && data.iterations <= 1000000 &&
+             data.saltB64 is string && data.saltB64.size() >= 16 && data.saltB64.size() <= 64 &&
+             data.ivB64 is string && data.ivB64.size() >= 12 && data.ivB64.size() <= 32 &&
+             data.ciphertextB64 is string && data.ciphertextB64.size() >= 32 && data.ciphertextB64.size() <= 12000 &&
+             data.updatedAt is number && data.updatedAt > 0;
+    }
+
+    function isValidBan(data) {
+      return data.keys().hasAll(['banned', 'time']) &&
+             data.keys().hasOnly(['banned', 'time', 'adminId', 'reason']) &&
+             data.banned is bool &&
+             data.time is number &&
+             (!('adminId' in data) || (data.adminId is string && data.adminId.size() <= 48)) &&
+             (!('reason' in data) || (data.reason is string && data.reason.size() <= 900));
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['id', 'u', 't', 'time', 'roomId']) &&
+             data.keys().hasOnly(['id', 'u', 't', 'time', 'roomId', 'img', 'isSticker', 'isAnonymous', 'reactions', 'participants', 'participantUids', 'pollId', 'giftId', 'isPinned', 'editedAt']) &&
+             data.id is string && data.id.size() <= 128 && data.id.matches('^msg_[a-zA-Z0-9_\\-]+$') &&
+             data.u is string && data.u.size() >= 1 && data.u.size() <= 48 && data.u.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.t is string && data.t.size() <= 1000 &&
+             data.time is number &&
+             data.roomId is string && data.roomId.size() >= 1 && data.roomId.size() <= 128 &&
+             (!('img' in data) || (data.img is string && data.img.size() <= 100000)) &&
+             (!('isSticker' in data) || data.isSticker is bool) &&
+             (!('isAnonymous' in data) || data.isAnonymous is bool) &&
+             (!('isPinned' in data) || data.isPinned is bool) &&
+             (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 30)) &&
+             (!('participants' in data) || (data.participants is list && data.participants.size() >= 1 && data.participants.size() <= 200 && data.participants[0] is string)) &&
+             (!('participantUids' in data) || (data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 200 && data.participantUids[0] is string)) &&
+             (!('pollId' in data) || (data.pollId is string && data.pollId.size() <= 128 && data.pollId.matches('^poll_[a-zA-Z0-9_\\-]+$'))) &&
+             (!('giftId' in data) || (data.giftId is string && data.giftId.size() <= 128 && data.giftId.matches('^gift_[a-zA-Z0-9_\\-]+$'))) &&
+             (!('editedAt' in data) || (data.editedAt is number && data.editedAt >= 0));
+    }
+
+    function isValidTweet(data) {
+      return data.keys().hasAll(['id', 'u', 't', 'time']) &&
+             data.keys().hasOnly([
+               'id', 'u', 't', 'time', 'img', 'isSticker', 'isAnonymous', 'likes', 'visibility', 'editedAt',
+               'stickerReactions', 'frameId', 'challengeTag', 'cheerTotal', 'lastCheerTxId'
+             ]) &&
+             data.id is string && data.id.size() <= 128 && data.id.matches('^tweet_[a-zA-Z0-9_\\-]+$') &&
+             data.u is string && data.u.size() >= 1 && data.u.size() <= 48 && data.u.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.t is string && data.t.size() <= 200 &&
+             data.time is number &&
+             (!('img' in data) || (data.img is string && data.img.size() <= 100000)) &&
+             (!('isSticker' in data) || data.isSticker is bool) &&
+             (!('isAnonymous' in data) || data.isAnonymous is bool) &&
+             (!('likes' in data) || (data.likes is map && data.likes.size() <= 2000)) &&
+             (!('visibility' in data) || (data.visibility in ['public', 'mutual', 'followers', 'following'])) &&
+             (!('editedAt' in data) || (data.editedAt is number && data.editedAt >= 0)) &&
+             (!('stickerReactions' in data) || (data.stickerReactions is map && data.stickerReactions.size() <= 30)) &&
+             (!('frameId' in data) || data.frameId == null || (data.frameId is string && data.frameId.size() <= 64)) &&
+             (!('challengeTag' in data) || data.challengeTag == null || (data.challengeTag is string && data.challengeTag.size() <= 48)) &&
+             (!('cheerTotal' in data) || (data.cheerTotal is number && data.cheerTotal >= 0 && data.cheerTotal <= 100000000)) &&
+             (!('lastCheerTxId' in data) || (data.lastCheerTxId is string && data.lastCheerTxId.size() <= 128));
+    }
+
+    function isValidReply(data) {
+      return data.keys().hasAll(['id', 'tweetId', 'u', 't', 'time']) &&
+             data.keys().hasOnly(['id', 'tweetId', 'u', 't', 'time', 'isAnonymous', 'editedAt']) &&
+             data.id is string && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.tweetId is string && data.tweetId.size() <= 128 &&
+             data.u is string && data.u.size() >= 1 && data.u.size() <= 48 && data.u.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.t is string && data.t.size() >= 1 && data.t.size() <= 500 &&
+             data.time is number &&
+             (!('isAnonymous' in data) || data.isAnonymous is bool) &&
+             (!('editedAt' in data) || (data.editedAt is number && data.editedAt >= 0));
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasAll(['name']) &&
+             data.keys().hasOnly(['id', 'name', 'isPrivate', 'isThread', 'creator', 'members', 'memberUids', 'passHash', 'time', 'groupRoles']) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 64 &&
+             (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
+             (!('isPrivate' in data) || data.isPrivate is bool) &&
+             (!('isThread' in data) || data.isThread is bool) &&
+             (!('creator' in data) || (data.creator is string && data.creator.size() <= 48)) &&
+             (!('passHash' in data) || (data.passHash is string && data.passHash.size() <= 128)) &&
+             (!('members' in data) || (data.members is list && data.members.size() <= 200 && (data.members.size() == 0 || data.members[0] is string))) &&
+             (!('memberUids' in data) || (data.memberUids is list && data.memberUids.size() <= 200 && (data.memberUids.size() == 0 || data.memberUids[0] is string))) &&
+             (!('groupRoles' in data) || (data.groupRoles is map && data.groupRoles.size() <= 200)) &&
+             (!('time' in data) || data.time is number);
+    }
+
+    function isValidStory(data) {
+      return data.keys().hasAll(['u', 'time']) &&
+             data.keys().hasOnly(['u', 't', 'img', 'isStory', 'time']) &&
+             data.u is string && data.u.size() <= 48 &&
+             data.time is number &&
+             (!('t' in data) || data.t == null || (data.t is string && data.t.size() <= 500)) &&
+             (!('img' in data) || data.img == null || (data.img is string && data.img.size() <= 300000)) &&
+             (!('isStory' in data) || data.isStory is bool);
+    }
+
+    function isValidBlog(data) {
+      return data.keys().hasAll(['title', 'content', 'u', 'time']) &&
+             data.keys().hasOnly([
+               'title', 'content', 'listName', 'likes', 'comments', 'time', 'u', 'editedAt',
+               'stickerReactions', 'frameId', 'challengeTag', 'cheerTotal', 'lastCheerTxId'
+             ]) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 30000 &&
+             data.u is string && data.u.size() <= 48 &&
+             data.time is number &&
+             (!('listName' in data) || data.listName == null || (data.listName is string && data.listName.size() <= 64)) &&
+             (!('likes' in data) || (data.likes is map && data.likes.size() <= 2000)) &&
+             (!('comments' in data) || (data.comments is list && data.comments.size() <= 500 && (data.comments.size() == 0 || data.comments[0] is map))) &&
+             (!('editedAt' in data) || (data.editedAt is number && data.editedAt >= 0)) &&
+             (!('stickerReactions' in data) || (data.stickerReactions is map && data.stickerReactions.size() <= 30)) &&
+             (!('frameId' in data) || data.frameId == null || (data.frameId is string && data.frameId.size() <= 64)) &&
+             (!('challengeTag' in data) || data.challengeTag == null || (data.challengeTag is string && data.challengeTag.size() <= 48)) &&
+             (!('cheerTotal' in data) || (data.cheerTotal is number && data.cheerTotal >= 0 && data.cheerTotal <= 100000000)) &&
+             (!('lastCheerTxId' in data) || (data.lastCheerTxId is string && data.lastCheerTxId.size() <= 128));
+    }
+
+    function isValidFriend(data) {
+      return data.keys().hasAll(['user', 'friend', 'time']) &&
+             data.keys().hasOnly(['user', 'friend', 'time']) &&
+             isValidId(data.user) &&
+             isValidId(data.friend) &&
+             data.user != data.friend &&
+             data.time is number;
+    }
+
+    function isValidFriendQrToken(data) {
+      return data.keys().hasAll(['token', 'ownerId', 'ownerUid', 'status', 'createdAt', 'expiresAt']) &&
+             data.keys().hasOnly(['token', 'ownerId', 'ownerUid', 'status', 'createdAt', 'expiresAt', 'usedBy', 'usedByUid', 'usedAt']) &&
+             data.token is string && data.token.size() >= 16 && data.token.size() <= 64 && data.token.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 48 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.status in ['active', 'used', 'revoked'] &&
+             data.createdAt is number &&
+             data.expiresAt is number &&
+             data.expiresAt > data.createdAt &&
+             data.expiresAt - data.createdAt <= 86400000 &&
+             (!('usedBy' in data) || (data.usedBy is string && data.usedBy.size() >= 1 && data.usedBy.size() <= 48 && data.usedBy.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+             (!('usedByUid' in data) || (data.usedByUid is string && data.usedByUid.size() >= 1 && data.usedByUid.size() <= 128)) &&
+             (!('usedAt' in data) || data.usedAt is number);
+    }
+
+    function isValidPoll(data) {
+      return data.keys().hasAll(['id', 'question', 'options', 'votes', 'creator', 'creatorUid', 'isAnonymous', 'isClosed', 'isRestricted', 'roomId', 'participantUids', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'question', 'options', 'votes', 'creator', 'creatorUid', 'isAnonymous', 'isClosed', 'isRestricted', 'roomId', 'participantUids', 'createdAt', 'endsAt']) &&
+             data.id is string && data.id.size() >= 8 && data.id.size() <= 128 && data.id.matches('^poll_[a-zA-Z0-9_\\-]+$') &&
+             data.question is string && data.question.size() >= 1 && data.question.size() <= 120 &&
+             data.options is list && data.options.size() >= 2 && data.options.size() <= 6 &&
+             data.options[0] is string && data.options[0].size() >= 1 && data.options[0].size() <= 60 &&
+             data.options[1] is string && data.options[1].size() >= 1 && data.options[1].size() <= 60 &&
+             data.votes is map && data.votes.size() <= 500 &&
+             data.creator is string && data.creator.size() >= 1 && data.creator.size() <= 48 && data.creator.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.creatorUid is string && data.creatorUid.size() >= 1 && data.creatorUid.size() <= 128 &&
+             data.isAnonymous is bool &&
+             data.isClosed is bool &&
+             data.isRestricted == true &&
+             data.roomId is string && data.roomId.size() >= 4 && data.roomId.size() <= 128 && data.roomId.matches('^(dm|pri)_[a-zA-Z0-9_\\-]+$') &&
+             data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 200 && data.participantUids[0] is string &&
+             data.createdAt is number && data.createdAt > 0 &&
+             (!('endsAt' in data) || (data.endsAt is number && (data.endsAt == 0 || data.endsAt > data.createdAt)));
+    }
+
+    function isValidCoinGift(data) {
+      return data.keys().hasAll(['id', 'fromUser', 'fromUid', 'toUser', 'amount', 'message', 'roomId', 'status', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'fromUser', 'fromUid', 'toUser', 'recipientUids', 'amount', 'message', 'roomId', 'status', 'createdAt', 'claimedAt', 'claimedByUid']) &&
+             data.id is string && data.id.size() >= 8 && data.id.size() <= 128 && data.id.matches('^gift_[a-zA-Z0-9_\\-]+$') &&
+             data.fromUser is string && data.fromUser.size() >= 1 && data.fromUser.size() <= 48 && data.fromUser.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.fromUid is string && data.fromUid.size() >= 1 && data.fromUid.size() <= 128 &&
+             data.toUser is string && data.toUser.size() >= 1 && data.toUser.size() <= 48 && data.toUser.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.toUser != data.fromUser &&
+             (!('recipientUids' in data) || (data.recipientUids is list && data.recipientUids.size() <= 20 && (data.recipientUids.size() == 0 || data.recipientUids[0] is string))) &&
+             data.amount is int && data.amount >= 1 && data.amount <= 5000 &&
+             data.message is string && data.message.size() <= 200 &&
+             data.roomId is string && data.roomId.size() >= 4 && data.roomId.size() <= 128 && data.roomId.matches('^(dm|pri)_[a-zA-Z0-9_\\-]+$') &&
+             data.status in ['pending', 'claimed', 'cancelled'] &&
+             data.createdAt is number && data.createdAt > 0 &&
+             (!('claimedAt' in data) || data.claimedAt is number) &&
+             (!('claimedByUid' in data) || (data.claimedByUid is string && data.claimedByUid.size() >= 1 && data.claimedByUid.size() <= 128));
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll(['reporter', 'targetId', 'targetType', 'targetUser', 'reason', 'time', 'status']) &&
+             data.keys().hasOnly(['reporter', 'targetId', 'targetType', 'targetUser', 'targetContent', 'reason', 'time', 'status']) &&
+             data.reporter is string && data.reporter.size() <= 48 &&
+             data.targetId is string && data.targetId.size() <= 128 &&
+             data.targetType is string && data.targetType.size() <= 32 &&
+             data.targetUser is string && data.targetUser.size() <= 48 &&
+             (!('targetContent' in data) || data.targetContent == null || (data.targetContent is string && data.targetContent.size() <= 1000)) &&
+             data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 1000 &&
+             data.time is number &&
+             data.status == 'pending';
+    }
+
+    function isValidBug(data) {
+      return data.keys().hasAll(['u', 't', 'time']) &&
+             data.keys().hasOnly(['u', 't', 'img', 'status', 'issueUrl', 'issueNumber', 'time']) &&
+             data.u is string && data.u.size() <= 48 &&
+             data.t is string && data.t.size() >= 1 && data.t.size() <= 2000 &&
+             (!('img' in data) || data.img == null || (data.img is string && data.img.size() <= 300000 && data.img.matches('^data:image/(webp|jpeg|png|gif);base64,.*'))) &&
+             (!('status' in data) || data.status == 'Open') &&
+             (!('issueUrl' in data) || data.issueUrl == null || (data.issueUrl is string && data.issueUrl.size() <= 256 && data.issueUrl.matches('^https://github\\.com/[a-zA-Z0-9_.\\-]+/[a-zA-Z0-9_.\\-]+/issues/[0-9]+$'))) &&
+             (!('issueNumber' in data) || data.issueNumber == null || (data.issueNumber is int && data.issueNumber >= 1)) &&
+             data.time is number;
+    }
+
+    function isValidThemeConfig(cfg) {
+      return cfg is map &&
+             cfg.keys().hasAll(['primary', 'bgLight', 'textLight', 'headerLight', 'bgDark', 'textDark', 'headerDark']) &&
+             cfg.keys().hasOnly(['primary', 'primaryHover', 'bgLight', 'textLight', 'headerLight', 'bgDark', 'textDark', 'headerDark']) &&
+             cfg.primary is string && cfg.primary.size() <= 32 &&
+             cfg.bgLight is string && cfg.bgLight.size() <= 32 &&
+             cfg.textLight is string && cfg.textLight.size() <= 32 &&
+             cfg.headerLight is string && cfg.headerLight.size() <= 32 &&
+             cfg.bgDark is string && cfg.bgDark.size() <= 32 &&
+             cfg.textDark is string && cfg.textDark.size() <= 32 &&
+             cfg.headerDark is string && cfg.headerDark.size() <= 32 &&
+             (!('primaryHover' in cfg) || (cfg.primaryHover is string && cfg.primaryHover.size() <= 32));
+    }
+
+    function isValidStampApplication(data) {
+      return data.keys().hasAll(['id', 'u', 'applicantId', 'authUid', 'title', 'price', 'imageUrl', 'status', 'time']) &&
+             data.keys().hasOnly([
+               'id', 'u', 'applicantId', 'authUid', 'title', 'price',
+               'imageUrl', 'themeConfig', 'items', 'status', 'isTheme', 'isPack', 'time'
+             ]) &&
+             data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.u is string && data.u.size() >= 1 && data.u.size() <= 48 && data.u.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.applicantId is string && data.applicantId == data.u &&
+             data.authUid is string && data.authUid.size() >= 1 && data.authUid.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 64 &&
+             data.price is number && data.price >= 0 && data.price <= 100000 &&
+             data.imageUrl is string && data.imageUrl.size() >= 1 && data.imageUrl.size() <= 300000 &&
+             data.status in ['pending', 'approved', 'rejected', 'cancelled'] &&
+             data.time is number && data.time > 0 &&
+             (!('isTheme' in data) || data.isTheme is bool) &&
+             (!('isPack' in data) || data.isPack is bool) &&
+             (!('themeConfig' in data) || isValidThemeConfig(data.themeConfig)) &&
+             (!('items' in data) || (data.items is list && data.items.size() >= 1 && data.items.size() <= 12 && data.items[0] is string && data.items[0].size() <= 300000)) &&
+             (!('isTheme' in data) || data.isTheme == false || 'themeConfig' in data) &&
+             (!('isPack' in data) || data.isPack == false || 'items' in data);
+    }
+
+    function isValidAdminStampApplicationUpdate(data) {
+      return data.keys().hasAll(['status']) &&
+             data.status in ['pending', 'approved', 'rejected', 'cancelled'] &&
+             (!('id' in data) || data.id == null || (data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+             (!('u' in data) || data.u == null || (data.u is string && data.u.size() <= 48)) &&
+             (!('applicantId' in data) || data.applicantId == null || (data.applicantId is string && data.applicantId.size() <= 48)) &&
+             (!('authUid' in data) || data.authUid == null || (data.authUid is string && data.authUid.size() <= 128)) &&
+             (!('title' in data) || data.title == null || (data.title is string && data.title.size() <= 128)) &&
+             (!('price' in data) || data.price == null || (data.price is number && data.price >= 0 && data.price <= 100000) || (data.price is string && data.price.size() <= 16)) &&
+             (!('imageUrl' in data) || data.imageUrl == null || (data.imageUrl is string && data.imageUrl.size() <= 900000)) &&
+             (!('isTheme' in data) || data.isTheme == null || data.isTheme is bool) &&
+             (!('isPack' in data) || data.isPack == null || data.isPack is bool) &&
+             (!('themeConfig' in data) || data.themeConfig == null || data.themeConfig is map) &&
+             (!('items' in data) || data.items == null || (data.items is list && data.items.size() <= 20)) &&
+             (!('time' in data) || data.time == null || data.time is number);
+    }
+
+    function isValidShopTheme(data) {
+      return data.keys().hasAll(['id', 'name', 'price', 'themeConfig']) &&
+             data.keys().hasOnly(['id', 'name', 'price', 'icon', 'creator', 'themeConfig', 'imageUrl', 'time', 'salesCount']) &&
+             data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 64 &&
+             data.price is number && data.price >= 0 && data.price <= 100000 &&
+             isValidThemeConfig(data.themeConfig) &&
+             (!('icon' in data) || (data.icon is string && data.icon.size() <= 32)) &&
+             (!('creator' in data) || (data.creator is string && data.creator.size() <= 48 && data.creator.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 600000)) &&
+             (!('time' in data) || (data.time is number && data.time > 0)) &&
+             (!('salesCount' in data) || (data.salesCount is number && data.salesCount >= 0));
+    }
+
+    function isValidShopSticker(data) {
+      return data.keys().hasAll(['id', 'name', 'price', 'items']) &&
+             data.keys().hasOnly(['id', 'name', 'price', 'icon', 'creator', 'items', 'imageUrl', 'time', 'salesCount']) &&
+             data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 64 &&
+             data.price is number && data.price >= 0 && data.price <= 100000 &&
+             data.items is list && data.items.size() >= 1 && data.items.size() <= 20 &&
+             data.items[0] is string && data.items[0].size() <= 600000 &&
+             (!('icon' in data) || (data.icon is string && data.icon.size() <= 32)) &&
+             (!('creator' in data) || (data.creator is string && data.creator.size() <= 48 && data.creator.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 600000)) &&
+             (!('time' in data) || (data.time is number && data.time > 0)) &&
+             (!('salesCount' in data) || (data.salesCount is number && data.salesCount >= 0));
+    }
+
+    function isValidBookmarkList(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'ownerUid', 'name', 'emoji', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'ownerId', 'ownerUid', 'name', 'emoji', 'description', 'createdAt', 'updatedAt']) &&
+             data.id is string && data.id.size() >= 8 && data.id.size() <= 128 && data.id.matches('^bmlist_[a-zA-Z0-9_\\-]+$') &&
+             data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 48 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 32 &&
+             data.emoji is string && data.emoji.size() >= 1 && data.emoji.size() <= 16 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 120)) &&
+             data.createdAt is number && data.createdAt >= 0 &&
+             data.updatedAt is number && data.updatedAt >= 0;
+    }
+
+    function isValidBookmark(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'ownerUid', 'targetType', 'targetId', 'listIds', 'authorId', 'previewText', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'ownerId', 'ownerUid', 'targetType', 'targetId', 'roomId', 'roomName', 'listIds', 'authorId', 'isAnonymous', 'previewText', 'previewImg', 'isSticker', 'sourceTime', 'note', 'createdAt', 'updatedAt']) &&
+             data.id is string && data.id.size() >= 8 && data.id.size() <= 128 && data.id.matches('^bm_[a-zA-Z0-9_\\-]+$') &&
+             data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 48 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.targetType in ['tweet', 'message'] &&
+             data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 && data.targetId.matches('^[a-zA-Z0-9_\\-]+$') &&
+             (!('roomId' in data) || (data.roomId is string && data.roomId.size() <= 128)) &&
+             (!('roomName' in data) || (data.roomName is string && data.roomName.size() <= 64)) &&
+             data.listIds is list && data.listIds.size() <= 10 &&
+             (data.listIds.size() == 0 || (data.listIds[0] is string && data.listIds[0].size() <= 128 && data.listIds[0].matches('^bmlist_[a-zA-Z0-9_\\-]+$'))) &&
+             data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 48 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$') &&
+             (!('isAnonymous' in data) || data.isAnonymous is bool) &&
+             data.previewText is string && data.previewText.size() <= 500 &&
+             (!('previewImg' in data) || (data.previewImg is string && data.previewImg.size() <= 100000)) &&
+             (!('isSticker' in data) || data.isSticker is bool) &&
+             (!('sourceTime' in data) || (data.sourceTime is number && data.sourceTime >= 0)) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 140)) &&
+             data.createdAt is number && data.createdAt >= 0 &&
+             data.updatedAt is number && data.updatedAt >= 0;
+    }
+
+    function isValidInboxNotification(data) {
+      return data.keys().hasAll(['id', 'recipientId', 'recipientUid', 'senderId', 'senderUid', 'type', 'sourceId', 'excerpt', 'isRead', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'recipientId', 'recipientUid', 'senderId', 'senderUid', 'type', 'sourceId', 'parentId', 'roomId', 'roomName', 'excerpt', 'isAnonymous', 'isRead', 'createdAt']) &&
+             data.id is string && data.id.size() >= 8 && data.id.size() <= 128 && data.id.matches('^notif_[a-zA-Z0-9_\\-]+$') &&
+             data.recipientId is string && data.recipientId.size() >= 1 && data.recipientId.size() <= 48 && data.recipientId.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.recipientUid is string && data.recipientUid.size() >= 1 && data.recipientUid.size() <= 128 &&
+             data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 48 && data.senderId.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+             data.type in ['mention_tweet', 'mention_reply', 'mention_message', 'reply_tweet', 'like_tweet', 'cheer_tweet', 'cheer_blog', 'sticker_react'] &&
+             data.sourceId is string && data.sourceId.size() >= 1 && data.sourceId.size() <= 128 && data.sourceId.matches('^[a-zA-Z0-9_\\-]+$') &&
+             (!('parentId' in data) || (data.parentId is string && data.parentId.size() <= 128 && data.parentId.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+             (!('roomId' in data) || (data.roomId is string && data.roomId.size() <= 128)) &&
+             (!('roomName' in data) || (data.roomName is string && data.roomName.size() <= 64)) &&
+             data.excerpt is string && data.excerpt.size() <= 140 &&
+             (!('isAnonymous' in data) || data.isAnonymous is bool) &&
+             data.isRead is bool &&
+             data.createdAt is number && data.createdAt >= 0;
+    }
+
+    function isValidPublicCheer(data) {
+      return data.keys().hasAll(['id', 'fromUser', 'fromUid', 'toUser', 'targetType', 'targetId', 'amount', 'message', 'status', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'fromUser', 'fromUid', 'toUser', 'toUid', 'targetType', 'targetId', 'amount', 'message', 'status', 'createdAt', 'claimedAt', 'claimedByUid']) &&
+             data.id is string && data.id.size() >= 8 && data.id.size() <= 128 && data.id.matches('^cheer_[a-zA-Z0-9_\\-]+$') &&
+             data.fromUser is string && data.fromUser.size() >= 1 && data.fromUser.size() <= 48 && data.fromUser.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.fromUid is string && data.fromUid.size() >= 1 && data.fromUid.size() <= 128 &&
+             data.toUser is string && data.toUser.size() >= 1 && data.toUser.size() <= 48 && data.toUser.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.toUser != data.fromUser &&
+             (!('toUid' in data) || (data.toUid is string && data.toUid.size() <= 128)) &&
+             data.targetType in ['tweet', 'blog'] &&
+             data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 && data.targetId.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.amount is int && data.amount >= 1 && data.amount <= 5000 &&
+             data.message is string && data.message.size() <= 140 &&
+             data.status in ['pending', 'claimed', 'cancelled'] &&
+             data.createdAt is number && data.createdAt > 0 &&
+             (!('claimedAt' in data) || data.claimedAt is number) &&
+             (!('claimedByUid' in data) || (data.claimedByUid is string && data.claimedByUid.size() >= 1 && data.claimedByUid.size() <= 128));
+    }
+
+    function isValidSpotlightBoost(data) {
+      return data.keys().hasAll(['id', 'targetType', 'targetId', 'authorId', 'sponsorId', 'sponsorUid', 'amount', 'createdAt', 'expiresAt']) &&
+             data.keys().hasOnly(['id', 'targetType', 'targetId', 'authorId', 'sponsorId', 'sponsorUid', 'amount', 'createdAt', 'expiresAt']) &&
+             data.id is string && data.id.size() >= 7 && data.id.size() <= 128 && data.id.matches('^spot_[a-zA-Z0-9_\\-]+$') &&
+             data.targetType in ['tweet', 'blog'] &&
+             data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 && data.targetId.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 48 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.sponsorId is string && data.sponsorId.size() >= 1 && data.sponsorId.size() <= 48 && data.sponsorId.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.sponsorUid is string && data.sponsorUid.size() >= 1 && data.sponsorUid.size() <= 128 &&
+             data.amount is int && data.amount >= 20 && data.amount <= 1000 &&
+             data.createdAt is number && data.createdAt > 0 &&
+             data.expiresAt is number && data.expiresAt > data.createdAt &&
+             data.expiresAt - data.createdAt <= 172800000;
+    }
+
+    function isValidFrameConfig(cfg) {
+      return cfg is map &&
+             cfg.keys().hasAll(['accent', 'bgLight', 'bgDark', 'borderLight', 'borderDark']) &&
+             cfg.keys().hasOnly(['accent', 'bgLight', 'bgDark', 'borderLight', 'borderDark', 'badgeLabel', 'pattern']) &&
+             cfg.accent is string && cfg.accent.size() <= 48 &&
+             cfg.bgLight is string && cfg.bgLight.size() <= 96 &&
+             cfg.bgDark is string && cfg.bgDark.size() <= 96 &&
+             cfg.borderLight is string && cfg.borderLight.size() <= 48 &&
+             cfg.borderDark is string && cfg.borderDark.size() <= 48 &&
+             (!('badgeLabel' in cfg) || (cfg.badgeLabel is string && cfg.badgeLabel.size() <= 24)) &&
+             (!('pattern' in cfg) || (cfg.pattern is string && cfg.pattern.size() <= 24));
+    }
+
+    function isValidShopFrame(data) {
+      return data.keys().hasAll(['id', 'name', 'price', 'frameConfig']) &&
+             data.keys().hasOnly(['id', 'name', 'price', 'icon', 'creator', 'frameConfig', 'time', 'salesCount']) &&
+             data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 64 &&
+             data.price is number && data.price >= 0 && data.price <= 100000 &&
+             isValidFrameConfig(data.frameConfig) &&
+             (!('icon' in data) || (data.icon is string && data.icon.size() <= 32)) &&
+             (!('creator' in data) || (data.creator is string && data.creator.size() <= 48 && data.creator.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+             (!('time' in data) || (data.time is number && data.time > 0)) &&
+             (!('salesCount' in data) || (data.salesCount is number && data.salesCount >= 0));
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. APP DATA MATCH BLOCKS
+    // -------------------------------------------------------------------------
+    match /artifacts/{appId}/public/data {
+
+      // -- USERS --
+      match /users/{userId} {
+        allow get: if isSignedIn() && isValidId(userId);
+        allow list: if isSignedIn();
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidUser(incoming()) &&
+                         !incoming().keys().hasAny(legacyProfileSecretFields()) &&
+                         userId == incoming().id &&
+                         incoming().authUid == request.auth.uid &&
+                         !('isAdmin' in incoming()) &&
+                         !('isOfficial' in incoming()) &&
+                         !('isOfficialVerified' in incoming()) &&
+                         (!('role' in incoming()) || incoming().role == 'user') &&
+                         (!('coins' in incoming()) || (incoming().coins is number && incoming().coins >= 0 && incoming().coins <= 50));
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         doesNotWriteLegacyProfileSecrets() &&
+                         (!('id' in existing()) || existing().id == null || incoming().id == existing().id) && (
+          // Admin override (also supports legacy user docs that may predate newer schema fields)
+          (isAdmin(appId) && isValidAdminUserUpdate(incoming())) ||
+          (isValidUser(incoming()) && (
+          // User self-update: requires existing authUid/authUids ownership, blocks arbitrary coin self-minting, enforces 20h server-timestamp cooldowns on bonuses, and verifies atomic gift claims
+          ((existing().authUid == request.auth.uid || ('authUids' in existing() && request.auth.uid in existing().authUids)) &&
+           (!incoming().diff(existing()).affectedKeys().hasAny(['authUid']) || incoming().authUid == request.auth.uid) &&
+           (!incoming().diff(existing()).affectedKeys().hasAny(['authUids']) || (incoming().authUids is list && (!('authUids' in existing()) || incoming().authUids.hasAll(existing().authUids)))) &&
+           (!incoming().diff(existing()).affectedKeys().hasAny(['coins']) || (
+              incoming().coins is number && incoming().coins >= 0 && (
+                // Spending / unchanged coins on general self updates (no arbitrary self-minting)
+                (!('coins' in existing()) ? incoming().coins <= 50 : incoming().coins <= existing().coins) ||
+                // Daily news view bonus (+10 max, requires serverTimestamp + 20h cooldown)
+                (incoming().diff(existing()).affectedKeys().hasAll(['lastNewsBonusTime', 'lastNewsBonusAt']) &&
+                 incoming().lastNewsBonusAt == request.time &&
+                 incoming().coins <= (!('coins' in existing()) ? 0 : existing().coins) + 10 &&
+                 (!('lastNewsBonusAt' in existing()) || existing().lastNewsBonusAt == null || (existing().lastNewsBonusAt is timestamp && request.time.toMillis() - existing().lastNewsBonusAt.toMillis() >= 72000000))) ||
+                 // Daily app share bonus (+100 max, requires serverTimestamp + 20h cooldown)
+                 (incoming().diff(existing()).affectedKeys().hasAll(['lastShareBonusTime', 'lastShareBonusAt']) &&
+                  incoming().lastShareBonusAt == request.time &&
+                  incoming().coins <= (!('coins' in existing()) ? 0 : existing().coins) + 100 &&
+                  (!('lastShareBonusAt' in existing()) || existing().lastShareBonusAt == null || (existing().lastShareBonusAt is timestamp && request.time.toMillis() - existing().lastShareBonusAt.toMillis() >= 72000000))) ||
+                 // Daily Timeline/Challenge mission reward (+15 max, requires serverTimestamp + 20h cooldown)
+                 (incoming().diff(existing()).affectedKeys().hasAll(['lastMissionKey', 'lastTweetMissionAt']) &&
+                  incoming().lastTweetMissionAt == request.time &&
+                  incoming().coins <= (!('coins' in existing()) ? 0 : existing().coins) + 15 &&
+                  (!('lastTweetMissionAt' in existing()) || existing().lastTweetMissionAt == null || (existing().lastTweetMissionAt is timestamp && request.time.toMillis() - existing().lastTweetMissionAt.toMillis() >= 72000000))) ||
+                 // Daily Blog mission reward (+30 max, requires serverTimestamp + 20h cooldown)
+                 (incoming().diff(existing()).affectedKeys().hasAll(['lastMissionKey', 'lastBlogMissionAt']) &&
+                  incoming().lastBlogMissionAt == request.time &&
+                  incoming().coins <= (!('coins' in existing()) ? 0 : existing().coins) + 30 &&
+                  (!('lastBlogMissionAt' in existing()) || existing().lastBlogMissionAt == null || (existing().lastBlogMissionAt is timestamp && request.time.toMillis() - existing().lastBlogMissionAt.toMillis() >= 72000000))) ||
+                 // Daily Sticker Reaction mission reward (+10 max, requires serverTimestamp + 20h cooldown)
+                 (incoming().diff(existing()).affectedKeys().hasAll(['lastMissionKey', 'lastReactMissionAt']) &&
+                  incoming().lastReactMissionAt == request.time &&
+                  incoming().coins <= (!('coins' in existing()) ? 0 : existing().coins) + 10 &&
+                  (!('lastReactMissionAt' in existing()) || existing().lastReactMissionAt == null || (existing().lastReactMissionAt is timestamp && request.time.toMillis() - existing().lastReactMissionAt.toMillis() >= 72000000))) ||
+                 // Atomic coin gift claim or cancellation refund
+                 ('lastGiftTxId' in incoming() &&
+                  isValidId(incoming().lastGiftTxId) &&
+                  exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)) &&
+                  get(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.status == 'pending' &&
+                  incoming().coins == (!('coins' in existing()) ? 0 : existing().coins) + get(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.amount &&
+                  ((get(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.toUser == userId &&
+                    getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.status == 'claimed') ||
+                   (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.fromUser == userId &&
+                    getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.status == 'cancelled'))) ||
+                 // Atomic public cheer claim or cancellation refund
+                 ('lastCheerTxId' in incoming() &&
+                  isValidId(incoming().lastCheerTxId) &&
+                  exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)) &&
+                  get(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.status == 'pending' &&
+                  incoming().coins == (!('coins' in existing()) ? 0 : existing().coins) + get(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.amount &&
+                  ((get(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.toUser == userId &&
+                    getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.status == 'claimed') ||
+                   (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.fromUser == userId &&
+                    getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.status == 'cancelled')))
+               )
+             )) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'status', 'statusMsg', 'avatar', 'avatarUrl', 'avatarResetAckAt', 'currentTheme', 'pinnedTweet',
+              'pushSubscription', 'lastReadTimes', 'lastActive', 'lastNewsBonusTime', 'lastNewsBonusAt',
+              'lastShareBonusTime', 'lastShareBonusAt', 'lastGiftTxId', 'lastCheerTxId',
+              'lastMissionKey', 'lastTweetMissionAt', 'lastBlogMissionAt', 'lastReactMissionAt', 'missionHistory',
+              'passkeys', 'roleName', 'roleColor', 'roles', 'subIntro', 'authUid', 'authUids', 'email', 'authProvider',
+              'isMigrated', 'disabledLegacyLogin', 'coins', 'unlockedStickers', 'unlockedThemes', 'unlockedTemplates',
+              'unlockedFrames', 'appliedTweetFrameId', 'appliedBlogFrameId',
+               'following', 'timelineVisibility', 'mutedRooms',
+               'pass', 'secretQuestion', 'secretAnswer', 'masterKey'
+            ])) ||
+          // Verified-email cross-device ownership sync: preserves existing authUids and requires Firebase-verified matching email
+          (request.auth.token.firebase.sign_in_provider != 'anonymous' &&
+           'email' in request.auth.token &&
+           'email_verified' in request.auth.token &&
+           request.auth.token.email_verified == true &&
+           'email' in existing() &&
+           existing().email is string &&
+           existing().email.size() > 0 &&
+           request.auth.token.email == existing().email &&
+           incoming().authUid == request.auth.uid &&
+           (!('authUids' in existing()) || incoming().authUids.hasAll(existing().authUids)) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'authUids', 'authProvider', 'isMigrated', 'disabledLegacyLogin']))
+          ))
+        );
+        allow delete: if isAdmin(appId) && isValidId(userId);
+      }
+
+      // -- USER SECRETS --
+      // Strict access: strictly restricted to verified account owners and admins (no client-side legacy secret reads)
+      match /users_secrets/{userId} {
+        allow get: if isSignedIn() && isValidId(userId) && (
+          ownsCustomId(appId, userId) ||
+          isAdmin(appId)
+        );
+        allow create: if isSignedIn() && isValidId(userId) && isValidUserSecret(incoming()) && (ownsCustomId(appId, userId) || isAdmin(appId));
+        allow update: if isSignedIn() && isValidId(userId) && isValidUserSecret(incoming()) && (ownsCustomId(appId, userId) || isAdmin(appId));
+        allow list, delete: if false;
+      }
+
+      // -- E2EE ENCRYPTED PRIVATE KEY VAULT (STRICTLY OWNER-ONLY, NO ADMIN ACCESS, NO LISTING) --
+      match /e2ee_key_vaults/{userId} {
+        allow get: if isSignedIn() && isValidId(userId) && ownsCustomId(appId, userId);
+        allow list: if false;
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidE2eeKeyVault(incoming()) &&
+                         incoming().userId == userId &&
+                         incoming().ownerUid == request.auth.uid &&
+                         ownsCustomId(appId, userId);
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidE2eeKeyVault(incoming()) &&
+                         incoming().userId == userId &&
+                         incoming().userId == existing().userId &&
+                         incoming().ownerUid == request.auth.uid &&
+                         ownsCustomId(appId, userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'pubB64', 'kdf', 'iterations', 'saltB64', 'ivB64', 'ciphertextB64', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(userId) && ownsCustomId(appId, userId);
+      }
+
+      // -- MESSAGES --
+      match /messages/{msgId} {
+        allow get: if isSignedIn() && isValidId(msgId) && (
+          (!existing().roomId.matches('^dm_.*') && !existing().roomId.matches('^pri_.*')) ||
+          (existing().roomId.matches('^dm_.*') && (
+            ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids) ||
+            ownsCustomId(appId, existing().u)
+          )) ||
+          (existing().roomId.matches('^pri_.*') && (
+            ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids) ||
+            isPrivateRoomMember(appId, existing().roomId) ||
+            ownsCustomId(appId, existing().u)
+          )) ||
+          isAdmin(appId)
+        );
+        allow list: if isSignedIn() && (
+          (!resource.data.roomId.matches('^dm_.*') && !resource.data.roomId.matches('^pri_.*')) ||
+          (resource.data.roomId.matches('^dm_.*') && (
+            'participantUids' in resource.data &&
+            resource.data.participantUids is list &&
+            request.auth.uid in resource.data.participantUids
+          )) ||
+          (resource.data.roomId.matches('^pri_.*') && (
+            ('participantUids' in resource.data && resource.data.participantUids is list && request.auth.uid in resource.data.participantUids) ||
+            isPrivateRoomMember(appId, resource.data.roomId)
+          )) ||
+          isAdmin(appId)
+        );
+        allow create: if isSignedIn() &&
+                         isValidId(msgId) &&
+                         isValidMessage(incoming()) &&
+                         incoming().id == msgId &&
+                         ownsCustomId(appId, incoming().u) &&
+                         (!incoming().roomId.matches('^dm_.*') || (
+                           'participants' in incoming() &&
+                           incoming().participants is list &&
+                           incoming().participants.size() == 2 &&
+                           incoming().u in incoming().participants &&
+                           'participantUids' in incoming() &&
+                           incoming().participantUids is list &&
+                           request.auth.uid in incoming().participantUids &&
+                           (incoming().roomId == 'dm_' + incoming().participants[0] + '_' + incoming().participants[1] ||
+                            incoming().roomId == 'dm_' + incoming().participants[1] + '_' + incoming().participants[0])
+                         )) &&
+                         (!incoming().roomId.matches('^pri_.*') || (
+                           isPrivateRoomMember(appId, incoming().roomId) &&
+                           'participantUids' in incoming() &&
+                           incoming().participantUids is list &&
+                           request.auth.uid in incoming().participantUids
+                         )) &&
+                         (!('pollId' in incoming()) || incoming().roomId.matches('^(dm|pri)_.*')) &&
+                         (!('giftId' in incoming()) || incoming().roomId.matches('^(dm|pri)_.*'));
+        allow update: if isSignedIn() && isValidId(msgId) && isValidMessage(incoming()) && (
+          isAdmin(appId) ||
+          (ownsCustomId(appId, existing().u) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['t', 'editedAt']) &&
+           incoming().id == existing().id &&
+           incoming().u == existing().u &&
+           incoming().roomId == existing().roomId &&
+           incoming().time == existing().time) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['isPinned']) &&
+           incoming().id == existing().id &&
+           incoming().u == existing().u &&
+           incoming().roomId == existing().roomId &&
+           incoming().time == existing().time &&
+           (!existing().roomId.matches('^dm_.*') || ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids)) &&
+           (!existing().roomId.matches('^pri_.*') || isPrivateRoomMember(appId, existing().roomId) || ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids))) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['reactions']) &&
+           incoming().id == existing().id &&
+           incoming().u == existing().u &&
+           incoming().roomId == existing().roomId &&
+           incoming().time == existing().time &&
+           (!('reactions' in existing()) || existing().reactions == null
+             ? incoming().reactions.size() <= 1
+             : incoming().reactions.diff(existing().reactions).affectedKeys().size() <= 1) &&
+           (!existing().roomId.matches('^dm_.*') || ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids)) &&
+           (!existing().roomId.matches('^pri_.*') || isPrivateRoomMember(appId, existing().roomId) || ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids)))
+        );
+        allow delete: if isSignedIn() && isValidId(msgId) && (
+          ownsCustomId(appId, existing().u) ||
+          isAdmin(appId) ||
+          (existing().roomId.matches('^pri_.*') &&
+           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)) && (
+             ('creator' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data &&
+              ownsCustomId(appId, get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data.creator)) ||
+             ('memberUids' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data &&
+              get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data.memberUids is list &&
+              ((get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data.memberUids.size() == 1 &&
+                request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data.memberUids) ||
+               get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data.memberUids.size() == 0))
+           ))
+        );
+      }
+
+      // -- TIMELINE --
+      match /timeline/{tweetId} {
+        allow get: if isSignedIn() && isValidId(tweetId) && (resource == null || isReadableTweet(appId, existing()));
+        // Queries must prove explicit public visibility or that the caller owns the author ID.
+        // Legacy visibility defaults apply only to individual document reads.
+        allow list: if isSignedIn() && (resource.data.visibility == 'public' ||
+                     ownsCustomId(appId, resource.data.u) || isAdmin(appId));
+        allow create: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && ownsCustomId(appId, incoming().u);
+        allow update: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && (
+          (incoming().diff(existing()).affectedKeys().hasOnly(['likes']) &&
+           incoming().id == existing().id &&
+           incoming().u == existing().u &&
+           incoming().time == existing().time &&
+           (!('likes' in existing()) || existing().likes == null
+             ? incoming().likes.size() <= 1
+             : incoming().likes.diff(existing().likes).affectedKeys().size() <= 1)) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['stickerReactions']) &&
+           incoming().id == existing().id &&
+           incoming().u == existing().u &&
+           incoming().time == existing().time &&
+           (!('stickerReactions' in existing()) || existing().stickerReactions == null
+             ? incoming().stickerReactions.size() <= 1
+             : incoming().stickerReactions.diff(existing().stickerReactions).affectedKeys().size() <= 1)) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['cheerTotal', 'lastCheerTxId']) &&
+           incoming().id == existing().id &&
+           incoming().u == existing().u &&
+           incoming().time == existing().time &&
+           'lastCheerTxId' in incoming() &&
+           isValidId(incoming().lastCheerTxId) &&
+           !exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)) &&
+           existsAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)) &&
+           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.targetType == 'tweet' &&
+           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.targetId == tweetId &&
+           incoming().cheerTotal == (!('cheerTotal' in existing()) || existing().cheerTotal == null ? 0 : existing().cheerTotal) + getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.amount) ||
+          (ownsCustomId(appId, existing().u) && incoming().diff(existing()).affectedKeys().hasOnly(['t', 'img', 'visibility', 'editedAt', 'frameId', 'challengeTag']) &&
+           incoming().u == existing().u && incoming().id == existing().id && incoming().time == existing().time) ||
+          isAdmin(appId)
+        );
+        allow delete: if isSignedIn() && isValidId(tweetId) && (ownsCustomId(appId, existing().u) || isAdmin(appId));
+      }
+
+      // -- REPLIES --
+      match /replies/{replyId} {
+        allow get: if isSignedIn() && isValidId(replyId);
+        allow list: if isSignedIn();
+        allow create: if isSignedIn() && isValidId(replyId) && isValidReply(incoming()) && incoming().id == replyId && ownsCustomId(appId, incoming().u);
+        allow update: if isSignedIn() && isValidId(replyId) && isValidReply(incoming()) && (
+          isAdmin(appId) ||
+          (ownsCustomId(appId, existing().u) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['t', 'editedAt']) &&
+           incoming().id == existing().id &&
+           incoming().tweetId == existing().tweetId &&
+           incoming().u == existing().u &&
+           incoming().time == existing().time)
+        );
+        allow delete: if isSignedIn() && isValidId(replyId) && (ownsCustomId(appId, existing().u) || isAdmin(appId));
+      }
+
+      // -- ROOMS --
+      match /rooms/{roomId} {
+        allow get: if isSignedIn() && isValidId(roomId) && (resource == null || isReadableRoom(appId, existing()));
+        // Match the public, member and creator filters used by the room list.
+        // Legacy privacy defaults apply only to individual document reads.
+        allow list: if isSignedIn() && (resource.data.isPrivate == false ||
+                     request.auth.uid in resource.data.memberUids ||
+                     ownsCustomId(appId, resource.data.creator) || isAdmin(appId));
+        allow create: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidRoom(incoming()) &&
+                         ('creator' in incoming()) &&
+                         ownsCustomId(appId, incoming().creator) &&
+                         (!('isPrivate' in incoming()) || incoming().isPrivate != true || (
+                           'memberUids' in incoming() &&
+                           incoming().memberUids is list &&
+                           request.auth.uid in incoming().memberUids
+                         ));
+        allow update: if isSignedIn() && isValidId(roomId) && isValidRoom(incoming()) && (
+          (!('id' in existing()) || incoming().id == existing().id) &&
+          (!('creator' in existing()) || incoming().creator == existing().creator)
+        ) && (
+          ('creator' in existing() && ownsCustomId(appId, existing().creator)) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['members', 'memberUids']) &&
+           'memberUids' in existing() &&
+           existing().memberUids is list &&
+           request.auth.uid in existing().memberUids &&
+           !(request.auth.uid in incoming().memberUids) &&
+           incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+           existing().memberUids.hasAll(incoming().memberUids) &&
+           (!('members' in existing()) || existing().members.hasAll(incoming().members))) ||
+          isAdmin(appId)
+        );
+        allow delete: if isSignedIn() && isValidId(roomId) && (
+          isAdmin(appId) ||
+          (existing().isPrivate == true && 'creator' in existing() && ownsCustomId(appId, existing().creator)) ||
+          (existing().isPrivate == true &&
+           'memberUids' in existing() &&
+           existing().memberUids is list &&
+           ((existing().memberUids.size() == 1 && request.auth.uid in existing().memberUids) ||
+            existing().memberUids.size() == 0))
+        );
+      }
+
+      // -- FRIENDS --
+      match /friends/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (resource == null || ownsCustomId(appId, existing().user) || ownsCustomId(appId, existing().friend) || isAdmin(appId));
+        allow list: if isSignedIn() && (ownsCustomId(appId, resource.data.user) || ownsCustomId(appId, resource.data.friend) || isAdmin(appId));
+        allow create: if isSignedIn() && isValidId(docId) && isValidFriend(incoming()) && ownsCustomId(appId, incoming().user);
+        allow delete: if isSignedIn() && isValidId(docId) && (ownsCustomId(appId, existing().user) || ownsCustomId(appId, existing().friend) || isAdmin(appId));
+      }
+
+      // -- ONE-TIME ROTATING FRIEND QR TOKENS --
+      match /friend_qr_tokens/{tokenId} {
+        allow get: if isSignedIn() && isValidId(tokenId);
+        allow list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isAdmin(appId));
+        allow create: if isSignedIn() &&
+                         isValidId(tokenId) &&
+                         isValidFriendQrToken(incoming()) &&
+                         incoming().token == tokenId &&
+                         incoming().ownerUid == request.auth.uid &&
+                         incoming().status == 'active' &&
+                         !('usedBy' in incoming()) &&
+                         !('usedByUid' in incoming()) &&
+                         !('usedAt' in incoming()) &&
+                         ownsCustomId(appId, incoming().ownerId);
+        allow update: if isSignedIn() &&
+                         isValidId(tokenId) &&
+                         isValidFriendQrToken(incoming()) &&
+                         incoming().token == existing().token &&
+                         incoming().ownerId == existing().ownerId &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().expiresAt == existing().expiresAt && (
+          isAdmin(appId) ||
+          // Owner revoking their own active QR token (manual rotate / cleanup)
+          (existing().ownerUid == request.auth.uid &&
+           existing().status == 'active' &&
+           incoming().status == 'revoked' &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status'])) ||
+          // Single-use redemption by another user (terminal state: active -> used)
+          (existing().status == 'active' &&
+           existing().ownerUid != request.auth.uid &&
+           incoming().status == 'used' &&
+           'usedBy' in incoming() &&
+           'usedByUid' in incoming() &&
+           'usedAt' in incoming() &&
+           incoming().usedBy != existing().ownerId &&
+           incoming().usedByUid == request.auth.uid &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'usedBy', 'usedByUid', 'usedAt']) &&
+           ownsCustomId(appId, incoming().usedBy))
+        );
+        allow delete: if isSignedIn() && isValidId(tokenId) && (existing().ownerUid == request.auth.uid || ownsCustomId(appId, existing().ownerId) || isAdmin(appId));
+      }
+
+      // -- REAL-TIME POLLS (DM & PRIVATE CHAT ONLY) --
+      match /polls/{pollId} {
+        allow get: if isSignedIn() && isValidId(pollId) && (
+          ('participantUids' in existing() && request.auth.uid in existing().participantUids) ||
+          (existing().roomId.matches('^pri_.*') && isPrivateRoomMember(appId, existing().roomId)) ||
+          existing().creatorUid == request.auth.uid ||
+          isAdmin(appId)
+        );
+        allow list: if isSignedIn() && (
+          ('participantUids' in resource.data && request.auth.uid in resource.data.participantUids) ||
+          resource.data.creatorUid == request.auth.uid ||
+          isAdmin(appId)
+        );
+        allow create: if isSignedIn() &&
+                         isValidId(pollId) &&
+                         isValidPoll(incoming()) &&
+                         incoming().id == pollId &&
+                         incoming().creatorUid == request.auth.uid &&
+                         request.auth.uid in incoming().participantUids &&
+                         incoming().votes.size() == 0 &&
+                         incoming().isClosed == false &&
+                         incoming().isRestricted == true &&
+                         incoming().roomId.matches('^(dm|pri)_.*') &&
+                         (!incoming().roomId.matches('^pri_.*') || isPrivateRoomMember(appId, incoming().roomId)) &&
+                         ownsCustomId(appId, incoming().creator);
+        allow update: if isSignedIn() &&
+                         isValidId(pollId) &&
+                         isValidPoll(incoming()) &&
+                         incoming().id == existing().id &&
+                         incoming().question == existing().question &&
+                         incoming().options == existing().options &&
+                         incoming().creator == existing().creator &&
+                         incoming().creatorUid == existing().creatorUid &&
+                         incoming().isAnonymous == existing().isAnonymous &&
+                         incoming().isRestricted == existing().isRestricted &&
+                         incoming().roomId == existing().roomId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (!('endsAt' in existing()) || incoming().endsAt == existing().endsAt) &&
+                         incoming().participantUids == existing().participantUids && (
+          isAdmin(appId) ||
+          // Creator closing poll early
+          (existing().creatorUid == request.auth.uid &&
+           existing().isClosed == false &&
+           incoming().isClosed == true &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['isClosed'])) ||
+          // Single-user atomic vote/re-vote scoped strictly to request.auth.uid key by DM/Private room member
+          (existing().isClosed == false &&
+           (!('endsAt' in existing()) || existing().endsAt == 0 || request.time.toMillis() <= existing().endsAt) &&
+           (request.auth.uid in existing().participantUids ||
+            (existing().roomId.matches('^pri_.*') && isPrivateRoomMember(appId, existing().roomId))) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['votes']) &&
+           incoming().votes.diff(existing().votes).affectedKeys().hasOnly([request.auth.uid]) &&
+           (!(request.auth.uid in incoming().votes) ||
+            (incoming().votes[request.auth.uid] is int &&
+             incoming().votes[request.auth.uid] >= 0 &&
+             incoming().votes[request.auth.uid] < existing().options.size())))
+        );
+        allow delete: if isSignedIn() && isValidId(pollId) && (existing().creatorUid == request.auth.uid || ownsCustomId(appId, existing().creator) || isAdmin(appId));
+      }
+
+      // -- ESCROWED COIN GIFTS (DM & PRIVATE CHAT ONLY) --
+      match /coin_gifts/{giftId} {
+        allow get: if isSignedIn() && isValidId(giftId) && (
+          existing().fromUid == request.auth.uid ||
+          ('recipientUids' in existing() && request.auth.uid in existing().recipientUids) ||
+          ownsCustomId(appId, existing().toUser) ||
+          ownsCustomId(appId, existing().fromUser) ||
+          isAdmin(appId)
+        );
+        allow list: if isSignedIn() && (
+          resource.data.fromUid == request.auth.uid ||
+          ('recipientUids' in resource.data && request.auth.uid in resource.data.recipientUids) ||
+          isAdmin(appId)
+        );
+        allow create: if isSignedIn() &&
+                         isValidId(giftId) &&
+                         isValidCoinGift(incoming()) &&
+                         incoming().id == giftId &&
+                         incoming().fromUid == request.auth.uid &&
+                         incoming().status == 'pending' &&
+                         incoming().roomId.matches('^(dm|pri)_.*') &&
+                         !('claimedAt' in incoming()) &&
+                         !('claimedByUid' in incoming()) &&
+                         ownsCustomId(appId, incoming().fromUser) &&
+                         (!incoming().roomId.matches('^pri_.*') || isPrivateRoomMember(appId, incoming().roomId)) &&
+                         exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().toUser)) &&
+                         'coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().fromUser)).data &&
+                         get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().fromUser)).data.coins >= incoming().amount &&
+                         getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().fromUser)).data.coins == get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().fromUser)).data.coins - incoming().amount;
+        allow update: if isSignedIn() &&
+                         isValidId(giftId) &&
+                         isValidCoinGift(incoming()) &&
+                         incoming().id == existing().id &&
+                         incoming().fromUser == existing().fromUser &&
+                         incoming().fromUid == existing().fromUid &&
+                         incoming().toUser == existing().toUser &&
+                         incoming().amount == existing().amount &&
+                         incoming().message == existing().message &&
+                         incoming().createdAt == existing().createdAt &&
+                         (!('roomId' in existing()) || incoming().roomId == existing().roomId) &&
+                         (!('recipientUids' in existing()) || incoming().recipientUids == existing().recipientUids) && (
+          isAdmin(appId) ||
+          // Recipient claims pending gift atomically with coin balance increment
+          (existing().status == 'pending' &&
+           incoming().status == 'claimed' &&
+           ownsCustomId(appId, existing().toUser) &&
+           'claimedAt' in incoming() &&
+           'claimedByUid' in incoming() &&
+           incoming().claimedByUid == request.auth.uid &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedAt', 'claimedByUid']) &&
+           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().toUser)).data.lastGiftTxId == giftId &&
+           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().toUser)).data.coins == (!('coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().toUser)).data) ? 0 : get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().toUser)).data.coins) + existing().amount) ||
+          // Sender cancels unclaimed pending gift atomically with coin balance refund
+          (existing().status == 'pending' &&
+           incoming().status == 'cancelled' &&
+           (existing().fromUid == request.auth.uid || ownsCustomId(appId, existing().fromUser)) &&
+           'claimedAt' in incoming() &&
+           'claimedByUid' in incoming() &&
+           incoming().claimedByUid == request.auth.uid &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedAt', 'claimedByUid']) &&
+           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().fromUser)).data.lastGiftTxId == giftId &&
+           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().fromUser)).data.coins == (!('coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().fromUser)).data) ? 0 : get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().fromUser)).data.coins) + existing().amount)
+        );
+        allow delete: if isAdmin(appId) && isValidId(giftId);
+      }
+
+      // -- ADMIN & SYSTEM COLLECTIONS --
+      match /news/{docId} { allow read: if isSignedIn(); allow write: if isAdmin(appId) && isValidId(docId); }
+      match /bans/{targetId} {
+        allow read: if isSignedIn();
+        allow create, update: if isSignedIn() && isValidId(targetId) && isValidBan(incoming()) && (
+          isAdmin(appId) ||
+          ('adminId' in incoming() &&
+           ownsCustomId(appId, incoming().adminId) &&
+           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().adminId)) &&
+           (('isAdmin' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().adminId)).data &&
+             get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().adminId)).data.isAdmin == true) ||
+            ('role' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().adminId)).data &&
+             get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().adminId)).data.role == 'admin')))
+        );
+        allow delete: if isAdmin(appId) && isValidId(targetId);
+      }
+      match /policy/{policyId} { allow read: if isSignedIn(); allow write: if isAdmin(appId) && isValidId(policyId); }
+      match /admins/{uid} { allow read: if isSignedIn(); allow write: if isAdmin(appId) && isValidId(uid); }
+
+      // -- USER CONTENT --
+      match /stories/{storyId} {
+        allow get: if isSignedIn() && isValidId(storyId);
+        allow list: if isSignedIn();
+        allow create: if isSignedIn() && isValidId(storyId) && isValidStory(incoming()) && ownsCustomId(appId, incoming().u);
+        allow delete: if isSignedIn() && isValidId(storyId) && (ownsCustomId(appId, existing().u) || isAdmin(appId));
+      }
+      match /blogs/{blogId} {
+        allow get: if isSignedIn() && isValidId(blogId);
+        allow list: if isSignedIn();
+        allow create: if isSignedIn() && isValidId(blogId) && isValidBlog(incoming()) && ownsCustomId(appId, incoming().u);
+        allow update: if isSignedIn() && isValidId(blogId) && isValidBlog(incoming()) && incoming().u == existing().u && incoming().time == existing().time && (
+          ownsCustomId(appId, existing().u) ||
+          isAdmin(appId) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['likes']) &&
+           (!('likes' in existing()) || existing().likes == null
+             ? incoming().likes.size() <= 1
+             : incoming().likes.diff(existing().likes).affectedKeys().size() <= 1)) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['stickerReactions']) &&
+           (!('stickerReactions' in existing()) || existing().stickerReactions == null
+             ? incoming().stickerReactions.size() <= 1
+             : incoming().stickerReactions.diff(existing().stickerReactions).affectedKeys().size() <= 1)) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['cheerTotal', 'lastCheerTxId']) &&
+           'lastCheerTxId' in incoming() &&
+           isValidId(incoming().lastCheerTxId) &&
+           !exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)) &&
+           existsAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)) &&
+           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.targetType == 'blog' &&
+           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.targetId == blogId &&
+           incoming().cheerTotal == (!('cheerTotal' in existing()) || existing().cheerTotal == null ? 0 : existing().cheerTotal) + getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.amount) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['comments']) &&
+           incoming().comments is list &&
+           incoming().comments.size() >= 1 &&
+           (!('comments' in existing()) || existing().comments == null
+             ? incoming().comments.size() == 1
+             : (incoming().comments.size() == existing().comments.size() + 1 &&
+                incoming().comments.hasAll(existing().comments))) &&
+           incoming().comments[incoming().comments.size() - 1] is map &&
+           'u' in incoming().comments[incoming().comments.size() - 1] &&
+           'text' in incoming().comments[incoming().comments.size() - 1] &&
+           incoming().comments[incoming().comments.size() - 1].text is string &&
+           incoming().comments[incoming().comments.size() - 1].text.size() >= 1 &&
+           incoming().comments[incoming().comments.size() - 1].text.size() <= 1000 &&
+           ownsCustomId(appId, incoming().comments[incoming().comments.size() - 1].u))
+        );
+        allow delete: if isSignedIn() && isValidId(blogId) && (ownsCustomId(appId, existing().u) || isAdmin(appId));
+      }
+
+      // -- FEEDBACK & SHOP --
+      match /reports/{reportId} {
+        allow create: if isSignedIn() && isValidId(reportId) && isValidReport(incoming()) && ownsCustomId(appId, incoming().reporter);
+        allow read, write: if isAdmin(appId);
+      }
+      match /bugs/{bugId} {
+        allow create: if isSignedIn() && isValidId(bugId) && isValidBug(incoming()) && (incoming().u == 'anon' || ownsCustomId(appId, incoming().u));
+        allow read, write: if isAdmin(appId);
+      }
+
+      match /stamp_applications/{id} {
+        allow get: if isSignedIn() && isValidId(id) && (
+          ('authUid' in existing() && existing().authUid == request.auth.uid) ||
+          ('u' in existing() && ownsCustomId(appId, existing().u)) ||
+          isAdmin(appId)
+        );
+        allow list: if isSignedIn() && (
+          ('authUid' in resource.data && resource.data.authUid == request.auth.uid) ||
+          isAdmin(appId)
+        );
+        allow create: if isSignedIn() &&
+                         isValidId(id) &&
+                         isValidStampApplication(incoming()) &&
+                         incoming().id == id &&
+                         incoming().authUid == request.auth.uid &&
+                         incoming().status == 'pending' &&
+                         ownsCustomId(appId, incoming().u);
+        allow update: if isSignedIn() && isValidId(id) && (
+          (isAdmin(appId) &&
+           isValidAdminStampApplicationUpdate(incoming()) &&
+           (!('id' in existing()) || existing().id == null || incoming().id == existing().id) &&
+           (!('u' in existing()) || existing().u == null || incoming().u == existing().u) &&
+           (!('applicantId' in existing()) || existing().applicantId == null || incoming().applicantId == existing().applicantId) &&
+           (!('authUid' in existing()) || existing().authUid == null || incoming().authUid == existing().authUid)) ||
+          (isValidStampApplication(incoming()) &&
+           incoming().id == existing().id &&
+           incoming().u == existing().u &&
+           incoming().applicantId == existing().applicantId &&
+           incoming().authUid == existing().authUid &&
+           (existing().authUid == request.auth.uid || ownsCustomId(appId, existing().u)) && (
+            (existing().status in ['pending', 'approved'] &&
+             incoming().status == 'cancelled' &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['status'])) ||
+            (existing().status in ['cancelled', 'rejected'] &&
+             incoming().status == 'pending' &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'time']))
+          ))
+        );
+        allow delete: if isAdmin(appId) && isValidId(id);
+      }
+
+      match /shop_themes/{themeId} {
+        allow read: if isSignedIn();
+        allow create: if isAdmin(appId) && isValidId(themeId) && isValidShopTheme(incoming()) && incoming().id == themeId;
+        allow update: if isSignedIn() && isValidId(themeId) && isValidShopTheme(incoming()) && (!('id' in existing()) || incoming().id == existing().id) && (
+          isAdmin(appId) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['salesCount']) &&
+           incoming().salesCount is number &&
+           (!('salesCount' in existing()) ? incoming().salesCount == 1 : incoming().salesCount == existing().salesCount + 1))
+        );
+        allow delete: if isSignedIn() && isValidId(themeId) && (
+          isAdmin(appId) ||
+          ('creator' in existing() && ownsCustomId(appId, existing().creator))
+        );
+      }
+
+      match /shop_stickers/{stickerId} {
+        allow read: if isSignedIn();
+        allow create: if isAdmin(appId) && isValidId(stickerId) && isValidShopSticker(incoming()) && incoming().id == stickerId;
+        allow update: if isSignedIn() && isValidId(stickerId) && isValidShopSticker(incoming()) && (!('id' in existing()) || incoming().id == existing().id) && (
+          isAdmin(appId) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['salesCount']) &&
+           incoming().salesCount is number &&
+           (!('salesCount' in existing()) ? incoming().salesCount == 1 : incoming().salesCount == existing().salesCount + 1))
+        );
+        allow delete: if isSignedIn() && isValidId(stickerId) && (
+          isAdmin(appId) ||
+          ('creator' in existing() && ownsCustomId(appId, existing().creator))
+        );
+      }
+
+      // -- SHOP CSS CARD FRAMES (LIGHTWEIGHT ZERO-IMAGE FRAMES) --
+      match /shop_frames/{frameId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() &&
+                         isValidId(frameId) &&
+                         isValidShopFrame(incoming()) &&
+                         incoming().id == frameId && (
+          isAdmin(appId) ||
+          ('creator' in incoming() &&
+           ownsCustomId(appId, incoming().creator) &&
+           (!('salesCount' in incoming()) || incoming().salesCount == 0))
+        );
+        allow update: if isSignedIn() && isValidId(frameId) && isValidShopFrame(incoming()) && (!('id' in existing()) || incoming().id == existing().id) && (
+          isAdmin(appId) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['salesCount']) &&
+           incoming().salesCount is number &&
+           (!('salesCount' in existing()) ? incoming().salesCount == 1 : incoming().salesCount == existing().salesCount + 1))
+        );
+        allow delete: if isSignedIn() && isValidId(frameId) && (
+          isAdmin(appId) ||
+          ('creator' in existing() && ownsCustomId(appId, existing().creator))
+        );
+      }
+
+      // -- ESCROWED PUBLIC CHEERS (TIMELINE & BLOGS) --
+      match /public_cheers/{cheerId} {
+        allow get: if isSignedIn() && isValidId(cheerId);
+        allow list: if isSignedIn() && resource.data.targetType in ['tweet', 'blog'];
+        allow create: if isSignedIn() &&
+                         isValidId(cheerId) &&
+                         isValidPublicCheer(incoming()) &&
+                         incoming().id == cheerId &&
+                         incoming().fromUid == request.auth.uid &&
+                         incoming().status == 'pending' &&
+                         !('claimedAt' in incoming()) &&
+                         !('claimedByUid' in incoming()) &&
+                         ownsCustomId(appId, incoming().fromUser) &&
+                         exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().toUser)) &&
+                         ((incoming().targetType == 'tweet' &&
+                           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/timeline/$(incoming().targetId))) ||
+                          (incoming().targetType == 'blog' &&
+                           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/blogs/$(incoming().targetId)))) &&
+                         'coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().fromUser)).data &&
+                         get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().fromUser)).data.coins >= incoming().amount &&
+                         getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().fromUser)).data.coins == get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().fromUser)).data.coins - incoming().amount;
+        allow update: if isSignedIn() &&
+                         isValidId(cheerId) &&
+                         isValidPublicCheer(incoming()) &&
+                         incoming().id == existing().id &&
+                         incoming().fromUser == existing().fromUser &&
+                         incoming().fromUid == existing().fromUid &&
+                         incoming().toUser == existing().toUser &&
+                         incoming().targetType == existing().targetType &&
+                         incoming().targetId == existing().targetId &&
+                         incoming().amount == existing().amount &&
+                         incoming().message == existing().message &&
+                         incoming().createdAt == existing().createdAt && (
+          isAdmin(appId) ||
+          (existing().status == 'pending' &&
+           incoming().status == 'claimed' &&
+           ownsCustomId(appId, existing().toUser) &&
+           'claimedAt' in incoming() &&
+           'claimedByUid' in incoming() &&
+           incoming().claimedByUid == request.auth.uid &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedAt', 'claimedByUid']) &&
+           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().toUser)).data.lastCheerTxId == cheerId &&
+           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().toUser)).data.coins == (!('coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().toUser)).data) ? 0 : get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().toUser)).data.coins) + existing().amount) ||
+          (existing().status == 'pending' &&
+           incoming().status == 'cancelled' &&
+           (existing().fromUid == request.auth.uid || ownsCustomId(appId, existing().fromUser)) &&
+           'claimedAt' in incoming() &&
+           'claimedByUid' in incoming() &&
+           incoming().claimedByUid == request.auth.uid &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedAt', 'claimedByUid']) &&
+           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().fromUser)).data.lastCheerTxId == cheerId &&
+           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().fromUser)).data.coins == (!('coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().fromUser)).data) ? 0 : get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().fromUser)).data.coins) + existing().amount)
+        );
+        allow delete: if isAdmin(appId) && isValidId(cheerId);
+      }
+
+      // -- COIN-FUNDED SPOTLIGHT BOOSTS --
+      match /spotlight_boosts/{boostId} {
+        allow get: if isSignedIn() && isValidId(boostId);
+        allow list: if isSignedIn() && resource.data.targetType in ['tweet', 'blog'];
+        allow create: if isSignedIn() &&
+                         isValidId(boostId) &&
+                         isValidSpotlightBoost(incoming()) &&
+                         incoming().id == boostId &&
+                         incoming().sponsorUid == request.auth.uid &&
+                         ownsCustomId(appId, incoming().sponsorId) &&
+                         ((incoming().targetType == 'tweet' &&
+                           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/timeline/$(incoming().targetId))) ||
+                          (incoming().targetType == 'blog' &&
+                           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/blogs/$(incoming().targetId)))) &&
+                         'coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().sponsorId)).data &&
+                         get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().sponsorId)).data.coins >= incoming().amount &&
+                         getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().sponsorId)).data.coins == get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().sponsorId)).data.coins - incoming().amount;
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(boostId) && (
+          existing().sponsorUid == request.auth.uid ||
+          ownsCustomId(appId, existing().sponsorId) ||
+          isAdmin(appId)
+        );
+      }
+
+      // -- PRIVATE BOOKMARKS & CURATED LISTS (OWNER-ISOLATED, FREE FOR ALL USERS) --
+      match /bookmark_lists/{listId} {
+        allow get: if isSignedIn() && isValidId(listId) && (resource == null || existing().ownerUid == request.auth.uid);
+        allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+        allow create: if isSignedIn() &&
+                         isValidId(listId) &&
+                         isValidBookmarkList(incoming()) &&
+                         incoming().id == listId &&
+                         incoming().ownerUid == request.auth.uid &&
+                         ownsCustomId(appId, incoming().ownerId);
+        allow update: if isSignedIn() &&
+                         isValidId(listId) &&
+                         isValidBookmarkList(incoming()) &&
+                         incoming().id == existing().id &&
+                         incoming().ownerId == existing().ownerId &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         existing().ownerUid == request.auth.uid &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'emoji', 'description', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(listId) && (existing().ownerUid == request.auth.uid || ownsCustomId(appId, existing().ownerId));
+      }
+
+      match /bookmarks/{bookmarkId} {
+        allow get: if isSignedIn() && isValidId(bookmarkId) && (resource == null || existing().ownerUid == request.auth.uid);
+        allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+        allow create: if isSignedIn() &&
+                         isValidId(bookmarkId) &&
+                         isValidBookmark(incoming()) &&
+                         incoming().id == bookmarkId &&
+                         incoming().ownerUid == request.auth.uid &&
+                         ownsCustomId(appId, incoming().ownerId);
+        allow update: if isSignedIn() &&
+                         isValidId(bookmarkId) &&
+                         isValidBookmark(incoming()) &&
+                         incoming().id == existing().id &&
+                         incoming().ownerId == existing().ownerId &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().targetType == existing().targetType &&
+                         incoming().targetId == existing().targetId &&
+                         incoming().createdAt == existing().createdAt &&
+                         existing().ownerUid == request.auth.uid &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['listIds', 'note', 'previewText', 'roomName', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(bookmarkId) && (existing().ownerUid == request.auth.uid || ownsCustomId(appId, existing().ownerId));
+      }
+
+      // -- DEDICATED INBOX NOTIFICATIONS (@MENTIONS, REPLIES, LIKES) --
+      match /inbox_notifications/{notifId} {
+        allow get: if isSignedIn() && isValidId(notifId) && (resource == null || existing().recipientUid == request.auth.uid);
+        allow list: if isSignedIn() && resource.data.recipientUid == request.auth.uid;
+        allow create: if isSignedIn() &&
+                         isValidId(notifId) &&
+                         isValidInboxNotification(incoming()) &&
+                         incoming().id == notifId &&
+                         incoming().senderUid == request.auth.uid &&
+                         incoming().isRead == false &&
+                         incoming().senderId != incoming().recipientId &&
+                         ownsCustomId(appId, incoming().senderId) &&
+                         exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().recipientId)) &&
+                         (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().recipientId)).data.authUid == incoming().recipientUid ||
+                          ('authUids' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().recipientId)).data &&
+                           incoming().recipientUid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().recipientId)).data.authUids));
+        allow update: if isSignedIn() &&
+                         isValidId(notifId) &&
+                         isValidInboxNotification(incoming()) &&
+                         incoming().id == existing().id &&
+                         incoming().recipientId == existing().recipientId &&
+                         incoming().recipientUid == existing().recipientUid &&
+                         incoming().senderId == existing().senderId &&
+                         incoming().senderUid == existing().senderUid &&
+                         incoming().type == existing().type &&
+                         incoming().sourceId == existing().sourceId &&
+                         incoming().createdAt == existing().createdAt &&
+                         existing().recipientUid == request.auth.uid &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
+        allow delete: if isSignedIn() && isValidId(notifId) && (existing().recipientUid == request.auth.uid || ownsCustomId(appId, existing().recipientId));
+      }
+
+      // -- DYNAMIC COLLECTIONS --
+      match /{collectionName}/{docId} {
+        allow read, write: if isSignedIn() && isValidId(docId) && collectionName.matches('^my_stickers_' + request.auth.uid + '$');
+      }
+    }
+  }
+}

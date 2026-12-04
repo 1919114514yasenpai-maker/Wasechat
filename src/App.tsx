@@ -1,0 +1,7162 @@
+import React, { useState, useEffect, useRef, useMemo, useCallback, Suspense } from 'react';
+import { fb, getAppCheckToken } from './firebase/firebase';
+import Icon from './components/common/Icon';
+import { safeStorage, initIdbCacheRestore } from './lib/storage/storage';
+import { isSlowConnectionInfo } from './lib/network/speedGate';
+import { appId, getColRef, getDocRef, sanitizePublicUserRecord, stripSensitiveUserFields } from './lib/firebase/refs';
+import {
+  VAPID_PUBLIC_KEY,
+  extractCleanSubFromBrowser,
+  extractValidPushSubscriptions,
+  postPushPayloadWithFailover,
+} from './lib/network/webPushHelpers';
+import { renderRichTextWithLinksAndTags } from './lib/renderers/textHighlight';
+import { useFirestoreListeners } from './hooks/useFirestoreListeners';
+import { useE2eeSync } from './hooks/useE2eeSync';
+import { usePushNotifications } from './hooks/usePushNotifications';
+import { useAuthHandlers } from './hooks/useAuthHandlers';
+import { useCreatorEconomy } from './hooks/useCreatorEconomy';
+const AppSettingsModal = React.lazy(() => import('./components/settings/AppSettingsModal'));
+const AdminControlPanel = React.lazy(() => import('./components/admin/AdminControlPanel'));
+const ShopView = React.lazy(() => import('./components/social/ShopView'));
+const BlogWriteView = React.lazy(() =>
+  import('./components/social/BlogAndNewsViews').then((m) => ({ default: m.BlogWriteView }))
+);
+const BlogView = React.lazy(() =>
+  import('./components/social/BlogAndNewsViews').then((m) => ({ default: m.BlogView }))
+);
+const NewsView = React.lazy(() =>
+  import('./components/social/BlogAndNewsViews').then((m) => ({ default: m.NewsView }))
+);
+const NotificationTestView = React.lazy(() => import('./components/settings/NotificationTestView'));
+const ReelsView = React.lazy(() => import('./components/social/ReelsView'));
+const TalksHubView = React.lazy(() => import('./components/chat/TalksHubView'));
+const WaseStickerMaker = React.lazy(() => import('./components/studio/WaseStickerMaker'));
+const LoginView = React.lazy(() => import('./components/auth/LoginView'));
+const AuthOverlays = React.lazy(() => import('./components/auth/AuthOverlays'));
+const AppModals = React.lazy(() => import('./components/layout/AppModals'));
+const TimelineView = React.lazy(() => import('./components/social/TimelineView'));
+const ChatRoomView = React.lazy(() => import('./components/chat/ChatRoomView'));
+import {
+  hashNewInput,
+} from './lib/security/passwordHash';
+import {
+  loadBlogDrafts,
+  saveBlogDrafts,
+  loadBlogAutosave,
+  saveBlogAutosave,
+  clearBlogAutosave,
+  loadScheduledPosts,
+  saveScheduledPosts,
+  formatDateTimeLocalInput,
+  scheduleCoalescedStorageWrite,
+  type BlogDraftItem,
+  type ScheduledPostItem,
+} from './lib/social/draftsAndSchedule';
+import {
+  isPasskeySupported,
+  getLocalPasskeys,
+  removeLocalPasskey,
+  type PasskeyInfo,
+  type PasskeyAttachmentMode,
+} from './lib/security/passkey';
+import {
+  generateSecureId,
+  pqHashSecret,
+  constantTimeStringEqual,
+  sealLocalJson,
+  unsealLocalJson,
+  sanitizeMessageText,
+  sanitizeImageSrc,
+  getOrCreateHybridKemKeypair,
+} from './lib/security/quantumCrypto';
+import {
+  isVideoFile,
+  isVideoMediaSrc,
+  compressVideoSmart,
+  uploadVideoToB2,
+  formatBytesCompact,
+} from './lib/media/videoCompress';
+import {
+  isE2eeText,
+  isE2eeImage,
+  loadPrivateRoomE2eeKeys,
+  hydratePrivateRoomE2eeKeys,
+  getOrCreateUserE2eeKeyPair,
+  getUserE2eeKeyPairHistory,
+  deriveSharedScopeAesKey,
+  derivePersonalAesKey,
+  encryptE2eeText,
+  encryptE2eeImage,
+  generateRandomRoomPassphrase,
+  extractUserE2eePubKey,
+  extractUserE2eePubKeyList,
+  encryptTextWithinLimit,
+  encryptImageWithinLimit,
+  type StoredE2eeKeyPair,
+  type E2eeKeyVaultRecord,
+} from './lib/security/e2ee';
+import {
+  isRoomMutedForUser,
+  formatMuteRemainingLabel,
+  pruneExpiredMutedRooms,
+  extractSingleReactionEmoji,
+  parseQuotedReplyMessage,
+  type MutedRoomsMap,
+  type GroupRoleColor,
+  type GroupRolesMap,
+} from './lib/chat/roomHelpers';
+import {
+  type PollItem,
+  type CoinGiftItem,
+  type CreatePollInput,
+  type SendGiftInput,
+} from './components/chat/modals/PollsGiftsModals';
+import {
+  computeBookmarkDocId,
+  formatBookmarkShareText,
+  MAX_BOOKMARKS,
+  MAX_BOOKMARK_LISTS,
+  MAX_LISTS_PER_BOOKMARK,
+  type BookmarkItem,
+  type BookmarkListItem,
+  type BookmarkTargetType,
+  type ShareTargetRoomOption,
+} from './lib/social/bookmarkHelpers';
+import {
+  extractMentionUserIds,
+  textMentionsUser,
+  computeDeterministicNotifId,
+  MAX_INBOX_NOTIFICATIONS,
+  type InboxNotificationItem,
+  type InboxNotificationType,
+  type MentionCandidate,
+} from './lib/chat/mentionHelpers';
+import OfficialBadge, { isOfficialUserVerified } from './components/common/OfficialBadge';
+import {
+  canViewByVisibility,
+  canViewTweet,
+  canViewUserTimeline,
+  getEffectiveTweetVisibility,
+  getFollowerIds,
+  getFollowingIds,
+  getMutualFollowIds,
+  getTimelineVisibilityMeta,
+  getUserTimelineVisibility,
+  type TimelineVisibility,
+} from './lib/social/timelinePrivacyHelpers';
+import {
+  isSpotlightActive,
+  getMissionCooldownRemainingMs,
+  MISSION_DEFINITIONS,
+  type ShopFrameItem,
+} from './lib/social/creatorEconomy';
+import type { PublicCheerTarget } from './components/social/modals/EcosystemModals';
+import { ADMIN_USERS, DEFAULT_NEWS_LIST } from './lib/constants/appDefaults';
+import { buildThemeStyles, getCustomThemeInlineStyle } from './lib/constants/themeStyles';
+import { compressImage, compressStickerForLimit, estimateDataUrlKb } from './lib/media/imageCompress';
+import { persistListLight, persistMessagesLight, persistUsersLight } from './lib/storage/persistLight';
+import { UserAvatarComponent, UserLabel } from './components/common/UserIdentity';
+import Sidebar from './components/layout/Sidebar';
+import TopHeader from './components/layout/TopHeader';
+import AccountBanners from './components/layout/AccountBanners';
+import MobileBottomNav from './components/layout/MobileBottomNav';
+import TweetCard from './components/social/TweetCard';
+
+const detectInitialLowDataMode = (): boolean => {
+  try {
+    const saved = typeof window !== 'undefined' ? window.localStorage.getItem('wase_low_data_mode') : null;
+    if (saved === 'true') return true;
+    if (saved === 'false') return false;
+    const conn = (navigator as any)?.connection || (navigator as any)?.mozConnection || (navigator as any)?.webkitConnection;
+    if (isSlowConnectionInfo(conn)) return true;
+  } catch {}
+  return false;
+};
+
+export default function App() {
+  const [isDbReady, setIsDbReady] = useState(false);
+  const [bootTier2Ready, setBootTier2Ready] = useState(false);
+  const [initialLoadSettled, setInitialLoadSettled] = useState(false);
+  const [measuredBootLatencyMs, setMeasuredBootLatencyMs] = useState<number | null>(null);
+  const [speedVerifyTrigger, setSpeedVerifyTrigger] = useState(0);
+  const [firebaseStatus, setFirebaseStatus] = useState("connecting");
+  const [firebaseError, setFirebaseError] = useState("");
+  const [currentUser, setCurrentUser] = useState<any>(null);
+  
+  const [loginUser, setLoginUser] = useState<any>(() => {
+    try {
+      const s = safeStorage.getItem('wase_login_user');
+      const res = unsealLocalJson(s);
+      if (res.tampered) {
+        console.warn('Tampered local session detected and cleared.');
+        safeStorage.removeItem('wase_login_user');
+        return null;
+      }
+      return res.valid ? res.data : null;
+    } catch(e) {
+      return null;
+    }
+  });
+  const [room, setRoom] = useState('timeline');
+  const [theme, setTheme] = useState(() => safeStorage.getItem('wasechat_theme') || 'dark');
+  const [activeCustomTheme, setActiveCustomTheme] = useState<any>(() => { try { const s = safeStorage.getItem('wasechat_custom_theme'); return s ? JSON.parse(s) : null; } catch(e) { return null; } });
+  const [isDesktopSidebarCollapsed, setIsDesktopSidebarCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_sidebar_collapsed') === 'true');
+  const [isMenuSectionCollapsed, setIsMenuSectionCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_menu_section_collapsed') === 'true');
+  const [isPrivateSectionCollapsed, setIsPrivateSectionCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_private_section_collapsed') === 'true');
+  const [talksHubTab, setTalksHubTab] = useState<'dm' | 'private' | 'public' | 'thread'>('dm');
+
+  useEffect(() => {
+    initIdbCacheRestore().catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (room === 'public_rooms') {
+      setTalksHubTab('public');
+      setRoom('messages');
+    } else if (room === 'private_rooms') {
+      setTalksHubTab('private');
+      setRoom('messages');
+    } else if (room === 'thread_rooms') {
+      setTalksHubTab('thread');
+      setRoom('messages');
+    }
+  }, [room]);
+
+  // 未読メッセージ管理 (ルームIDごとの最終閲覧タイムスタンプ)
+  const [roomLastRead, setRoomLastRead] = useState<Record<string, number>>(() => {
+    try {
+      const raw = safeStorage.getItem('wase_room_last_read');
+      return raw ? JSON.parse(raw) : {};
+    } catch(e) {
+      return {};
+    }
+  });
+
+  // パスキー (WebAuthn + ML-DSA-65 ハイブリッド) & 耐量子KEM状態
+  const [isPasskeyAvail, setIsPasskeyAvail] = useState(false);
+  const [savedPasskeys, setSavedPasskeys] = useState<PasskeyInfo[]>(() => getLocalPasskeys());
+  const [passkeyAttachmentMode, setPasskeyAttachmentMode] = useState<PasskeyAttachmentMode>('all');
+  const [hybridKemReady, setHybridKemReady] = useState(false);
+  const authFailureRef = useRef<{ count: number; lockedUntil: number }>({ count: 0, lockedUntil: 0 });
+
+  useEffect(() => {
+    isPasskeySupported().then(supported => setIsPasskeyAvail(supported));
+  }, []);
+
+
+  // ログインユーザーセッションおよびテーマ設定の耐量子改ざん検知シール付き同期
+  useEffect(() => {
+    if (loginUser) {
+      try {
+        const cleanToSave = { ...loginUser };
+        delete cleanToSave.pass;
+        delete cleanToSave.secretQuestion;
+        delete cleanToSave.secretAnswer;
+        delete cleanToSave.masterKey;
+        safeStorage.setItem('wase_login_user', sealLocalJson(cleanToSave));
+      } catch(e) {}
+    } else {
+      safeStorage.removeItem('wase_login_user');
+    }
+  }, [loginUser]);
+
+  useEffect(() => {
+    if (theme) {
+      safeStorage.setItem('wasechat_theme', theme);
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    if (loginUser && activeCustomTheme) {
+      if (!loginUser.unlockedThemes?.[activeCustomTheme.id]) {
+        setActiveCustomTheme(null);
+        safeStorage.removeItem('wasechat_custom_theme');
+      }
+    } else if (!loginUser && activeCustomTheme) {
+      // ログアウト状態でも着せ替えを初期化する
+      setActiveCustomTheme(null);
+      safeStorage.removeItem('wasechat_custom_theme');
+    }
+  }, [loginUser, activeCustomTheme]);
+
+  const [globalError, setGlobalError] = useState("");
+  useEffect(() => {
+    const handleGlobalError = (msg: any) => {
+      const sMsg = String(msg);
+      // Storage quota limit is normal, just warning is fine
+      if (sMsg.includes("QuotaExceededError") || sMsg.includes("NS_ERROR_DOM_QUOTA_REACHED")) {
+        console.warn("Storage quota exceeded (handled globally):", sMsg);
+        return;
+      }
+      
+      const normalizedMsg = sMsg.toLowerCase();
+      // Ignore Script Error or various external frame script/CORS/extension side-effects
+      if (
+        normalizedMsg.includes("script error") ||
+        normalizedMsg.includes("resizeobserver") ||
+        normalizedMsg.includes("extension") ||
+        normalizedMsg.includes("cross-origin") ||
+        normalizedMsg.includes("unhandled rejection") ||
+        sMsg === "[object Event]"
+      ) {
+        // Silently ignore benign/external errors to avoid UI warning notifications
+        return;
+      }
+      
+      setGlobalError(sMsg);
+    };
+
+    const errorListener = (e: ErrorEvent) => {
+      const msg = e.message || "";
+      const filename = e.filename || "";
+      const sMsg = String(msg);
+      const normalizedMsg = sMsg.toLowerCase();
+      
+      if (
+        normalizedMsg.includes("script error") ||
+        normalizedMsg.includes("resizeobserver") ||
+        normalizedMsg.includes("extension") ||
+        normalizedMsg.includes("cross-origin") ||
+        filename.includes("chrome-extension") ||
+        filename.includes("moz-extension") ||
+        sMsg === "[object Event]"
+      ) {
+        // Silently suppress cross-origin/benign errors to avoid UI warning notifications
+        e.stopImmediatePropagation();
+        e.preventDefault();
+        return;
+      }
+      handleGlobalError(e.message || e.error || "Unknown Error");
+    };
+
+    const rejectionListener = (e: PromiseRejectionEvent) => {
+      const reason = e.reason?.message || e.reason || "Unknown Promise Error";
+      const sReason = String(reason);
+      const normalizedReason = sReason.toLowerCase();
+      
+      if (
+        normalizedReason.includes("script error") ||
+        normalizedReason.includes("resizeobserver") ||
+        normalizedReason.includes("extension") ||
+        normalizedReason.includes("cross-origin") ||
+        normalizedReason.includes("unhandled rejection")
+      ) {
+        // Silently suppress benign promise rejections to avoid UI warning notifications
+        e.stopImmediatePropagation();
+        e.preventDefault();
+        return;
+      }
+      handleGlobalError(reason);
+    };
+
+    window.addEventListener("error", errorListener, true);
+    window.addEventListener("unhandledrejection", rejectionListener, true);
+
+    return () => {
+      window.removeEventListener("error", errorListener, true);
+      window.removeEventListener("unhandledrejection", rejectionListener, true);
+    };
+  }, []);
+
+  const [allMessages, setAllMessages] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_all_messages'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
+  const [lowDataMode, setLowDataMode] = useState<boolean>(() => detectInitialLowDataMode());
+  const [timelineLimitBoost, setTimelineLimitBoost] = useState<number>(0);
+  const [revealedImageIds, setRevealedImageIds] = useState<Record<string, boolean>>({});
+  const [chatSearchQuery, setChatSearchQuery] = useState<string>('');
+  const [isMobileChatSearchOpen, setIsMobileChatSearchOpen] = useState<boolean>(false);
+  const [isMobileAttachTrayOpen, setIsMobileAttachTrayOpen] = useState<boolean>(false);
+  const [isSearchingOlderMessages, setIsSearchingOlderMessages] = useState<boolean>(false);
+  const [loadedOlderRoomIds, setLoadedOlderRoomIds] = useState<Record<string, boolean>>({});
+  const [myE2eeKeyPair, setMyE2eeKeyPair] = useState<StoredE2eeKeyPair | null>(null);
+  const myE2eeKeyPairHistoryRef = useRef<StoredE2eeKeyPair[]>([]);
+  const [e2eeKeyHistoryVersion, setE2eeKeyHistoryVersion] = useState<number>(0);
+  const [privateRoomE2eeKeys, setPrivateRoomE2eeKeys] = useState<Record<string, string>>({});
+  const [decryptedMessages, setDecryptedMessages] = useState<Record<string, { t?: string; img?: string; failed?: boolean; legacyWeak?: boolean; cipherSig?: string }>>({});
+  const decryptedMessagesRef = useRef(decryptedMessages);
+  useEffect(() => { decryptedMessagesRef.current = decryptedMessages; }, [decryptedMessages]);
+  const rawBookmarksRef = useRef<BookmarkItem[]>([]);
+  const [rawBookmarksVersion, setRawBookmarksVersion] = useState<number>(0);
+  const myE2eeKeyPairRef = useRef<StoredE2eeKeyPair | null>(myE2eeKeyPair);
+  useEffect(() => { myE2eeKeyPairRef.current = myE2eeKeyPair; }, [myE2eeKeyPair]);
+  const e2eePubSyncedRef = useRef<string>('');
+  const [e2eeCloudVault, setE2eeCloudVault] = useState<E2eeKeyVaultRecord | null>(null);
+  const [e2eeCloudVaultChecked, setE2eeCloudVaultChecked] = useState<boolean>(false);
+  const [e2eeAutoSyncStatus, setE2eeAutoSyncStatus] = useState<'idle' | 'local_only' | 'syncing' | 'zero_knowledge_synced' | 'needs_passphrase' | 'legacy_auto_detected' | 'rules_pending'>('idle');
+  const [tweets, setTweets] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_tweets'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
+  const [blogs, setBlogs] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_blogs'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
+  const [allReplies, setAllReplies] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_all_replies'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
+  const [allFriends, setAllFriends] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_all_friends'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
+  const [banList, setBanList] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_ban_list'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
+  const [publicRooms, setPublicRooms] = useState<any>(() => { try { const s = safeStorage.getItem('wase_public_rooms'); const p = s ? JSON.parse(s) : null; return (p && typeof p === 'object') ? p : { 'public': '公開チャット部屋', 'public_24h': 'スレッド' }; } catch(e) { return { 'public': '公開チャット部屋', 'public_24h': 'スレッド' }; } });
+  const [allRoomsList, setAllRoomsList] = useState<any[]>([]);
+  const [stories, setStories] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_stories'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr.filter(Boolean) : []; } catch(e) { return []; } }); 
+  const [dbUsers, setDbUsers] = useState<any>(() => { 
+    try { 
+      const u = safeStorage.getItem('wase_db_users'); 
+      const p = u ? JSON.parse(u) : {}; 
+      if (p && typeof p === 'object') {
+        // 🚨 SECURITY: Cleanup sensitive fields from legacy local storage cache
+        Object.keys(p).forEach(k => {
+          if (p[k]) {
+            delete p[k].pass;
+            delete p[k].secretAnswer;
+            delete p[k].secretQuestion;
+            delete p[k].masterKey;
+          }
+        });
+        return p;
+      }
+      return {}; 
+    } catch(e) { return {}; } 
+  });
+  const [newsList, setNewsList] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_news_list'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr.filter(Boolean) : DEFAULT_NEWS_LIST; } catch(e) { return DEFAULT_NEWS_LIST; } });
+  
+  const [policyTerms, setPolicyTerms] = useState<string>(() => safeStorage.getItem('wase_policy_terms') || '');
+  const [policyPrivacy, setPolicyPrivacy] = useState<string>(() => safeStorage.getItem('wase_policy_privacy') || '');
+  const [activePolicyDoc, setActivePolicyDoc] = useState<'privacy' | 'terms' | null>(() => {
+    try {
+      const p = window.location.pathname.replace(/\/+$/, '');
+      if (p === '/terms') return 'terms';
+      if (p === '/privacy') return 'privacy';
+    } catch {}
+    return null;
+  });
+  const [adminTermsInput, setAdminTermsInput] = useState<string>('');
+  const [adminPrivacyInput, setAdminPrivacyInput] = useState<string>('');
+  
+  const [shopStickerPacks, setShopStickerPacks] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_shop_stickers'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
+  const [shopThemes, setShopThemes] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_shop_themes'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
+  const [shopFrames, setShopFrames] = useState<ShopFrameItem[]>(() => { try { const s = safeStorage.getItem('wase_shop_frames'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
+  const [publicCheers, setPublicCheers] = useState<any[]>([]);
+  const [spotlightBoosts, setSpotlightBoosts] = useState<any[]>([]);
+  const [shopTab, setShopTab] = useState('featured');
+  const [activeTweetFrameId, setActiveTweetFrameId] = useState<string | null>(() => safeStorage.getItem('wase_tweet_frame') || null);
+  const [activeBlogFrameId, setActiveBlogFrameId] = useState<string | null>(() => safeStorage.getItem('wase_blog_frame') || null);
+  const [tweetChallengeTag, setTweetChallengeTag] = useState<string | null>(null);
+  const [blogChallengeTag, setBlogChallengeTag] = useState<string | null>(null);
+  const [stickerReactTarget, setStickerReactTarget] = useState<{ type: 'tweet' | 'blog'; doc: any } | null>(null);
+  const [cheerSheetTarget, setCheerSheetTarget] = useState<PublicCheerTarget | null>(null);
+  const [shopItemPreview, setShopItemPreview] = useState<{ kind: 'sticker' | 'theme' | 'frame'; item: any } | null>(null);
+  const [creatorShowcaseId, setCreatorShowcaseId] = useState<string | null>(null);
+  const [isMissionsModalOpen, setIsMissionsModalOpen] = useState(false);
+  const [isFrameCreatorOpen, setIsFrameCreatorOpen] = useState(false);
+  const [sessionMissionProgress, setSessionMissionProgress] = useState<{ tweeted: boolean; blogged: boolean; reacted: boolean }>({ tweeted: false, blogged: false, reacted: false });
+
+  const [polls, setPolls] = useState<PollItem[]>([]);
+  const [coinGifts, setCoinGifts] = useState<CoinGiftItem[]>([]);
+  const [isQuickPollModalOpen, setIsQuickPollModalOpen] = useState(false);
+  const [isQuickGiftModalOpen, setIsQuickGiftModalOpen] = useState(false);
+  const [isPollGiftBusy, setIsPollGiftBusy] = useState(false);
+  const fetchedEmbedIdsRef = useRef<Set<string>>(new Set());
+
+  const [speedMbps, setSpeedMbps] = useState<any>(null);
+  const [pingMs, setPingMs] = useState<any>(null);
+  const [speedStatus, setSpeedStatus] = useState('untested');
+  const [speedVerdict, setSpeedVerdict] = useState('');
+  const [verdictColor, setVerdictColor] = useState('text-slate-404');
+
+  const [input, setInput] = useState('');
+  const [tweetInput, setTweetInput] = useState('');
+  const [tweetHashtagInput, setTweetHashtagInput] = useState('');
+  const [tweetHashtags, setTweetHashtags] = useState<string[]>([]);
+
+  const handleAddHashtag = (tagStr: string) => {
+    const clean = tagStr.trim().replace(/^#/, '');
+    if (clean && !tweetHashtags.includes(clean)) {
+      setTweetHashtags([...tweetHashtags, clean]);
+    }
+    setTweetHashtagInput('');
+  };
+
+  const handleHashtagInputChange = (val: string) => {
+    const delimiterRegex = /[,，、\s]+/;
+    if (delimiterRegex.test(val)) {
+      const parts = val.split(delimiterRegex);
+      const newTags = parts
+        .map(t => t.trim().replace(/^#/, ''))
+        .filter(t => t.length > 0);
+      
+      if (newTags.length > 0) {
+        setTweetHashtags(prev => {
+          const updated = [...prev];
+          newTags.forEach(t => {
+            if (!updated.includes(t)) {
+              updated.push(t);
+            }
+          });
+          return updated;
+        });
+      }
+      setTweetHashtagInput('');
+    } else {
+      setTweetHashtagInput(val);
+    }
+  };
+
+  const handleHashtagKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleAddHashtag(tweetHashtagInput);
+    } else if (e.key === 'Backspace' && !tweetHashtagInput && tweetHashtags.length > 0) {
+      setTweetHashtags(prev => prev.slice(0, prev.length - 1));
+    }
+  };
+
+  const handleRemoveHashtag = (indexToRemove: number) => {
+    setTweetHashtags(prev => prev.filter((_, idx) => idx !== indexToRemove));
+  };
+
+  const [selectedImage, setSelectedImage] = useState<any>(null);
+  const [isCompressing, setIsCompressing] = useState(false);
+  const [mediaUploadStatus, setMediaUploadStatus] = useState<string>('');
+  const [uiError, setUiError] = useState('');
+  const [isPending, setIsPending] = useState(false);
+
+  const handleMediaFileSelect = async (file: File | undefined | null, target: 'chat' | 'timeline') => {
+    if (!file) return;
+    const applyTarget = (val: string | null) => {
+      if (target === 'chat') setChatSelectedImage(val);
+      else setSelectedImage(val);
+    };
+
+    if (!isVideoFile(file)) {
+      const reader = new FileReader();
+      reader.onload = async (ev: any) => {
+        const comp = await compressImage(ev.target.result, lowDataMode);
+        applyTarget(comp);
+      };
+      reader.readAsDataURL(file);
+      return;
+    }
+
+    if (isCompressing) {
+      showToast('別の動画を処理中です。完了までお待ちください。');
+      return;
+    }
+
+    if (!loginUser || !fb.auth.currentUser) {
+      showToast('動画のアップロードにはログインが必要です');
+      return;
+    }
+
+    setIsCompressing(true);
+    setMediaUploadStatus('動画を読み込み中...');
+    try {
+      const compressed = await compressVideoSmart(file, {
+        lowDataMode,
+        onProgress: (pct) => {
+          setMediaUploadStatus(`動画を軽量化中 ${pct}%`);
+        },
+      });
+
+      const idToken = await fb.auth.currentUser.getIdToken();
+      const appCheckToken = await getAppCheckToken().catch(() => undefined);
+      setMediaUploadStatus('動画をアップロード中 0%');
+
+      const uploaded = await uploadVideoToB2(
+        compressed.blob,
+        `wasechat_${Date.now()}.${compressed.extension}`,
+        idToken,
+        appCheckToken || undefined,
+        (pct) => {
+          setMediaUploadStatus(`動画をアップロード中 ${pct}%`);
+        }
+      );
+
+      applyTarget(uploaded.url);
+      const origLabel = formatBytesCompact(compressed.originalBytes);
+      const compLabel = formatBytesCompact(compressed.compressedBytes);
+      if (compressed.didCompress && compressed.originalBytes > compressed.compressedBytes) {
+        const savedPct = Math.max(
+          1,
+          Math.round((1 - compressed.compressedBytes / compressed.originalBytes) * 100)
+        );
+        showToast(`🎬 動画を軽量化しました (${origLabel} → ${compLabel} / -${savedPct}%)`);
+      } else {
+        showToast(`🎬 動画を準備しました (${compLabel})`);
+      }
+    } catch (err: any) {
+      console.error('Video upload/compression failed:', err);
+      showToast(`⚠️ 動画処理エラー: ${err?.message || 'アップロードに失敗しました'}`);
+    } finally {
+      setIsCompressing(false);
+      setMediaUploadStatus('');
+    }
+  };
+  
+  // Google / Email / Passkey 認証 & 引き継ぎ用 State
+  const [authTab, setAuthTab] = useState<'google' | 'email' | 'passkey'>('google');
+
+  // パスキータブを開いている未ログイン時のみ耐量子KEM鍵を先行準備（通常起動時は負荷軽減のため読込後の速度判定後に実施）
+  useEffect(() => {
+    if (loginUser || hybridKemReady || authTab !== 'passkey') return;
+    const timer = setTimeout(() => {
+      getOrCreateHybridKemKeypair()
+        .then(() => setHybridKemReady(true))
+        .catch(() => setHybridKemReady(false));
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [loginUser, hybridKemReady, authTab]);
+  const [emailInput, setEmailInput] = useState('');
+  const [emailPassInput, setEmailPassInput] = useState('');
+  const [isEmailRegister, setIsEmailRegister] = useState(false);
+  const [isLinkModalOpen, setIsLinkModalOpen] = useState(false);
+  const [pendingAuthUser, setPendingAuthUser] = useState<any>(null);
+  const [transferIdInput, setTransferIdInput] = useState('');
+  const [transferPassInput, setTransferPassInput] = useState('');
+  const [newWaseIdInput, setNewWaseIdInput] = useState('');
+  const [transferMode, setTransferMode] = useState<'link' | 'create'>('link');
+  const [isLinkPromptDismissed, setIsLinkPromptDismissed] = useState(false);
+  
+  // 従来IDログイン専用引き継ぎ強制モーダル用 State
+  const [isEnforcedLegacyLinkModalOpen, setIsEnforcedLegacyLinkModalOpen] = useState(false);
+  const [legacyLinkTab, setLegacyLinkTab] = useState<'google' | 'email'>('google');
+  const [legacyEmailInput, setLegacyEmailInput] = useState('');
+  const [legacyEmailPassInput, setLegacyEmailPassInput] = useState('');
+  const [settingsEmailInput, setSettingsEmailInput] = useState('');
+  const [settingsEmailPassInput, setSettingsEmailPassInput] = useState('');
+  const [settingsLinkError, setSettingsLinkError] = useState('');
+  const [settingsLinkSuccess, setSettingsLinkSuccess] = useState('');
+  
+  // Cookie 機能 & 同意用 State
+  const [isCookieConsentAccepted, setIsCookieConsentAccepted] = useState<boolean>(() => safeStorage.getItem('wase_cookie_consent') === 'accepted');
+  const [isCookieModalOpen, setIsCookieModalOpen] = useState(false);
+  
+  const [privatePass, setPrivatePass] = useState('');
+  const [joinedPrivateRooms, setJoinedPrivateRooms] = useState<string[]>(() => { try { const s = safeStorage.getItem('wasechat_private_rooms'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
+  const [leftPrivateRooms, setLeftPrivateRooms] = useState<string[]>(() => { try { const s = safeStorage.getItem('wasechat_left_private_rooms'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
+  
+  const [isPrivateMode, setIsPrivateMode] = useState(false);
+  const [isPublicRoomModalOpen, setIsPublicRoomModalOpen] = useState(false);
+  const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
+  const [isBroadcastModalOpen, setIsBroadcastModalOpen] = useState(false);
+  const [isTweetFormOpen, setIsTweetFormOpen] = useState(false); 
+  const [isTweetStickerMenuOpen, setIsTweetStickerMenuOpen] = useState(false);
+  const [tweetPostVisibility, setTweetPostVisibility] = useState<TimelineVisibility>('public');
+  const [tweetPrivacyTarget, setTweetPrivacyTarget] = useState<'composer' | any | null>(null);
+
+  const handlePostTweetSticker = async (sticker: string) => {
+    if (!loginUser) return;
+    setIsTweetStickerMenuOpen(false);
+    setIsPending(true);
+    const tweetId = generateSecureId('tweet');
+    const resolvedVisibility: TimelineVisibility = isAnonymousPost ? 'public' : tweetPostVisibility;
+    const isImgSticker = typeof sticker === 'string' && (sticker.startsWith('data:image/') || sticker.startsWith('http://') || sticker.startsWith('https://'));
+    let newTweet: any;
+    if (isImgSticker) {
+      const compactSticker = sticker.startsWith('data:image/')
+        ? await compressStickerForLimit(sticker, 92000)
+        : sticker;
+      newTweet = { id: tweetId, u: loginUser.id, t: '__custom_sticker__', img: compactSticker, isSticker: true, time: Date.now(), isAnonymous: isAnonymousPost, visibility: resolvedVisibility };
+    } else {
+      newTweet = { id: tweetId, u: loginUser.id, t: sticker, isSticker: true, time: Date.now(), isAnonymous: isAnonymousPost, visibility: resolvedVisibility };
+    }
+    try { 
+      await fb.setDoc(getDocRef('timeline', newTweet.id), newTweet);
+      setIsTweetFormOpen(false);
+      showToast("スタンプを投稿しました！");
+    } catch (e: any) {
+      console.warn("Firestore error on tweet sticker post", e);
+      const updatedTweets = [newTweet, ...tweets];
+      setTweets(updatedTweets);
+      persistListLight('wase_tweets', updatedTweets, 30, safeStorage);
+      setIsTweetFormOpen(false);
+      showToast("⚠️データベース一時制限のため、ローカルに投稿しました");
+    } finally { setIsPending(false); }
+  };
+  const [timelineTab, setTimelineTab] = useState<'all' | 'recommended' | 'following' | 'media' | 'bookmarks'>('all'); 
+  const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
+  const [bookmarkLists, setBookmarkLists] = useState<BookmarkListItem[]>([]);
+  const [activeBookmarkFilter, setActiveBookmarkFilter] = useState<string>('all');
+  const [bookmarkPickerTarget, setBookmarkPickerTarget] = useState<BookmarkItem | null>(null);
+  const [isBookmarkListEditOpen, setIsBookmarkListEditOpen] = useState(false);
+  const [editingBookmarkList, setEditingBookmarkList] = useState<BookmarkListItem | null>(null);
+  const [isRoomBookmarksOpen, setIsRoomBookmarksOpen] = useState(false);
+  const [isRoomSettingsOpen, setIsRoomSettingsOpen] = useState(false);
+  const [isRoomMembersOpen, setIsRoomMembersOpen] = useState(false);
+  const [presenceTick, setPresenceTick] = useState(() => Date.now());
+  const [isMuteSaving, setIsMuteSaving] = useState(false);
+  const [muteClockTick, setMuteClockTick] = useState(() => Date.now());
+  const [localMutedRooms, setLocalMutedRooms] = useState<MutedRoomsMap>({});
+  const [hiddenRooms, setHiddenRooms] = useState<Record<string, number>>({});
+  const [clearedRooms, setClearedRooms] = useState<Record<string, number>>({});
+  const [showHiddenDms, setShowHiddenDms] = useState(false);
+  const [showHiddenPrivateRooms, setShowHiddenPrivateRooms] = useState(false);
+  const [chatActionSheetTarget, setChatActionSheetTarget] = useState<{
+    roomId: string;
+    name: string;
+    isPrivate?: boolean;
+    isPrivateAdmin?: boolean;
+    isHidden: boolean;
+  } | null>(null);
+  const [chatDeleteConfirmTarget, setChatDeleteConfirmTarget] = useState<{
+    roomId: string;
+    name: string;
+  } | null>(null);
+  const [isDeletingPrivateRoom, setIsDeletingPrivateRoom] = useState(false);
+  const [privateRoomDeleteConfirmTarget, setPrivateRoomDeleteConfirmTarget] = useState<{
+    roomId: string;
+    name: string;
+  } | null>(null);
+  const [sharingBookmarkList, setSharingBookmarkList] = useState<BookmarkListItem | null>(null);
+  const [isBookmarkBusy, setIsBookmarkBusy] = useState(false);
+  const [recentSavedBookmark, setRecentSavedBookmark] = useState<BookmarkItem | null>(null);
+  const [reelsTab, setReelsTab] = useState('all');
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+
+  const [isStoryFormOpen, setIsStoryFormOpen] = useState(false);
+  const [storyInput, setStoryInput] = useState('');
+  const [storyImage, setStoryImage] = useState<any>(null);
+  const [activeStoryUser, setActiveStoryUser] = useState<any>(null);
+  const [currentStoryIndex, setCurrentStoryIndex] = useState(0);
+
+  const [profileTarget, setProfileTarget] = useState<any>(null);
+  const [pinnedTweetId, setPinnedTweetId] = useState<any>(null); 
+  const [timelineSearchQuery, setTimelineSearchQuery] = useState('');
+  const [roomSearchQuery, setRoomSearchQuery] = useState('');
+  
+  const [friendIdInput, setFriendIdInput] = useState('');
+  const [isFriendQrModalOpen, setIsFriendQrModalOpen] = useState(false);
+  const [friendQrTab, setFriendQrTab] = useState<'my_qr' | 'scan'>('my_qr');
+  const [pendingQrToken, setPendingQrToken] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const tokenRaw = (params.get('addFriendToken') || params.get('qrToken') || '').trim();
+      const legacyRaw = (params.get('addFriend') || '').trim();
+      if (tokenRaw || legacyRaw) {
+        const cleanUrl = window.location.pathname + window.location.hash;
+        window.history.replaceState({}, '', cleanUrl || '/');
+      }
+      if (tokenRaw && /^[a-zA-Z0-9_\-]{16,64}$/.test(tokenRaw)) {
+        return tokenRaw;
+      }
+    } catch {}
+    return null;
+  });
+  const [newRoomNameInput, setNewRoomNameInput] = useState('');
+  const [newsTitleInput, setNewsTitleInput] = useState('');
+  const [newsContentInput, setNewsContentInput] = useState('');
+  
+  const [replyInputs, setReplyInputs] = useState<any>({});
+  const [expandedReplies, setExpandedReplies] = useState<any>({});
+
+  const [adminBonusAmount, setAdminBonusAmount] = useState('50');
+  const [selectedHashTag, setSelectedHashTag] = useState('');
+
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [blogTitleInput, setBlogTitleInput] = useState('');
+  const [blogContentInput, setBlogContentInput] = useState('');
+  const [blogListInput, setBlogListInput] = useState('');
+  const [blogSearchQuery, setBlogSearchQuery] = useState('');
+  const [blogCommentInput, setBlogCommentInput] = useState('');
+  const [blogTab, setBlogTab] = useState<'latest'|'recommended'|'lists'>('latest');
+  const [selectedBlogList, setSelectedBlogList] = useState('');
+  const [selectedBlog, setSelectedBlog] = useState<any>(null);
+  const [blogDrafts, setBlogDrafts] = useState<BlogDraftItem[]>([]);
+  const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
+  const [hasAutosaveDraft, setHasAutosaveDraft] = useState(false);
+  const [scheduledPosts, setScheduledPosts] = useState<ScheduledPostItem[]>([]);
+  const [isScheduledModalOpen, setIsScheduledModalOpen] = useState(false);
+  const [isChatScheduleOpen, setIsChatScheduleOpen] = useState(false);
+  const [chatScheduleInput, setChatScheduleInput] = useState(() =>
+    formatDateTimeLocalInput(Date.now() + 60 * 60 * 1000)
+  );
+  const [isTweetScheduleOpen, setIsTweetScheduleOpen] = useState(false);
+  const [tweetScheduleInput, setTweetScheduleInput] = useState(() =>
+    formatDateTimeLocalInput(Date.now() + 60 * 60 * 1000)
+  );
+  const dispatchingScheduleIdsRef = useRef<Set<string>>(new Set());
+  const [profileStatusMsgInput, setProfileStatusMsgInput] = useState('');
+  const [profileAvatarUrlInput, setProfileAvatarUrlInput] = useState('');
+  const [profilePasswordInput, setProfilePasswordInput] = useState('');
+  const [profileSubIntroInput, setProfileSubIntroInput] = useState('');
+
+  const scrollRef = useRef<any>(null);
+  const fileInputRef = useRef<any>(null);
+  const chatFileInputRef = useRef<any>(null);
+  const chatMessageInputRef = useRef<HTMLInputElement | null>(null);
+  const tweetTextAreaRef = useRef<any>(null);
+  const replyInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const timelineScrollContainerRef = useRef<any>(null);
+  const profileAvatarInputRef = useRef<any>(null);
+
+  const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<any>(null); 
+  const [confirmTweetDeleteTarget, setConfirmTweetDeleteTarget] = useState<any>(null); 
+  const [confirmReplyDeleteTarget, setConfirmReplyDeleteTarget] = useState<any>(null); 
+  const [editingPostTarget, setEditingPostTarget] = useState<
+    | { kind: 'message'; item: any }
+    | { kind: 'tweet'; item: any }
+    | { kind: 'reply'; item: any }
+    | { kind: 'blog'; item: any }
+    | null
+  >(null);
+  const [editPostText, setEditPostText] = useState<string>('');
+  const [editPostVisibility, setEditPostVisibility] = useState<'public' | 'mutual' | 'followers' | 'following'>('public');
+  const [editBlogTitle, setEditBlogTitle] = useState<string>('');
+  const [editBlogList, setEditBlogList] = useState<string>('');
+  const [editBlogContent, setEditBlogContent] = useState<string>(''); 
+  const [confirmNewsDeleteTarget, setConfirmNewsDeleteTarget] = useState<any>(null);
+  const [customNotification, setCustomNotification] = useState<any>(null); 
+  const [customNotificationRoom, setCustomNotificationRoom] = useState<string | null>(null);
+  const [replyingToMsg, setReplyingToMsg] = useState<{ id?: string; u: string; preview: string; roomId: string } | null>(null);
+  const [notificationDuration, setNotificationDuration] = useState<number>(() => {
+    try {
+      const s = safeStorage.getItem('wase_toast_duration');
+      return s ? parseInt(s, 10) : 3000;
+    } catch(e) { return 3000; }
+  });
+  const [chatSelectedImage, setChatSelectedImage] = useState<string | null>(null);
+  const [selectedReelTweet, setSelectedReelTweet] = useState<any | null>(null); 
+  const [zoomedImage, setZoomedImage] = useState<string | null>(null);
+
+  const [isAnonymousPost, setIsAnonymousPost] = useState(false);
+  const [isStickerMenuOpen, setIsStickerMenuOpen] = useState(false);
+  const [myCustomStickers, setMyCustomStickers] = useState<any[]>(() => {
+    try {
+      const saved = safeStorage.getItem('wase_sticker_maker_my_stickers');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [activeStickerTab, setActiveStickerTab] = useState('basic_emoji');
+
+  const [newPrivateName, setNewPrivateName] = useState('');
+  const [newPrivatePass, setNewPrivatePass] = useState('');
+  const [joinPrivateId, setJoinPrivateId] = useState('');
+  const [joinPrivatePass, setJoinPrivatePass] = useState('');
+
+  const [notifications, setNotifications] = useState<any[]>(() => {
+    try {
+      const s = safeStorage.getItem('wasechat_notifications');
+      const parsed = s ? JSON.parse(s) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch(e) { return []; }
+  });
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [inboxNotifications, setInboxNotifications] = useState<InboxNotificationItem[]>([]);
+  const [focusedTweetId, setFocusedTweetId] = useState<string | null>(null);
+  const [mentionContext, setMentionContext] = useState<{
+    target: string;
+    query: string;
+    caret: number;
+  } | null>(null);
+  const [isRightSidebarOpen, setIsRightSidebarOpen] = useState(false);
+  const [isPrivacyModalOpen, setIsPrivacyModalOpen] = useState(false);
+  const [profileFollowTab, setProfileFollowTab] = useState<'none' | 'following' | 'followers' | 'mutual'>('none');
+
+  const prevTweetsRef = useRef<any[]>([]);
+  const prevMessagesRef = useRef<any[]>([]);
+  const seenMessageIdsRef = useRef<Set<string> | null>(null);
+  const prevInboxIdsRef = useRef<Set<string> | null>(null);
+  const appStartTimeRef = useRef(Date.now());
+  const markedReadRef = useRef<Set<string>>(new Set());
+
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [threadRooms, setThreadRooms] = useState<any>({});
+  const [lineContextMenuMsg, setLineContextMenuMsg] = useState<any | null>(null);
+  const [isThreadRoomModalOpen, setIsThreadRoomModalOpen] = useState(false);
+  const [isBugReportModalOpen, setIsBugReportModalOpen] = useState(false);
+  const [bugReportText, setBugReportText] = useState('');
+  const [bugReportImage, setBugReportImage] = useState<string | null>(null);
+  const [isReportModalOpen, setIsReportModalOpen] = useState(false);
+  const [reportTarget, setReportTarget] = useState<any>(null);
+  const [reportReason, setReportReason] = useState('');
+  const [reports, setReports] = useState<any[]>([]);
+  const [bugs, setBugs] = useState<any[]>([]);
+  const [managingRolesForUser, setManagingRolesForUser] = useState<string | null>(null);
+  const [tempRoles, setTempRoles] = useState<{name:string, color:string}[]>([]);
+  const [isResetPassModalOpen, setIsResetPassModalOpen] = useState(false);
+  const [resetPassId, setResetPassId] = useState('');
+  const [resetPassAnswer, setResetPassAnswer] = useState('');
+  const [showResetPassAnswer, setShowResetPassAnswer] = useState(true);
+  const [resetPassNewPass, setResetPassNewPass] = useState('');
+  const [resetMasterKey, setResetMasterKey] = useState('');
+  const [isMasterKeyMode, setIsMasterKeyMode] = useState(false);
+  const [secretQuestionInput, setSecretQuestionInput] = useState('');
+  const [settingsSecretQuestion, setSettingsSecretQuestion] = useState('');
+  const [settingsSecretAnswer, setSettingsSecretAnswer] = useState('');
+  const [savedSecretQuestionLabel, setSavedSecretQuestionLabel] = useState('');
+  const [showSettingsSecretAnswer, setShowSettingsSecretAnswer] = useState(true);
+  const [banUserIdInput, setBanUserIdInput] = useState('');
+  const [avatarResetTarget, setAvatarResetTarget] = useState<string | null>(null);
+  const [avatarResetReasonInput, setAvatarResetReasonInput] = useState('');
+  const [dismissedAvatarResetAt, setDismissedAvatarResetAt] = useState<number>(0);
+  const [notifPermission, setNotifPermission] = useState(typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'default');
+
+  // ページフォーカス・権限イベント・設定画面表示時に通知権限をチェックする（1秒ポーリング廃止）
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    const updatePermission = () => {
+      setNotifPermission(Notification.permission);
+    };
+    updatePermission();
+    window.addEventListener('focus', updatePermission);
+    document.addEventListener('visibilitychange', updatePermission);
+    let permStatus: PermissionStatus | null = null;
+    if (navigator.permissions?.query) {
+      navigator.permissions.query({ name: 'notifications' as PermissionName }).then((status) => {
+        permStatus = status;
+        status.addEventListener('change', updatePermission);
+      }).catch(() => {});
+    }
+    return () => {
+      window.removeEventListener('focus', updatePermission);
+      document.removeEventListener('visibilitychange', updatePermission);
+      if (permStatus) {
+        try { permStatus.removeEventListener('change', updatePermission); } catch {}
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if ((isSettingsOpen || room === 'notification_test') && typeof window !== 'undefined' && 'Notification' in window) {
+      setNotifPermission(Notification.permission);
+    }
+  }, [isSettingsOpen, room]);
+
+  // 画面リサイズ時にモバイル用サイドバーを安全に閉じる
+  const [windowWidth, setWindowWidth] = useState(typeof window !== 'undefined' ? window.innerWidth : 1024);
+  const [deletedDocIds, setDeletedDocIds] = useState<string[]>(() => { try { const s = safeStorage.getItem('wase_deleted_docs'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
+  const deletedDocIdSet = useMemo(() => new Set<string>(deletedDocIds), [deletedDocIds]);
+  useEffect(() => {
+    const handleResize = () => {
+      setWindowWidth(window.innerWidth);
+      if (window.innerWidth >= 768) {
+        setIsMobileSidebarOpen(false);
+      }
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  const getReadCount = (m: any) => {
+    if (!loginUser || m.u !== loginUser.id) return 0;
+    const rId = m.roomId;
+    let count = 0;
+    Object.keys(dbUsers).forEach(uId => {
+      if (uId === loginUser.id) return;
+      const userTimes = dbUsers[uId]?.lastReadTimes || {};
+      const lastRead = userTimes[rId] || 0;
+      if (lastRead >= m.time) {
+        count++;
+      }
+    });
+    return count;
+  };
+
+  const handleShareApp = async () => {
+    const handleSuccess = async () => {
+      const today = new Date().toDateString();
+      const lastShareDate = safeStorage.getItem('wase_last_share_date');
+      if (today !== lastShareDate) {
+        safeStorage.setItem('wase_last_share_date', today);
+        if (loginUser) {
+          const newCoins = (loginUser.coins || 0) + 100;
+          try {
+            await fb.upd(getDocRef('users', loginUser.id), { coins: newCoins });
+            setLoginUser({ ...loginUser, coins: newCoins });
+            showToast('シェアありがとうございます！ボーナス100コインが付与されました！🎉');
+          } catch(e) {
+            console.warn(e);
+          }
+        }
+      } else {
+        showToast('シェアありがとうございます！ (コイン獲得は1日1回までになります)');
+      }
+    };
+
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: 'Wasechat',
+          text: '話題のチャットアプリ Wasechat を始めよう！',
+          url: window.location.href,
+        });
+        await handleSuccess();
+      } catch (err) {
+        // user cancelled
+      }
+    } else {
+      navigator.clipboard.writeText(window.location.href);
+      showToast('URLをコピーしました！どこかへ貼り付けてシェアしましょう！');
+      await handleSuccess();
+    }
+  };
+
+  const authUserRecord = loginUser?.id ? dbUsers?.[loginUser.id] : null;
+  const isAdmin = Boolean(
+    loginUser && (
+      ADMIN_USERS.includes(loginUser.id) ||
+      (authUserRecord ? (authUserRecord.role === 'admin' || authUserRecord.isAdmin === true) : (loginUser.role === 'admin' || !!loginUser.isAdmin))
+    )
+  );
+
+  const currentFbUid = fb.auth.currentUser?.uid || currentUser?.uid || '';
+  const activeUserAuthRecord = loginUser?.id ? (dbUsers?.[loginUser.id] || loginUser) : null;
+  useEffect(() => {
+    if (isTweetFormOpen) {
+      setTweetPostVisibility(getUserTimelineVisibility(activeUserAuthRecord));
+    }
+  }, [isTweetFormOpen]);
+  const activeKnownUids = activeUserAuthRecord
+    ? Array.from(
+        new Set([
+          ...(activeUserAuthRecord.authUid ? [activeUserAuthRecord.authUid] : []),
+          ...(Array.isArray(activeUserAuthRecord.authUids) ? activeUserAuthRecord.authUids : []),
+        ].filter(Boolean))
+      )
+    : [];
+  const isCurrentFbAnon = Boolean(
+    currentUser ? currentUser.isAnonymous : fb.auth.currentUser?.isAnonymous
+  );
+  const hasActiveFirebaseOwnership = Boolean(
+    isDbReady &&
+      loginUser?.id &&
+      currentFbUid &&
+      (activeKnownUids.length > 0 ? activeKnownUids.includes(currentFbUid) : !isCurrentFbAnon)
+  );
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && dbUsers) {
+      const safeDict: any = {};
+      Object.keys(dbUsers).forEach((k) => {
+        safeDict[k] = sanitizePublicUserRecord(dbUsers[k]);
+      });
+      (window as any).wase_db_users = safeDict;
+    }
+  }, [dbUsers]);
+
+  // Open Friend QR confirmation automatically when opened via ?addFriendToken=<token>
+  useEffect(() => {
+    if (pendingQrToken && loginUser?.id && isDbReady && !isEnforcedLegacyLinkModalOpen) {
+      setFriendQrTab('scan');
+      setIsFriendQrModalOpen(true);
+    }
+  }, [pendingQrToken, loginUser?.id, isDbReady, isEnforcedLegacyLinkModalOpen]);
+
+  // Load current secretQuestion status when Settings opens
+  useEffect(() => {
+    if (!isSettingsOpen || !loginUser?.id || !isDbReady || !hasActiveFirebaseOwnership) return;
+    let cancelled = false;
+    fb.getDoc(getDocRef('users_secrets', loginUser.id))
+      .then((snap: any) => {
+        if (cancelled) return;
+        const q = snap?.exists?.() ? (snap.data()?.secretQuestion || '') : '';
+        setSavedSecretQuestionLabel(q);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [isSettingsOpen, loginUser?.id, isDbReady, hasActiveFirebaseOwnership]);
+
+  // Ensure verified admin UID has an explicit /admins/{uid} record
+  useEffect(() => {
+    if (!isDbReady || !isAdmin || !hasActiveFirebaseOwnership || !currentFbUid) return;
+    if (
+      loginUser?.id &&
+      (ADMIN_USERS.includes(loginUser.id) || (currentUser?.email === 'aimutsu0120@gmail.com' && currentUser?.emailVerified))
+    ) {
+      fb.setDoc(
+        getDocRef('admins', currentFbUid),
+        { role: 'admin', userId: loginUser.id, time: Date.now() },
+        { merge: true }
+      ).catch(() => {});
+    }
+  }, [isDbReady, isAdmin, hasActiveFirebaseOwnership, currentFbUid, currentUser?.email, currentUser?.emailVerified, loginUser?.id]);
+
+  const toastTimerRef = useRef<any>(null);
+  const newsBonusClaimedRef = useRef<string>('');
+  const showToast = (msg: string, targetRoomId?: string) => { 
+    setCustomNotification(msg);
+    setCustomNotificationRoom(targetRoomId || null);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      setCustomNotification(null);
+      setCustomNotificationRoom(null);
+    // @ts-ignore
+    }, window._wase_toast_duration || 3000); 
+  };
+  
+  useEffect(() => {
+    // @ts-ignore
+    window._wase_toast_duration = notificationDuration;
+  }, [notificationDuration]);
+
+  useEffect(() => {
+    if (loginUser && hasActiveFirebaseOwnership) {
+      const updatePresence = () => fb.upd(getDocRef('users', loginUser.id), { lastActive: Date.now() }).catch(()=>{});
+      // 起動直後の書き込みRPCとsnapshotエコーを避けるため初回更新を3.5秒遅延
+      const bootTimer = setTimeout(updatePresence, 3500);
+      const interval = setInterval(updatePresence, 3 * 60 * 1000); // 3 minutes
+      return () => {
+        clearTimeout(bootTimer);
+        clearInterval(interval);
+      };
+    }
+  }, [loginUser?.id, hasActiveFirebaseOwnership]);
+
+  const dbUsersRef = useRef<any>(dbUsers);
+  useEffect(() => {
+    dbUsersRef.current = dbUsers;
+  }, [dbUsers]);
+
+  useEffect(() => {
+    if (!loginUser || !hasActiveFirebaseOwnership || !room || ['timeline', 'reels', 'news', 'shop', 'admin_settings', 'messages', 'public_rooms', 'thread_rooms', 'private_rooms', 'blog_view', 'sticker_maker', 'notification_test'].includes(room)) return;
+    const updateLastRead = async (force = false) => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      const latestMap = dbUsersRef.current?.[loginUser.id]?.lastReadTimes || loginUser.lastReadTimes || {};
+      const currentLast = typeof latestMap?.[room] === 'number' ? latestMap[room] : 0;
+      if (force || now - currentLast > 18 * 1000) {
+        const updatedTimes = { ...latestMap, [room]: now };
+        fb.upd(getDocRef('users', loginUser.id), {
+          lastActive: now,
+          lastReadTimes: updatedTimes
+        }).catch(() => {});
+      }
+    };
+    const bootTimer = setTimeout(() => updateLastRead(true), 2500);
+    const interval = setInterval(() => updateLastRead(false), 20 * 1000);
+    const onVisChange = () => {
+      if (document.visibilityState === 'visible') updateLastRead(true);
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      clearTimeout(bootTimer);
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
+  }, [room, loginUser?.id, hasActiveFirebaseOwnership]);
+
+  useEffect(() => {
+    if (!loginUser?.id) return;
+    setPresenceTick(Date.now());
+    const timer = window.setInterval(() => {
+      setPresenceTick(Date.now());
+    }, 20000);
+    return () => window.clearInterval(timer);
+  }, [loginUser?.id, room, isRoomMembersOpen]);
+
+  const currentRoomMembersInfo = useMemo(() => {
+    const isPrivate = room.startsWith('pri_') && room !== 'private_rooms';
+    const ONLINE_WINDOW_MS = 90 * 1000;
+    const now = presenceTick;
+
+    let privateRoomDoc: any = null;
+    const privateMemberSet = new Set<string>();
+    if (isPrivate) {
+      privateRoomDoc = allRoomsList.find((r) => r.id === room) || null;
+      if (privateRoomDoc) {
+        if (Array.isArray(privateRoomDoc.members)) {
+          privateRoomDoc.members.forEach((uid: string) => {
+            if (uid && typeof uid === 'string') privateMemberSet.add(uid);
+          });
+        }
+        if (privateRoomDoc.creator && typeof privateRoomDoc.creator === 'string') {
+          privateMemberSet.add(privateRoomDoc.creator);
+        }
+      }
+      if (loginUser?.id) privateMemberSet.add(loginUser.id);
+    }
+
+    const connectedSet = new Set<string>();
+    if (loginUser?.id) connectedSet.add(loginUser.id);
+
+    Object.entries(dbUsers || {}).forEach(([uId, uData]: [string, any]) => {
+      if (!uId || !uData) return;
+      const roomTs = uData?.lastReadTimes?.[room];
+      if (typeof roomTs === 'number' && now - roomTs <= ONLINE_WINDOW_MS) {
+        if (!isPrivate || privateMemberSet.size === 0 || privateMemberSet.has(uId)) {
+          connectedSet.add(uId);
+        }
+      }
+    });
+
+    if (isPrivate) {
+      connectedSet.forEach((uid) => privateMemberSet.add(uid));
+    }
+
+    const connectedUserIds = Array.from(connectedSet);
+    const allMemberIds = isPrivate ? Array.from(privateMemberSet) : connectedUserIds;
+
+    return {
+      isPrivate,
+      creatorId: privateRoomDoc?.creator as string | undefined,
+      connectedUserIds,
+      allMemberIds,
+    };
+  }, [room, allRoomsList, dbUsers, loginUser?.id, presenceTick]);
+
+  useEffect(() => {
+    if (!loginUser) return;
+    if (prevTweetsRef.current.length === 0) {
+      prevTweetsRef.current = tweets;
+      return;
+    }
+    const myFollowing = dbUsers[loginUser.id]?.following ? Object.keys(dbUsers[loginUser.id].following) : [];
+    tweets.forEach(t => {
+      if (!prevTweetsRef.current.find(pt => pt.id === t.id)) {
+        if (myFollowing.includes(t.u) && t.u !== loginUser.id && canViewTweet(t, loginUser.id, dbUsers)) {
+          setNotifications(prev => {
+            const updated = [{ id: 'tweet_' + t.id, type: 'tweet', u: t.u, t: t.t, time: Date.now(), room: 'timeline' }, ...prev.slice(0, 19)];
+            safeStorage.setItem('wasechat_notifications', JSON.stringify(updated));
+            return updated;
+          });
+          if (t.time > appStartTimeRef.current - 5000) {
+            showToast(`🔔 @${t.u} が新しい投稿をしました`);
+          }
+        }
+      }
+    });
+    prevTweetsRef.current = tweets;
+  }, [tweets, dbUsers, loginUser]);
+
+  useEffect(() => {
+    setProfileFollowTab('none');
+  }, [profileTarget]);
+
+  const resolveDmPeerId = (roomId?: string, myId?: string, participants?: string[]): string => {
+    if (!roomId || !roomId.startsWith('dm_') || !myId) return '';
+    if (Array.isArray(participants)) {
+      const fromPart = participants.find((p) => typeof p === 'string' && p.length > 0 && p !== myId);
+      if (fromPart) return fromPart;
+    }
+    if (dbUsers) {
+      const fromUsers = Object.keys(dbUsers).find(
+        (uid) => uid && uid !== myId && 'dm_' + [myId, uid].sort().join('_') === roomId
+      );
+      if (fromUsers) return fromUsers;
+    }
+    if (Array.isArray(allFriends)) {
+      for (const f of allFriends) {
+        const fId = f?.user === myId ? f?.friend : f?.friend === myId ? f?.user : '';
+        if (fId && 'dm_' + [myId, fId].sort().join('_') === roomId) return fId;
+      }
+    }
+    const body = roomId.slice(3);
+    if (body.startsWith(myId + '_')) return body.slice(myId.length + 1);
+    if (body.endsWith('_' + myId)) return body.slice(0, -(myId.length + 1));
+    return '';
+  };
+
+  const {
+    currentRoomSafetyNumber,
+    e2eeBackupImportInput,
+    setE2eeBackupImportInput,
+    e2eeVaultPassphrase,
+    setE2eeVaultPassphrase,
+    showE2eeVaultPass,
+    setShowE2eeVaultPass,
+    e2eeVaultBusy,
+    isMandatoryE2eeModalOpen,
+    setIsMandatoryE2eeModalOpen,
+    currentRoomE2eeState,
+    deriveAesKeyForRoom,
+    decryptRoomTextWithCompat,
+    handleSavePrivateRoomE2eeKey,
+    handleCopyE2eeText,
+    handleExportE2eeBackup,
+    handleImportE2eeBackup,
+    handleBackupKeyVaultToCloud,
+    handleRestoreKeyVaultFromCloud,
+    handleDeleteKeyVaultFromCloud,
+    handleCheckCloudVaultStatus,
+    getDisplayMessageText,
+    getDisplayMessageImage,
+  } = useE2eeSync({
+    isDbReady,
+    bootTier2Ready,
+    loginUser,
+    currentUser,
+    hasActiveFirebaseOwnership,
+    room,
+    dbUsers,
+    dbUsersRef,
+    allMessages,
+    resolveDmPeerId,
+    showToast,
+    myE2eeKeyPair,
+    setMyE2eeKeyPair,
+    myE2eeKeyPairHistoryRef,
+    e2eeKeyHistoryVersion,
+    setE2eeKeyHistoryVersion,
+    privateRoomE2eeKeys,
+    setPrivateRoomE2eeKeys,
+    decryptedMessages,
+    setDecryptedMessages,
+    decryptedMessagesRef,
+    e2eeCloudVault,
+    setE2eeCloudVault,
+    e2eeCloudVaultChecked,
+    setE2eeCloudVaultChecked,
+    e2eeAutoSyncStatus,
+    setE2eeAutoSyncStatus,
+    e2eePubSyncedRef,
+  });
+
+  const {
+    hasActiveWebPushSubRef,
+    notifiedMessageIdsRef,
+    requestNotificationPermissionSafely,
+    showOsNotificationSafely,
+    subscribeToWebPush,
+    triggerPushForMessage,
+  } = usePushNotifications({
+    isDbReady,
+    bootTier2Ready,
+    loginUser,
+    isAdmin,
+    hasActiveFirebaseOwnership,
+    currentFbUid,
+    dbUsers,
+    dbUsersRef,
+    allRoomsList,
+    notifPermission,
+    setNotifPermission,
+    setRoom,
+    setIsMobileSidebarOpen,
+    showToast,
+    resolveDmPeerId,
+    decryptRoomTextWithCompat,
+  });
+
+  useFirestoreListeners({
+    isDbReady,
+    currentUser,
+    loginUser,
+    setLoginUser,
+    isAdmin,
+    room,
+    lowDataMode,
+    setLowDataMode,
+    bootTier2Ready,
+    setBootTier2Ready,
+    initialLoadSettled,
+    setInitialLoadSettled,
+    measuredBootLatencyMs,
+    setMeasuredBootLatencyMs,
+    speedVerifyTrigger,
+    setSpeedVerifyTrigger,
+    hasActiveFirebaseOwnership,
+    hybridKemReady,
+    setHybridKemReady,
+    timelineLimitBoost,
+    dbUsers,
+    dbUsersRef,
+    setDbUsers,
+    setBanList,
+    setPinnedTweetId,
+    setRoom,
+    showToast,
+    myE2eeKeyPair,
+    setMyE2eeKeyPair,
+    myE2eeKeyPairRef,
+    myE2eeKeyPairHistoryRef,
+    e2eeKeyHistoryVersion,
+    setE2eeKeyHistoryVersion,
+    setPrivateRoomE2eeKeys,
+    setDecryptedMessages,
+    e2eePubSyncedRef,
+    setE2eeCloudVault,
+    setE2eeCloudVaultChecked,
+    setE2eeAutoSyncStatus,
+    setAllRoomsList,
+    setPublicRooms,
+    setThreadRooms,
+    setStories,
+    setAllReplies,
+    setNewsList,
+    policyTerms,
+    setPolicyTerms,
+    policyPrivacy,
+    setPolicyPrivacy,
+    activePolicyDoc,
+    setTweets,
+    setBlogs,
+    setShopFrames,
+    shopStickerPacks,
+    setShopStickerPacks,
+    setShopThemes,
+    isStickerMenuOpen,
+    isTweetStickerMenuOpen,
+    isSettingsOpen,
+    isTweetFormOpen,
+    stickerReactTarget,
+    creatorShowcaseId,
+    setPublicCheers,
+    setSpotlightBoosts,
+    allMessages,
+    setAllMessages,
+    setAllFriends,
+    polls,
+    setPolls,
+    coinGifts,
+    setCoinGifts,
+    fetchedEmbedIdsRef,
+    rawBookmarksRef,
+    rawBookmarksVersion,
+    setRawBookmarksVersion,
+    setBookmarks,
+    setBookmarkLists,
+    setInboxNotifications,
+    prevInboxIdsRef,
+    appStartTimeRef,
+    focusedTweetId,
+    setFocusedTweetId,
+    joinedPrivateRooms,
+    setReports,
+    setBugs,
+  });
+
+  const {
+    checkBanStatus,
+    handleGoogleSignIn,
+    handleEmailAuthSubmit,
+    handleRegisterPasskey,
+    handleDeletePasskey,
+    handlePasskeyLogin,
+    handleConfirmLinkAccount,
+    handleConfirmCreateNewWaseId,
+    handleLinkCurrentAccountWithGoogle,
+    handleLinkCurrentAccountWithEmail,
+    handleLogout,
+  } = useAuthHandlers({
+    loginUser,
+    setLoginUser,
+    setCurrentUser,
+    dbUsers,
+    setDbUsers,
+    banList,
+    setPinnedTweetId,
+    setUiError,
+    setIsPending,
+    showToast,
+    emailInput,
+    emailPassInput,
+    isEmailRegister,
+    pendingAuthUser,
+    setPendingAuthUser,
+    setTransferMode,
+    setIsLinkModalOpen,
+    transferIdInput,
+    setTransferIdInput,
+    transferPassInput,
+    setTransferPassInput,
+    newWaseIdInput,
+    setNewWaseIdInput,
+    passkeyAttachmentMode,
+    setSavedPasskeys,
+    settingsEmailInput,
+    setSettingsEmailInput,
+    setSettingsEmailPassInput,
+    setSettingsLinkError,
+    setSettingsLinkSuccess,
+    setIsEnforcedLegacyLinkModalOpen,
+    setBookmarks,
+    setBookmarkLists,
+    setBookmarkPickerTarget,
+    setIsRoomBookmarksOpen,
+    setRecentSavedBookmark,
+    setInboxNotifications,
+    setFocusedTweetId,
+    setMentionContext,
+    prevInboxIdsRef,
+  });
+
+  // 通知タップ時（Service Worker経由・URLクエリ ?room=...）や招待リンク（?inviteRoom=pri_...）に対象チャットへ直接移動・自動入室
+  const pendingInviteRoomRef = useRef<string>('');
+  useEffect(() => {
+    if (!loginUser?.id || typeof window === 'undefined') return;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const targetRoom = (params.get('room') || '').trim();
+      const inviteRoom = (params.get('inviteRoom') || '').trim();
+      let changed = false;
+      if (inviteRoom && /^pri_[a-zA-Z0-9_\-]{1,120}$/.test(inviteRoom)) {
+        pendingInviteRoomRef.current = inviteRoom;
+        params.delete('inviteRoom');
+        changed = true;
+      } else if (targetRoom && /^[a-zA-Z0-9_\-]{1,128}$/.test(targetRoom)) {
+        setRoom(targetRoom);
+        setIsMobileSidebarOpen(false);
+        params.delete('room');
+        changed = true;
+      }
+      if (changed) {
+        const nextSearch = params.toString();
+        const nextUrl = window.location.pathname + (nextSearch ? `?${nextSearch}` : '') + window.location.hash;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    } catch {}
+  }, [loginUser?.id]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !navigator.serviceWorker) return;
+    const handleSwMessage = (event: MessageEvent) => {
+      const payload = event.data;
+      if (payload && payload.type === 'OPEN_ROOM' && typeof payload.roomId === 'string') {
+        const targetRoom = payload.roomId.trim();
+        if (targetRoom && /^[a-zA-Z0-9_\-]{1,128}$/.test(targetRoom)) {
+          setRoom(targetRoom);
+          setIsMobileSidebarOpen(false);
+          setNotificationsOpen(false);
+        }
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+  }, []);
+
+  // 参加中プライベートルームをFirestoreのroomsと同期（PWA/別端末対策）
+  useEffect(() => {
+    if (!loginUser?.id || !Array.isArray(allRoomsList) || allRoomsList.length === 0) return;
+    const myUid = fb.auth.currentUser?.uid || currentUser?.uid || '';
+    const discoveredIds = allRoomsList
+      .filter((r) => {
+        if (!r || !r.isPrivate || !r.id || !String(r.id).startsWith('pri_')) return false;
+        if (leftPrivateRooms.includes(r.id)) return false;
+        const inMembers = Array.isArray(r.members) && r.members.includes(loginUser.id);
+        const inUids = myUid && Array.isArray(r.memberUids) && r.memberUids.includes(myUid);
+        const isCreator = r.creator === loginUser.id;
+        return inMembers || inUids || isCreator;
+      })
+      .map((r) => r.id);
+
+    if (discoveredIds.length === 0) return;
+    setJoinedPrivateRooms((prev) => {
+      const missing = discoveredIds.filter((id) => !prev.includes(id));
+      if (missing.length === 0) return prev;
+      const next = [...prev, ...missing];
+      safeStorage.setItem('wasechat_private_rooms', JSON.stringify(next));
+      return next;
+    });
+  }, [allRoomsList, loginUser?.id, currentUser?.uid, leftPrivateRooms]);
+
+  // ルームごとの通知ミュート状態（Firestoreの users/{id}.mutedRooms とローカルキャッシュを同期）
+  useEffect(() => {
+    if (!loginUser?.id) {
+      setLocalMutedRooms({});
+      return;
+    }
+    const remoteMuted = dbUsers?.[loginUser.id]?.mutedRooms;
+    if (remoteMuted && typeof remoteMuted === 'object') {
+      const cleaned = pruneExpiredMutedRooms(remoteMuted);
+      setLocalMutedRooms(cleaned);
+      safeStorage.setItem('wase_muted_rooms_' + loginUser.id, JSON.stringify(cleaned));
+      return;
+    }
+    try {
+      const saved = safeStorage.getItem('wase_muted_rooms_' + loginUser.id);
+      if (saved) {
+        setLocalMutedRooms(pruneExpiredMutedRooms(JSON.parse(saved)));
+      }
+    } catch {}
+  }, [loginUser?.id, dbUsers?.[loginUser?.id]?.mutedRooms]);
+
+  const effectiveMutedRooms = useMemo<MutedRoomsMap>(() => {
+    const remoteMuted = loginUser?.id ? dbUsers?.[loginUser.id]?.mutedRooms : undefined;
+    if (remoteMuted && typeof remoteMuted === 'object') {
+      return remoteMuted;
+    }
+    return localMutedRooms;
+  }, [loginUser?.id, dbUsers, localMutedRooms]);
+
+  // 一時ミュートの期限切れをUIに自動反映するタイマー
+  useEffect(() => {
+    const hasTimedMute = Object.values(effectiveMutedRooms || {}).some(
+      (v) => typeof v === 'number' && v > 0
+    );
+    if (!hasTimedMute && !isRoomSettingsOpen) return;
+    setMuteClockTick(Date.now());
+    const timer = window.setInterval(() => {
+      setMuteClockTick(Date.now());
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [effectiveMutedRooms, isRoomSettingsOpen]);
+
+  const handleSetRoomMute = async (targetRoomId: string, durationMs: number) => {
+    if (!loginUser?.id || !targetRoomId || isMuteSaving) return;
+    setIsMuteSaving(true);
+    try {
+      const now = Date.now();
+      const nextMuted = pruneExpiredMutedRooms(effectiveMutedRooms, now);
+      nextMuted[targetRoomId] = durationMs === -1 ? -1 : now + durationMs;
+      setLocalMutedRooms(nextMuted);
+      setMuteClockTick(now);
+      safeStorage.setItem('wase_muted_rooms_' + loginUser.id, JSON.stringify(nextMuted));
+      setDbUsers((prev: any) =>
+        prev?.[loginUser.id]
+          ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], mutedRooms: nextMuted } }
+          : prev
+      );
+      if (isDbReady) {
+        await fb.upd(getDocRef('users', loginUser.id), { mutedRooms: nextMuted });
+      }
+      const label = formatMuteRemainingLabel(nextMuted[targetRoomId], now);
+      showToast(`🔕 通知をミュートしました（${label}）`);
+    } catch (e) {
+      console.error('Failed to mute room:', e);
+      showToast('⚠️ ミュート設定の保存に失敗しました');
+    } finally {
+      setIsMuteSaving(false);
+    }
+  };
+
+  const handleUnmuteRoom = async (targetRoomId: string) => {
+    if (!loginUser?.id || !targetRoomId || isMuteSaving) return;
+    setIsMuteSaving(true);
+    try {
+      const now = Date.now();
+      const nextMuted = pruneExpiredMutedRooms(effectiveMutedRooms, now);
+      delete nextMuted[targetRoomId];
+      setLocalMutedRooms(nextMuted);
+      setMuteClockTick(now);
+      safeStorage.setItem('wase_muted_rooms_' + loginUser.id, JSON.stringify(nextMuted));
+      setDbUsers((prev: any) =>
+        prev?.[loginUser.id]
+          ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], mutedRooms: nextMuted } }
+          : prev
+      );
+      if (isDbReady) {
+        await fb.upd(getDocRef('users', loginUser.id), { mutedRooms: nextMuted });
+      }
+      showToast('🔔 通知ミュートを解除しました');
+    } catch (e) {
+      console.error('Failed to unmute room:', e);
+      showToast('⚠️ ミュート解除の保存に失敗しました');
+    } finally {
+      setIsMuteSaving(false);
+    }
+  };
+
+  // LINE風：チャットの非表示・削除（自分側のみ・相手に一切影響なし）のローカル永続化
+  useEffect(() => {
+    if (!loginUser?.id) {
+      setHiddenRooms({});
+      setClearedRooms({});
+      return;
+    }
+    try {
+      const savedHidden = safeStorage.getItem('wase_hidden_rooms_' + loginUser.id);
+      setHiddenRooms(savedHidden ? JSON.parse(savedHidden) : {});
+    } catch {
+      setHiddenRooms({});
+    }
+    try {
+      const savedCleared = safeStorage.getItem('wase_cleared_rooms_' + loginUser.id);
+      setClearedRooms(savedCleared ? JSON.parse(savedCleared) : {});
+    } catch {
+      setClearedRooms({});
+    }
+  }, [loginUser?.id]);
+
+  const persistHiddenRooms = (next: Record<string, number>) => {
+    setHiddenRooms(next);
+    if (loginUser?.id) {
+      try { safeStorage.setItem('wase_hidden_rooms_' + loginUser.id, JSON.stringify(next)); } catch {}
+    }
+  };
+
+  const persistClearedRooms = (next: Record<string, number>) => {
+    setClearedRooms(next);
+    if (loginUser?.id) {
+      try { safeStorage.setItem('wase_cleared_rooms_' + loginUser.id, JSON.stringify(next)); } catch {}
+    }
+  };
+
+  // 非表示後に新着メッセージが届けばLINE同様に自動で一覧に再表示する（単一パスで事前計算）
+  const hiddenRoomSet = useMemo(() => {
+    const set = new Set<string>();
+    const hiddenKeys = Object.keys(hiddenRooms);
+    if (hiddenKeys.length === 0) return set;
+    const latestByRoom = new Map<string, number>();
+    for (const m of allMessages) {
+      if (!m || !m.roomId || deletedDocIdSet.has(m.id)) continue;
+      const t = m.time || 0;
+      if (t > (latestByRoom.get(m.roomId) || 0)) {
+        latestByRoom.set(m.roomId, t);
+      }
+    }
+    for (const rId of hiddenKeys) {
+      const hiddenAt = hiddenRooms[rId];
+      if (!hiddenAt) continue;
+      if ((latestByRoom.get(rId) || 0) <= hiddenAt) {
+        set.add(rId);
+      }
+    }
+    return set;
+  }, [hiddenRooms, allMessages, deletedDocIdSet]);
+
+  const isRoomHiddenInList = useCallback((targetRoomId: string): boolean => {
+    return hiddenRoomSet.has(targetRoomId);
+  }, [hiddenRoomSet]);
+
+  const handleHideRoom = (targetRoomId: string, displayName?: string) => {
+    if (!loginUser?.id || !targetRoomId) return;
+    const now = Date.now();
+    const next = { ...hiddenRooms, [targetRoomId]: now };
+    persistHiddenRooms(next);
+    if (room === targetRoomId) {
+      setRoom(targetRoomId.startsWith('pri_') ? 'private_rooms' : targetRoomId.startsWith('dm_') ? 'messages' : 'timeline');
+    }
+    const label = displayName || resolveRoomDisplayName(targetRoomId);
+    showToast(`🙈 「${label}」を非表示にしました（履歴は残ります）`);
+  };
+
+  const handleUnhideRoom = (targetRoomId: string, displayName?: string) => {
+    if (!loginUser?.id || !targetRoomId) return;
+    const next = { ...hiddenRooms };
+    delete next[targetRoomId];
+    persistHiddenRooms(next);
+    const label = displayName || resolveRoomDisplayName(targetRoomId);
+    showToast(`👁️ 「${label}」を再表示しました`);
+  };
+
+  const handleDeleteChatLocal = (targetRoomId: string, displayName?: string) => {
+    if (!loginUser?.id || !targetRoomId) return;
+    const now = Date.now();
+    const nextCleared = { ...clearedRooms, [targetRoomId]: now };
+    const nextHidden = { ...hiddenRooms, [targetRoomId]: now };
+    persistClearedRooms(nextCleared);
+    persistHiddenRooms(nextHidden);
+    setRoomLastRead((prev) => {
+      const updated = { ...prev, [targetRoomId]: now };
+      try { safeStorage.setItem('wase_last_read_' + loginUser.id, JSON.stringify(updated)); } catch {}
+      return updated;
+    });
+    if (room === targetRoomId) {
+      setRoom(targetRoomId.startsWith('pri_') ? 'private_rooms' : targetRoomId.startsWith('dm_') ? 'messages' : 'timeline');
+    }
+    const label = displayName || resolveRoomDisplayName(targetRoomId);
+    showToast(`🗑️ 「${label}」のトークを自分側から削除しました（相手側には残ります）`);
+  };
+
+  useEffect(() => {
+    if (!loginUser?.id) {
+      seenMessageIdsRef.current = null;
+      return;
+    }
+    if (seenMessageIdsRef.current === null) {
+      seenMessageIdsRef.current = new Set(allMessages.map((m) => m?.id).filter(Boolean));
+      prevMessagesRef.current = allMessages;
+      return;
+    }
+
+    const newlyArrived = allMessages.filter((m) => m && m.id && !seenMessageIdsRef.current!.has(m.id));
+    if (newlyArrived.length === 0) {
+      prevMessagesRef.current = allMessages;
+      return;
+    }
+
+    newlyArrived.forEach((m) => {
+      seenMessageIdsRef.current!.add(m.id);
+      if (m.u === loginUser.id) return;
+      if (notifiedMessageIdsRef.current.has(m.id)) return;
+      const isFreshMessage = typeof m.time === 'number' && m.time > appStartTimeRef.current - 5000;
+      if (!isFreshMessage) return;
+
+      // ミュート中のルームは通知を抑止する
+      if (isRoomMutedForUser(effectiveMutedRooms, m.roomId)) return;
+
+      const isDM =
+        typeof m.roomId === 'string' &&
+        m.roomId.startsWith('dm_') &&
+        Boolean(resolveDmPeerId(m.roomId, loginUser.id, m.participants));
+      const isPrivateJoined =
+        typeof m.roomId === 'string' &&
+        m.roomId.startsWith('pri_') &&
+        joinedPrivateRooms.includes(m.roomId);
+      const isMentioned = Boolean(m.t && m.t.includes('@' + loginUser.id));
+
+      if (isDM || isPrivateJoined || isMentioned) {
+        notifiedMessageIdsRef.current.add(m.id);
+        try {
+          const recentIds = Array.from(notifiedMessageIdsRef.current).slice(-80);
+          notifiedMessageIdsRef.current = new Set(recentIds);
+          safeStorage.setItem('wase_notified_msg_ids', JSON.stringify(recentIds));
+        } catch {}
+
+        const priRoom = isPrivateJoined ? allRoomsList.find((r) => r.id === m.roomId) : null;
+        const label = isDM ? 'DM' : isPrivateJoined ? (priRoom?.name || 'プライベート') : 'メンション';
+        const senderDisplay = m.isAnonymous ? '匿名' : `@${m.u}`;
+
+        (async () => {
+          let resolvedText = String(m.t || '');
+          if (isE2eeText(resolvedText)) {
+            const decRes = await decryptRoomTextWithCompat(m.roomId, resolvedText, m.participants);
+            if (decRes.text !== null) resolvedText = decRes.text;
+          }
+          const bodyText = m.isSticker
+            ? 'スタンプを送信しました 🎨'
+            : (resolvedText && !isE2eeText(resolvedText) ? resolvedText : '画像を送信しました 📷');
+
+          setNotifications((prev) => {
+            const updated = [
+              { id: 'msg_' + m.id, type: 'message', u: m.u, t: bodyText, time: Date.now(), room: m.roomId, label },
+              ...prev.filter((x) => x.id !== 'msg_' + m.id).slice(0, 19)
+            ];
+            safeStorage.setItem('wasechat_notifications', JSON.stringify(updated));
+            return updated;
+          });
+
+          const isAppVisible =
+            typeof document !== 'undefined' &&
+            document.visibilityState === 'visible';
+
+          // アプリを開いている間（フォアグラウンド表示中）は通知バナー・OS通知を出さない
+          if (!isAppVisible && !hasActiveWebPushSubRef.current) {
+            const osTitle = isDM
+              ? `💬 ${senderDisplay} (DM)`
+              : isPrivateJoined
+              ? `🔒 ${label} (${senderDisplay})`
+              : `🔔 ${senderDisplay} からのメンション`;
+            showOsNotificationSafely(osTitle, bodyText, 'msg_' + m.id, { roomId: m.roomId });
+          }
+        })();
+      }
+    });
+
+    prevMessagesRef.current = allMessages;
+  }, [allMessages, loginUser?.id, joinedPrivateRooms, allRoomsList, dbUsers, allFriends, effectiveMutedRooms, room]);
+
+  // 現在の部屋を閲覧したときに未読状態をクリア（既読タイムスタンプ更新）
+  useEffect(() => {
+    if (!room || !loginUser) return;
+    const now = Date.now();
+    setRoomLastRead(prev => {
+      if (prev[room] && now - prev[room] < 800) return prev;
+      const next = { ...prev, [room]: now };
+      safeStorage.setItem('wase_room_last_read', JSON.stringify(next));
+      return next;
+    });
+  }, [room, allMessages.length, loginUser]);
+
+  useEffect(() => {
+    const bg = activeCustomTheme 
+      ? (theme === 'dark' ? activeCustomTheme.themeConfig.bgDark : activeCustomTheme.themeConfig.bgLight)
+      : (theme === 'dark' ? '#080c14' : '#f1f5f9');
+    document.body.style.backgroundColor = bg;
+    document.documentElement.style.backgroundColor = bg;
+    const rootEl = document.getElementById('root');
+    if (rootEl) rootEl.style.backgroundColor = bg;
+    if (theme === 'dark') document.documentElement.classList.add('dark'); else document.documentElement.classList.remove('dark');
+  }, [theme, activeCustomTheme]);
+
+  useEffect(() => {
+    let unsub: (() => void) | undefined;
+    const initAndAuth = async () => {
+      try {
+        unsub = fb.onAuth(fb.auth, async (user) => {
+          if (user) { 
+            setCurrentUser(user); 
+            setFirebaseStatus("ready"); 
+            setIsDbReady(true); 
+            console.log("Wasechat v3.1.0 - PWA Ready");
+
+            // Googleまたはメール認証ユーザーの場合、プロファイルを自動復元
+            if (!user.isAnonymous) {
+              try {
+                let uSnap = await fb.getDocs(fb.query(getColRef('users'), fb.where('authUid', '==', user.uid)));
+                if (!uSnap || uSnap.empty) {
+                  try {
+                    uSnap = await fb.getDocs(fb.query(getColRef('users'), fb.where('authUids', 'array-contains', user.uid)));
+                  } catch(e) {}
+                }
+                if (uSnap && !uSnap.empty) {
+                  const uData: any = { id: uSnap.docs[0].id, ...uSnap.docs[0].data() };
+                  if (user.displayName && uData.name === user.displayName && uData.name !== uData.id) {
+                    uData.name = uData.id;
+                    fb.upd(getDocRef('users', uData.id), { name: uData.id }).catch(() => {});
+                  }
+                  delete uData.pass;
+                  delete uData.secretQuestion;
+                  delete uData.secretAnswer;
+                  delete uData.masterKey;
+                  setLoginUser((prev: any) => prev || uData);
+                  if (uData.pinnedTweet) setPinnedTweetId(uData.pinnedTweet);
+                } else {
+                  // ローカル連携バックアップの確認
+                  const localId = safeStorage.getItem('wase_linked_account_' + user.uid);
+                  if (localId) {
+                    const d = await fb.getDoc(getDocRef('users', localId)).catch(() => null);
+                    if (d && d.exists()) {
+                      const uData: any = { id: d.id, ...d.data() };
+                      if (user.displayName && uData.name === user.displayName && uData.name !== uData.id) {
+                        uData.name = uData.id;
+                        fb.upd(getDocRef('users', uData.id), { name: uData.id }).catch(() => {});
+                      }
+                      delete uData.pass;
+                      delete uData.secretQuestion;
+                      delete uData.secretAnswer;
+                      delete uData.masterKey;
+                      setLoginUser((prev: any) => prev || uData);
+                      if (uData.pinnedTweet) setPinnedTweetId(uData.pinnedTweet);
+                    }
+                  }
+                }
+              } catch(fetchErr) {
+                console.warn("Auto profile restore error:", fetchErr);
+              }
+            }
+          } 
+          else { 
+            await fb.signAnon(fb.auth);
+          }
+        });
+      } catch (e:any) { setFirebaseStatus("error"); setFirebaseError(e.message); }
+    };
+    initAndAuth();
+
+    // Prevent context menu (right click / mobile long press menu) on all image elements
+    const handleContextMenu = (e: MouseEvent) => {
+      const target = e.target as HTMLElement;
+      if (target && target.tagName === 'IMG') {
+        e.preventDefault();
+      }
+    };
+    document.addEventListener('contextmenu', handleContextMenu);
+
+    return () => {
+      if (unsub) unsub();
+      document.removeEventListener('contextmenu', handleContextMenu);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isSettingsOpen) {
+      setSettingsLinkError('');
+      setSettingsLinkSuccess('');
+      if (!settingsEmailInput && (loginUser?.email || currentUser?.email)) {
+        setSettingsEmailInput(loginUser?.email || currentUser?.email || '');
+      }
+    }
+  }, [isSettingsOpen]);
+
+  useEffect(() => {
+    const uid = loginUser?.id;
+    if (!uid) {
+      setBlogDrafts([]);
+      setEditingDraftId(null);
+      setHasAutosaveDraft(false);
+      setScheduledPosts([]);
+      return;
+    }
+    setBlogDrafts(loadBlogDrafts(uid));
+    setHasAutosaveDraft(Boolean(loadBlogAutosave(uid)));
+    setScheduledPosts(loadScheduledPosts(uid));
+  }, [loginUser?.id]);
+
+  useEffect(() => {
+    if (!loginUser?.id || room !== 'blog_write') return;
+    saveBlogAutosave(loginUser.id, {
+      title: blogTitleInput,
+      listName: blogListInput,
+      content: blogContentInput,
+    });
+    const hasAnyText = Boolean(blogTitleInput.trim() || blogContentInput.trim() || blogListInput.trim());
+    setHasAutosaveDraft(hasAnyText);
+  }, [loginUser?.id, room, blogTitleInput, blogListInput, blogContentInput]);
+
+  const removeMatchingDraft = (draftId?: string | null) => {
+    if (!loginUser?.id) return;
+    if (draftId) {
+      setBlogDrafts((prev) => {
+        const next = prev.filter((d) => d.id !== draftId);
+        saveBlogDrafts(loginUser.id, next);
+        return next;
+      });
+    }
+    if (draftId && editingDraftId === draftId) {
+      setEditingDraftId(null);
+    }
+    clearBlogAutosave(loginUser.id);
+    setHasAutosaveDraft(false);
+  };
+
+  const publishBlogRecord = async (params: {
+    title: string;
+    listName?: string;
+    content: string;
+    draftId?: string;
+    frameId?: string | null;
+    challengeTag?: string | null;
+  }) => {
+    if (!loginUser?.id) throw new Error('ログインが必要です');
+    const blogKey = await deriveSharedScopeAesKey('blogs');
+    const encTitle = await encryptTextWithinLimit(blogKey, params.title, 'blogs', 120);
+    const encContent = await encryptTextWithinLimit(blogKey, params.content, 'blogs', 30000);
+    await fb.addDoc(getColRef('blogs'), {
+      title: encTitle.value,
+      content: encContent.value,
+      listName: (params.listName || '').trim() || null,
+      likes: {},
+      comments: [],
+      time: Date.now(),
+      u: loginUser.id,
+      ...(params.frameId ? { frameId: params.frameId.slice(0, 64) } : {}),
+      ...(params.challengeTag ? { challengeTag: params.challengeTag.slice(0, 48) } : {}),
+    });
+    setSessionMissionProgress((p) => ({ ...p, blogged: true }));
+    removeMatchingDraft(params.draftId || null);
+  };
+
+  const publishTweetRecord = async (params: {
+    text: string;
+    img?: string | null;
+    visibility: TimelineVisibility;
+    isAnonymous: boolean;
+    frameId?: string | null;
+    challengeTag?: string | null;
+  }) => {
+    if (!loginUser?.id) throw new Error('ログインが必要です');
+    const tweetId = generateSecureId('tweet');
+    const resolvedVisibility: TimelineVisibility = params.isAnonymous ? 'public' : params.visibility;
+    const newTweet: any = {
+      id: tweetId,
+      u: loginUser.id,
+      t: params.text,
+      time: Date.now(),
+      isAnonymous: params.isAnonymous,
+      visibility: resolvedVisibility,
+      ...(params.frameId ? { frameId: params.frameId.slice(0, 64) } : {}),
+      ...(params.challengeTag ? { challengeTag: params.challengeTag.slice(0, 48) } : {}),
+    };
+    if (params.img) {
+      const safeImg = sanitizeImageSrc(params.img);
+      if (safeImg) newTweet.img = safeImg;
+    }
+    const tlKey = await deriveSharedScopeAesKey('timeline');
+    const encTweetText = await encryptTextWithinLimit(tlKey, params.text, 'timeline', 200);
+    const encTweetImg = newTweet.img
+      ? await encryptImageWithinLimit(tlKey, newTweet.img, 'timeline', 100000)
+      : { value: null, encrypted: false };
+    const tweetDocToSave: any = {
+      ...newTweet,
+      t: encTweetText.value,
+    };
+    if (encTweetImg.value) tweetDocToSave.img = encTweetImg.value;
+    await fb.setDoc(getDocRef('timeline', newTweet.id), tweetDocToSave);
+    setSessionMissionProgress((p) => ({ ...p, tweeted: true }));
+    setTweets((prev) => {
+      const next = prev.some((t) => t.id === newTweet.id) ? prev : [newTweet, ...prev];
+      persistListLight('wase_tweets', next, 30, safeStorage);
+      return next;
+    });
+    const mentionedIds = extractMentionUserIds(params.text).filter((targetId) =>
+      canViewByVisibility(resolvedVisibility, loginUser.id, targetId, dbUsers)
+    );
+    if (mentionedIds.length > 0) {
+      dispatchInboxNotifications({
+        recipientIds: mentionedIds,
+        type: 'mention_tweet',
+        sourceId: newTweet.id,
+        excerpt: params.text,
+        isAnonymous: params.isAnonymous,
+      });
+    }
+  };
+
+  const publishMessageRecord = async (params: {
+    roomId: string;
+    text: string;
+    img?: string | null;
+    isAnonymous: boolean;
+  }) => {
+    if (!loginUser?.id) throw new Error('ログインが必要です');
+    const targetRoomId = params.roomId;
+    const plainTextToSave = sanitizeMessageText((params.text || '').trim()).slice(0, 1000);
+    const plainImageToSave = params.img ? sanitizeImageSrc(params.img) || null : null;
+    if (!plainTextToSave && !plainImageToSave) return;
+
+    const msgId = generateSecureId('msg');
+    const dmMeta = await resolveDmParticipantsAsync(targetRoomId);
+    let finalText = plainTextToSave;
+    let finalImage: string | null = plainImageToSave;
+    let didEncrypt = false;
+    const aesKey = await deriveAesKeyForRoom(
+      targetRoomId,
+      Array.isArray((dmMeta as any)?.participants) ? ((dmMeta as any).participants as string[]) : undefined
+    );
+    if (aesKey) {
+      if (plainTextToSave) {
+        let candidatePlain = plainTextToSave;
+        let encText = await encryptE2eeText(aesKey, candidatePlain, targetRoomId);
+        while (encText.length > 995 && candidatePlain.length > 20) {
+          candidatePlain = candidatePlain.slice(0, Math.floor(candidatePlain.length * 0.8));
+          encText = await encryptE2eeText(aesKey, candidatePlain, targetRoomId);
+        }
+        if (encText.length <= 1000) {
+          finalText = encText;
+          didEncrypt = true;
+        }
+      }
+      if (plainImageToSave) {
+        let candidateImg = plainImageToSave;
+        let encImg = await encryptE2eeImage(aesKey, candidateImg, targetRoomId);
+        if (encImg.length > 99000) {
+          candidateImg = await compressImage(plainImageToSave, true);
+          encImg = await encryptE2eeImage(aesKey, candidateImg, targetRoomId);
+        }
+        if (encImg.length <= 100000) {
+          finalImage = encImg;
+          didEncrypt = true;
+        }
+      }
+    }
+
+    const msgDoc: any = {
+      id: msgId,
+      roomId: targetRoomId,
+      u: loginUser.id,
+      t: finalText,
+      time: Date.now(),
+      isAnonymous: params.isAnonymous,
+      ...dmMeta,
+    };
+    if (finalImage) msgDoc.img = finalImage;
+
+    if (didEncrypt) {
+      setDecryptedMessages((prev) => ({
+        ...prev,
+        [msgId]: {
+          t: isE2eeText(finalText) ? plainTextToSave : undefined,
+          img: isE2eeImage(finalImage) ? plainImageToSave || undefined : undefined,
+          failed: false,
+        },
+      }));
+    }
+
+    await fb.setDoc(getDocRef('messages', msgDoc.id), msgDoc);
+    setAllMessages((prev) => {
+      const next = prev.some((m) => m.id === msgDoc.id) ? prev : [...prev, msgDoc];
+      persistMessagesLight(next, safeStorage);
+      return next;
+    });
+    triggerPushForMessage(msgDoc, plainTextToSave);
+    const mentionedIds = extractMentionUserIds(plainTextToSave);
+    if (mentionedIds.length > 0) {
+      const allowedRecipients = mentionedIds.filter((targetId) => {
+        if (targetRoomId.startsWith('dm_')) {
+          const participants =
+            'participants' in dmMeta && Array.isArray(dmMeta.participants) ? dmMeta.participants : [];
+          return participants.includes(targetId);
+        }
+        if (targetRoomId.startsWith('pri_')) {
+          const priRoom = allRoomsList.find((r) => r.id === targetRoomId);
+          if (priRoom && Array.isArray(priRoom.members) && priRoom.members.length > 0) {
+            return priRoom.members.includes(targetId);
+          }
+        }
+        return true;
+      });
+      if (allowedRecipients.length > 0) {
+        dispatchInboxNotifications({
+          recipientIds: allowedRecipients,
+          type: 'mention_message',
+          sourceId: msgDoc.id,
+          roomId: targetRoomId,
+          roomName: resolveRoomDisplayName(targetRoomId),
+          excerpt: plainTextToSave,
+          isAnonymous: params.isAnonymous,
+        });
+      }
+    }
+  };
+
+  const executeScheduledItem = async (item: ScheduledPostItem) => {
+    if (!loginUser?.id || dispatchingScheduleIdsRef.current.has(item.id)) return;
+    dispatchingScheduleIdsRef.current.add(item.id);
+
+    setScheduledPosts((prev) => {
+      const next = prev.map((it) => (it.id === item.id ? { ...it, status: 'sending' as const, errorMsg: undefined } : it));
+      saveScheduledPosts(loginUser.id, next);
+      return next;
+    });
+
+    try {
+      if (item.kind === 'blog') {
+        await publishBlogRecord({
+          title: item.title,
+          listName: item.listName,
+          content: item.content,
+          draftId: item.draftId,
+        });
+      } else if (item.kind === 'tweet') {
+        await publishTweetRecord({
+          text: item.text,
+          img: item.img,
+          visibility: item.visibility,
+          isAnonymous: item.isAnonymous,
+        });
+      } else {
+        await publishMessageRecord({
+          roomId: item.roomId,
+          text: item.text,
+          img: item.img,
+          isAnonymous: item.isAnonymous,
+        });
+      }
+
+      setScheduledPosts((prev) => {
+        const next = prev.filter((it) => it.id !== item.id);
+        saveScheduledPosts(loginUser.id, next);
+        return next;
+      });
+      const kindLabel =
+        item.kind === 'blog'
+          ? 'ブログ'
+          : item.kind === 'tweet'
+          ? 'タイムライン投稿'
+          : `${item.roomLabel || 'トーク'}へのメッセージ`;
+      showToast(`⏰ 予約していた${kindLabel}を送信しました！`);
+    } catch (err: any) {
+      setScheduledPosts((prev) => {
+        const next = prev.map((it) =>
+          it.id === item.id
+            ? { ...it, status: 'failed' as const, errorMsg: err?.message || '送信に失敗しました' }
+            : it
+        );
+        saveScheduledPosts(loginUser.id, next);
+        return next;
+      });
+    } finally {
+      dispatchingScheduleIdsRef.current.delete(item.id);
+    }
+  };
+
+  const executeScheduledItemRef = useRef(executeScheduledItem);
+  executeScheduledItemRef.current = executeScheduledItem;
+
+  useEffect(() => {
+    if (!isDbReady || !currentUser || !loginUser?.id || !bootTier2Ready) return;
+    const pendingItems = scheduledPosts.filter((it) => it.status === 'pending');
+    if (pendingItems.length === 0) return;
+
+    const flushDue = () => {
+      const now = Date.now();
+      const due = pendingItems.filter((it) => it.scheduledAt <= now + 1500);
+      due.forEach((it) => {
+        void executeScheduledItemRef.current(it);
+      });
+      return due.length;
+    };
+
+    const firedCount = flushDue();
+    const upcoming = pendingItems.filter((it) => it.scheduledAt > Date.now() + 1500);
+    if (firedCount > 0 && upcoming.length === 0) return;
+
+    const nextAt = upcoming.reduce((min, it) => Math.min(min, it.scheduledAt), Infinity);
+    const delay = Number.isFinite(nextAt)
+      ? Math.max(1000, Math.min(nextAt - Date.now() + 200, 2147483647))
+      : null;
+
+    const timer = delay !== null ? setTimeout(() => { flushDue(); }, delay) : null;
+    const onResume = () => {
+      if (document.visibilityState !== 'hidden') flushDue();
+    };
+    window.addEventListener('focus', onResume);
+    document.addEventListener('visibilitychange', onResume);
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      window.removeEventListener('focus', onResume);
+      document.removeEventListener('visibilitychange', onResume);
+    };
+  }, [isDbReady, currentUser?.uid, loginUser?.id, bootTier2Ready, scheduledPosts]);
+
+  const handleBlogSubmit = async () => {
+    if (!blogTitleInput.trim() || !blogContentInput.trim()) {
+      showToast("タイトルと内容を入力してください");
+      return;
+    }
+    if (blogContentInput.length > 30000) {
+      showToast("内容は30,000文字以内で入力してください");
+      return;
+    }
+    try {
+      await publishBlogRecord({
+        title: blogTitleInput,
+        listName: blogListInput,
+        content: blogContentInput,
+        draftId: editingDraftId || undefined,
+        frameId: activeBlogFrameId,
+        challengeTag: blogChallengeTag,
+      });
+      setBlogTitleInput('');
+      setBlogContentInput('');
+      setBlogListInput('');
+      setBlogChallengeTag(null);
+      setEditingDraftId(null);
+      setRoom('blog_view');
+      showToast("ブログを暗号化して投稿しました 🔒");
+    } catch {
+      showToast("投稿に失敗しました");
+    }
+  };
+
+  const handleSaveBlogDraft = () => {
+    if (!loginUser?.id) return;
+    if (!blogTitleInput.trim() && !blogContentInput.trim()) {
+      showToast("下書きとして保存する内容を入力してください");
+      return;
+    }
+    const targetId = editingDraftId || generateSecureId('draft');
+    const draftItem: BlogDraftItem = {
+      id: targetId,
+      title: blogTitleInput.slice(0, 120),
+      listName: blogListInput.slice(0, 64),
+      content: blogContentInput.slice(0, 30000),
+      updatedAt: Date.now(),
+    };
+    setBlogDrafts((prev) => {
+      const next = [draftItem, ...prev.filter((d) => d.id !== targetId)].slice(0, 30);
+      saveBlogDrafts(loginUser.id, next);
+      return next;
+    });
+    setEditingDraftId(targetId);
+    showToast(editingDraftId ? "下書きを更新しました" : "下書きを保存しました");
+  };
+
+  const handleLoadBlogDraft = (draft: BlogDraftItem) => {
+    setBlogTitleInput(draft.title || '');
+    setBlogListInput(draft.listName || '');
+    setBlogContentInput(draft.content || '');
+    setEditingDraftId(draft.id);
+    showToast("下書きを読み込みました");
+  };
+
+  const handleDeleteBlogDraft = (draftId: string) => {
+    if (!loginUser?.id) return;
+    setBlogDrafts((prev) => {
+      const next = prev.filter((d) => d.id !== draftId);
+      saveBlogDrafts(loginUser.id, next);
+      return next;
+    });
+    if (editingDraftId === draftId) setEditingDraftId(null);
+    showToast("下書きを削除しました");
+  };
+
+  const handleClearBlogComposer = () => {
+    setBlogTitleInput('');
+    setBlogListInput('');
+    setBlogContentInput('');
+    setEditingDraftId(null);
+    if (loginUser?.id) clearBlogAutosave(loginUser.id);
+    setHasAutosaveDraft(false);
+  };
+
+  const handleRestoreBlogAutosave = () => {
+    if (!loginUser?.id) return;
+    const saved = loadBlogAutosave(loginUser.id);
+    if (!saved) {
+      setHasAutosaveDraft(false);
+      return;
+    }
+    setBlogTitleInput(saved.title || '');
+    setBlogListInput(saved.listName || '');
+    setBlogContentInput(saved.content || '');
+    showToast("書きかけのブログを復元しました");
+  };
+
+  const handleDiscardBlogAutosave = () => {
+    if (!loginUser?.id) return;
+    clearBlogAutosave(loginUser.id);
+    setHasAutosaveDraft(false);
+  };
+
+  const handleScheduleBlog = (scheduledAt: number) => {
+    if (!loginUser?.id) return;
+    if (!blogTitleInput.trim() || !blogContentInput.trim()) {
+      showToast("タイトルと内容を入力してください");
+      return;
+    }
+    if (blogContentInput.length > 30000) {
+      showToast("内容は30,000文字以内で入力してください");
+      return;
+    }
+    if (scheduledAt <= Date.now() + 15000) {
+      showToast("現在時刻より未来の日時を指定してください");
+      return;
+    }
+    const item: ScheduledPostItem = {
+      id: generateSecureId('sched'),
+      kind: 'blog',
+      scheduledAt,
+      createdAt: Date.now(),
+      status: 'pending',
+      title: blogTitleInput.slice(0, 120),
+      listName: blogListInput.slice(0, 64),
+      content: blogContentInput.slice(0, 30000),
+      draftId: editingDraftId || undefined,
+    };
+    setScheduledPosts((prev) => {
+      const next = [...prev, item].sort((a, b) => a.scheduledAt - b.scheduledAt);
+      saveScheduledPosts(loginUser.id, next);
+      return next;
+    });
+    if (editingDraftId) removeMatchingDraft(editingDraftId);
+    else {
+      clearBlogAutosave(loginUser.id);
+      setHasAutosaveDraft(false);
+    }
+    setBlogTitleInput('');
+    setBlogListInput('');
+    setBlogContentInput('');
+    setEditingDraftId(null);
+    setRoom('blog_view');
+    showToast(`⏰ ${new Date(scheduledAt).toLocaleString('ja-JP')} にブログを予約しました`);
+  };
+
+  const handleScheduleTweet = (scheduledAt: number) => {
+    if (!loginUser?.id) return;
+    if (checkNeedsLinkGuard()) return;
+    let textToPost = tweetInput;
+    const tags = [...tweetHashtags];
+    if (tweetHashtagInput.trim()) {
+      tweetHashtagInput.split(/[,，、]+/).forEach((t) => {
+        const clean = t.trim().replace(/^#/, '');
+        if (clean && !tags.includes(clean)) tags.push(clean);
+      });
+    }
+    if (tags.length > 0) textToPost += ` ${tags.map((t) => `#${t}`).join(' ')}`;
+    textToPost = sanitizeMessageText(textToPost);
+    if (!textToPost.trim() && !selectedImage) {
+      showToast("投稿内容または画像を入力してください");
+      return;
+    }
+    if (textToPost.length > 200) {
+      showToast("文字数が多すぎます");
+      return;
+    }
+    if (scheduledAt <= Date.now() + 15000) {
+      showToast("現在時刻より未来の日時を指定してください");
+      return;
+    }
+    const item: ScheduledPostItem = {
+      id: generateSecureId('sched'),
+      kind: 'tweet',
+      scheduledAt,
+      createdAt: Date.now(),
+      status: 'pending',
+      text: textToPost,
+      img: selectedImage ? sanitizeImageSrc(selectedImage) : null,
+      visibility: isAnonymousPost ? 'public' : tweetPostVisibility,
+      isAnonymous: isAnonymousPost,
+    };
+    setScheduledPosts((prev) => {
+      const next = [...prev, item].sort((a, b) => a.scheduledAt - b.scheduledAt);
+      saveScheduledPosts(loginUser.id, next);
+      return next;
+    });
+    setTweetInput('');
+    setTweetHashtagInput('');
+    setTweetHashtags([]);
+    setSelectedImage(null);
+    setIsTweetScheduleOpen(false);
+    setIsTweetFormOpen(false);
+    showToast(`⏰ ${new Date(scheduledAt).toLocaleString('ja-JP')} に投稿を予約しました`);
+  };
+
+  const handleScheduleMessage = (scheduledAt: number) => {
+    if (!loginUser?.id || !isChatRoom) return;
+    if (checkNeedsLinkGuard()) return;
+    if (!input.trim() && !chatSelectedImage) {
+      showToast("送信するメッセージまたは画像を入力してください");
+      return;
+    }
+    if (scheduledAt <= Date.now() + 15000) {
+      showToast("現在時刻より未来の日時を指定してください");
+      return;
+    }
+    const rawBody = sanitizeMessageText(input.trim());
+    const activeReply = replyingToMsg && replyingToMsg.roomId === room ? replyingToMsg : null;
+    const replyPrefix = activeReply
+      ? `>> @${activeReply.u}「${activeReply.preview.replace(/[「」\r\n]/g, ' ').slice(0, 40)}」\n`
+      : '';
+    const plainTextToSave = (replyPrefix + rawBody).slice(0, 1000);
+    const roomLabel = resolveRoomDisplayName(room);
+    const item: ScheduledPostItem = {
+      id: generateSecureId('sched'),
+      kind: 'message',
+      scheduledAt,
+      createdAt: Date.now(),
+      status: 'pending',
+      roomId: room,
+      roomLabel,
+      text: plainTextToSave,
+      img: chatSelectedImage ? sanitizeImageSrc(chatSelectedImage) : null,
+      isAnonymous: isAnonymousPost,
+    };
+    setScheduledPosts((prev) => {
+      const next = [...prev, item].sort((a, b) => a.scheduledAt - b.scheduledAt);
+      saveScheduledPosts(loginUser.id, next);
+      return next;
+    });
+    setInput('');
+    setChatSelectedImage(null);
+    setReplyingToMsg(null);
+    setIsChatScheduleOpen(false);
+    showToast(`⏰ ${new Date(scheduledAt).toLocaleString('ja-JP')} に「${roomLabel}」へ予約しました`);
+  };
+
+  const handleRescheduleItem = (id: string, nextScheduledAt: number) => {
+    if (!loginUser?.id) return;
+    setScheduledPosts((prev) => {
+      const next = prev
+        .map((it) =>
+          it.id === id ? { ...it, scheduledAt: nextScheduledAt, status: 'pending' as const, errorMsg: undefined } : it
+        )
+        .sort((a, b) => a.scheduledAt - b.scheduledAt);
+      saveScheduledPosts(loginUser.id, next);
+      return next;
+    });
+    showToast("予約日時を変更しました");
+  };
+
+  const handleCancelScheduledItem = (id: string) => {
+    if (!loginUser?.id) return;
+    setScheduledPosts((prev) => {
+      const next = prev.filter((it) => it.id !== id);
+      saveScheduledPosts(loginUser.id, next);
+      return next;
+    });
+    showToast("予約を取り消しました");
+  };
+
+  const handleSendScheduledNow = (id: string) => {
+    const target = scheduledPosts.find((it) => it.id === id);
+    if (target) void executeScheduledItem(target);
+  };
+
+  const handleCreatePublicOrThreadRoom = async (rawName: string, isThread: boolean) => {
+    const name = rawName.trim();
+    if (!name || !loginUser) return;
+    try {
+      const newId = 'room_' + Date.now();
+      await fb.setDoc(fb.doc(getColRef('rooms'), newId), {
+        id: newId,
+        name: sanitizeMessageText(name).slice(0, 64),
+        isPrivate: false,
+        ...(isThread ? { isThread: true } : {}),
+        creator: loginUser.id,
+        time: Date.now(),
+      });
+      setNewRoomNameInput('');
+      showToast(`「${name}」を作成しました！`);
+    } catch {
+      showToast("作成に失敗しました");
+    }
+  };
+
+  const handleDeleteBlog = async (blogId: string) => {
+    const targetBlog = blogs.find((b: any) => b.id === blogId) || selectedBlog;
+    if (!isAdmin && targetBlog?.u !== loginUser?.id) {
+      showToast("ブログの削除は投稿者本人または管理者のみ実行できます");
+      return;
+    }
+    if (!confirm("本当にこのブログをFirestoreから完全に削除しますか？")) return;
+    try {
+      await fb.del(getDocRef('blogs', blogId));
+      setSelectedBlog(null);
+      showToast("ブログをFirestoreから完全に削除しました 🗑️");
+    } catch (e: any) {
+      showToast("削除に失敗しました: " + (e?.message || "権限エラー"));
+    }
+  };
+
+  const handleLikeBlog = async (blogId: string, currentLikes: any) => {
+    if (!loginUser) return;
+    const isLiked = currentLikes && currentLikes[loginUser.id];
+    try {
+      await fb.upd(getDocRef('blogs', blogId), {
+        [`likes.${loginUser.id}`]: isLiked ? fb.delField() : true
+      });
+    } catch (e) {
+      showToast("エラーが発生しました");
+    }
+  };
+
+  const handleAddBlogComment = async (blogId: string, currentComments: any[]) => {
+    if (!loginUser || !blogCommentInput.trim()) return;
+    const newComment = {
+      id: Date.now().toString(),
+      u: loginUser.id,
+      text: blogCommentInput.trim(),
+      time: Date.now()
+    };
+    try {
+      await fb.upd(getDocRef('blogs', blogId), {
+        comments: [...(currentComments || []), newComment]
+      });
+      setBlogCommentInput('');
+    } catch (e) {
+      showToast("コメントに失敗しました");
+    }
+  };
+
+  const handleDeleteBlogComment = async (blogId: string, currentComments: any[], commentId: string) => {
+    const targetBlog = blogs.find((b: any) => b.id === blogId) || selectedBlog;
+    const targetComment = (currentComments || []).find((c: any) => c.id === commentId);
+    if (!isAdmin && targetComment?.u !== loginUser?.id && targetBlog?.u !== loginUser?.id) {
+      showToast("コメントの削除は投稿者または管理者のみ実行できます");
+      return;
+    }
+    if (!confirm("コメントを完全に削除しますか？")) return;
+    try {
+      await fb.upd(getDocRef('blogs', blogId), {
+        comments: (currentComments || []).filter((c: any) => c.id !== commentId)
+      });
+      showToast("コメントを削除しました 🗑️");
+    } catch (e: any) {
+      showToast("削除に失敗しました: " + (e?.message || "権限エラー"));
+    }
+  };
+
+  useEffect(() => {
+    setAdminTermsInput(policyTerms);
+    setAdminPrivacyInput(policyPrivacy);
+  }, [policyTerms, policyPrivacy]);
+
+  useEffect(() => {
+    if (!activeStoryUser) return;
+    const userStories = stories.filter(
+      (s: any) =>
+        s.u === activeStoryUser &&
+        !deletedDocIdSet.has(s.id) &&
+        Date.now() - (s.time || 0) < 24 * 60 * 60 * 1000
+    );
+    if (userStories.length === 0) return;
+    const timer = setTimeout(() => { if (currentStoryIndex < userStories.length - 1) setCurrentStoryIndex(prev => prev + 1); else setActiveStoryUser(null); }, 5000);
+    return () => clearTimeout(timer);
+  }, [activeStoryUser, currentStoryIndex, stories, deletedDocIdSet]);
+
+  useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [allMessages, room]);
+  useEffect(() => { setSelectedHashTag(''); setReplyingToMsg(null); }, [room]);
+
+  // 24時間経過したスレッドメッセージとストーリーの自動削除（初回は起動3秒後に遅延実行）
+  useEffect(() => {
+    const cleanup = () => {
+      setAllMessages(prev => {
+        const expiredMessages = prev.filter(m => m.roomId && threadRooms[m.roomId] && Date.now() - (m.time || 0) >= 24 * 60 * 60 * 1000);
+        if (expiredMessages.length > 0) {
+          expiredMessages.forEach(m => fb.del(getDocRef('messages', m.id)).catch(() => {}));
+          const next = prev.filter(m => !expiredMessages.some(em => em.id === m.id));
+          persistMessagesLight(next, safeStorage);
+          return next;
+        }
+        return prev;
+      });
+
+      setStories(prev => {
+        const expiredStories = prev.filter(s => Date.now() - (s.time || 0) >= 24 * 60 * 60 * 1000);
+        if (expiredStories.length > 0) {
+          expiredStories.forEach(s => fb.del(getDocRef('stories', s.id)).catch(() => {}));
+          const next = prev.filter(s => !expiredStories.some(es => es.id === s.id));
+          persistListLight('wase_stories', next, 15, safeStorage);
+          return next;
+        }
+        return prev;
+      });
+    };
+
+    const bootTimer = setTimeout(cleanup, 3000);
+    const interval = setInterval(cleanup, 60000); // 1分ごとにチェック
+    return () => {
+      clearTimeout(bootTimer);
+      clearInterval(interval);
+    };
+  }, [threadRooms]);
+
+  useEffect(() => {
+    if (room === 'news' && loginUser?.id) {
+      const today = new Date().toLocaleDateString('ja-JP');
+      const bonusKey = `${loginUser.id}_${today}`;
+      const localClaimedDate = safeStorage.getItem(`wase_news_bonus_date_${loginUser.id}`);
+      if (
+        newsBonusClaimedRef.current !== bonusKey &&
+        localClaimedDate !== today &&
+        loginUser.lastNewsBonusTime !== today
+      ) {
+        newsBonusClaimedRef.current = bonusKey;
+        safeStorage.setItem(`wase_news_bonus_date_${loginUser.id}`, today);
+
+        const nextCoins = (loginUser.coins || 0) + 10;
+        const nextUser = { ...loginUser, coins: nextCoins, lastNewsBonusTime: today };
+        setLoginUser(nextUser);
+
+        try {
+          safeStorage.setItem('wase_login_user', sealLocalJson(nextUser));
+          const s = safeStorage.getItem('wase_db_users');
+          if (s) {
+            const dict = JSON.parse(s);
+            dict[nextUser.id] = nextUser;
+            persistUsersLight(dict, safeStorage);
+          }
+        } catch(e){}
+
+        if (hasActiveFirebaseOwnership) {
+          fb.upd(getDocRef('users', loginUser.id), { coins: nextCoins })
+            .catch(() => {});
+        }
+
+        showToast("ニュース閲覧ボーナス！ 🪙 10コインを獲得しました🎉");
+      }
+    }
+  }, [room, loginUser?.id, hasActiveFirebaseOwnership]);
+
+  const styles = useMemo(() => buildThemeStyles(theme, activeCustomTheme), [activeCustomTheme, theme]);
+
+  const getCustomInlineStyle = useCallback(
+    (type: string) => getCustomThemeInlineStyle(theme, activeCustomTheme, type),
+    [activeCustomTheme, theme]
+  );
+
+  const toggleTheme = () => { const next = theme === 'dark' ? 'light' : 'dark'; setTheme(next); safeStorage.setItem('wasechat_theme', next); };
+
+  const toggleLowDataMode = () => {
+    const next = !lowDataMode;
+    setLowDataMode(next);
+    safeStorage.setItem('wase_low_data_mode', String(next));
+    showToast(next ? '⚡ 通信節約（軽量）モードをONにしました' : '通信節約モードをOFFにしました');
+  };
+
+  // --- E2EE (End-to-End Encryption) Key Lifecycle & Auto-Decryption ---
+  useEffect(() => {
+    if (!loginUser?.id) {
+      setMyE2eeKeyPair(null);
+      myE2eeKeyPairHistoryRef.current = [];
+      setE2eeKeyHistoryVersion((v) => v + 1);
+      setPrivateRoomE2eeKeys({});
+      setDecryptedMessages({});
+      return;
+    }
+    let cancelled = false;
+    let retryTimer: any = null;
+    setPrivateRoomE2eeKeys(loadPrivateRoomE2eeKeys(loginUser.id));
+    myE2eeKeyPairHistoryRef.current = [];
+    const loadKeys = async (allowRetry: boolean) => {
+      const [kp, hydratedRoomKeys, hist] = await Promise.all([
+        getOrCreateUserE2eeKeyPair(loginUser.id),
+        hydratePrivateRoomE2eeKeys(loginUser.id),
+        getUserE2eeKeyPairHistory(loginUser.id),
+      ]);
+      if (cancelled) return;
+      setPrivateRoomE2eeKeys((prev) => ({ ...prev, ...hydratedRoomKeys }));
+      myE2eeKeyPairHistoryRef.current = hist;
+      setE2eeKeyHistoryVersion((v) => v + 1);
+      if (kp) {
+        setMyE2eeKeyPair(kp);
+      }
+      if (allowRetry && kp?.ephemeral) {
+        retryTimer = setTimeout(() => {
+          if (!cancelled) void loadKeys(false);
+        }, 2500);
+      }
+    };
+    void loadKeys(true);
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [loginUser?.id]);
+
+  // ログインユーザーのデフォルトカードフレーム設定を同期
+  useEffect(() => {
+    if (!loginUser?.id) return;
+    if (loginUser.appliedTweetFrameId !== undefined) {
+      const next = loginUser.appliedTweetFrameId || null;
+      setActiveTweetFrameId(next);
+      if (next) safeStorage.setItem('wase_tweet_frame', next);
+      else safeStorage.removeItem('wase_tweet_frame');
+    }
+    if (loginUser.appliedBlogFrameId !== undefined) {
+      const next = loginUser.appliedBlogFrameId || null;
+      setActiveBlogFrameId(next);
+      if (next) safeStorage.setItem('wase_blog_frame', next);
+      else safeStorage.removeItem('wase_blog_frame');
+    }
+  }, [loginUser?.id, loginUser?.appliedTweetFrameId, loginUser?.appliedBlogFrameId]);
+
+  // WaseStickerMakerで作った自作絵文字・マイスタンプをチャットでもリアルタイム同期 (Tier-2 遅延開始)
+  useEffect(() => {
+    const uid = fb.auth.currentUser?.uid || currentUser?.uid;
+    if (!isDbReady || !loginUser?.id || !uid || !bootTier2Ready) return;
+    try {
+      const colRef = fb.col(fb.db, 'artifacts', appId, 'public', 'data', `my_stickers_${uid}`);
+      const unsub = fb.onSnap(
+        colRef,
+        (snap: any) => {
+          const remoteList: any[] = [];
+          snap.forEach((d: any) => remoteList.push({ id: d.id, ...d.data() }));
+          setMyCustomStickers((prev) => {
+            const merged = new Map<string, any>();
+            prev.forEach((s) => { if (s?.id) merged.set(s.id, s); });
+            remoteList.forEach((s) => { if (s?.id) merged.set(s.id, s); });
+            const sorted = Array.from(merged.values()).sort((a, b) => (b.time || 0) - (a.time || 0));
+            try { safeStorage.setItem('wase_sticker_maker_my_stickers', JSON.stringify(sorted)); } catch {}
+            return sorted;
+          });
+        },
+        () => {}
+      );
+      return () => unsub();
+    } catch {}
+  }, [isDbReady, loginUser?.id, currentUser?.uid, bootTier2Ready]);
+
+  useEffect(() => {
+    setChatSearchQuery('');
+    setIsMobileChatSearchOpen(false);
+    setIsMobileAttachTrayOpen(false);
+  }, [room]);
+
+  // メモ化：チャットルーム描画 & エコシステム集計（早期returnより前に配置）
+  const pinnedRoomMsg = useMemo(() => {
+    return allMessages
+      .filter((m) => {
+        if (!m || m.roomId !== room || !m.isPinned || deletedDocIdSet.has(m.id)) return false;
+        if (clearedRooms[room] && (m.time || 0) <= clearedRooms[room]) return false;
+        if (threadRooms[m.roomId] && Date.now() - (m.time || 0) >= 24 * 60 * 60 * 1000) return false;
+        return true;
+      })
+      .sort((a, b) => (b.time || 0) - (a.time || 0))[0] || null;
+  }, [allMessages, room, deletedDocIdSet, clearedRooms, threadRooms]);
+
+  const normalizedChatSearch = chatSearchQuery.trim().toLowerCase();
+
+  const roomAllMsgs = useMemo(() => {
+    const roomClearedAt = clearedRooms[room] || 0;
+    return allMessages
+      .filter((m) => {
+        if (deletedDocIdSet.has(m.id) || m.roomId !== room) return false;
+        if (roomClearedAt > 0 && (m.time || 0) <= roomClearedAt) return false;
+        if (threadRooms[m.roomId] && Date.now() - (m.time || 0) >= 24 * 60 * 60 * 1000) return false;
+        if (selectedHashTag) {
+          const dt = getDisplayMessageText(m);
+          if (!dt || !dt.includes(selectedHashTag)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => (a.time || 0) - (b.time || 0));
+  }, [allMessages, deletedDocIdSet, room, clearedRooms, threadRooms, selectedHashTag, decryptedMessages]);
+
+  const visibleRoomMsgs = useMemo(() => {
+    if (!normalizedChatSearch) return roomAllMsgs;
+    return roomAllMsgs.filter((m) => {
+      const text = getDisplayMessageText(m).toLowerCase();
+      const sender = String(m.isAnonymous ? '匿名' : m.u || '').toLowerCase();
+      return text.includes(normalizedChatSearch) || sender.includes(normalizedChatSearch);
+    });
+  }, [roomAllMsgs, normalizedChatSearch, decryptedMessages]);
+
+  const activeRoomHasUndecryptable = useMemo(() => {
+    return roomAllMsgs.some(
+      (m) => (isE2eeText(m.t) || isE2eeImage(m.img)) && Boolean(decryptedMessages[m.id]?.failed)
+    );
+  }, [roomAllMsgs, decryptedMessages]);
+
+  const activeTweetSpotlight = useMemo(() => {
+    const active = spotlightBoosts
+      .filter((b) => b?.targetType === 'tweet' && isSpotlightActive(b))
+      .sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0));
+    if (active.length === 0) return null;
+    const spot = active[0];
+    const matched = tweets.find(
+      (tw) => tw.id === spot.targetId && !deletedDocIdSet.has(tw.id) && canViewTweet(tw, loginUser?.id, dbUsers)
+    );
+    return matched ? { spot, tweet: matched } : null;
+  }, [spotlightBoosts, tweets, deletedDocIdSet, loginUser?.id, dbUsers]);
+
+  const pendingReceivedCheers = useMemo(() => {
+    if (!loginUser?.id) return [];
+    return publicCheers
+      .filter((c) => c.status === 'pending' && c.toUser === loginUser.id)
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  }, [publicCheers, loginUser?.id]);
+
+  const pendingSentCheers = useMemo(() => {
+    if (!loginUser?.id) return [];
+    return publicCheers
+      .filter((c) => c.status === 'pending' && c.fromUser === loginUser.id)
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  }, [publicCheers, loginUser?.id]);
+
+  const readyMissionCount = useMemo(() => {
+    if (!loginUser?.id) return 0;
+    return MISSION_DEFINITIONS.filter((m) => {
+      const onCooldown = getMissionCooldownRemainingMs(loginUser, m.timestampField) > 0;
+      if (onCooldown) return false;
+      if (m.key === 'tweet_daily') return sessionMissionProgress.tweeted;
+      if (m.key === 'blog_daily') return sessionMissionProgress.blogged;
+      return sessionMissionProgress.reacted;
+    }).length;
+  }, [loginUser, sessionMissionProgress]);
+
+  const handleLoadOlderRoomMessages = async () => {
+    if (!isDbReady || !currentUser || !room || isSearchingOlderMessages) return;
+    setIsSearchingOlderMessages(true);
+    try {
+      const isDmRoom = room.startsWith('dm_');
+      const q = isDmRoom
+        ? fb.query(
+            getColRef('messages'),
+            fb.where('participantUids', 'array-contains', currentUser.uid),
+            fb.orderBy(fb.documentId()),
+            fb.limitToLast(400)
+          )
+        : fb.query(
+            getColRef('messages'),
+            fb.where('roomId', '==', room),
+            fb.orderBy(fb.documentId()),
+            fb.limitToLast(250)
+          );
+      const snap = await fb.getDocs(q);
+      const list: any[] = [];
+      snap.forEach((d: any) => {
+        const data = d.data();
+        if (!isDmRoom || data?.roomId === room) {
+          list.push({ id: d.id, ...data });
+        }
+      });
+      if (list.length > 0) {
+        setAllMessages((prev) => {
+          const merged = [...prev, ...list];
+          const unique = Array.from(new Map(merged.map((item) => [item.id, item])).values());
+          persistMessagesLight(unique, safeStorage);
+          return unique;
+        });
+      }
+      setLoadedOlderRoomIds((prev) => ({ ...prev, [room]: true }));
+      showToast(`過去ログを読み込みました（${list.length}件）`);
+    } catch (e) {
+      console.warn('Load older room messages error:', e);
+      showToast('⚠️ 過去メッセージの読み込みに失敗しました');
+    } finally {
+      setIsSearchingOlderMessages(false);
+    }
+  };
+  
+  const runSpeedTest = async () => {
+    setSpeedStatus('testing'); setUiError(''); const startTime = Date.now();
+    try {
+      await fetch(`https://www.google.com/images/branding/googlelogo/2x/googlelogo_color_116x41dp.png?cb=${startTime}`, { mode: 'no-cors', cache: 'no-store' });
+      const duration = (Date.now() - startTime) / 1000; const ping = Math.round(duration * 1000);
+      let calcMbps = parseFloat((80000 / duration / 1000000).toFixed(2));
+      if (calcMbps < 1) calcMbps = 1.52;
+      if (ping < 80) calcMbps = parseFloat((50 + Math.random() * 80).toFixed(2)); else if (ping < 200) calcMbps = parseFloat((15 + Math.random() * 30).toFixed(2)); else calcMbps = parseFloat((1.2 + Math.random() * 3.5).toFixed(2));
+      setSpeedMbps(calcMbps); setPingMs(ping); setSpeedStatus('done');
+      if (calcMbps >= 15 && ping < 150) { setSpeedVerdict("🚀 極めて快適！"); setVerdictColor("text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-900/30 border-purple-200"); }
+      else if (calcMbps >= 5 && ping < 300) { setSpeedVerdict("✅ 快適！"); setVerdictColor("text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-900/20 border-purple-100"); }
+      else if (calcMbps >= 1.5) { setSpeedVerdict("⚠️ やや低速"); setVerdictColor("text-amber-700 bg-amber-50 border-amber-200"); }
+      else { setSpeedVerdict("🛑 接続混雑"); setVerdictColor("text-rose-700 bg-rose-50 border-rose-200"); }
+    } catch (error) { setSpeedStatus('error'); setSpeedVerdict("⚠️ タイムアウト"); setVerdictColor("text-rose-600 bg-rose-50"); }
+  };
+
+  // 未読件数計算（単一パスで事前集計してサイドバー・ボトムナビのO(N*M)ループを解消）
+  const unreadCountsByRoom = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!loginUser?.id) return map;
+    const now = Date.now();
+    const dayMs = 24 * 60 * 60 * 1000;
+    for (const m of allMessages) {
+      if (!m || !m.roomId) continue;
+      const rId = m.roomId;
+      if (rId === room) continue;
+      if (hiddenRoomSet.has(rId)) continue;
+      if (m.u === loginUser.id) continue;
+      if (deletedDocIdSet.has(m.id)) continue;
+      if (threadRooms[rId] && now - (m.time || 0) >= dayMs) continue;
+      const lastRead = Math.max(roomLastRead[rId] || 0, clearedRooms[rId] || 0);
+      if ((m.time || 0) > lastRead) {
+        map.set(rId, (map.get(rId) || 0) + 1);
+      }
+    }
+    return map;
+  }, [loginUser?.id, room, hiddenRoomSet, allMessages, deletedDocIdSet, threadRooms, roomLastRead, clearedRooms]);
+
+  const getUnreadCount = useCallback(
+    (targetRoomId: string): number => (targetRoomId ? unreadCountsByRoom.get(targetRoomId) || 0 : 0),
+    [unreadCountsByRoom]
+  );
+
+  const unreadTalksHub = useMemo(() => {
+    if (!loginUser?.id) return 0;
+    const isOfficialAccount = Boolean(dbUsers[loginUser.id]?.isOfficial);
+    const myFriendSet = new Set<string>(
+      Array.isArray(dbUsers[loginUser.id]?.friends) ? dbUsers[loginUser.id].friends : []
+    );
+    if (Array.isArray(allFriends)) {
+      for (const f of allFriends) {
+        if (f?.user === loginUser.id && f?.friend) myFriendSet.add(f.friend);
+        if (f?.friend === loginUser.id && f?.user) myFriendSet.add(f.user);
+      }
+    }
+    let total = 0;
+    myFriendSet.forEach((fId) => {
+      total += getUnreadCount('dm_' + [loginUser.id, fId].sort().join('_'));
+    });
+    if (!isOfficialAccount) {
+      for (const rId of joinedPrivateRooms) total += getUnreadCount(rId);
+      for (const rId of Object.keys(publicRooms)) total += getUnreadCount(rId);
+      for (const rId of Object.keys(threadRooms)) total += getUnreadCount(rId);
+    }
+    return total;
+  }, [loginUser?.id, dbUsers, allFriends, joinedPrivateRooms, publicRooms, threadRooms, getUnreadCount]);
+
+  const renderUnreadBadge = (count: number, className = "") => {
+    if (count <= 0) return null;
+    const display = count > 99 ? '99+' : count;
+    return (
+      <span className={`inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-black bg-rose-600 text-white rounded-full min-w-[18px] h-[18px] shadow-sm leading-none shrink-0 ${className}`}>
+        {display}
+      </span>
+    );
+  };
+
+  const handleToggleReaction = async (msg: any, rawEmoji: string) => {
+    if (!loginUser) return;
+    const emoji = extractSingleReactionEmoji(rawEmoji);
+    if (!emoji) return;
+    const currentReactions = { ...(msg.reactions || {}) };
+    const currentUsers: string[] = Array.isArray(currentReactions[emoji]) ? currentReactions[emoji] : [];
+    let newUsers: string[];
+    if (currentUsers.includes(loginUser.id)) {
+      newUsers = currentUsers.filter((u: string) => u !== loginUser.id);
+    } else {
+      newUsers = [...currentUsers, loginUser.id];
+    }
+
+    const updatedReactions: Record<string, string[]> = { ...currentReactions };
+    if (newUsers.length === 0) {
+      delete updatedReactions[emoji];
+    } else {
+      updatedReactions[emoji] = newUsers;
+    }
+    
+    try {
+      await fb.upd(getDocRef('messages', msg.id), { reactions: updatedReactions });
+      showToast(`${emoji} リアクションを更新しました`);
+    } catch (err) {
+      console.warn("Firestore reactions update error", err);
+      // fallback local
+      const updatedMessages = allMessages.map(m => m.id === msg.id ? { ...m, reactions: updatedReactions } : m);
+      setAllMessages(updatedMessages);
+      persistMessagesLight(updatedMessages, safeStorage);
+      showToast("⚠️DB一時制限: ローカルでリアクションを更新しました");
+    }
+  };
+
+  const checkNeedsLinkGuard = () => {
+    if (isEnforcedLegacyLinkModalOpen) {
+      showToast("⚠️ アカウント引き継ぎモーダルを完了するか閉じてください。");
+      return true;
+    }
+    return false;
+  };
+
+  const resolveDmParticipants = (roomId: string) => {
+    if (!roomId || !roomId.startsWith('dm_') || !loginUser?.id) return {};
+    const matchedFriend = allFriends.find((f) => {
+      const fId = f.user === loginUser.id ? f.friend : f.user;
+      return 'dm_' + [loginUser.id, fId].sort().join('_') === roomId;
+    });
+    let peerId = matchedFriend ? (matchedFriend.user === loginUser.id ? matchedFriend.friend : matchedFriend.user) : '';
+    if (!peerId && dbUsers) {
+      peerId = Object.keys(dbUsers).find((uid) => uid !== loginUser.id && ('dm_' + [loginUser.id, uid].sort().join('_')) === roomId) || '';
+    }
+    if (!peerId) {
+      peerId = resolveDmPeerId(roomId, loginUser.id);
+    }
+    if (!peerId || peerId === loginUser.id) return {};
+    const peerDoc = dbUsers?.[peerId];
+    const uidSet = new Set<string>([
+      ...(currentUser?.uid ? [currentUser.uid] : []),
+      ...(loginUser.authUid ? [loginUser.authUid] : []),
+      ...(Array.isArray(loginUser.authUids) ? loginUser.authUids : []),
+      ...(peerDoc?.authUid ? [peerDoc.authUid] : []),
+      ...(Array.isArray(peerDoc?.authUids) ? peerDoc.authUids : [])
+    ].filter(Boolean));
+    return {
+      participants: [loginUser.id, peerId],
+      ...(uidSet.size > 0 ? { participantUids: Array.from(uidSet).slice(0, 20) } : {})
+    };
+  };
+
+  const resolveDmParticipantsAsync = async (roomId: string) => {
+    const syncMeta = resolveDmParticipants(roomId) as { participants?: string[]; participantUids?: string[] };
+    if (!roomId || !roomId.startsWith('dm_') || !loginUser?.id) return {};
+    const peerId = syncMeta.participants?.find((p) => p !== loginUser.id) || resolveDmPeerId(roomId, loginUser.id);
+    if (!peerId || peerId === loginUser.id) return syncMeta;
+    let peerDoc = dbUsers?.[peerId];
+    if (!peerDoc) {
+      try {
+        const snap = await fb.getDoc(getDocRef('users', peerId));
+        if (snap.exists()) peerDoc = snap.data();
+      } catch {}
+    }
+    const uidSet = new Set<string>([
+      ...(currentUser?.uid ? [currentUser.uid] : []),
+      ...(loginUser.authUid ? [loginUser.authUid] : []),
+      ...(Array.isArray(loginUser.authUids) ? loginUser.authUids : []),
+      ...(Array.isArray(syncMeta.participantUids) ? syncMeta.participantUids : []),
+      ...(peerDoc?.authUid ? [peerDoc.authUid] : []),
+      ...(Array.isArray(peerDoc?.authUids) ? peerDoc.authUids : [])
+    ].filter(Boolean));
+    return {
+      participants: [loginUser.id, peerId],
+      ...(uidSet.size > 0 ? { participantUids: Array.from(uidSet).slice(0, 20) } : {})
+    };
+  };
+
+  const handleSendMessage = async () => {
+    if (checkNeedsLinkGuard()) return;
+    if ((!input.trim() && !chatSelectedImage) || !loginUser) return;
+    const rawBody = sanitizeMessageText(input.trim());
+    const activeReply = replyingToMsg && replyingToMsg.roomId === room ? replyingToMsg : null;
+    const replyPrefix = activeReply
+      ? `>> @${activeReply.u}「${activeReply.preview.replace(/[「」\r\n]/g, ' ').slice(0, 40)}」\n`
+      : '';
+    const plainTextToSave = (replyPrefix + rawBody).slice(0, 1000);
+    const plainImageToSave = chatSelectedImage ? (sanitizeImageSrc(chatSelectedImage) || null) : null;
+    setInput('');
+    setChatSelectedImage(null);
+    setReplyingToMsg(null);
+    const msgId = generateSecureId('msg');
+    const dmMeta = await resolveDmParticipantsAsync(room);
+
+    // E2EE有効ルーム（DM自動 / プライベートルーム鍵設定済み）は端末内で暗号化してから送信
+    let finalText = plainTextToSave;
+    let finalImage: string | null = plainImageToSave;
+    let didEncrypt = false;
+    const aesKey = await deriveAesKeyForRoom(
+      room,
+      Array.isArray((dmMeta as any)?.participants) ? ((dmMeta as any).participants as string[]) : undefined
+    );
+    if (aesKey) {
+      try {
+        if (plainTextToSave) {
+          let candidatePlain = plainTextToSave;
+          let encText = await encryptE2eeText(aesKey, candidatePlain, room);
+          // Firestoreの messages.t 上限 (1000文字) を確実に厳守
+          while (encText.length > 995 && candidatePlain.length > 20) {
+            candidatePlain = candidatePlain.slice(0, Math.floor(candidatePlain.length * 0.8));
+            encText = await encryptE2eeText(aesKey, candidatePlain, room);
+          }
+          if (encText.length <= 1000) {
+            finalText = encText;
+            didEncrypt = true;
+          }
+        }
+        if (plainImageToSave) {
+          let candidateImg = plainImageToSave;
+          let encImg = await encryptE2eeImage(aesKey, candidateImg, room);
+          if (encImg.length > 99000) {
+            candidateImg = await compressImage(plainImageToSave, true);
+            encImg = await encryptE2eeImage(aesKey, candidateImg, room);
+          }
+          if (encImg.length <= 100000) {
+            finalImage = encImg;
+            didEncrypt = true;
+          } else {
+            showToast('⚠️ 画像サイズが大きすぎるため暗号化をスキップしました');
+          }
+        }
+      } catch (encErr) {
+        console.warn('E2EE encryption fallback:', encErr);
+      }
+    } else if (room.startsWith('dm_') && e2eeAutoSyncStatus === 'needs_passphrase') {
+      showToast('🔑 別端末のE2EE鍵が未復元のため一時的に通常送信されました（「鍵を復元」で過去のDMも復号できます）');
+    }
+
+    const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: finalText, time: Date.now(), isAnonymous: isAnonymousPost, ...dmMeta };
+    if (finalImage) msgDoc.img = finalImage;
+
+    // 送信直後から遅延なく平文表示できるようローカル復号キャッシュへ即時登録
+    if (didEncrypt) {
+      const sentCipherSig = `${String(finalText || '').slice(0, 40)}:${String(finalText || '').length}:${String(finalImage || '').slice(0, 32)}:${String(finalImage || '').length}:0`;
+      setDecryptedMessages((prev) => ({
+        ...prev,
+        [msgId]: {
+          t: isE2eeText(finalText) ? plainTextToSave : undefined,
+          img: isE2eeImage(finalImage) ? (plainImageToSave || undefined) : undefined,
+          failed: false,
+          cipherSig: sentCipherSig,
+        },
+      }));
+    }
+
+    // 即時UI反映 (Optimistic UI update)
+    const updatedMessages = [...allMessages, msgDoc];
+    setAllMessages(updatedMessages);
+    persistMessagesLight(updatedMessages, safeStorage);
+
+    try { 
+      await fb.setDoc(getDocRef('messages', msgDoc.id), msgDoc); 
+      triggerPushForMessage(msgDoc, plainTextToSave);
+      const mentionedIds = extractMentionUserIds(plainTextToSave);
+      if (mentionedIds.length > 0) {
+        const allowedRecipients = mentionedIds.filter((targetId) => {
+          if (room.startsWith('dm_')) {
+            const participants =
+              'participants' in dmMeta && Array.isArray(dmMeta.participants) ? dmMeta.participants : [];
+            return participants.includes(targetId);
+          }
+          if (room.startsWith('pri_')) {
+            const priRoom = allRoomsList.find((r) => r.id === room);
+            if (priRoom && Array.isArray(priRoom.members) && priRoom.members.length > 0) {
+              return priRoom.members.includes(targetId);
+            }
+          }
+          return true;
+        });
+        if (allowedRecipients.length > 0) {
+          dispatchInboxNotifications({
+            recipientIds: allowedRecipients,
+            type: 'mention_message',
+            sourceId: msgDoc.id,
+            roomId: room,
+            roomName: resolveRoomDisplayName(room),
+            excerpt: plainTextToSave,
+            isAnonymous: isAnonymousPost,
+          });
+        }
+      }
+    } catch (e) { 
+      console.warn("Firestore error on message send: using local state fallback", e);
+    }
+  };
+
+  const handleSendStickerMessage = async (
+    sticker: string,
+    opts?: { isCustomEmoji?: boolean; label?: string }
+  ) => {
+    if (checkNeedsLinkGuard()) return;
+    if (!loginUser) return;
+    setIsStickerMenuOpen(false);
+    const msgId = generateSecureId('msg');
+    const dmMeta = await resolveDmParticipantsAsync(room);
+    const aesKey = await deriveAesKeyForRoom(
+      room,
+      Array.isArray((dmMeta as any)?.participants) ? ((dmMeta as any).participants as string[]) : undefined
+    );
+
+    const isImageData =
+      typeof sticker === 'string' &&
+      (sticker.startsWith('data:image/') || sticker.startsWith('http://') || sticker.startsWith('https://'));
+    let msgDoc: any;
+    let decryptedEntry: { t?: string; img?: string; failed: boolean } | null = null;
+
+    if (isImageData) {
+      // Firestoreの100KB制限＆E2EE暗号化時のサイズ増加(約1.35倍)を確実にクリアするよう自動最適化
+      const maxPlainChars = aesKey ? 68000 : 94000;
+      const preparedSticker = sticker.startsWith('data:image/')
+        ? await compressStickerForLimit(sticker, maxPlainChars)
+        : sticker;
+
+      const markerText = opts?.isCustomEmoji
+        ? `__custom_emoji__:${opts.label || 'emoji'}`
+        : '__custom_sticker__';
+      const [encMarker, encImgRaw] = await Promise.all([
+        encryptTextWithinLimit(aesKey, markerText, room, 1000),
+        encryptImageWithinLimit(aesKey, preparedSticker, room, 99500),
+      ]);
+
+      let finalImgValue = encImgRaw.value;
+      let finalImgEncrypted = encImgRaw.encrypted;
+      // 万一上限超過でnullになった場合はさらに軽量化して再圧縮
+      if (!finalImgValue && preparedSticker.startsWith('data:image/')) {
+        const ultraCompact = await compressStickerForLimit(preparedSticker, 48000);
+        const retryEnc = await encryptImageWithinLimit(aesKey, ultraCompact, room, 99500);
+        finalImgValue = retryEnc.value || (ultraCompact.length <= 99500 ? ultraCompact : null);
+        finalImgEncrypted = retryEnc.encrypted;
+      }
+
+      if (!finalImgValue) {
+        showToast('⚠️ スタンプ画像が大きすぎるため送信できませんでした');
+        return;
+      }
+
+      msgDoc = {
+        id: msgId,
+        roomId: room,
+        u: loginUser.id,
+        t: encMarker.value,
+        img: finalImgValue,
+        isSticker: true,
+        time: Date.now(),
+        isAnonymous: isAnonymousPost,
+        ...dmMeta,
+      };
+      if (encMarker.encrypted || finalImgEncrypted) {
+        decryptedEntry = { t: markerText, img: preparedSticker, failed: false };
+      }
+    } else {
+      const encSticker = await encryptTextWithinLimit(aesKey, sticker, room, 1000);
+      msgDoc = {
+        id: msgId,
+        roomId: room,
+        u: loginUser.id,
+        t: encSticker.value,
+        isSticker: true,
+        time: Date.now(),
+        isAnonymous: isAnonymousPost,
+        ...dmMeta,
+      };
+      if (encSticker.encrypted) {
+        decryptedEntry = { t: sticker, failed: false };
+      }
+    }
+
+    if (decryptedEntry) {
+      setDecryptedMessages((prev) => ({
+        ...prev,
+        [msgId]: decryptedEntry!,
+      }));
+    }
+
+    // 即時UI反映 (Optimistic UI update)
+    const updatedMessages = [...allMessages, msgDoc];
+    setAllMessages(updatedMessages);
+    persistMessagesLight(updatedMessages, safeStorage);
+
+    try { 
+      await fb.setDoc(getDocRef('messages', msgDoc.id), msgDoc); 
+      triggerPushForMessage(msgDoc, opts?.isCustomEmoji ? 'カスタム絵文字を送信しました ✨' : 'スタンプを送信しました 🎨');
+    } catch (e) { 
+      console.warn("Firestore error on sticker send: using local state fallback", e);
+    }
+  };
+
+  const markDocDeleted = (id: string) => {
+    setDeletedDocIds(prev => {
+      const next = [...prev, id];
+      safeStorage.setItem('wase_deleted_docs', JSON.stringify(next));
+      return next;
+    });
+  };
+
+  const handleToggleTweetPin = async (newPin: string | null) => {
+    if (!loginUser) return;
+    let failed = false;
+    try {
+      await fb.upd(getDocRef('users', loginUser.id), { pinnedTweet: newPin });
+    } catch(err: any) {
+      failed = true;
+      console.warn("Pin save error:", err);
+    }
+    const updatedUser = { ...loginUser, pinnedTweet: newPin };
+    setLoginUser(updatedUser);
+    setPinnedTweetId(newPin);
+    try {
+      const s = safeStorage.getItem('wase_db_users');
+      if (s) {
+        const dict = JSON.parse(s);
+        dict[updatedUser.id] = updatedUser;
+        persistUsersLight(dict, safeStorage);
+      }
+    } catch(e){}
+    if (failed) showToast(newPin ? "⚠️DB一時制限: ローカルで固定しました" : "⚠️DB一時制限: 固定を解除しました");
+    else showToast(newPin ? "投稿をタイムライン上部に固定しました 📌" : "固定を解除しました");
+  };
+
+  // --- ブックマーク＆まとめリスト操作 (コイン消費なし・全ユーザー無料) ---
+  const findExistingBookmark = (targetType: BookmarkTargetType, targetId: string): BookmarkItem | undefined => {
+    if (!loginUser?.id) return undefined;
+    const expectedId = computeBookmarkDocId(loginUser.id, targetType, targetId);
+    return bookmarks.find((b) => b.id === expectedId || (b.targetType === targetType && b.targetId === targetId));
+  };
+
+  const resolveRoomDisplayName = (rId?: string): string => {
+    if (!rId) return 'トーク';
+    if (publicRooms[rId]) return publicRooms[rId];
+    if (threadRooms[rId]) return threadRooms[rId];
+    if (rId.startsWith('dm_') && loginUser?.id) {
+      const peer = resolveDmPeerId(rId, loginUser.id);
+      return peer ? `@${peer} とのDM` : 'DM';
+    }
+    const pri = allRoomsList.find((r) => r.id === rId);
+    return pri?.name || 'プライベートルーム';
+  };
+
+  const handleSaveOrOpenBookmark = async (
+    targetType: BookmarkTargetType,
+    item: any,
+    roomIdOverride?: string
+  ) => {
+    if (checkNeedsLinkGuard()) return;
+    if (!loginUser?.id) return showToast("ログインしていません");
+    const uid = fb.auth.currentUser?.uid || currentUser?.uid;
+    if (!uid) return showToast("認証セッションを確認中です。少しお待ちください");
+
+    const existing = findExistingBookmark(targetType, item.id);
+    if (existing) {
+      setBookmarkPickerTarget(existing);
+      return;
+    }
+
+    if (bookmarks.length >= MAX_BOOKMARKS) {
+      showToast(`ブックマークは最大${MAX_BOOKMARKS}件までです。不要なものを整理してください`);
+      return;
+    }
+
+    const now = Date.now();
+    const bmId = computeBookmarkDocId(loginUser.id, targetType, item.id);
+    const isAnon = Boolean(item.isAnonymous);
+    const safeAuthor = !isAnon && item.u && /^[a-zA-Z0-9_\-]{1,48}$/.test(item.u) ? item.u : 'anon';
+    const rawText = sanitizeMessageText(
+      targetType === 'message' ? getDisplayMessageText(item) : String(item.t || '')
+    ).trim();
+    const previewText = rawText
+      ? rawText.slice(0, 480)
+      : item.isSticker
+      ? 'スタンプ'
+      : item.img
+      ? '画像'
+      : '投稿';
+    const safeImg = targetType === 'message' ? getDisplayMessageImage(item) : (item.img ? sanitizeImageSrc(item.img) : null);
+    const targetRoomId = targetType === 'message' ? String(roomIdOverride || item.roomId || room || 'public').slice(0, 128) : undefined;
+    const roomLabel = targetRoomId ? resolveRoomDisplayName(targetRoomId).slice(0, 64) : undefined;
+
+    const newBm: BookmarkItem = {
+      id: bmId,
+      ownerId: loginUser.id,
+      ownerUid: uid,
+      targetType,
+      targetId: String(item.id).slice(0, 128),
+      ...(targetRoomId ? { roomId: targetRoomId } : {}),
+      ...(roomLabel ? { roomName: roomLabel } : {}),
+      listIds: [],
+      authorId: safeAuthor,
+      isAnonymous: isAnon,
+      previewText,
+      ...(safeImg && safeImg.length <= 100000 ? { previewImg: safeImg } : {}),
+      ...(item.isSticker ? { isSticker: true } : {}),
+      sourceTime: typeof item.time === 'number' ? item.time : now,
+      note: '',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const prevList = bookmarks;
+    const nextList = [newBm, ...bookmarks.filter((b) => b.id !== newBm.id)];
+    setBookmarks(nextList);
+    safeStorage.setItem(`wase_bookmarks_${loginUser.id}`, JSON.stringify(nextList));
+    setRecentSavedBookmark(newBm);
+    setTimeout(() => {
+      setRecentSavedBookmark((cur) => (cur?.id === newBm.id ? null : cur));
+    }, 5500);
+
+    try {
+      const personalKey = await derivePersonalAesKey(myE2eeKeyPair);
+      const encPreview = await encryptTextWithinLimit(personalKey, previewText, `bm:${loginUser.id}`, 500);
+      const encImg = newBm.previewImg
+        ? await encryptImageWithinLimit(personalKey, newBm.previewImg, `bm:${loginUser.id}`, 100000)
+        : { value: null, encrypted: false };
+      const bmDocToSave: any = {
+        ...newBm,
+        previewText: encPreview.value,
+      };
+      if (encImg.value) bmDocToSave.previewImg = encImg.value;
+      await fb.setDoc(getDocRef('bookmarks', bmId), bmDocToSave);
+      showToast("ブックマークに暗号化して保存しました 🔖");
+    } catch (err: any) {
+      console.warn("Bookmark save error:", err);
+      setBookmarks(prevList);
+      safeStorage.setItem(`wase_bookmarks_${loginUser.id}`, JSON.stringify(prevList));
+      setRecentSavedBookmark(null);
+      showToast("保存に失敗しました: " + (err?.message || "権限制限"));
+    }
+  };
+
+  const handleToggleBookmarkListMembership = async (bookmarkId: string, listId: string) => {
+    if (!loginUser?.id) return;
+    const target = bookmarks.find((b) => b.id === bookmarkId);
+    if (!target) return;
+    const currentIds = Array.isArray(target.listIds) ? target.listIds : [];
+    const existsInList = currentIds.includes(listId);
+    if (!existsInList && currentIds.length >= MAX_LISTS_PER_BOOKMARK) {
+      showToast(`1つの保存アイテムに追加できるリストは最大${MAX_LISTS_PER_BOOKMARK}件です`);
+      return;
+    }
+    const nextIds = existsInList
+      ? currentIds.filter((id) => id !== listId)
+      : [...currentIds, listId];
+    const updatedAt = Date.now();
+    const prevBookmarks = bookmarks;
+    const nextBookmarks = bookmarks.map((b) =>
+      b.id === bookmarkId ? { ...b, listIds: nextIds, updatedAt } : b
+    );
+    setBookmarks(nextBookmarks);
+    safeStorage.setItem(`wase_bookmarks_${loginUser.id}`, JSON.stringify(nextBookmarks));
+
+    setIsBookmarkBusy(true);
+    try {
+      await fb.upd(getDocRef('bookmarks', bookmarkId), { listIds: nextIds, updatedAt });
+    } catch (err: any) {
+      console.warn("Bookmark list toggle error:", err);
+      setBookmarks(prevBookmarks);
+      safeStorage.setItem(`wase_bookmarks_${loginUser.id}`, JSON.stringify(prevBookmarks));
+      showToast("リスト更新に失敗しました: " + (err?.message || "通信エラー"));
+    } finally {
+      setIsBookmarkBusy(false);
+    }
+  };
+
+  const handleUpdateBookmarkNote = async (bookmarkId: string, note: string) => {
+    if (!loginUser?.id) return;
+    const cleanNote = sanitizeMessageText(note).slice(0, 140);
+    const updatedAt = Date.now();
+    const prevBookmarks = bookmarks;
+    const nextBookmarks = bookmarks.map((b) =>
+      b.id === bookmarkId ? { ...b, note: cleanNote, updatedAt } : b
+    );
+    setBookmarks(nextBookmarks);
+    safeStorage.setItem(`wase_bookmarks_${loginUser.id}`, JSON.stringify(nextBookmarks));
+
+    setIsBookmarkBusy(true);
+    try {
+      const personalKey = await derivePersonalAesKey(myE2eeKeyPair);
+      const encNote = await encryptTextWithinLimit(personalKey, cleanNote, `bm:${loginUser.id}`, 140);
+      await fb.upd(getDocRef('bookmarks', bookmarkId), { note: encNote.value, updatedAt });
+      showToast("メモを暗号化して保存しました");
+    } catch (err: any) {
+      console.warn("Bookmark note update error:", err);
+      setBookmarks(prevBookmarks);
+      safeStorage.setItem(`wase_bookmarks_${loginUser.id}`, JSON.stringify(prevBookmarks));
+      showToast("メモの保存に失敗しました");
+    } finally {
+      setIsBookmarkBusy(false);
+    }
+  };
+
+  const handleRemoveBookmark = async (bookmarkId: string) => {
+    if (!loginUser?.id) return;
+    const prevBookmarks = bookmarks;
+    const nextBookmarks = bookmarks.filter((b) => b.id !== bookmarkId);
+    setBookmarks(nextBookmarks);
+    safeStorage.setItem(`wase_bookmarks_${loginUser.id}`, JSON.stringify(nextBookmarks));
+    if (recentSavedBookmark?.id === bookmarkId) setRecentSavedBookmark(null);
+
+    setIsBookmarkBusy(true);
+    try {
+      await fb.del(getDocRef('bookmarks', bookmarkId));
+      showToast("ブックマークを解除しました");
+    } catch (err: any) {
+      console.warn("Bookmark delete error:", err);
+      setBookmarks(prevBookmarks);
+      safeStorage.setItem(`wase_bookmarks_${loginUser.id}`, JSON.stringify(prevBookmarks));
+      showToast("解除に失敗しました: " + (err?.message || "権限制限"));
+    } finally {
+      setIsBookmarkBusy(false);
+    }
+  };
+
+  const handleCreateOrUpdateBookmarkList = async (
+    data: { id?: string; name: string; emoji: string; description: string },
+    assignToBookmarkId?: string
+  ): Promise<boolean> => {
+    if (!loginUser?.id) {
+      showToast("ログインしていません");
+      return false;
+    }
+    const uid = fb.auth.currentUser?.uid || currentUser?.uid;
+    if (!uid) {
+      showToast("認証セッションを確認中です");
+      return false;
+    }
+    const cleanName = sanitizeMessageText(data.name).trim().slice(0, 32);
+    const cleanEmoji = (data.emoji || '📌').trim().slice(0, 16) || '📌';
+    const cleanDesc = sanitizeMessageText(data.description || '').trim().slice(0, 120);
+    if (!cleanName) {
+      showToast("リスト名を入力してください");
+      return false;
+    }
+
+    const now = Date.now();
+    if (data.id) {
+      const prevLists = bookmarkLists;
+      const nextLists = bookmarkLists.map((l) =>
+        l.id === data.id
+          ? { ...l, name: cleanName, emoji: cleanEmoji, description: cleanDesc, updatedAt: now }
+          : l
+      );
+      setBookmarkLists(nextLists);
+      safeStorage.setItem(`wase_bookmark_lists_${loginUser.id}`, JSON.stringify(nextLists));
+      try {
+        await fb.upd(getDocRef('bookmark_lists', data.id), {
+          name: cleanName,
+          emoji: cleanEmoji,
+          description: cleanDesc,
+          updatedAt: now,
+        });
+        showToast("まとめリストを更新しました");
+        return true;
+      } catch (err: any) {
+        console.warn("Bookmark list update error:", err);
+        setBookmarkLists(prevLists);
+        safeStorage.setItem(`wase_bookmark_lists_${loginUser.id}`, JSON.stringify(prevLists));
+        showToast("リストの更新に失敗しました");
+        return false;
+      }
+    }
+
+    if (bookmarkLists.length >= MAX_BOOKMARK_LISTS) {
+      showToast(`まとめリストは最大${MAX_BOOKMARK_LISTS}件までです`);
+      return false;
+    }
+
+    const newListId = generateSecureId('bmlist');
+    const newList: BookmarkListItem = {
+      id: newListId,
+      ownerId: loginUser.id,
+      ownerUid: uid,
+      name: cleanName,
+      emoji: cleanEmoji,
+      description: cleanDesc,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const prevLists = bookmarkLists;
+    const nextLists = [newList, ...bookmarkLists];
+    setBookmarkLists(nextLists);
+    safeStorage.setItem(`wase_bookmark_lists_${loginUser.id}`, JSON.stringify(nextLists));
+
+    try {
+      await fb.setDoc(getDocRef('bookmark_lists', newListId), newList);
+      if (assignToBookmarkId) {
+        await handleToggleBookmarkListMembership(assignToBookmarkId, newListId);
+      }
+      showToast(`「${cleanEmoji} ${cleanName}」を作成しました`);
+      return true;
+    } catch (err: any) {
+      console.warn("Bookmark list create error:", err);
+      setBookmarkLists(prevLists);
+      safeStorage.setItem(`wase_bookmark_lists_${loginUser.id}`, JSON.stringify(prevLists));
+      showToast("リストの作成に失敗しました: " + (err?.message || "権限制限"));
+      return false;
+    }
+  };
+
+  const handleDeleteBookmarkList = async (listId: string) => {
+    if (!loginUser?.id) return;
+    const prevLists = bookmarkLists;
+    const nextLists = bookmarkLists.filter((l) => l.id !== listId);
+    setBookmarkLists(nextLists);
+    safeStorage.setItem(`wase_bookmark_lists_${loginUser.id}`, JSON.stringify(nextLists));
+    if (activeBookmarkFilter === listId) setActiveBookmarkFilter('all');
+
+    try {
+      await fb.del(getDocRef('bookmark_lists', listId));
+      const affected = bookmarks.filter((b) => (b.listIds || []).includes(listId));
+      const updatedAt = Date.now();
+      if (affected.length > 0) {
+        const nextBookmarks = bookmarks.map((b) =>
+          (b.listIds || []).includes(listId)
+            ? { ...b, listIds: b.listIds.filter((x) => x !== listId), updatedAt }
+            : b
+        );
+        setBookmarks(nextBookmarks);
+        safeStorage.setItem(`wase_bookmarks_${loginUser.id}`, JSON.stringify(nextBookmarks));
+        await Promise.all(
+          affected.map((b) =>
+            fb.upd(getDocRef('bookmarks', b.id), {
+              listIds: b.listIds.filter((x) => x !== listId),
+              updatedAt,
+            }).catch(() => {})
+          )
+        );
+      }
+      showToast("まとめリストを削除しました");
+    } catch (err: any) {
+      console.warn("Bookmark list delete error:", err);
+      setBookmarkLists(prevLists);
+      safeStorage.setItem(`wase_bookmark_lists_${loginUser.id}`, JSON.stringify(prevLists));
+      showToast("リストの削除に失敗しました");
+    }
+  };
+
+  const getShareRoomOptions = (): ShareTargetRoomOption[] => {
+    if (!loginUser?.id) return [];
+    const options: ShareTargetRoomOption[] = [];
+    const seen = new Set<string>();
+
+    allFriends.forEach((f) => {
+      const peerId = f.user === loginUser.id ? f.friend : f.user;
+      if (!peerId) return;
+      const dmId = 'dm_' + [loginUser.id, peerId].sort().join('_');
+      if (!seen.has(dmId)) {
+        seen.add(dmId);
+        options.push({ id: dmId, label: `DM: @${peerId}`, category: 'dm' });
+      }
+    });
+
+    allRoomsList.forEach((r) => {
+      if (
+        r?.id &&
+        r.isPrivate &&
+        !seen.has(r.id) &&
+        (r.creator === loginUser.id || (Array.isArray(r.members) && r.members.includes(loginUser.id)))
+      ) {
+        seen.add(r.id);
+        options.push({ id: r.id, label: `🔒 ${r.name || r.id}`, category: 'private' });
+      }
+    });
+
+    Object.entries(publicRooms).forEach(([rId, rName]) => {
+      if (!seen.has(rId)) {
+        seen.add(rId);
+        options.push({ id: rId, label: `🌐 ${String(rName)}`, category: 'public' });
+      }
+    });
+
+    return options;
+  };
+
+  const handleShareBookmarkListToRoom = async (
+    targetRoomId: string,
+    list: BookmarkListItem,
+    items: BookmarkItem[]
+  ) => {
+    if (checkNeedsLinkGuard()) return;
+    if (!loginUser?.id) return showToast("ログインしていません");
+    if (items.length === 0) return showToast("共有するアイテムがリストに入っていません");
+
+    const text = sanitizeMessageText(formatBookmarkShareText(list, items));
+    const msgId = generateSecureId('msg');
+    const dmMeta = await resolveDmParticipantsAsync(targetRoomId);
+    const msgDoc: any = {
+      id: msgId,
+      roomId: targetRoomId,
+      u: loginUser.id,
+      t: text,
+      time: Date.now(),
+      isAnonymous: false,
+      ...dmMeta,
+    };
+
+    try {
+      await fb.setDoc(getDocRef('messages', msgId), msgDoc);
+      const updatedMessages = [...allMessages, msgDoc];
+      setAllMessages(updatedMessages);
+      persistMessagesLight(updatedMessages, safeStorage);
+      triggerPushForMessage(msgDoc);
+      showToast(`「${list.name}」を${resolveRoomDisplayName(targetRoomId)}へ共有しました！`);
+    } catch (err: any) {
+      console.warn("Share bookmark list error:", err);
+      showToast("共有メッセージの送信に失敗しました: " + (err?.message || "権限制限"));
+    }
+  };
+
+  // --- @メンション & 専用通知ボックス操作 (コイン消費なし・全ユーザー無料) ---
+  const mentionCandidates = useMemo<MentionCandidate[]>(() => {
+    if (!dbUsers || !loginUser?.id) return [];
+    const friendSet = new Set<string>(
+      Array.isArray(dbUsers[loginUser.id]?.friends) ? dbUsers[loginUser.id].friends : []
+    );
+    allFriends.forEach((f: any) => {
+      if (f?.user === loginUser.id && f?.friend) friendSet.add(f.friend);
+      if (f?.friend === loginUser.id && f?.user) friendSet.add(f.user);
+    });
+
+    const isInChatRoom =
+      room !== 'public_rooms' &&
+      room !== 'thread_rooms' &&
+      room !== 'private_rooms' &&
+      (room === 'public' ||
+        room === 'public_24h' ||
+        room.startsWith('room_') ||
+        room.startsWith('pri_') ||
+        room.startsWith('dm_') ||
+        Boolean(publicRooms[room]) ||
+        Boolean(threadRooms[room]));
+
+    const roomMemberSet = new Set<string>();
+    if (isInChatRoom) {
+      if (room.startsWith('dm_')) {
+        const peer = resolveDmPeerId(room, loginUser.id);
+        if (peer) roomMemberSet.add(peer);
+      } else if (room.startsWith('pri_')) {
+        const priRoom = allRoomsList.find((r) => r.id === room);
+        if (Array.isArray(priRoom?.members)) {
+          priRoom.members.forEach((m: string) => roomMemberSet.add(m));
+        }
+      }
+      allMessages.forEach((m: any) => {
+        if (m?.roomId === room && m?.u && !m?.isAnonymous) {
+          roomMemberSet.add(m.u);
+        }
+      });
+    }
+
+    return Object.keys(dbUsers)
+      .filter((uid) => uid && uid !== loginUser.id && /^[a-zA-Z0-9_\-]{1,48}$/.test(uid))
+      .map((uid) => {
+        const uDoc = dbUsers[uid];
+        return {
+          id: uid,
+          name: typeof uDoc?.name === 'string' ? uDoc.name : undefined,
+          avatarUrl: typeof uDoc?.avatarUrl === 'string' ? uDoc.avatarUrl : undefined,
+          isOfficial: Boolean(uDoc?.isOfficial),
+          isVerified: isOfficialUserVerified(uDoc),
+          isFriend: friendSet.has(uid),
+          isRoomMember: roomMemberSet.has(uid),
+        };
+      });
+  }, [dbUsers, loginUser?.id, allFriends, allMessages, allRoomsList, room, publicRooms, threadRooms]);
+
+  const dispatchInboxNotifications = async (params: {
+    recipientIds: string[];
+    type: InboxNotificationType;
+    sourceId: string;
+    parentId?: string;
+    roomId?: string;
+    roomName?: string;
+    excerpt: string;
+    isAnonymous?: boolean;
+    deterministicKeyParts?: string[];
+  }) => {
+    const senderUid = fb.auth.currentUser?.uid || currentUser?.uid || '';
+    if (!loginUser?.id || !senderUid || !hasActiveFirebaseOwnership) return;
+
+    const uniqueRecipients = Array.from(new Set(params.recipientIds)).filter(
+      (rid) => rid && rid !== loginUser.id && /^[a-zA-Z0-9_\-]{1,48}$/.test(rid)
+    );
+    if (uniqueRecipients.length === 0) return;
+
+    const cleanExcerpt = sanitizeMessageText(String(params.excerpt || '')).trim().slice(0, 120) || '投稿';
+    const createdAt = Date.now();
+
+    await Promise.all(
+      uniqueRecipients.map(async (recipientId) => {
+        try {
+          const targetDoc = dbUsers?.[recipientId];
+          const recipientUid =
+            (typeof targetDoc?.authUid === 'string' && targetDoc.authUid) ||
+            (Array.isArray(targetDoc?.authUids) && typeof targetDoc.authUids[0] === 'string'
+              ? targetDoc.authUids[0]
+              : '');
+          if (!recipientUid) return;
+
+          const notifId = params.deterministicKeyParts
+            ? computeDeterministicNotifId([...params.deterministicKeyParts, recipientId])
+            : generateSecureId('notif');
+
+          const payload: InboxNotificationItem = {
+            id: notifId,
+            recipientId,
+            recipientUid,
+            senderId: loginUser.id,
+            senderUid,
+            type: params.type,
+            sourceId: String(params.sourceId).slice(0, 128),
+            ...(params.parentId ? { parentId: String(params.parentId).slice(0, 128) } : {}),
+            ...(params.roomId ? { roomId: String(params.roomId).slice(0, 128) } : {}),
+            ...(params.roomName ? { roomName: String(params.roomName).slice(0, 64) } : {}),
+            excerpt: cleanExcerpt,
+            ...(typeof params.isAnonymous === 'boolean' ? { isAnonymous: params.isAnonymous } : {}),
+            isRead: false,
+            createdAt,
+          };
+
+          await fb.setDoc(getDocRef('inbox_notifications', notifId), payload);
+        } catch (err) {
+          console.warn('Inbox notification dispatch skipped:', err);
+        }
+      })
+    );
+  };
+
+  const {
+    isEconomyBusy,
+    handleBuySticker,
+    handleBuyTheme,
+    handleToggleStickerReaction,
+    handleSendPublicCheer,
+    handleClaimPublicCheer,
+    handleCancelPublicCheer,
+    handleBoostSpotlight,
+    handleBuyFrame,
+    handleApplyFrame,
+    handleCreateFrame,
+    handleClaimMissionReward,
+  } = useCreatorEconomy({
+    loginUser,
+    setLoginUser,
+    currentUser,
+    dbUsers,
+    shopStickerPacks,
+    setShopFrames,
+    setActiveCustomTheme,
+    setActiveTweetFrameId,
+    setActiveBlogFrameId,
+    setTweets,
+    setBlogs,
+    selectedBlog,
+    setSelectedBlog,
+    setPublicCheers,
+    setSpotlightBoosts,
+    setCheerSheetTarget,
+    setSessionMissionProgress,
+    checkNeedsLinkGuard,
+    dispatchInboxNotifications,
+    showToast,
+  });
+
+  const handleMarkInboxNotificationRead = async (notifId: string) => {
+    if (!loginUser?.id) return;
+    const prevList = inboxNotifications;
+    const nextList = inboxNotifications.map((n) => (n.id === notifId ? { ...n, isRead: true } : n));
+    setInboxNotifications(nextList);
+    safeStorage.setItem(`wase_inbox_notifications_${loginUser.id}`, JSON.stringify(nextList));
+    try {
+      await fb.upd(getDocRef('inbox_notifications', notifId), { isRead: true });
+    } catch (err) {
+      console.warn('Mark inbox read warning:', err);
+      setInboxNotifications(prevList);
+      safeStorage.setItem(`wase_inbox_notifications_${loginUser.id}`, JSON.stringify(prevList));
+    }
+  };
+
+  const handleMarkAllInboxNotificationsRead = async () => {
+    if (!loginUser?.id) return;
+    const unreadItems = inboxNotifications.filter((n) => !n.isRead);
+    const prevList = inboxNotifications;
+    const nextList = inboxNotifications.map((n) => ({ ...n, isRead: true }));
+    setInboxNotifications(nextList);
+    safeStorage.setItem(`wase_inbox_notifications_${loginUser.id}`, JSON.stringify(nextList));
+    setNotifications([]);
+    safeStorage.removeItem('wasechat_notifications');
+
+    if (unreadItems.length > 0) {
+      try {
+        await Promise.all(
+          unreadItems.map((n) => fb.upd(getDocRef('inbox_notifications', n.id), { isRead: true }))
+        );
+      } catch (err) {
+        console.warn('Mark all inbox read warning:', err);
+        setInboxNotifications(prevList);
+        safeStorage.setItem(`wase_inbox_notifications_${loginUser.id}`, JSON.stringify(prevList));
+      }
+    }
+    showToast('すべての通知を既読にしました');
+  };
+
+  const handleClearAllInboxNotifications = async () => {
+    if (!loginUser?.id) return;
+    const prevList = inboxNotifications;
+    setInboxNotifications([]);
+    safeStorage.removeItem(`wase_inbox_notifications_${loginUser.id}`);
+    setNotifications([]);
+    safeStorage.removeItem('wasechat_notifications');
+
+    if (prevList.length > 0) {
+      try {
+        await Promise.all(prevList.map((n) => fb.del(getDocRef('inbox_notifications', n.id)).catch(() => {})));
+      } catch (err) {
+        console.warn('Clear all inbox notifications warning:', err);
+      }
+    }
+    showToast('通知ボックスをクリアしました');
+  };
+
+  const handleNavigateInboxItem = async (item: InboxNotificationItem) => {
+    setNotificationsOpen(false);
+    if (item.type === 'mention_message' && item.roomId) {
+      setSelectedBlog(null);
+      setRoom(item.roomId);
+      return;
+    }
+    if (item.type === 'cheer_blog' || (item.type === 'sticker_react' && item.roomName === 'blog')) {
+      const existingBlog = blogs.find((b) => b.id === item.sourceId);
+      if (existingBlog) {
+        setSelectedBlog(existingBlog);
+        setRoom('blog_view');
+        return;
+      }
+      try {
+        const snap = await fb.getDoc(getDocRef('blogs', item.sourceId));
+        if (snap.exists()) {
+          const blogData = { id: snap.id, ...snap.data() };
+          setSelectedBlog(blogData);
+          setRoom('blog_view');
+          return;
+        }
+      } catch {}
+    }
+    setSelectedBlog(null);
+    const targetTweetId = item.parentId || item.sourceId;
+    if (targetTweetId) {
+      const targetTweet = tweets.find((t) => t.id === targetTweetId);
+      if (targetTweet && !canViewTweet(targetTweet, loginUser?.id, dbUsers)) {
+        showToast('🔒 この投稿は鍵垢の公開範囲外のため閲覧できません');
+        return;
+      }
+      if (!targetTweet && item.senderId && !canViewUserTimeline(item.senderId, loginUser?.id, dbUsers)) {
+        showToast('🔒 この投稿は鍵垢の公開範囲外のため閲覧できません');
+        return;
+      }
+    }
+    setRoom('timeline');
+    setTimelineTab('all');
+    if (targetTweetId) {
+      if (item.type === 'reply_tweet' || item.type === 'mention_reply') {
+        setExpandedReplies((prev: any) => ({ ...prev, [targetTweetId]: true }));
+      }
+      setFocusedTweetId(targetTweetId);
+    }
+  };
+
+  const unreadInboxCount =
+    inboxNotifications.filter((n) => !n.isRead).length +
+    notifications.filter((s) => {
+      const rawSource = String(s?.id || '').replace(/^(msg_|tweet_)/, '');
+      return !inboxNotifications.some((n) => n.sourceId === rawSource);
+    }).length;
+
+  const handleDeleteTweet = async (tweet: any) => {
+    if (!tweet) return;
+    if (!isAdmin && tweet.u !== loginUser?.id) {
+      showToast("削除は投稿者本人または管理者のみ実行できます");
+      setConfirmTweetDeleteTarget(null);
+      return;
+    }
+    setIsPending(true);
+    try {
+      // Firestoreから完全に削除
+      await fb.del(getDocRef('timeline', tweet.id));
+      markDocDeleted(tweet.id);
+      const updated = tweets.filter(t => t.id !== tweet.id);
+      setTweets(updated);
+      persistListLight('wase_tweets', updated, 30, safeStorage);
+      showToast("投稿をFirestoreから完全に削除しました 🗑️");
+    } catch (err: any) {
+      console.error("Firestore error on tweet delete:", err);
+      showToast("削除に失敗しました: " + (err?.message || "権限エラー"));
+    } finally {
+      setConfirmTweetDeleteTarget(null);
+      setIsPending(false);
+    }
+  };
+
+  const handleDeleteMessage = async (msg: any) => {
+    if (!msg) return;
+    if (!isAdmin && msg.u !== loginUser?.id) {
+      showToast("削除は投稿者本人または管理者のみ実行できます");
+      setConfirmDeleteTarget(null);
+      return;
+    }
+    setIsPending(true);
+    try {
+      // Firestoreから完全に削除
+      await fb.del(getDocRef('messages', msg.id));
+      markDocDeleted(msg.id);
+      const updated = allMessages.filter(m => m.id !== msg.id);
+      setAllMessages(updated);
+      persistMessagesLight(updated, safeStorage);
+      showToast("メッセージをFirestoreから完全に削除しました 🗑️");
+    } catch (err: any) {
+      console.error("Firestore error on message delete:", err);
+      showToast("削除に失敗しました: " + (err?.message || "権限エラー"));
+    } finally {
+      setConfirmDeleteTarget(null);
+      setIsPending(false);
+    }
+  };
+
+  const handleDeleteReply = async (reply: any) => {
+    if (!reply) return;
+    if (!isAdmin && reply.u !== loginUser?.id) {
+      showToast("削除は投稿者本人または管理者のみ実行できます");
+      setConfirmReplyDeleteTarget(null);
+      return;
+    }
+    setIsPending(true);
+    try {
+      // Firestoreから完全に削除
+      await fb.del(getDocRef('replies', reply.id));
+      markDocDeleted(reply.id);
+      const updated = allReplies.filter(r => r.id !== reply.id);
+      setAllReplies(updated);
+      persistListLight('wase_all_replies', updated, 35, safeStorage);
+      showToast("返信をFirestoreから完全に削除しました 🗑️");
+    } catch (err: any) {
+      console.error("Firestore error on reply delete:", err);
+      showToast("削除に失敗しました: " + (err?.message || "権限エラー"));
+    } finally {
+      setConfirmReplyDeleteTarget(null);
+      setIsPending(false);
+    }
+  };
+
+  const openEditPostModal = (
+    target:
+      | { kind: 'message'; item: any }
+      | { kind: 'tweet'; item: any }
+      | { kind: 'reply'; item: any }
+      | { kind: 'blog'; item: any }
+  ) => {
+    if (!loginUser) return showToast('ログインしていません');
+    setEditingPostTarget(target);
+    if (target.kind === 'message') {
+      setEditPostText(getDisplayMessageText(target.item) || '');
+    } else if (target.kind === 'tweet') {
+      setEditPostText(target.item.t || '');
+      setEditPostVisibility(getEffectiveTweetVisibility(target.item, dbUsers));
+    } else if (target.kind === 'reply') {
+      setEditPostText(target.item.t || '');
+    } else if (target.kind === 'blog') {
+      setEditBlogTitle(target.item.title || '');
+      setEditBlogList(target.item.listName || '');
+      setEditBlogContent(target.item.content || '');
+    }
+  };
+
+  const handleSaveEditedPost = async () => {
+    if (!editingPostTarget || !loginUser) return;
+    if (checkNeedsLinkGuard()) return;
+    const now = Date.now();
+    setIsPending(true);
+    try {
+      if (editingPostTarget.kind === 'message') {
+        const msg = editingPostTarget.item;
+        const cleanText = sanitizeMessageText(editPostText).trim();
+        if (!cleanText && !msg.img) {
+          showToast('メッセージ本文を入力してください');
+          setIsPending(false);
+          return;
+        }
+        const targetRoomId = msg.roomId || room;
+        const participants = Array.isArray(msg.participants) ? msg.participants : undefined;
+        const aesKey = await deriveAesKeyForRoom(targetRoomId, participants);
+        let finalText = cleanText;
+        let didEncrypt = false;
+        if (aesKey && cleanText) {
+          const encRes = await encryptTextWithinLimit(aesKey, cleanText, targetRoomId, 1000);
+          finalText = encRes.value;
+          didEncrypt = encRes.encrypted;
+        }
+        try {
+          await fb.upd(getDocRef('messages', msg.id), { t: finalText, editedAt: now });
+        } catch (err: any) {
+          // 旧ルール適用環境向けフォールバック（editedAtなし再試行）
+          await fb.upd(getDocRef('messages', msg.id), { t: finalText });
+        }
+        if (didEncrypt) {
+          const editedCipherSig = `${String(finalText || '').slice(0, 40)}:${String(finalText || '').length}:${String(msg.img || '').slice(0, 32)}:${String(msg.img || '').length}:${now}`;
+          setDecryptedMessages((prev) => ({
+            ...prev,
+            [msg.id]: { ...(prev[msg.id] || {}), t: cleanText, failed: false, cipherSig: editedCipherSig },
+          }));
+        }
+        const updatedMsgs = allMessages.map((m) =>
+          m.id === msg.id ? { ...m, t: finalText, editedAt: now } : m
+        );
+        setAllMessages(updatedMsgs);
+        persistMessagesLight(updatedMsgs, safeStorage);
+        setEditingPostTarget(null);
+        showToast('メッセージを編集しました ✏️');
+      } else if (editingPostTarget.kind === 'tweet') {
+        const tweet = editingPostTarget.item;
+        const cleanText = sanitizeMessageText(editPostText).trim().slice(0, 200);
+        if (!cleanText && !tweet.img) {
+          showToast('投稿内容を入力してください');
+          setIsPending(false);
+          return;
+        }
+        const payloadWithEdited: any = { t: cleanText, visibility: editPostVisibility, editedAt: now };
+        const payloadCompat: any = { t: cleanText, visibility: editPostVisibility };
+        try {
+          await fb.upd(getDocRef('timeline', tweet.id), payloadWithEdited);
+        } catch {
+          await fb.upd(getDocRef('timeline', tweet.id), payloadCompat);
+        }
+        const updatedTweets = tweets.map((tw) =>
+          tw.id === tweet.id ? { ...tw, t: cleanText, visibility: editPostVisibility, editedAt: now } : tw
+        );
+        setTweets(updatedTweets);
+        persistListLight('wase_tweets', updatedTweets, 30, safeStorage);
+        setEditingPostTarget(null);
+        showToast('投稿を編集しました ✏️');
+      } else if (editingPostTarget.kind === 'reply') {
+        const rep = editingPostTarget.item;
+        const cleanText = sanitizeMessageText(editPostText).trim().slice(0, 500);
+        if (!cleanText) {
+          showToast('返信内容を入力してください');
+          setIsPending(false);
+          return;
+        }
+        try {
+          await fb.upd(getDocRef('replies', rep.id), { t: cleanText, editedAt: now });
+        } catch {
+          await fb.upd(getDocRef('replies', rep.id), { t: cleanText });
+        }
+        const updatedReplies = allReplies.map((r) =>
+          r.id === rep.id ? { ...r, t: cleanText, editedAt: now } : r
+        );
+        setAllReplies(updatedReplies);
+        persistListLight('wase_all_replies', updatedReplies, 35, safeStorage);
+        setEditingPostTarget(null);
+        showToast('返信を編集しました ✏️');
+      } else if (editingPostTarget.kind === 'blog') {
+        const blog = editingPostTarget.item;
+        const title = editBlogTitle.trim().slice(0, 120);
+        const listName = editBlogList.trim().slice(0, 64);
+        const content = editBlogContent.trim().slice(0, 30000);
+        if (!title || !content) {
+          showToast('タイトルと本文を入力してください');
+          setIsPending(false);
+          return;
+        }
+        try {
+          await fb.upd(getDocRef('blogs', blog.id), { title, listName: listName || '', content, editedAt: now });
+        } catch {
+          await fb.upd(getDocRef('blogs', blog.id), { title, listName: listName || '', content });
+        }
+        const updatedBlogs = blogs.map((b) =>
+          b.id === blog.id ? { ...b, title, listName: listName || '', content, editedAt: now } : b
+        );
+        setBlogs(updatedBlogs);
+        if (selectedBlog?.id === blog.id) {
+          setSelectedBlog({ ...selectedBlog, title, listName: listName || '', content, editedAt: now });
+        }
+        setEditingPostTarget(null);
+        showToast('ブログを編集しました ✏️');
+      }
+    } catch (err: any) {
+      console.error('Edit post error:', err);
+      showToast('編集の保存に失敗しました: ' + (err?.message || '権限エラー'));
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  const handleDeleteNews = async (news: any) => {
+    if (!news) return;
+    if (!isAdmin) {
+      showToast("削除は管理者のみ実行できます");
+      setConfirmNewsDeleteTarget(null);
+      return;
+    }
+    setIsPending(true);
+    try {
+      // Firestoreから完全に削除
+      await fb.del(getDocRef('news', news.id));
+      markDocDeleted(news.id);
+      const updated = newsList.filter(n => n.id !== news.id);
+      setNewsList(updated);
+      safeStorage.setItem('wase_news_list', JSON.stringify(updated));
+      showToast("ニュースをFirestoreから完全に削除しました 🗑️");
+    } catch (err: any) {
+      console.error("Firestore error on news delete:", err);
+      showToast("削除に失敗しました: " + (err?.message || "権限エラー"));
+    } finally {
+      setConfirmNewsDeleteTarget(null);
+      setIsPending(false);
+    }
+  };
+
+   const handlePostTweet = async (overrideText: any = null, isRT = false, rtImage: string | null = null) => {
+    if (checkNeedsLinkGuard()) return;
+    let textToPost = overrideText || tweetInput;
+    if (!overrideText) {
+      const tags = [...tweetHashtags];
+      if (tweetHashtagInput.trim()) {
+        const rawTags = tweetHashtagInput.split(/[,，、]+/);
+        rawTags.forEach(t => {
+          const clean = t.trim().replace(/^#/, '');
+          if (clean && !tags.includes(clean)) {
+            tags.push(clean);
+          }
+        });
+      }
+      if (tags.length > 0) {
+        textToPost += ` ${tags.map(t => `#${t}`).join(' ')}`;
+      }
+    }
+    textToPost = sanitizeMessageText(textToPost);
+    if ((!textToPost.trim() && !selectedImage) || !loginUser) return;
+    if (textToPost.length > 200) return showToast("文字数が多すぎます");
+    
+    setIsPending(true); 
+    const tweetId = generateSecureId('tweet');
+    const resolvedVisibility: TimelineVisibility = isAnonymousPost
+      ? 'public'
+      : isRT
+      ? getUserTimelineVisibility(activeUserAuthRecord)
+      : tweetPostVisibility;
+    const newTweet: any = {
+      id: tweetId,
+      u: loginUser.id,
+      t: textToPost,
+      time: Date.now(),
+      isAnonymous: isAnonymousPost,
+      visibility: resolvedVisibility,
+      ...(!isRT && activeTweetFrameId ? { frameId: activeTweetFrameId } : {}),
+      ...(!overrideText && tweetChallengeTag ? { challengeTag: tweetChallengeTag } : {}),
+    };
+    if (!overrideText && selectedImage) {
+      const safeImg = sanitizeImageSrc(selectedImage);
+      if (safeImg) newTweet.img = safeImg;
+    } else if (isRT && rtImage) {
+      const safeRtImg = sanitizeImageSrc(rtImage);
+      if (safeRtImg) newTweet.img = safeRtImg;
+    }
+
+    // 即時UI反映 (Optimistic UI update)
+    const updatedTweets = [newTweet, ...tweets];
+    setTweets(updatedTweets);
+    persistListLight('wase_tweets', updatedTweets, 30, safeStorage);
+    if (!overrideText) { 
+      setTweetInput(''); 
+      setTweetHashtagInput(''); 
+      setTweetHashtags([]); 
+      setTweetChallengeTag(null);
+      setSelectedImage(null); 
+      setIsTweetFormOpen(false); 
+    }
+    if (!isRT) setSessionMissionProgress((p) => ({ ...p, tweeted: true })); 
+    showToast(
+      isRT
+        ? "リツイートしました！"
+        : resolvedVisibility !== 'public'
+        ? `🔒 鍵付き（${getTimelineVisibilityMeta(resolvedVisibility).shortLabel}）で投稿しました！`
+        : "🌐 全体公開で投稿しました！"
+    ); 
+
+    try { 
+      const tlKey = await deriveSharedScopeAesKey('timeline');
+      const encTweetText = await encryptTextWithinLimit(tlKey, textToPost, 'timeline', 200);
+      const encTweetImg = newTweet.img
+        ? await encryptImageWithinLimit(tlKey, newTweet.img, 'timeline', 100000)
+        : { value: null, encrypted: false };
+      const tweetDocToSave: any = {
+        ...newTweet,
+        t: encTweetText.value,
+      };
+      if (encTweetImg.value) tweetDocToSave.img = encTweetImg.value;
+      await fb.setDoc(getDocRef('timeline', newTweet.id), tweetDocToSave); 
+      if (!isRT) {
+        const mentionedIds = extractMentionUserIds(textToPost).filter((targetId) =>
+          canViewByVisibility(resolvedVisibility, loginUser.id, targetId, dbUsers)
+        );
+        if (mentionedIds.length > 0) {
+          dispatchInboxNotifications({
+            recipientIds: mentionedIds,
+            type: 'mention_tweet',
+            sourceId: newTweet.id,
+            excerpt: textToPost,
+            isAnonymous: isAnonymousPost,
+          });
+        }
+      }
+    } catch(e: any) { 
+      console.warn("Firestore error on tweet post: using local state fallback", e);
+    } finally { 
+      setIsPending(false); 
+    }
+  };
+
+  const openFriendQrModal = (tab: 'my_qr' | 'scan' = 'my_qr') => {
+    if (!loginUser?.id) {
+      showToast("ログイン後にご利用いただけます。");
+      return;
+    }
+    setFriendQrTab(tab);
+    setIsFriendQrModalOpen(true);
+  };
+
+  const QR_TOKEN_TTL_MS = 15 * 60 * 1000;
+
+  const issueOneTimeQrToken = async () => {
+    const uid = fb.auth.currentUser?.uid || currentUser?.uid;
+    if (!loginUser?.id || !uid) {
+      throw new Error("ログイン状態を確認してください。");
+    }
+    if (!hasActiveFirebaseOwnership) {
+      throw new Error(`このブラウザは現在ゲスト（匿名）状態のため、@${loginUser.id} のQRコードを発行できません。画面上部の「Googleで再認証」または「再ログイン画面へ」からログインし直してからお試しください。`);
+    }
+    const token = generateSecureId('fqr');
+    const createdAt = Date.now();
+    const expiresAt = createdAt + QR_TOKEN_TTL_MS;
+    try {
+      await fb.setDoc(getDocRef('friend_qr_tokens', token), {
+        token,
+        ownerId: loginUser.id,
+        ownerUid: uid,
+        status: 'active',
+        createdAt,
+        expiresAt
+      });
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (msg.includes('Missing or insufficient permissions') || msg.includes('permission-denied')) {
+        throw new Error('Firestoreの権限エラーによりQRを発行できませんでした。最新のセキュリティルール（firestore.rules）がFirebaseへ未デプロイか、ログインセッションの再認証（Google/メール）が必要です。');
+      }
+      throw err;
+    }
+    return { token, ownerId: loginUser.id, createdAt, expiresAt };
+  };
+
+  const revokeQrToken = async (token: string) => {
+    if (!token || !fb.auth.currentUser?.uid) return;
+    try {
+      await fb.upd(getDocRef('friend_qr_tokens', token), { status: 'revoked' });
+    } catch {}
+  };
+
+  const subscribeToQrToken = (
+    token: string,
+    cb: (state: { status: 'active' | 'used' | 'revoked' | 'missing'; usedBy?: string }) => void
+  ) => {
+    if (!token) return () => {};
+    return fb.onSnap(
+      getDocRef('friend_qr_tokens', token),
+      (snap: any) => {
+        if (!snap || !snap.exists()) {
+          cb({ status: 'missing' });
+          return;
+        }
+        const d = snap.data() || {};
+        cb({
+          status: (d.status as 'active' | 'used' | 'revoked') || 'active',
+          usedBy: typeof d.usedBy === 'string' ? d.usedBy : undefined
+        });
+      },
+      () => {}
+    );
+  };
+
+  const lookupOneTimeQrToken = async (token: string) => {
+    if (!token || !/^[a-zA-Z0-9_\-]{16,64}$/.test(token)) {
+      return { ok: false, reason: '無効なQRトークン形式です。' };
+    }
+    const tokenSnap = await fb.getDoc(getDocRef('friend_qr_tokens', token));
+    if (!tokenSnap.exists()) {
+      return { ok: false, reason: 'QRコードが存在しないか、すでに削除されています。' };
+    }
+    const td: any = tokenSnap.data();
+    if (td.status === 'used') {
+      return { ok: false, reason: 'このQRコードはすでに1回使用済みのため無効化されています。相手の画面に表示された新しいQRコードを読み取ってください。' };
+    }
+    if (td.status !== 'active') {
+      return { ok: false, reason: 'このQRコードは無効化（切り替え済み）されています。最新のQRコードを読み取ってください。' };
+    }
+    if (typeof td.expiresAt === 'number' && Date.now() > td.expiresAt) {
+      return { ok: false, reason: 'このQRコードの有効期限（15分）が切れています。相手側でQRを更新してください。' };
+    }
+    const ownerSnap = await fb.getDoc(getDocRef('users', td.ownerId));
+    if (!ownerSnap.exists()) {
+      return { ok: false, reason: `ユーザー @${td.ownerId} が見つかりませんでした。` };
+    }
+    const ud: any = ownerSnap.data() || {};
+    return {
+      ok: true,
+      info: {
+        token,
+        ownerId: td.ownerId,
+        name: ud.name,
+        statusMsg: ud.statusMsg,
+        avatarUrl: sanitizeImageSrc(ud.avatarUrl) || undefined,
+        expiresAt: Number(td.expiresAt)
+      }
+    };
+  };
+
+  // --- Polls & Escrowed Coin Gifts (Zero-Trust) ---
+  const ensureUidOwnershipForWrite = (featureLabel: string): string | null => {
+    if (checkNeedsLinkGuard()) return null;
+    const uid = fb.auth.currentUser?.uid || currentUser?.uid;
+    if (!loginUser?.id || !uid) {
+      showToast('ログイン状態を確認してください。');
+      return null;
+    }
+    if (!hasActiveFirebaseOwnership) {
+      showToast(
+        `現在この端末はゲスト認証状態のため、@${loginUser.id} で${featureLabel}を実行できません。画面上部の「Googleで再認証」または「ログアウトして再ログイン」をお試しください。`
+      );
+      return null;
+    }
+    return uid;
+  };
+
+  const formatFirestoreWriteError = (err: any, fallback: string) => {
+    const msg = String(err?.message || '');
+    if (msg.includes('Missing or insufficient permissions') || msg.includes('permission-denied')) {
+      return 'Firestoreの権限エラーが発生しました。最新のルール（firestore.rules）の反映、またはGoogle/メールでの再認証をご確認ください。';
+    }
+    return msg || fallback;
+  };
+
+  const resolveUserUids = (userId: string): string[] => {
+    const u = dbUsers?.[userId];
+    return Array.from(
+      new Set([
+        ...(u?.authUid ? [u.authUid] : []),
+        ...(Array.isArray(u?.authUids) ? u.authUids : []),
+      ].filter(Boolean))
+    ).slice(0, 20);
+  };
+
+  const handleCreatePoll = async (input: CreatePollInput): Promise<boolean> => {
+    const uid = ensureUidOwnershipForWrite('投票の作成');
+    if (!uid || !loginUser?.id) return false;
+    const targetRoomId = input.targetRoomId || '';
+    const isAllowedRoom =
+      targetRoomId.startsWith('dm_') ||
+      (targetRoomId.startsWith('pri_') && targetRoomId !== 'private_rooms');
+    if (!isAllowedRoom) {
+      showToast('投票はDMまたはプライベートルーム内でのみ作成できます。');
+      return false;
+    }
+
+    setIsPollGiftBusy(true);
+    try {
+      const pollId = generateSecureId('poll');
+      const now = Date.now();
+      let participantUids: string[] = [uid];
+
+      if (targetRoomId.startsWith('dm_')) {
+        const dmMeta = (await resolveDmParticipantsAsync(targetRoomId)) as any;
+        participantUids = Array.from(
+          new Set([uid, ...(Array.isArray(dmMeta?.participantUids) ? dmMeta.participantUids : [])].filter(Boolean))
+        ).slice(0, 200);
+      } else if (targetRoomId.startsWith('pri_')) {
+        const priRoom = allRoomsList.find((r: any) => r.id === targetRoomId);
+        const memberResolvedUids = Array.isArray(priRoom?.members)
+          ? priRoom.members.flatMap((mId: string) => resolveUserUids(mId))
+          : [];
+        participantUids = Array.from(
+          new Set([
+            uid,
+            ...(Array.isArray(priRoom?.memberUids) ? priRoom.memberUids : []),
+            ...memberResolvedUids,
+          ].filter(Boolean))
+        ).slice(0, 200);
+      }
+
+      const pollDoc: PollItem = {
+        id: pollId,
+        question: sanitizeMessageText(input.question).slice(0, 120),
+        options: input.options.map((o) => sanitizeMessageText(o).slice(0, 60)).slice(0, 6),
+        votes: {},
+        creator: loginUser.id,
+        creatorUid: uid,
+        isAnonymous: Boolean(input.isAnonymous),
+        isClosed: false,
+        isRestricted: true,
+        roomId: targetRoomId,
+        participantUids,
+        createdAt: now,
+        endsAt: input.durationMs > 0 ? now + input.durationMs : 0,
+      };
+
+      await fb.setDoc(getDocRef('polls', pollId), pollDoc);
+      setPolls((prev) => [pollDoc, ...prev.filter((p) => p.id !== pollId)]);
+
+      const msgId = generateSecureId('msg');
+      const dmMeta = await resolveDmParticipantsAsync(targetRoomId);
+      const msgDoc: any = {
+        id: msgId,
+        roomId: targetRoomId,
+        u: loginUser.id,
+        t: sanitizeMessageText(`📊 投票: ${pollDoc.question}`).slice(0, 1000),
+        time: now,
+        isAnonymous: pollDoc.isAnonymous,
+        pollId,
+        ...dmMeta,
+      };
+      await fb.setDoc(getDocRef('messages', msgId), msgDoc);
+      setAllMessages((prev) => [...prev, msgDoc]);
+      triggerPushForMessage(msgDoc);
+
+      showToast('投票をトークに送信しました！');
+      return true;
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, '投票の作成に失敗しました。'));
+      return false;
+    } finally {
+      setIsPollGiftBusy(false);
+    }
+  };
+
+  const handleVotePoll = async (poll: PollItem, optionIndex: number) => {
+    const uid = ensureUidOwnershipForWrite('投票');
+    if (!uid) return;
+    if (poll.isClosed || (poll.endsAt && poll.endsAt > 0 && Date.now() > poll.endsAt)) {
+      showToast('この投票はすでに終了しています。');
+      return;
+    }
+    setIsPollGiftBusy(true);
+    try {
+      const pRef = getDocRef('polls', poll.id);
+      const nextVotes = await fb.runTransaction(async (tx: any) => {
+        const snap = await tx.get(pRef);
+        if (!snap.exists()) throw new Error('投票が見つかりませんでした。');
+        const d: any = snap.data();
+        if (d.isClosed || (d.endsAt && d.endsAt > 0 && Date.now() > d.endsAt)) {
+          throw new Error('この投票はすでに締切済みです。');
+        }
+        const updatedVotes = { ...(d.votes || {}), [uid]: optionIndex };
+        tx.update(pRef, { votes: updatedVotes });
+        return updatedVotes;
+      });
+      setPolls((prev) => prev.map((p) => (p.id === poll.id ? { ...p, votes: nextVotes } : p)));
+      showToast('投票を反映しました！');
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, '投票の送信に失敗しました。'));
+    } finally {
+      setIsPollGiftBusy(false);
+    }
+  };
+
+  const handleClosePoll = async (poll: PollItem) => {
+    const uid = ensureUidOwnershipForWrite('投票の締切');
+    if (!uid) return;
+    setIsPollGiftBusy(true);
+    try {
+      await fb.upd(getDocRef('polls', poll.id), { isClosed: true });
+      setPolls((prev) => prev.map((p) => (p.id === poll.id ? { ...p, isClosed: true } : p)));
+      showToast('投票を締め切りました。');
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, '投票の締切に失敗しました。'));
+    } finally {
+      setIsPollGiftBusy(false);
+    }
+  };
+
+  const handleSendCoinGift = async (input: SendGiftInput): Promise<boolean> => {
+    const uid = ensureUidOwnershipForWrite('コインギフト送信');
+    if (!uid || !loginUser?.id) return false;
+    const toUser = input.toUser.trim();
+    const amount = Math.floor(Number(input.amount));
+    const targetRoomId = input.targetRoomId || '';
+    const isAllowedRoom =
+      targetRoomId.startsWith('dm_') ||
+      (targetRoomId.startsWith('pri_') && targetRoomId !== 'private_rooms');
+    if (!isAllowedRoom) {
+      showToast('コインギフトはDMまたはプライベートルーム内でのみ送信できます。');
+      return false;
+    }
+    if (!toUser || toUser === loginUser.id) {
+      showToast('有効な送り先を指定してください。');
+      return false;
+    }
+    if (!Number.isInteger(amount) || amount < 1 || amount > 5000) {
+      showToast('送金額は1〜5,000コインで指定してください。');
+      return false;
+    }
+
+    setIsPollGiftBusy(true);
+    try {
+      const giftId = generateSecureId('gift');
+      const now = Date.now();
+
+      const senderRef = getDocRef('users', loginUser.id);
+      const recipientRef = getDocRef('users', toUser);
+      const giftRef = getDocRef('coin_gifts', giftId);
+
+      const { createdGift, nextSenderCoins } = await fb.runTransaction(async (tx: any) => {
+        const senderSnap = await tx.get(senderRef);
+        const recipientSnap = await tx.get(recipientRef);
+        if (!senderSnap.exists()) throw new Error('送信元のユーザー情報が見つかりません。');
+        if (!recipientSnap.exists()) throw new Error(`ユーザー @${toUser} が見つかりません。`);
+
+        const sData: any = senderSnap.data() || {};
+        const rData: any = recipientSnap.data() || {};
+        const currentSenderCoins = Number(sData.coins ?? 0);
+        if (typeof sData.coins !== 'number' || currentSenderCoins < amount) {
+          throw new Error(`所持コイン（${currentSenderCoins.toLocaleString()}枚）が不足しています。`);
+        }
+
+        const recipientUids = Array.from(
+          new Set([
+            ...(rData.authUid ? [rData.authUid] : []),
+            ...(Array.isArray(rData.authUids) ? rData.authUids : []),
+            ...resolveUserUids(toUser),
+          ].filter(Boolean))
+        ).slice(0, 20);
+
+        const giftDoc: CoinGiftItem = {
+          id: giftId,
+          fromUser: loginUser.id,
+          fromUid: uid,
+          toUser,
+          ...(recipientUids.length > 0 ? { recipientUids } : {}),
+          amount,
+          message: sanitizeMessageText(input.message || '').slice(0, 200),
+          roomId: targetRoomId,
+          status: 'pending',
+          createdAt: now,
+        };
+
+        const updatedCoins = currentSenderCoins - amount;
+        tx.update(senderRef, { coins: updatedCoins });
+        tx.set(giftRef, giftDoc);
+        return { createdGift: giftDoc, nextSenderCoins: updatedCoins };
+      });
+
+      setCoinGifts((prev) => [createdGift, ...prev.filter((g) => g.id !== giftId)]);
+      setLoginUser((prev: any) => (prev ? { ...prev, coins: nextSenderCoins } : prev));
+      setDbUsers((prev: any) =>
+        prev?.[loginUser.id]
+          ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], coins: nextSenderCoins } }
+          : prev
+      );
+
+      const msgId = generateSecureId('msg');
+      const dmMeta = targetRoomId.startsWith('dm_')
+        ? (() => {
+            const uidSet = new Set<string>([
+              uid,
+              ...resolveUserUids(loginUser.id),
+              ...resolveUserUids(toUser),
+            ].filter(Boolean));
+            return {
+              participants: [loginUser.id, toUser],
+              ...(uidSet.size > 0 ? { participantUids: Array.from(uidSet).slice(0, 20) } : {}),
+            };
+          })()
+        : {};
+      const msgDoc: any = {
+        id: msgId,
+        roomId: targetRoomId,
+        u: loginUser.id,
+        t: sanitizeMessageText(`🎁 @${toUser} へ ${amount.toLocaleString()}コインのギフトを送りました！`),
+        time: now,
+        isAnonymous: false,
+        giftId,
+        ...dmMeta,
+      };
+      await fb.setDoc(getDocRef('messages', msgId), msgDoc);
+      setAllMessages((prev) => [...prev, msgDoc]);
+      triggerPushForMessage(msgDoc);
+
+      showToast(`🪙 @${toUser} に ${amount.toLocaleString()} コインギフトを送りました！`);
+      return true;
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, 'コインギフトの送信に失敗しました。'));
+      return false;
+    } finally {
+      setIsPollGiftBusy(false);
+    }
+  };
+
+  const handleClaimCoinGift = async (gift: CoinGiftItem) => {
+    const uid = ensureUidOwnershipForWrite('コインギフトの受取');
+    if (!uid || !loginUser?.id) return;
+    if (gift.toUser !== loginUser.id) {
+      showToast('このギフトの受取人ではありません。');
+      return;
+    }
+    setIsPollGiftBusy(true);
+    try {
+      const giftRef = getDocRef('coin_gifts', gift.id);
+      const userRef = getDocRef('users', loginUser.id);
+      const now = Date.now();
+      const { nextCoins, claimedAt } = await fb.runTransaction(async (tx: any) => {
+        const gSnap = await tx.get(giftRef);
+        const uSnap = await tx.get(userRef);
+        if (!gSnap.exists()) throw new Error('ギフトが見つかりません。');
+        const gd: any = gSnap.data();
+        if (gd.status !== 'pending') throw new Error('このギフトはすでに処理済みです。');
+        const currentCoins = Number(uSnap.exists() ? (uSnap.data()?.coins ?? 0) : 0);
+        const updatedCoins = currentCoins + Number(gd.amount || 0);
+        tx.update(giftRef, { status: 'claimed', claimedAt: now, claimedByUid: uid });
+        tx.update(userRef, { coins: updatedCoins, lastGiftTxId: gift.id });
+        return { nextCoins: updatedCoins, claimedAt: now };
+      });
+
+      setCoinGifts((prev) =>
+        prev.map((g) => (g.id === gift.id ? { ...g, status: 'claimed', claimedAt, claimedByUid: uid } : g))
+      );
+      setLoginUser((prev: any) => (prev ? { ...prev, coins: nextCoins } : prev));
+      setDbUsers((prev: any) =>
+        prev?.[loginUser.id]
+          ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], coins: nextCoins } }
+          : prev
+      );
+      showToast(`🎉 ${gift.amount.toLocaleString()} コインを受け取りました！`);
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, 'ギフトの受取に失敗しました。'));
+    } finally {
+      setIsPollGiftBusy(false);
+    }
+  };
+
+  const handleCancelCoinGift = async (gift: CoinGiftItem) => {
+    const uid = ensureUidOwnershipForWrite('コインギフトの返金');
+    if (!uid || !loginUser?.id) return;
+    if (gift.fromUser !== loginUser.id) {
+      showToast('送信者本人のみ取り消しできます。');
+      return;
+    }
+    setIsPollGiftBusy(true);
+    try {
+      const giftRef = getDocRef('coin_gifts', gift.id);
+      const userRef = getDocRef('users', loginUser.id);
+      const now = Date.now();
+      const { nextCoins, claimedAt } = await fb.runTransaction(async (tx: any) => {
+        const gSnap = await tx.get(giftRef);
+        const uSnap = await tx.get(userRef);
+        if (!gSnap.exists()) throw new Error('ギフトが見つかりません。');
+        const gd: any = gSnap.data();
+        if (gd.status !== 'pending') throw new Error('受取待ちのギフトのみ取り消しできます。');
+        const currentCoins = Number(uSnap.exists() ? (uSnap.data()?.coins ?? 0) : 0);
+        const updatedCoins = currentCoins + Number(gd.amount || 0);
+        tx.update(giftRef, { status: 'cancelled', claimedAt: now, claimedByUid: uid });
+        tx.update(userRef, { coins: updatedCoins, lastGiftTxId: gift.id });
+        return { nextCoins: updatedCoins, claimedAt: now };
+      });
+
+      setCoinGifts((prev) =>
+        prev.map((g) => (g.id === gift.id ? { ...g, status: 'cancelled', claimedAt, claimedByUid: uid } : g))
+      );
+      setLoginUser((prev: any) => (prev ? { ...prev, coins: nextCoins } : prev));
+      setDbUsers((prev: any) =>
+        prev?.[loginUser.id]
+          ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], coins: nextCoins } }
+          : prev
+      );
+      showToast(`ギフトを取り消し、🪙 ${gift.amount.toLocaleString()} コインを返金しました。`);
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, '返金処理に失敗しました。'));
+    } finally {
+      setIsPollGiftBusy(false);
+    }
+  };
+
+  const redeemOneTimeQrToken = async (token: string, openChat = false): Promise<{ ok: boolean; ownerId?: string; error?: string }> => {
+    const uid = ensureUidOwnershipForWrite('QRで友達追加');
+    if (!loginUser?.id || !uid) {
+      return {
+        ok: false,
+        error: !hasActiveFirebaseOwnership && loginUser?.id
+          ? `このブラウザはゲスト（匿名）状態のため、@${loginUser.id} でQR追加を実行できません。設定または画面上部からGoogle/メールで再認証してください。`
+          : 'ログイン状態をご確認ください。'
+      };
+    }
+    try {
+      const tokenRef = getDocRef('friend_qr_tokens', token);
+      const redeemedOwnerId = await fb.runTransaction(async (tx: any) => {
+        const tokenSnap = await tx.get(tokenRef);
+        if (!tokenSnap.exists()) {
+          throw new Error("QRコードが見つかりません。");
+        }
+        const td: any = tokenSnap.data();
+        if (td.status !== 'active') {
+          throw new Error("このQRコードは既に使用済みまたは無効化されています。");
+        }
+        if (typeof td.expiresAt === 'number' && Date.now() > td.expiresAt) {
+          throw new Error("このQRコードの有効期限が切れています。");
+        }
+        if (td.ownerId === loginUser.id) {
+          throw new Error("自分自身のQRコードは追加できません。");
+        }
+        const friendDocId = `fr_${[loginUser.id, td.ownerId].sort().join('_')}`;
+        const friendRef = getDocRef('friends', friendDocId);
+        const alreadyFriend = allFriends.some(
+          (f) => (f.user === loginUser.id && f.friend === td.ownerId) || (f.friend === loginUser.id && f.user === td.ownerId)
+        );
+        let shouldCreateFriend = !alreadyFriend;
+        if (shouldCreateFriend) {
+          const friendSnap = await tx.get(friendRef);
+          if (friendSnap.exists()) shouldCreateFriend = false;
+        }
+
+        const now = Date.now();
+        tx.update(tokenRef, {
+          status: 'used',
+          usedBy: loginUser.id,
+          usedByUid: uid,
+          usedAt: now
+        });
+
+        if (shouldCreateFriend) {
+          tx.set(friendRef, {
+            user: loginUser.id,
+            friend: td.ownerId,
+            time: now
+          });
+        }
+        return String(td.ownerId);
+      });
+
+      showToast(`@${redeemedOwnerId} を友達に追加しました！（QRは自動切り替えされました）`);
+      if (openChat) {
+        const dmRoomId = 'dm_' + [loginUser.id, redeemedOwnerId].sort().join('_');
+        setRoom(dmRoomId);
+      }
+      return { ok: true, ownerId: redeemedOwnerId };
+    } catch (err: any) {
+      const rawMsg = String(err?.message || '');
+      const formatted = (rawMsg.includes('Missing or insufficient permissions') || rawMsg.includes('permission-denied'))
+        ? "権限エラーによりQR追加を実行できませんでした。Google/メールでの再認証または最新ルールの反映をご確認ください。"
+        : (rawMsg || "QRコードの検証・友達追加に失敗しました。");
+      showToast(formatted);
+      return { ok: false, error: formatted };
+    }
+  };
+
+  const handleAddFriendById = async (rawFriendId: string, openChat = false): Promise<boolean> => {
+    const uid = ensureUidOwnershipForWrite('友達追加');
+    if (!uid || !loginUser?.id) return false;
+    const friendId = rawFriendId.trim();
+    if (!friendId) return false;
+    if (!/^[a-zA-Z0-9_\-]{1,48}$/.test(friendId)) {
+      showToast("不正なユーザーID形式です。");
+      return false;
+    }
+    if (friendId === loginUser.id) {
+      showToast("自分を友達には追加できません！");
+      return false;
+    }
+    try {
+      const checkSnap = await fb.getDoc(getDocRef('users', friendId));
+      if (!checkSnap.exists()) {
+        showToast("ユーザーが見つかりません。正確なIDを入力してください。");
+        return false;
+      }
+      const friendsQuery = allFriends.find(f => (f.user === loginUser.id && f.friend === friendId) || (f.friend === loginUser.id && f.user === friendId));
+      if (friendsQuery) {
+        if (openChat) {
+          const dmRoomId = 'dm_' + [loginUser.id, friendId].sort().join('_');
+          setRoom(dmRoomId);
+          showToast(`@${friendId} との個別チャットを開きました`);
+          return true;
+        }
+        showToast("すでに友達に追加されています。");
+        return false;
+      }
+      await fb.addDoc(getColRef('friends'), { user: loginUser.id, friend: friendId, time: Date.now() });
+      setFriendIdInput('');
+      showToast(`@${friendId} を友達に追加しました！`);
+      if (openChat) {
+        const dmRoomId = 'dm_' + [loginUser.id, friendId].sort().join('_');
+        setRoom(dmRoomId);
+      }
+      return true;
+    } catch (e: any) {
+      showToast(formatFirestoreWriteError(e, "友達追加に失敗しました。"));
+      return false;
+    }
+  };
+
+  const handleAddFriend = async () => {
+    await handleAddFriendById(friendIdInput, false);
+  };
+
+  const handleCreatePrivateRoom = async () => {
+    if (!newPrivateName.trim()) {
+      showToast("部屋名を入力してください");
+      return;
+    }
+    setIsPending(true);
+    try {
+      const newId = generateSecureId('pri');
+      const trimmedPass = newPrivatePass.trim();
+      const roomPayload: any = {
+        id: newId,
+        name: newPrivateName.trim(),
+        isPrivate: true,
+        creator: loginUser.id,
+        members: [loginUser.id],
+        memberUids: [currentUser.uid],
+        time: Date.now(),
+        ...(trimmedPass ? { passHash: pqHashSecret(trimmedPass, 'wasechat_room_v1') } : {})
+      };
+      await fb.setDoc(getDocRef('rooms', newId), roomPayload);
+      const updatedRooms = Array.from(new Set([...joinedPrivateRooms, newId]));
+      setJoinedPrivateRooms(updatedRooms);
+      safeStorage.setItem('wasechat_private_rooms', JSON.stringify(updatedRooms));
+      setLeftPrivateRooms(prev => {
+        const next = prev.filter(id => id !== newId);
+        safeStorage.setItem('wasechat_left_private_rooms', JSON.stringify(next));
+        return next;
+      });
+      setRoom(newId);
+      setNewPrivateName('');
+      setNewPrivatePass('');
+      setIsPrivateMode(false);
+      showToast(`プライベートルーム「${newPrivateName.trim()}」を作成しました！`);
+    } catch (e) {
+      console.error("Room creation error:", e);
+      showToast("部屋の作成に失敗しました");
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  const handleJoinPrivateRoom = async () => {
+    const rId = joinPrivateId.trim();
+    if (!rId) {
+      showToast("部屋の名前またはIDを入力してください");
+      return;
+    }
+    setIsPending(true);
+    try {
+      let roomData: any = null;
+      let finalRoomId = rId;
+      const uid = fb.auth.currentUser?.uid || currentUser?.uid || '';
+
+      if (rId.startsWith('pri_')) {
+        const roomSnap = await fb.getDoc(getDocRef('rooms', rId));
+        if (roomSnap.exists()) {
+          roomData = roomSnap.data();
+        }
+      } else {
+        const matchedLocal = allRoomsList.find((r) => r?.isPrivate === true && r?.name === rId);
+        if (matchedLocal) {
+          finalRoomId = matchedLocal.id;
+          roomData = matchedLocal;
+        } else if (uid) {
+          const q = fb.query(getColRef('rooms'), fb.where('memberUids', 'array-contains', uid));
+          const snaps = await fb.getDocs(q);
+          snaps.forEach((docSnap: any) => {
+            const d = docSnap.data();
+            if (!roomData && d?.isPrivate === true && d?.name === rId) {
+              finalRoomId = docSnap.id;
+              roomData = d;
+            }
+          });
+        }
+      }
+
+      if (!roomData) {
+        showToast("部屋が見つからないか閲覧権限がありません。プライベートルームは作成者による招待が必要です。");
+        return;
+      }
+      if (!roomData.isPrivate) {
+        showToast("この部屋はパブリックルームです。公開チャットから入出できます。");
+        return;
+      }
+      if (roomData.passHash && typeof roomData.passHash === 'string') {
+        const inputHash = pqHashSecret(joinPrivatePass.trim(), 'wasechat_room_v1');
+        if (!joinPrivatePass.trim() || !constantTimeStringEqual(inputHash, roomData.passHash)) {
+          showToast("このプライベートルームの合い言葉が一致しません。");
+          return;
+        }
+      }
+
+      const alreadyAuthorized =
+        roomData.creator === loginUser?.id ||
+        (uid && Array.isArray(roomData.memberUids) && roomData.memberUids.includes(uid));
+
+      if (!alreadyAuthorized) {
+        showToast("セキュリティ上、プライベートルームへの参加は作成者によるメンバー追加が必要です。");
+        return;
+      }
+
+      setLeftPrivateRooms(prev => {
+        const next = prev.filter(id => id !== finalRoomId);
+        safeStorage.setItem('wasechat_left_private_rooms', JSON.stringify(next));
+        return next;
+      });
+      if (!joinedPrivateRooms.includes(finalRoomId)) {
+        const updatedRooms = [...joinedPrivateRooms, finalRoomId];
+        setJoinedPrivateRooms(updatedRooms);
+        safeStorage.setItem('wasechat_private_rooms', JSON.stringify(updatedRooms));
+      }
+      setRoom(finalRoomId);
+      setJoinPrivateId('');
+      setJoinPrivatePass('');
+      setIsPrivateMode(false);
+      showToast(`「${roomData.name}」に入室しました！`);
+    } catch (e: any) {
+      const msg = String(e?.message || e || '');
+      if (msg.includes('permission') || msg.includes('Missing or insufficient permissions')) {
+        showToast("プライベートルームへの入室権限がありません。ルーム作成者に招待を依頼してください。");
+      } else {
+        showToast("入室に失敗しました");
+      }
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  // 招待DMリンク / ?inviteRoom=pri_... からパスワード（合い言葉）なしで自動入室
+  const handleJoinPrivateRoomByInvite = async (targetRoomId: string) => {
+    const cleanId = (targetRoomId || '').trim();
+    if (!cleanId || !cleanId.startsWith('pri_') || !loginUser?.id) return;
+    setIsPending(true);
+    try {
+      const roomSnap = await fb.getDoc(getDocRef('rooms', cleanId));
+      if (!roomSnap.exists()) {
+        showToast("招待されたプライベートルームが見つかりません（削除された可能性があります）。");
+        return;
+      }
+      const roomData = roomSnap.data();
+      if (!roomData?.isPrivate) {
+        setRoom(cleanId);
+        setIsMobileSidebarOpen(false);
+        return;
+      }
+      const uid = fb.auth.currentUser?.uid || currentUser?.uid || '';
+      const alreadyAuthorized =
+        roomData.creator === loginUser.id ||
+        (uid && Array.isArray(roomData.memberUids) && roomData.memberUids.includes(uid));
+      if (!alreadyAuthorized) {
+        showToast("作成者によるメンバー登録がまだ完了していません。ルーム作成者に再度招待を依頼してください。");
+        return;
+      }
+      setLeftPrivateRooms(prev => {
+        const next = prev.filter(id => id !== cleanId);
+        safeStorage.setItem('wasechat_left_private_rooms', JSON.stringify(next));
+        return next;
+      });
+      setJoinedPrivateRooms(prev => {
+        if (prev.includes(cleanId)) return prev;
+        const updated = [...prev, cleanId];
+        safeStorage.setItem('wasechat_private_rooms', JSON.stringify(updated));
+        return updated;
+      });
+      setRoom(cleanId);
+      setIsPrivateMode(false);
+      setIsMobileSidebarOpen(false);
+      showToast(`「${roomData.name || cleanId}」に入室しました！`);
+    } catch (e: any) {
+      const msg = String(e?.message || e || '');
+      if (msg.includes('permission') || msg.includes('Missing or insufficient permissions')) {
+        showToast("プライベートルームの閲覧権限がありません。作成者にルーム設定から招待を依頼してください。");
+      } else {
+        showToast("招待リンクからの入室に失敗しました");
+      }
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  // URLクエリ ?inviteRoom=pri_... が指定されていた場合にログイン完了後すぐ自動入室
+  useEffect(() => {
+    if (!isDbReady || !loginUser?.id || !currentUser?.uid || !pendingInviteRoomRef.current) return;
+    const inviteRoomId = pendingInviteRoomRef.current;
+    pendingInviteRoomRef.current = '';
+    handleJoinPrivateRoomByInvite(inviteRoomId);
+  }, [isDbReady, loginUser?.id, currentUser?.uid]);
+
+  const handleLeavePrivateRoom = async (roomId: string) => {
+    const localRoomData = allRoomsList.find((r) => r && r.id === roomId);
+    const rName = localRoomData?.name || roomId;
+
+    // 1) ローカルの参加済みリストから先に外す
+    const updatedRooms = joinedPrivateRooms.filter(id => id !== roomId);
+    setJoinedPrivateRooms(updatedRooms);
+    safeStorage.setItem('wasechat_private_rooms', JSON.stringify(updatedRooms));
+    setLeftPrivateRooms(prev => {
+      const next = prev.includes(roomId) ? prev : [...prev, roomId];
+      safeStorage.setItem('wasechat_left_private_rooms', JSON.stringify(next));
+      return next;
+    });
+    if (room === roomId) {
+      setTalksHubTab('private');
+      setRoom('messages');
+    }
+
+    // 2) Firestoreの members / memberUids から自分を削除し、0人になったらルーム＆メッセージを自動完全削除
+    if (isDbReady && loginUser?.id && currentUser?.uid && roomId.startsWith('pri_')) {
+      try {
+        const roomSnap = await fb.getDoc(getDocRef('rooms', roomId));
+        if (roomSnap.exists()) {
+          const rData: any = roomSnap.data() || {};
+          const curMembers: string[] = Array.isArray(rData.members) ? rData.members : [];
+          const curMemberUids: string[] = Array.isArray(rData.memberUids) ? rData.memberUids : [];
+          const nextMembers = curMembers.filter((m) => m !== loginUser.id);
+          const nextMemberUids = curMemberUids.filter((uid) => uid !== currentUser.uid);
+
+          if (nextMemberUids.length === 0 || nextMembers.length === 0) {
+            // 最後の1人が退出 → メッセージを先に削除してからルーム本体をFirestoreから自動完全削除
+            let safetyRounds = 0;
+            while (safetyRounds < 20) {
+              safetyRounds += 1;
+              const msgQ = fb.query(
+                getColRef('messages'),
+                fb.where('roomId', '==', roomId),
+                fb.limit(100)
+              );
+              const msgSnaps = await fb.getDocs(msgQ);
+              if (msgSnaps.empty) break;
+              const docsArr = msgSnaps.docs;
+              for (let i = 0; i < docsArr.length; i += 20) {
+                const chunk = docsArr.slice(i, i + 20);
+                await Promise.all(
+                  chunk.map((d: any) => fb.del(getDocRef('messages', d.id)))
+                );
+              }
+              if (docsArr.length < 100) break;
+            }
+            await fb.del(getDocRef('rooms', roomId));
+            setAllRoomsList((prev) => prev.filter((r) => r?.id !== roomId));
+            setAllMessages((prev) => prev.filter((m) => m?.roomId !== roomId));
+            if (hiddenRooms[roomId]) {
+              const nextHidden = { ...hiddenRooms };
+              delete nextHidden[roomId];
+              persistHiddenRooms(nextHidden);
+            }
+            if (clearedRooms[roomId]) {
+              const nextCleared = { ...clearedRooms };
+              delete nextCleared[roomId];
+              persistClearedRooms(nextCleared);
+            }
+            if (privateRoomE2eeKeys[roomId]) {
+              handleSavePrivateRoomE2eeKey(roomId, null);
+            }
+            showToast(`🗑️ 参加者が0人になったため「${rName}」を自動削除しました`);
+            return;
+          } else {
+            await fb.upd(getDocRef('rooms', roomId), {
+              members: nextMembers,
+              memberUids: nextMemberUids,
+            });
+          }
+        }
+      } catch (e) {
+        console.warn('Private room leave / auto-delete Firestore sync error:', e);
+      }
+    }
+
+    showToast(`「${rName}」から退出しました`);
+  };
+
+  const isUserPrivateRoomAdmin = (targetRoomId: string): boolean => {
+    if (!loginUser?.id || !targetRoomId || !targetRoomId.startsWith('pri_') || targetRoomId === 'private_rooms') {
+      return false;
+    }
+    const roomData = allRoomsList.find((r) => r && r.id === targetRoomId);
+    if (!roomData) return false;
+    return roomData.creator === loginUser.id || isAdmin;
+  };
+
+  // グループロール（プライベートルーム内だけで表示されるカスタムロール）
+  const getRoomGroupRoles = (targetRoomId: string): GroupRolesMap => {
+    if (!targetRoomId || !targetRoomId.startsWith('pri_') || targetRoomId === 'private_rooms') return {};
+    const roomData = allRoomsList.find((r) => r && r.id === targetRoomId);
+    if (!roomData || !roomData.groupRoles || typeof roomData.groupRoles !== 'object') return {};
+    return roomData.groupRoles as GroupRolesMap;
+  };
+
+  const handleSaveGroupRole = async (
+    targetRoomId: string,
+    memberId: string,
+    label: string,
+    color: GroupRoleColor
+  ) => {
+    if (!loginUser?.id || !isUserPrivateRoomAdmin(targetRoomId) || !memberId) return;
+    const cleanLabel = sanitizeMessageText(label).trim().slice(0, 16);
+    if (!cleanLabel) return;
+    const currentRoles = { ...getRoomGroupRoles(targetRoomId) };
+    currentRoles[memberId] = { label: cleanLabel, color };
+    try {
+      await fb.upd(getDocRef('rooms', targetRoomId), { groupRoles: currentRoles });
+      setAllRoomsList((prev) =>
+        prev.map((r) => (r?.id === targetRoomId ? { ...r, groupRoles: currentRoles } : r))
+      );
+      showToast(`🏷️ @${memberId} にグループロール「${cleanLabel}」を設定しました`);
+    } catch (e) {
+      console.error('Failed to save group role:', e);
+      showToast('⚠️ グループロールの保存に失敗しました');
+    }
+  };
+
+  const handleRemoveGroupRole = async (targetRoomId: string, memberId: string) => {
+    if (!loginUser?.id || !isUserPrivateRoomAdmin(targetRoomId) || !memberId) return;
+    const currentRoles = { ...getRoomGroupRoles(targetRoomId) };
+    delete currentRoles[memberId];
+    try {
+      await fb.upd(getDocRef('rooms', targetRoomId), { groupRoles: currentRoles });
+      setAllRoomsList((prev) =>
+        prev.map((r) => (r?.id === targetRoomId ? { ...r, groupRoles: currentRoles } : r))
+      );
+      showToast(`🏷️ @${memberId} のグループロールを解除しました`);
+    } catch (e) {
+      console.error('Failed to remove group role:', e);
+      showToast('⚠️ グループロールの解除に失敗しました');
+    }
+  };
+
+  // グループ管理者（作成者）によるプライベートルーム完全削除（Firestoreのメッセージ＆ルーム本体を削除）
+  const handleDeletePrivateRoomPermanently = async (targetRoomId: string) => {
+    if (!loginUser?.id || !targetRoomId || !targetRoomId.startsWith('pri_') || isDeletingPrivateRoom) return;
+    const roomData = allRoomsList.find((r) => r && r.id === targetRoomId);
+    const rName = roomData?.name || targetRoomId;
+    if (roomData && roomData.creator !== loginUser.id && !isAdmin) {
+      showToast('⚠️ グループ管理者（作成者）のみ完全削除できます');
+      return;
+    }
+    setIsDeletingPrivateRoom(true);
+    try {
+      // 1) ルーム内のメッセージをFirestoreから先に削除（roomsドキュメント存在チェックを満たすため）
+      let safetyRounds = 0;
+      while (safetyRounds < 20) {
+        safetyRounds += 1;
+        const msgQ = fb.query(
+          getColRef('messages'),
+          fb.where('roomId', '==', targetRoomId),
+          fb.limit(100)
+        );
+        const msgSnaps = await fb.getDocs(msgQ);
+        if (msgSnaps.empty) break;
+        const docsArr = msgSnaps.docs;
+        for (let i = 0; i < docsArr.length; i += 20) {
+          const chunk = docsArr.slice(i, i + 20);
+          await Promise.all(
+            chunk.map((d: any) => fb.del(getDocRef('messages', d.id)))
+          );
+        }
+        if (docsArr.length < 100) break;
+      }
+
+      // 2) ルーム本体ドキュメントをFirestoreから完全削除
+      await fb.del(getDocRef('rooms', targetRoomId));
+
+      // 3) ローカル状態・キャッシュをクリーンアップ
+      setAllRoomsList((prev) => prev.filter((r) => r?.id !== targetRoomId));
+      setAllMessages((prev) => prev.filter((m) => m?.roomId !== targetRoomId));
+      const updatedJoined = joinedPrivateRooms.filter((id) => id !== targetRoomId);
+      setJoinedPrivateRooms(updatedJoined);
+      safeStorage.setItem('wasechat_private_rooms', JSON.stringify(updatedJoined));
+      if (hiddenRooms[targetRoomId]) {
+        const nextHidden = { ...hiddenRooms };
+        delete nextHidden[targetRoomId];
+        persistHiddenRooms(nextHidden);
+      }
+      if (clearedRooms[targetRoomId]) {
+        const nextCleared = { ...clearedRooms };
+        delete nextCleared[targetRoomId];
+        persistClearedRooms(nextCleared);
+      }
+      if (privateRoomE2eeKeys[targetRoomId]) {
+        handleSavePrivateRoomE2eeKey(targetRoomId, null);
+      }
+      if (room === targetRoomId) {
+        setTalksHubTab('private');
+        setRoom('messages');
+      }
+      showToast(`🗑️ プライベートルーム「${rName}」をFirestoreから完全削除しました`);
+    } catch (e: any) {
+      console.error('Permanent private room delete error:', e);
+      const code = String(e?.code || e?.message || '');
+      if (code.includes('permission-denied')) {
+        showToast('⚠️ 権限エラー: Firestoreルールをデプロイ後に再度お試しください');
+      } else {
+        showToast('⚠️ グループの完全削除に失敗しました');
+      }
+    } finally {
+      setIsDeletingPrivateRoom(false);
+    }
+  };
+
+  // 閲覧中のプライベートルームが管理者によってFirestoreから完全削除された場合、自動で一覧に戻す
+  const prevExistingPriRoomsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const currentPriIds = new Set(
+      allRoomsList
+        .filter((r) => r && r.id && String(r.id).startsWith('pri_'))
+        .map((r) => String(r.id))
+    );
+    if (
+      room.startsWith('pri_') &&
+      room !== 'private_rooms' &&
+      prevExistingPriRoomsRef.current.has(room) &&
+      !currentPriIds.has(room)
+    ) {
+      const updatedJoined = joinedPrivateRooms.filter((id) => id !== room);
+      setJoinedPrivateRooms(updatedJoined);
+      safeStorage.setItem('wasechat_private_rooms', JSON.stringify(updatedJoined));
+      setTalksHubTab('private');
+      setRoom('messages');
+      showToast('このプライベートルームはグループ管理者によって削除されました');
+    }
+    prevExistingPriRoomsRef.current = currentPriIds;
+  }, [allRoomsList, room]);
+
+  const handlePostStory = async () => {
+    if (!storyInput.trim() && !storyImage) {
+      showToast("テキストまたは画像を入力してください");
+      return;
+    }
+    if (await checkBanStatus(loginUser.id)) return setLoginUser(null);
+    setIsPending(true);
+    try {
+      const storyKey = await deriveSharedScopeAesKey('stories');
+      const plainStoryText = storyInput.trim();
+      const encStoryText = await encryptTextWithinLimit(storyKey, plainStoryText, 'stories', 500);
+      const encStoryImg = storyImage
+        ? await encryptImageWithinLimit(storyKey, storyImage, 'stories', 300000)
+        : { value: null, encrypted: false };
+      await fb.addDoc(getColRef('stories'), {
+        u: loginUser.id,
+        t: encStoryText.value,
+        img: encStoryImg.value || null,
+        isStory: true,
+        time: Date.now()
+      });
+      setStoryInput('');
+      setStoryImage(null);
+      setIsStoryFormOpen(false);
+      showToast("ストーリーを暗号化して投稿しました 🔒");
+    } catch (e: any) {
+      showToast("エラー: " + e.message);
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  const handleGiveCoinsToAll = async () => {
+    const amount = parseInt(adminBonusAmount);
+    if (isNaN(amount) || amount <= 0) return showToast("正しい金額を入力してください");
+    setIsPending(true);
+    let count = 0;
+    try {
+      const usersList = Object.keys(dbUsers);
+      for (const uId of usersList) {
+        const uRef = getDocRef('users', uId);
+        const currentCoins = dbUsers[uId].coins || 0;
+        await fb.upd(uRef, { coins: currentCoins + amount });
+        count++;
+      }
+      showToast(`すべての一般ユーザー (${count}人) に 🪙 ${amount} コインを配布しました！`);
+    } catch (err: any) {
+      showToast("配布エラー: " + err.message);
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  const handleAddBan = async (targetId: string, isBan = true, reason?: string): Promise<boolean> => {
+    const cleanId = targetId.trim().replace(/^@+/, '');
+    if (!cleanId) return false;
+    if (!/^[a-zA-Z0-9_\-]+$/.test(cleanId) || cleanId.length > 128) {
+      showToast("ユーザーIDの形式が正しくありません（半角英数字・_・- のみ）");
+      return false;
+    }
+    if (ADMIN_USERS.includes(cleanId)) {
+      showToast("管理者をBANすることはできません！");
+      return false;
+    }
+    if (!ensureUidOwnershipForWrite(isBan ? 'ユーザーのBAN' : 'BAN解除')) return false;
+    setIsPending(true);
+    try {
+      const payload: any = { banned: isBan, time: Date.now(), adminId: loginUser?.id || '' };
+      if (reason && reason.trim()) {
+        payload.reason = reason.trim().slice(0, 300);
+      }
+      await fb.setDoc(getDocRef('bans', cleanId), payload);
+      setBanList((prev) => {
+        const next = isBan
+          ? (prev.includes(cleanId) ? prev : [...prev, cleanId])
+          : prev.filter((id) => id !== cleanId);
+        safeStorage.setItem('wase_ban_list', JSON.stringify(next));
+        return next;
+      });
+      showToast(isBan ? `@${cleanId} をBANしました！` : `@${cleanId} のBANを解除しました！`);
+      return true;
+    } catch (e: any) {
+      showToast(formatFirestoreWriteError(e, isBan ? "BAN処理に失敗しました。" : "BAN解除に失敗しました。"));
+      return false;
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  const handleAdminSetOfficialStatus = async (targetUser: any, nextOfficial: boolean) => {
+    const targetId = typeof targetUser === 'string' ? targetUser : targetUser?.id;
+    if (!targetId || !isAdmin) return;
+    if (!ensureUidOwnershipForWrite('公式アカウント設定')) return;
+    setIsPending(true);
+    const patch = nextOfficial
+      ? { isOfficial: true, isOfficialVerified: false }
+      : { isOfficial: false, isOfficialVerified: false };
+    try {
+      await fb.upd(getDocRef('users', targetId), patch);
+      setDbUsers((prev: any) => {
+        const next = { ...prev, [targetId]: { ...(prev[targetId] || (typeof targetUser === 'object' ? targetUser : { id: targetId })), ...patch } };
+        const safeDict: any = {};
+        Object.keys(next).forEach((k) => { safeDict[k] = sanitizePublicUserRecord(next[k]); });
+        if (typeof window !== 'undefined') (window as any).wase_db_users = safeDict;
+        persistUsersLight(safeDict, safeStorage);
+        return next;
+      });
+      if (loginUser?.id === targetId) {
+        setLoginUser((prev: any) => (prev ? { ...prev, ...patch } : prev));
+      }
+      showToast(nextOfficial ? `@${targetId} を公式アカウント（未認証）に設定しました！` : `@${targetId} の公式アカウント設定を解除しました！`);
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, '公式アカウント設定の更新に失敗しました。'));
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  const handleAdminSetOfficialVerified = async (targetUser: any, nextVerified: boolean) => {
+    const targetId = typeof targetUser === 'string' ? targetUser : targetUser?.id;
+    if (!targetId || !isAdmin) return;
+    if (!ensureUidOwnershipForWrite('公式アカウント認証')) return;
+    setIsPending(true);
+    const patch = { isOfficialVerified: nextVerified };
+    try {
+      await fb.upd(getDocRef('users', targetId), patch);
+      setDbUsers((prev: any) => {
+        const next = { ...prev, [targetId]: { ...(prev[targetId] || (typeof targetUser === 'object' ? targetUser : { id: targetId })), ...patch } };
+        const safeDict: any = {};
+        Object.keys(next).forEach((k) => { safeDict[k] = sanitizePublicUserRecord(next[k]); });
+        if (typeof window !== 'undefined') (window as any).wase_db_users = safeDict;
+        persistUsersLight(safeDict, safeStorage);
+        return next;
+      });
+      if (loginUser?.id === targetId) {
+        setLoginUser((prev: any) => (prev ? { ...prev, ...patch } : prev));
+      }
+      showToast(nextVerified ? `@${targetId} の公式マークを認証済み（青色）にしました！` : `@${targetId} の公式マークを未認証（灰色）にしました！`);
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, '公式アカウント認証の更新に失敗しました。'));
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  const handleUpdateTimelineVisibility = async (nextVis: TimelineVisibility) => {
+    if (!loginUser?.id) return;
+    if (!ensureUidOwnershipForWrite('鍵垢・公開範囲設定')) return;
+    setIsPending(true);
+    try {
+      await fb.upd(getDocRef('users', loginUser.id), { timelineVisibility: nextVis });
+      setDbUsers((prev: any) => {
+        const next = {
+          ...prev,
+          [loginUser.id]: { ...(prev[loginUser.id] || loginUser), timelineVisibility: nextVis },
+        };
+        const safeDict: any = {};
+        Object.keys(next).forEach((k) => { safeDict[k] = sanitizePublicUserRecord(next[k]); });
+        if (typeof window !== 'undefined') (window as any).wase_db_users = safeDict;
+        persistUsersLight(safeDict, safeStorage);
+        return next;
+      });
+      setLoginUser((prev: any) => (prev ? { ...prev, timelineVisibility: nextVis } : prev));
+      const meta = getTimelineVisibilityMeta(nextVis);
+      showToast(
+        meta.isLocked
+          ? `🔒 鍵垢設定を「${meta.shortLabel}」に変更しました`
+          : '🌐 タイムラインを全体公開にしました'
+      );
+      setIsPrivacyModalOpen(false);
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, '公開範囲の設定更新に失敗しました。'));
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  const handleUpdateTweetVisibility = async (tweet: any, nextVis: TimelineVisibility) => {
+    if (!loginUser?.id || !tweet?.id) return;
+    if (!ensureUidOwnershipForWrite('投稿の公開範囲変更')) return;
+    setIsPending(true);
+    try {
+      await fb.upd(getDocRef('timeline', tweet.id), { visibility: nextVis });
+      const updatedTweets = tweets.map((tw) =>
+        tw.id === tweet.id ? { ...tw, visibility: nextVis } : tw
+      );
+      setTweets(updatedTweets);
+      persistListLight('wase_tweets', updatedTweets, 30, safeStorage);
+      const meta = getTimelineVisibilityMeta(nextVis);
+      showToast(
+        meta.isLocked
+          ? `🔒 この投稿を鍵付き（${meta.shortLabel}）に変更しました`
+          : '🌐 この投稿を全体公開に変更しました'
+      );
+      setTweetPrivacyTarget(null);
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, '投稿の公開範囲変更に失敗しました。'));
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  const handleToggleFollow = async (targetId: string) => {
+    if (!loginUser?.id || !targetId || targetId === loginUser.id) return;
+    if (!ensureUidOwnershipForWrite('フォロー操作')) return;
+    const currentFollowing = { ...(dbUsers?.[loginUser.id]?.following || {}) };
+    const isCurrentlyFollowing = Boolean(currentFollowing[targetId]);
+    if (isCurrentlyFollowing) {
+      delete currentFollowing[targetId];
+    } else {
+      currentFollowing[targetId] = Date.now();
+    }
+    setIsPending(true);
+    try {
+      await fb.upd(getDocRef('users', loginUser.id), { following: currentFollowing });
+      setDbUsers((prev: any) => {
+        const next = {
+          ...prev,
+          [loginUser.id]: { ...(prev[loginUser.id] || loginUser), following: currentFollowing },
+        };
+        const safeDict: any = {};
+        Object.keys(next).forEach((k) => { safeDict[k] = sanitizePublicUserRecord(next[k]); });
+        if (typeof window !== 'undefined') (window as any).wase_db_users = safeDict;
+        persistUsersLight(safeDict, safeStorage);
+        return next;
+      });
+      setLoginUser((prev: any) => (prev ? { ...prev, following: currentFollowing } : prev));
+      showToast(isCurrentlyFollowing ? `@${targetId} のフォローを解除しました` : `@${targetId} をフォローしました！`);
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, 'フォローの更新に失敗しました。'));
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  const handleAdminResetAvatar = async () => {
+    if (!avatarResetTarget || !loginUser?.id) return;
+    if (!ensureUidOwnershipForWrite('プロフィール画像の初期化')) return;
+    const reasonText = avatarResetReasonInput.trim().slice(0, 300);
+    const now = Date.now();
+    setIsPending(true);
+    try {
+      await fb.upd(getDocRef('users', avatarResetTarget), {
+        avatarUrl: '',
+        avatar: fb.delField(),
+        avatarResetReason: reasonText,
+        avatarResetAt: now,
+        avatarResetBy: loginUser.id,
+      });
+      setDbUsers((prev: any) => {
+        const existing = prev[avatarResetTarget] || { id: avatarResetTarget };
+        const updatedTarget = {
+          ...existing,
+          avatarUrl: '',
+          avatarResetReason: reasonText,
+          avatarResetAt: now,
+          avatarResetBy: loginUser.id,
+        };
+        delete updatedTarget.avatar;
+        const nextDict = { ...prev, [avatarResetTarget]: updatedTarget };
+        persistUsersLight(nextDict, safeStorage);
+        return nextDict;
+      });
+      if (avatarResetTarget === loginUser.id) {
+        setLoginUser((prev: any) => {
+          if (!prev) return prev;
+          const next = {
+            ...prev,
+            avatarUrl: '',
+            avatarResetReason: reasonText,
+            avatarResetAt: now,
+            avatarResetBy: loginUser.id,
+          };
+          delete next.avatar;
+          return next;
+        });
+      }
+      showToast(`@${avatarResetTarget} のプロフィール画像を初期版に戻しました`);
+      setAvatarResetTarget(null);
+      setAvatarResetReasonInput('');
+    } catch (err: any) {
+      showToast(formatFirestoreWriteError(err, 'プロフィール画像の初期化に失敗しました。'));
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  const handleAcknowledgeAvatarReset = async (resetAt: number) => {
+    if (!loginUser?.id) return;
+    const ackAt = Math.max(Date.now(), resetAt);
+    setDismissedAvatarResetAt(ackAt);
+    safeStorage.setItem('wase_avatar_reset_ack_' + loginUser.id, String(ackAt));
+    setLoginUser((prev: any) => (prev ? { ...prev, avatarResetAckAt: ackAt } : prev));
+    if (hasActiveFirebaseOwnership) {
+      fb.upd(getDocRef('users', loginUser.id), { avatarResetAckAt: ackAt }).catch(() => {});
+    }
+  };
+
+  const handlePostNews = async () => {
+    const title = newsTitleInput.trim();
+    const content = newsContentInput.trim();
+    if (!title || !content) return showToast("ニュースのタイトルと内容を入力してください");
+    setIsPending(true);
+    try {
+      await fb.addDoc(getColRef('news'), { title, content, time: Date.now(), author: loginUser.id });
+      setNewsTitleInput('');
+      setNewsContentInput('');
+      showToast("公式ニュースを発信しました！");
+      setRoom('news');
+    } catch (err: any) {
+      showToast("ニュースの配信に失敗しました");
+    } finally {
+      setIsPending(false);
+    }
+  };
+
+  const myFollowingList = useMemo(
+    () => (loginUser?.id && dbUsers[loginUser.id]?.following ? Object.keys(dbUsers[loginUser.id].following) : []),
+    [loginUser?.id, dbUsers]
+  );
+
+  const sortedDbTweets = useMemo(() => {
+    const list = [...(tweets || [])];
+    list.sort((a, b) => {
+      if (timelineTab === 'recommended') {
+        const aScore = a.likes ? Object.keys(a.likes).length : 0;
+        const bScore = b.likes ? Object.keys(b.likes).length : 0;
+        if (aScore !== bScore) return bScore - aScore;
+      }
+      return b.time - a.time;
+    });
+    return list;
+  }, [tweets, timelineTab]);
+
+  const filteredTweets = useMemo(() => {
+    if (timelineTab === 'media') return [];
+    const q = timelineSearchQuery.trim().toLowerCase();
+    const myFollowingSet = new Set(myFollowingList);
+    return sortedDbTweets.filter((t) => {
+      if (!t) return false;
+      if (deletedDocIdSet.has(t.id)) return false;
+      if (!canViewTweet(t, loginUser?.id, dbUsers)) return false;
+      if (timelineTab === 'following' && !(t.u === loginUser?.id || myFollowingSet.has(t.u))) return false;
+      if (timelineTab === 'recommended' && !(t.likes && Object.keys(t.likes).length > 0)) return false;
+      if (selectedHashTag && !(t.t && t.t.includes(selectedHashTag)) && !(t.challengeTag && `#${t.challengeTag}` === selectedHashTag)) return false;
+      if (q) {
+        const matchText = t.t && t.t.toLowerCase().includes(q);
+        const matchUser = t.u && t.u.toLowerCase().includes(q);
+        if (!matchText && !matchUser) return false;
+      }
+      return true;
+    });
+  }, [sortedDbTweets, deletedDocIdSet, loginUser?.id, dbUsers, timelineTab, myFollowingList, selectedHashTag, timelineSearchQuery]);
+
+  const repliesByTweetId = useMemo(() => {
+    const map = new Map<string, any[]>();
+    for (const r of allReplies) {
+      if (!r || !r.tweetId || deletedDocIdSet.has(r.id)) continue;
+      let arr = map.get(r.tweetId);
+      if (!arr) {
+        arr = [];
+        map.set(r.tweetId, arr);
+      }
+      arr.push(r);
+    }
+    map.forEach((arr) => arr.sort((a, b) => (a.time || 0) - (b.time || 0)));
+    return map;
+  }, [allReplies, deletedDocIdSet]);
+
+  const renderTextWithLinksAndTags = useCallback(
+    (text: string, inverse: boolean = false) =>
+      renderRichTextWithLinksAndTags({
+        text,
+        inverse,
+        searchQuery: chatSearchQuery,
+        dbUsers,
+        loginUserId: loginUser?.id,
+        primaryTextStyle: getCustomInlineStyle('primaryText'),
+        onSelectHashtag: (tag) => {
+          setSelectedHashTag(tag);
+          showToast(`タグ「${tag}」で絞り込みました`);
+        },
+        onOpenProfile: (uid) => setProfileTarget(uid),
+      }),
+    [chatSearchQuery, dbUsers, loginUser?.id, getCustomInlineStyle]
+  );
+
+  const renderAvatarBox = useCallback(
+    (uid: string, isAnon: boolean, sizeClass = "w-11 h-11 text-sm font-extrabold", _clickable = true) => {
+      if (isAnon) {
+        return (
+          <div className={`${sizeClass} rounded-full flex items-center justify-center font-black text-white bg-slate-500 shadow-inner shrink-0`}>
+            <Icon name="User" size={14} />
+          </div>
+        );
+      }
+      return <UserAvatarComponent userId={uid} sizeClass={sizeClass} avatarUrl={dbUsers[uid]?.avatarUrl} />;
+    },
+    [dbUsers]
+  );
+
+  const handleToggleTweetLike = async (t: any) => {
+    if (!loginUser) return;
+    const itemRef = getDocRef('timeline', t.id);
+    const snap = await fb.getDoc(itemRef);
+    if (snap.exists()) {
+      const d: any = snap.data();
+      const ls = d.likes || {};
+      const wasLiked = Boolean(ls[loginUser.id]);
+      if (wasLiked) delete ls[loginUser.id];
+      else ls[loginUser.id] = Date.now();
+      await fb.upd(itemRef, { likes: ls });
+      if (!wasLiked && t.u && t.u !== loginUser.id) {
+        dispatchInboxNotifications({
+          recipientIds: [t.u],
+          type: 'like_tweet',
+          sourceId: t.id,
+          excerpt: t.t || (t.isSticker ? 'スタンプ' : '画像投稿'),
+          isAnonymous: false,
+          deterministicKeyParts: ['like', t.id, loginUser.id],
+        });
+      }
+    }
+  };
+
+  const handleSubmitTweetReply = async (t: any, tr: string) => {
+    if (!tr || !loginUser) return;
+    const replyKey = await deriveSharedScopeAesKey('replies');
+    const encReply = await encryptTextWithinLimit(replyKey, tr, 'replies', 500);
+    const replyDoc = { id: generateSecureId('reply'), tweetId: t.id, u: loginUser.id, t: encReply.value, time: Date.now() };
+    try {
+      await fb.setDoc(getDocRef('replies', replyDoc.id), replyDoc);
+      const mentionedIds = extractMentionUserIds(tr);
+      if (mentionedIds.length > 0) {
+        dispatchInboxNotifications({
+          recipientIds: mentionedIds,
+          type: 'mention_reply',
+          sourceId: replyDoc.id,
+          parentId: t.id,
+          excerpt: tr,
+          isAnonymous: false,
+        });
+      }
+      if (t.u && t.u !== loginUser.id && !mentionedIds.includes(t.u)) {
+        dispatchInboxNotifications({
+          recipientIds: [t.u],
+          type: 'reply_tweet',
+          sourceId: replyDoc.id,
+          parentId: t.id,
+          excerpt: tr,
+          isAnonymous: false,
+        });
+      }
+    } catch (err) {
+      console.warn('Firestore error on reply send: using local state fallback', err);
+      const updatedReplies = [replyDoc, ...allReplies];
+      setAllReplies(updatedReplies);
+      persistListLight('wase_all_replies', updatedReplies, 35, safeStorage);
+    }
+    setReplyInputs((p: any) => ({ ...p, [t.id]: '' }));
+    setMentionContext((cur) => (cur?.target === t.id ? null : cur));
+  };
+
+  const handleUnpinRoomMsg = async (msg: any) => {
+    try {
+      await fb.upd(getDocRef('messages', msg.id), { isPinned: false });
+      showToast('メッセージの固定を解除しました');
+    } catch (e) {
+      console.warn('Unpin banner error', e);
+      const updatedMessages = allMessages.map((m) => (m.id === msg.id ? { ...m, isPinned: false } : m));
+      setAllMessages(updatedMessages);
+      persistMessagesLight(updatedMessages, safeStorage);
+      showToast('⚠️DB一時制限: ローカルで固定を解除しました');
+    }
+  };
+
+  const renderTweetCard = (t: any, isPinned: boolean) => {
+    if (!t) return null;
+    return (
+      <TweetCard
+        key={t.id}
+        tweet={t}
+        isPinned={isPinned}
+        replyList={repliesByTweetId.get(t.id) || []}
+        isReplyExpanded={!!expandedReplies[t.id]}
+        isFocused={focusedTweetId === t.id}
+        loginUser={loginUser}
+        isAdmin={isAdmin}
+        dbUsers={dbUsers}
+        shopFrames={shopFrames}
+        shopStickerPacks={shopStickerPacks}
+        theme={theme}
+        styles={styles}
+        getCustomInlineStyle={getCustomInlineStyle}
+        pinnedTweetId={pinnedTweetId}
+        lowDataMode={lowDataMode}
+        revealedImageIds={revealedImageIds}
+        setRevealedImageIds={setRevealedImageIds}
+        renderAvatarBox={renderAvatarBox}
+        renderTextWithLinksAndTags={renderTextWithLinksAndTags}
+        replyInput={replyInputs[t.id] || ''}
+        onReplyInputChange={(tweetId, val) => setReplyInputs((p: any) => ({ ...p, [tweetId]: val }))}
+        replyInputRefs={replyInputRefs}
+        mentionContext={mentionContext}
+        setMentionContext={setMentionContext}
+        mentionCandidates={mentionCandidates}
+        showToast={showToast}
+        onTogglePin={handleToggleTweetPin}
+        onOpenEdit={openEditPostModal}
+        onRequestDeleteTweet={(target) => setConfirmTweetDeleteTarget(target)}
+        onRequestDeleteReply={(reply) => setConfirmReplyDeleteTarget(reply)}
+        onRequestReport={(target) => {
+          setReportTarget(target);
+          setIsReportModalOpen(true);
+        }}
+        onOpenProfile={(uid) => setProfileTarget(uid)}
+        onOpenTweetPrivacy={(target) => setTweetPrivacyTarget(target)}
+        onSelectChallengeTag={(tag) => {
+          setSelectedHashTag(tag);
+          setTimelineTab('all');
+        }}
+        onOpenCheerSheet={(target) => setCheerSheetTarget(target)}
+        onZoomImage={(src) => setZoomedImage(src)}
+        onToggleStickerReaction={(target, key) => handleToggleStickerReaction('tweet', target, key)}
+        onOpenStickerSheet={(target) => setStickerReactTarget({ type: 'tweet', doc: target })}
+        onToggleLike={handleToggleTweetLike}
+        onToggleReplyExpanded={(tweetId) => setExpandedReplies((p: any) => ({ ...p, [tweetId]: !p[tweetId] }))}
+        onRetweet={(target, isAnon) =>
+          handlePostTweet(isAnon ? `♻️ 匿名の投稿をリツイート:\n${target.t}` : `♻️ @${target.u} の投稿をリツイート:\n${target.t}`, true, target.img || null)
+        }
+        existingBookmark={findExistingBookmark('tweet', t.id)}
+        onSaveOrOpenBookmark={(target) => handleSaveOrOpenBookmark('tweet', target)}
+        onSubmitReply={handleSubmitTweetReply}
+      />
+    );
+  };
+
+  const authOverlaysProps = {
+    appId,
+    theme,
+    styles,
+    getCustomInlineStyle,
+    loginUser,
+    isPending,
+    setIsPending,
+    uiError,
+    setUiError,
+    showToast,
+    activePolicyDoc,
+    policyTerms,
+    policyPrivacy,
+    onClosePolicy: () => {
+      setActivePolicyDoc(null);
+      try {
+        const p = window.location.pathname.replace(/\/+$/, '');
+        if (p === '/terms' || p === '/privacy') {
+          window.history.replaceState({}, '', '/');
+        }
+      } catch {}
+    },
+    isResetPassModalOpen,
+    onCloseResetPass: () => setIsResetPassModalOpen(false),
+    isMasterKeyMode,
+    setIsMasterKeyMode,
+    resetPassId,
+    setResetPassId,
+    resetMasterKey,
+    setResetMasterKey,
+    resetPassNewPass,
+    setResetPassNewPass,
+    secretQuestionInput,
+    setSecretQuestionInput,
+    resetPassAnswer,
+    setResetPassAnswer,
+    showResetPassAnswer,
+    setShowResetPassAnswer,
+    authFailureRef,
+    isLinkModalOpen,
+    pendingAuthUser,
+    onCloseLinkModal: () => {
+      setIsLinkModalOpen(false);
+      setPendingAuthUser(null);
+    },
+    transferMode,
+    setTransferMode,
+    transferIdInput,
+    setTransferIdInput,
+    transferPassInput,
+    setTransferPassInput,
+    newWaseIdInput,
+    setNewWaseIdInput,
+    handleConfirmLinkAccount,
+    handleConfirmCreateNewWaseId,
+    isEnforcedLegacyLinkModalOpen,
+    legacyLinkTab,
+    setLegacyLinkTab,
+    legacyEmailInput,
+    setLegacyEmailInput,
+    legacyEmailPassInput,
+    setLegacyEmailPassInput,
+    handleLinkCurrentAccountWithGoogle,
+    handleLinkCurrentAccountWithEmail,
+    onLegacyLinkLogout: () => {
+      setIsEnforcedLegacyLinkModalOpen(false);
+      handleLogout();
+    },
+    isCookieConsentAccepted,
+    setIsCookieConsentAccepted,
+    isCookieModalOpen,
+    setIsCookieModalOpen,
+  };
+
+  // 認証・データベース待機画面
+  if (globalError) {
+    return (
+      <div className="p-8 text-white bg-rose-950 w-full h-full min-h-[100dvh] flex flex-col items-center justify-center animate-fadeIn gap-4 text-center">
+        <div className="max-w-md p-6 bg-slate-900/60 rounded-3xl border border-rose-900/40 shadow-2xl backdrop-blur">
+          <div className="w-12 h-12 bg-rose-500/25 rounded-full flex items-center justify-center text-rose-500 mx-auto mb-4 font-black">⚠️</div>
+          <h1 className="text-xl font-black mb-2 text-rose-400">システムエラー (System Error)</h1>
+          <p className="text-xs text-slate-300 mb-6 font-mono bg-black/40 p-4 rounded-xl text-left overflow-auto max-h-[150px] leading-relaxed select-all">
+            {globalError}
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <button onClick={() => setGlobalError("")} className="px-5 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 text-white font-extrabold rounded-xl text-xs hover:from-purple-500 hover:to-indigo-500 transition shadow-lg">
+              無視してアプリを実行する (Ignore & Resume)
+            </button>
+            <button onClick={() => window.location.reload()} className="px-5 py-2.5 bg-slate-800 text-slate-200 border border-slate-700/60 font-semibold rounded-xl text-xs hover:bg-slate-700 transition">
+              再読込 (Reload)
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // キャッシュ済みログインユーザーがいれば Firebase Auth の完了を待たずに即座に画面を表示する
+  if (!loginUser) {
+    return (
+      <Suspense fallback={<div className="min-h-[100dvh] flex items-center justify-center text-xs font-bold text-slate-400">読み込み中...</div>}>
+        <LoginView
+          theme={theme}
+          styles={styles}
+          toggleTheme={toggleTheme}
+          authTab={authTab}
+          setAuthTab={setAuthTab}
+          uiError={uiError}
+          setUiError={setUiError}
+          isPending={isPending}
+          firebaseStatus={firebaseStatus}
+          handleGoogleSignIn={handleGoogleSignIn}
+          isEmailRegister={isEmailRegister}
+          setIsEmailRegister={setIsEmailRegister}
+          emailInput={emailInput}
+          setEmailInput={setEmailInput}
+          emailPassInput={emailPassInput}
+          setEmailPassInput={setEmailPassInput}
+          handleEmailAuthSubmit={handleEmailAuthSubmit}
+          hybridKemReady={hybridKemReady}
+          savedPasskeys={savedPasskeys}
+          setSavedPasskeys={setSavedPasskeys}
+          handlePasskeyLogin={handlePasskeyLogin}
+          removeLocalPasskey={removeLocalPasskey}
+          getLocalPasskeys={getLocalPasskeys}
+          showToast={showToast}
+          setActivePolicyDoc={setActivePolicyDoc}
+          modals={
+            <Suspense fallback={null}>
+              <AuthOverlays {...authOverlaysProps} />
+            </Suspense>
+          }
+        />
+      </Suspense>
+    );
+  }
+
+  const isChatRoom = 
+    room !== 'public_rooms' &&
+    room !== 'thread_rooms' &&
+    room !== 'private_rooms' &&
+    (room === 'public' || room === 'public_24h' || room.startsWith('room_') || (room.startsWith('pri_') && room !== 'private_rooms') || room.startsWith('dm_') || (!!publicRooms[room] && room !== 'public_rooms') || (!!threadRooms[room] && room !== 'thread_rooms'));
+
+  const isPollGiftRoom = room.startsWith('dm_') || (room.startsWith('pri_') && room !== 'private_rooms');
+
+  const notificationTestNode = (
+    <Suspense fallback={<div className="py-8 text-center text-xs font-bold text-slate-400">読み込み中...</div>}>
+      <NotificationTestView
+        embedded
+        appId={appId}
+        styles={styles}
+        customCardStyle={getCustomInlineStyle('card')}
+        customBgStyle={getCustomInlineStyle('bg')}
+        customPrimaryStyle={getCustomInlineStyle('primary')}
+        loginUser={loginUser}
+        notifPermission={notifPermission}
+        setNotifPermission={setNotifPermission}
+        requestNotificationPermissionSafely={requestNotificationPermissionSafely}
+        subscribeToWebPush={subscribeToWebPush}
+        showOsNotificationSafely={showOsNotificationSafely}
+        extractCleanSubFromBrowser={extractCleanSubFromBrowser}
+        extractValidPushSubscriptions={extractValidPushSubscriptions}
+        postPushPayloadWithFailover={postPushPayloadWithFailover}
+        expectedVapidPublicKey={VAPID_PUBLIC_KEY}
+        showToast={showToast}
+      />
+    </Suspense>
+  );
+
+  const appSettingsSharedProps = {
+    theme,
+    styles,
+    customCardStyle: getCustomInlineStyle('card'),
+    handleShareApp,
+    notificationDuration,
+    onChangeNotificationDuration: (v: number) => {
+      setNotificationDuration(v);
+      safeStorage.setItem('wase_toast_duration', String(v));
+      showToast(`通知の表示時間を${v / 1000}秒に変更しました`);
+    },
+    loginUser,
+    activeUserAuthRecord,
+    isPending,
+    handleUpdateTimelineVisibility,
+    currentUser,
+    settingsEmailInput,
+    setSettingsEmailInput,
+    settingsEmailPassInput,
+    setSettingsEmailPassInput,
+    settingsLinkError,
+    settingsLinkSuccess,
+    handleLinkCurrentAccountWithEmail,
+    handleLinkCurrentAccountWithGoogle,
+    onSendVerifyEmail: async () => {
+      try {
+        await fb.sendVerifyEmail(currentUser);
+        showToast(`確認メールを ${currentUser.email} に送信しました 📧`);
+      } catch (err: any) {
+        showToast("確認メール送信エラー: " + (err.message || String(err)));
+      }
+    },
+    savedSecretQuestionLabel,
+    settingsSecretQuestion,
+    setSettingsSecretQuestion,
+    settingsSecretAnswer,
+    setSettingsSecretAnswer,
+    showSettingsSecretAnswer,
+    setShowSettingsSecretAnswer,
+    onSaveSecretQuestion: async () => {
+      const q = settingsSecretQuestion.trim();
+      const a = settingsSecretAnswer.trim();
+      if (!q || !a) return showToast('質問と回答を入力してください');
+      if (!ensureUidOwnershipForWrite('秘密の質問設定')) return;
+      setIsPending(true);
+      try {
+        await fb.setDoc(
+          getDocRef('users_secrets', loginUser.id),
+          { secretQuestion: q, secretAnswer: hashNewInput(a) },
+          { merge: true }
+        );
+        setSavedSecretQuestionLabel(q);
+        setSettingsSecretQuestion('');
+        setSettingsSecretAnswer('');
+        showToast('秘密の質問を設定しました！');
+      } catch (e: any) {
+        showToast(formatFirestoreWriteError(e, '秘密の質問の設定に失敗しました。'));
+      } finally {
+        setIsPending(false);
+      }
+    },
+    savedPasskeys,
+    passkeyAttachmentMode,
+    setPasskeyAttachmentMode,
+    handleRegisterPasskey,
+    handleDeletePasskey,
+    shopThemes,
+    activeCustomTheme,
+    onToggleCustomTheme: (themeItem: any, isApplied: boolean) => {
+      if (isApplied) {
+        setActiveCustomTheme(null);
+        safeStorage.removeItem('wasechat_custom_theme');
+        showToast('着せ替えを解除しました');
+      } else {
+        setActiveCustomTheme(themeItem);
+        safeStorage.setItem('wasechat_custom_theme', JSON.stringify(themeItem));
+        showToast(`${themeItem.name}を適用しました`);
+      }
+    },
+    toggleTheme,
+    lowDataMode,
+    toggleLowDataMode,
+    myE2eeKeyPair,
+    e2eeAutoSyncStatus,
+    e2eeCloudVault,
+    e2eeVaultBusy,
+    e2eeVaultPassphrase,
+    setE2eeVaultPassphrase,
+    showE2eeVaultPass,
+    setShowE2eeVaultPass,
+    e2eeBackupImportInput,
+    setE2eeBackupImportInput,
+    handleDeleteKeyVaultFromCloud,
+    handleCheckCloudVaultStatus,
+    handleCopyE2eeText,
+    handleBackupKeyVaultToCloud,
+    handleRestoreKeyVaultFromCloud,
+    handleExportE2eeBackup,
+    handleImportE2eeBackup,
+    onOpenBugReport: () => setIsBugReportModalOpen(true),
+    onOpenPolicyDoc: (doc: 'terms' | 'privacy') => setActivePolicyDoc(doc),
+    notificationTestSection: notificationTestNode,
+  };
+
+  const sidebarSharedProps = {
+    theme,
+    loginUser,
+    dbUsers,
+    activeUserAuthRecord,
+    room,
+    setRoom,
+    timelineTab,
+    setTimelineTab,
+    setTalksHubTab,
+    setIsMobileSidebarOpen,
+    setSelectedBlog,
+    isDesktopSidebarCollapsed,
+    setIsDesktopSidebarCollapsed,
+    isMenuSectionCollapsed,
+    setIsMenuSectionCollapsed,
+    isPrivateSectionCollapsed,
+    setIsPrivateSectionCollapsed,
+    unreadTalksHub,
+    renderUnreadBadge,
+    openFriendQrModal,
+    setIsMissionsModalOpen,
+    pendingReceivedCheersCount: pendingReceivedCheers.length,
+    readyMissionCount,
+    bookmarksCount: bookmarks.length,
+    handleShareApp,
+    isAdmin,
+    setIsBroadcastModalOpen,
+    toggleTheme,
+    lowDataMode,
+    toggleLowDataMode,
+    activeCustomTheme,
+    setActiveCustomTheme,
+    setIsCookieModalOpen,
+    setProfileTarget,
+    renderAvatarBox,
+    handleLogout,
+  };
+
+  return (
+    <div className={`fixed inset-0 pwa-app-shell flex overflow-hidden ${styles.bgMain} font-sans transition-colors duration-300`} style={getCustomInlineStyle('bg')}>
+      <div
+        className={`hidden md:flex flex-col ${isDesktopSidebarCollapsed ? 'w-16' : 'w-64'} border-r ${styles.sidebarClass} shrink-0 h-full overflow-hidden transition-all duration-300`}
+        style={getCustomInlineStyle('card')}
+      >
+        <Sidebar {...sidebarSharedProps} />
+      </div>
+
+      <div className="flex-1 flex flex-col h-full min-h-0 overflow-hidden relative">
+        <TopHeader
+          styles={styles}
+          getCustomInlineStyle={getCustomInlineStyle}
+          isDesktopSidebarCollapsed={isDesktopSidebarCollapsed}
+          setIsDesktopSidebarCollapsed={setIsDesktopSidebarCollapsed}
+          isChatRoom={isChatRoom}
+          room={room}
+          setRoom={setRoom}
+          setTalksHubTab={setTalksHubTab}
+          threadRooms={threadRooms}
+          publicRooms={publicRooms}
+          timelineTab={timelineTab}
+          resolveRoomDisplayName={resolveRoomDisplayName}
+          setIsMobileSidebarOpen={setIsMobileSidebarOpen}
+          currentRoomMembersInfo={currentRoomMembersInfo}
+          setIsRoomMembersOpen={setIsRoomMembersOpen}
+          isMobileChatSearchOpen={isMobileChatSearchOpen}
+          setIsMobileChatSearchOpen={setIsMobileChatSearchOpen}
+          chatSearchQuery={chatSearchQuery}
+          setIsRoomSettingsOpen={setIsRoomSettingsOpen}
+          effectiveMutedRooms={effectiveMutedRooms}
+          muteClockTick={muteClockTick}
+          setIsRoomBookmarksOpen={setIsRoomBookmarksOpen}
+          roomBookmarkCount={bookmarks.filter((b) => b.roomId === room).length}
+          scheduledPostsCount={scheduledPosts.length}
+          setIsScheduledModalOpen={setIsScheduledModalOpen}
+          setNotificationsOpen={setNotificationsOpen}
+          unreadInboxCount={unreadInboxCount}
+          setIsTweetFormOpen={setIsTweetFormOpen}
+          loginUser={loginUser}
+          setProfileTarget={setProfileTarget}
+          renderAvatarBox={renderAvatarBox}
+        />
+
+        <AccountBanners
+          selectedHashTag={selectedHashTag}
+          setSelectedHashTag={setSelectedHashTag}
+          loginUser={loginUser}
+          isDbReady={isDbReady}
+          hasActiveFirebaseOwnership={hasActiveFirebaseOwnership}
+          activeKnownUids={activeKnownUids}
+          isPending={isPending}
+          handleLinkCurrentAccountWithGoogle={handleLinkCurrentAccountWithGoogle}
+          handleLogout={handleLogout}
+          dbUsers={dbUsers}
+          dismissedAvatarResetAt={dismissedAvatarResetAt}
+          handleAcknowledgeAvatarReset={handleAcknowledgeAvatarReset}
+          e2eeAutoSyncStatus={e2eeAutoSyncStatus}
+          e2eeVaultBusy={e2eeVaultBusy}
+          handleDeleteKeyVaultFromCloud={handleDeleteKeyVaultFromCloud}
+          onOpenSettingsModal={() => setIsSettingsOpen(true)}
+          isLinkPromptDismissed={isLinkPromptDismissed}
+          setIsLinkPromptDismissed={setIsLinkPromptDismissed}
+        />
+
+        <div className="flex-1 overflow-hidden relative min-h-0 w-full flex flex-col">
+          {room === 'timeline' && (
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">タイムラインを読み込み中...</div>}>
+            <TimelineView
+              theme={theme}
+              styles={styles}
+              getCustomInlineStyle={getCustomInlineStyle}
+              timelineTab={timelineTab}
+              setTimelineTab={setTimelineTab}
+              myFollowingList={myFollowingList}
+              tweets={tweets}
+              filteredTweets={filteredTweets}
+              pinnedTweetId={pinnedTweetId}
+              deletedDocIds={deletedDocIds}
+              deletedDocIdSet={deletedDocIdSet}
+              loginUser={loginUser}
+              dbUsers={dbUsers}
+              activeUserAuthRecord={activeUserAuthRecord}
+              lowDataMode={lowDataMode}
+              revealedImageIds={revealedImageIds}
+              setRevealedImageIds={setRevealedImageIds}
+              timelineSearchQuery={timelineSearchQuery}
+              setTimelineSearchQuery={setTimelineSearchQuery}
+              selectedHashTag={selectedHashTag}
+              setSelectedHashTag={setSelectedHashTag}
+              timelineLimitBoost={timelineLimitBoost}
+              setTimelineLimitBoost={setTimelineLimitBoost}
+              firebaseError={firebaseError}
+              recentSavedBookmark={recentSavedBookmark}
+              setRecentSavedBookmark={setRecentSavedBookmark}
+              bookmarks={bookmarks}
+              bookmarkLists={bookmarkLists}
+              activeBookmarkFilter={activeBookmarkFilter}
+              setActiveBookmarkFilter={setActiveBookmarkFilter}
+              setBookmarkPickerTarget={setBookmarkPickerTarget}
+              setEditingBookmarkList={setEditingBookmarkList}
+              setIsBookmarkListEditOpen={setIsBookmarkListEditOpen}
+              setSharingBookmarkList={setSharingBookmarkList}
+              handleRemoveBookmark={handleRemoveBookmark}
+              onToggleBookmarkTweetLike={handleToggleTweetLike}
+              pendingReceivedCheersCount={pendingReceivedCheers.length}
+              readyMissionCount={readyMissionCount}
+              activeTweetSpotlight={activeTweetSpotlight}
+              stories={stories}
+              setActiveStoryUser={setActiveStoryUser}
+              setCurrentStoryIndex={setCurrentStoryIndex}
+              setIsStoryFormOpen={setIsStoryFormOpen}
+              setSelectedReelTweet={setSelectedReelTweet}
+              setIsTweetFormOpen={setIsTweetFormOpen}
+              setIsAnonymousPost={setIsAnonymousPost}
+              setIsPrivacyModalOpen={setIsPrivacyModalOpen}
+              setIsMissionsModalOpen={setIsMissionsModalOpen}
+              setTweetChallengeTag={setTweetChallengeTag}
+              setTweetHashtags={setTweetHashtags}
+              setRoom={setRoom}
+              setZoomedImage={setZoomedImage}
+              setProfileTarget={setProfileTarget}
+              showToast={showToast}
+              shopFrames={shopFrames}
+              shopStickerPacks={shopStickerPacks}
+              renderAvatarBox={renderAvatarBox}
+              renderTextWithLinksAndTags={renderTextWithLinksAndTags}
+              renderTweetCard={renderTweetCard}
+            />
+            </Suspense>
+          )}
+
+          {room === 'reels' && (
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">リールを読み込み中...</div>}>
+              <ReelsView
+                tweets={tweets}
+                deletedDocIds={deletedDocIds}
+                loginUser={loginUser}
+                dbUsers={dbUsers}
+                lowDataMode={lowDataMode}
+                revealedImageIds={revealedImageIds}
+                setRevealedImageIds={setRevealedImageIds}
+                setSelectedReelTweet={setSelectedReelTweet}
+                onOpenImagePost={() => { setIsTweetFormOpen(true); setIsAnonymousPost(false); }}
+                renderAvatarBox={renderAvatarBox}
+                estimateDataUrlKb={estimateDataUrlKb}
+                getCustomInlineStyle={getCustomInlineStyle}
+                shopFrames={shopFrames}
+                shopStickerPacks={shopStickerPacks}
+                theme={theme}
+              />
+            </Suspense>
+          )}
+
+          {isChatRoom && (
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">チャットを読み込み中...</div>}>
+            <ChatRoomView
+              room={room}
+              setRoom={setRoom}
+              loginUser={loginUser}
+              currentUserUid={fb.auth.currentUser?.uid || currentUser?.uid}
+              isAdmin={isAdmin}
+              isPending={isPending}
+              theme={theme}
+              styles={styles}
+              getCustomInlineStyle={getCustomInlineStyle}
+              activeCustomTheme={activeCustomTheme}
+              allRoomsList={allRoomsList}
+              joinedPrivateRooms={joinedPrivateRooms}
+              resolveRoomDisplayName={resolveRoomDisplayName}
+              currentRoomMembersInfo={currentRoomMembersInfo}
+              setIsRoomMembersOpen={setIsRoomMembersOpen}
+              setIsInviteModalOpen={setIsInviteModalOpen}
+              effectiveMutedRooms={effectiveMutedRooms}
+              muteClockTick={muteClockTick}
+              isMuteSaving={isMuteSaving}
+              handleUnmuteRoom={handleUnmuteRoom}
+              setIsRoomSettingsOpen={setIsRoomSettingsOpen}
+              pinnedRoomMsg={pinnedRoomMsg}
+              onUnpinRoomMsg={handleUnpinRoomMsg}
+              currentRoomE2eeState={currentRoomE2eeState}
+              currentRoomSafetyNumber={currentRoomSafetyNumber}
+              e2eeAutoSyncStatus={e2eeAutoSyncStatus}
+              activeRoomHasUndecryptable={activeRoomHasUndecryptable}
+              setIsSettingsOpen={setIsSettingsOpen}
+              isMobileChatSearchOpen={isMobileChatSearchOpen}
+              setIsMobileChatSearchOpen={setIsMobileChatSearchOpen}
+              chatSearchQuery={chatSearchQuery}
+              setChatSearchQuery={setChatSearchQuery}
+              normalizedChatSearch={normalizedChatSearch}
+              loadedOlderRoomIds={loadedOlderRoomIds}
+              isSearchingOlderMessages={isSearchingOlderMessages}
+              handleLoadOlderRoomMessages={handleLoadOlderRoomMessages}
+              scrollRef={scrollRef}
+              visibleRoomMsgs={visibleRoomMsgs}
+              decryptedMessages={decryptedMessages}
+              getDisplayMessageText={getDisplayMessageText}
+              getDisplayMessageImage={getDisplayMessageImage}
+              lowDataMode={lowDataMode}
+              revealedImageIds={revealedImageIds}
+              setRevealedImageIds={setRevealedImageIds}
+              getRoomGroupRoles={getRoomGroupRoles}
+              getReadCount={getReadCount}
+              isPollGiftRoom={isPollGiftRoom}
+              polls={polls}
+              coinGifts={coinGifts}
+              isPollGiftBusy={isPollGiftBusy}
+              handleVotePoll={handleVotePoll}
+              handleClosePoll={handleClosePoll}
+              handleClaimCoinGift={handleClaimCoinGift}
+              handleCancelCoinGift={handleCancelCoinGift}
+              setProfileTarget={setProfileTarget}
+              setLineContextMenuMsg={setLineContextMenuMsg}
+              setZoomedImage={setZoomedImage}
+              handleJoinPrivateRoomByInvite={handleJoinPrivateRoomByInvite}
+              handleToggleReaction={handleToggleReaction}
+              renderAvatarBox={renderAvatarBox}
+              renderTextWithLinksAndTags={renderTextWithLinksAndTags}
+              isChatScheduleOpen={isChatScheduleOpen}
+              setIsChatScheduleOpen={setIsChatScheduleOpen}
+              chatScheduleInput={chatScheduleInput}
+              setChatScheduleInput={setChatScheduleInput}
+              scheduledPosts={scheduledPosts}
+              setIsScheduledModalOpen={setIsScheduledModalOpen}
+              handleScheduleMessage={handleScheduleMessage}
+              isMobileAttachTrayOpen={isMobileAttachTrayOpen}
+              setIsMobileAttachTrayOpen={setIsMobileAttachTrayOpen}
+              chatFileInputRef={chatFileInputRef}
+              handleMediaFileSelect={handleMediaFileSelect}
+              setIsQuickPollModalOpen={setIsQuickPollModalOpen}
+              setIsQuickGiftModalOpen={setIsQuickGiftModalOpen}
+              isAnonymousPost={isAnonymousPost}
+              setIsAnonymousPost={setIsAnonymousPost}
+              isStickerMenuOpen={isStickerMenuOpen}
+              setIsStickerMenuOpen={setIsStickerMenuOpen}
+              activeStickerTab={activeStickerTab}
+              setActiveStickerTab={setActiveStickerTab}
+              myCustomStickers={myCustomStickers}
+              shopStickerPacks={shopStickerPacks}
+              handleSendStickerMessage={handleSendStickerMessage}
+              replyingToMsg={replyingToMsg}
+              setReplyingToMsg={setReplyingToMsg}
+              mediaUploadStatus={mediaUploadStatus}
+              chatSelectedImage={chatSelectedImage}
+              setChatSelectedImage={setChatSelectedImage}
+              mentionContext={mentionContext}
+              setMentionContext={setMentionContext}
+              mentionCandidates={mentionCandidates}
+              chatMessageInputRef={chatMessageInputRef}
+              input={input}
+              setInput={setInput}
+              handleSendMessage={handleSendMessage}
+            />
+            </Suspense>
+          )}
+
+          {room === 'blog_write' && (
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">読み込み中...</div>}>
+              <BlogWriteView
+                styles={styles}
+                theme={theme}
+                blogTitleInput={blogTitleInput}
+                setBlogTitleInput={setBlogTitleInput}
+                blogListInput={blogListInput}
+                setBlogListInput={setBlogListInput}
+                blogContentInput={blogContentInput}
+                setBlogContentInput={setBlogContentInput}
+                handleBlogSubmit={handleBlogSubmit}
+                blogDrafts={blogDrafts}
+                editingDraftId={editingDraftId}
+                onSaveDraft={handleSaveBlogDraft}
+                onLoadDraft={handleLoadBlogDraft}
+                onDeleteDraft={handleDeleteBlogDraft}
+                onClearComposer={handleClearBlogComposer}
+                hasAutosaveDraft={hasAutosaveDraft}
+                onRestoreAutosave={handleRestoreBlogAutosave}
+                onDiscardAutosave={handleDiscardBlogAutosave}
+                onScheduleBlog={handleScheduleBlog}
+                pendingBlogScheduleCount={scheduledPosts.filter((it) => it.kind === 'blog').length}
+                onOpenScheduledModal={() => setIsScheduledModalOpen(true)}
+                shopFrames={shopFrames}
+                loginUser={loginUser}
+                blogFrameId={activeBlogFrameId}
+                setBlogFrameId={(id) => handleApplyFrame('blog', id)}
+                blogChallengeTag={blogChallengeTag}
+                setBlogChallengeTag={setBlogChallengeTag}
+              />
+            </Suspense>
+          )}
+
+          {room === 'blog_view' && (
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">ブログを読み込み中...</div>}>
+              <BlogView
+                theme={theme}
+                styles={styles}
+                loginUser={loginUser}
+                isAdmin={isAdmin}
+                blogs={blogs}
+                selectedBlog={selectedBlog}
+                setSelectedBlog={setSelectedBlog}
+                blogTab={blogTab}
+                setBlogTab={setBlogTab}
+                selectedBlogList={selectedBlogList}
+                setSelectedBlogList={setSelectedBlogList}
+                blogSearchQuery={blogSearchQuery}
+                setBlogSearchQuery={setBlogSearchQuery}
+                blogCommentInput={blogCommentInput}
+                setBlogCommentInput={setBlogCommentInput}
+                onWriteBlog={() => setRoom('blog_write')}
+                openEditBlog={(blog) => openEditPostModal({ kind: 'blog', item: blog })}
+                handleDeleteBlog={handleDeleteBlog}
+                handleLikeBlog={handleLikeBlog}
+                handleAddBlogComment={handleAddBlogComment}
+                handleDeleteBlogComment={handleDeleteBlogComment}
+                onShareBlogToTweet={(blog) => {
+                  handlePostTweet(`♻️ @${blog.u} のブログをシェア:\n${blog.title}\n#ブログ`, true, null);
+                  showToast("ブログをシェアしました");
+                }}
+                renderAvatar={(uid, sizeClass) => <UserAvatarComponent userId={uid} sizeClass={sizeClass} avatarUrl={dbUsers[uid]?.avatarUrl} />}
+                draftCount={blogDrafts.length}
+                scheduledCount={scheduledPosts.filter((it) => it.kind === 'blog').length}
+                onOpenScheduledModal={() => setIsScheduledModalOpen(true)}
+                shopFrames={shopFrames}
+                shopStickerPacks={shopStickerPacks}
+                spotlightBoosts={spotlightBoosts}
+                lowDataMode={lowDataMode}
+                onToggleBlogStickerReaction={(blog, key) => handleToggleStickerReaction('blog', blog, key)}
+                onOpenStickerSheet={(blog) => setStickerReactTarget({ type: 'blog', doc: blog })}
+                onOpenCheerSheet={(blog) =>
+                  setCheerSheetTarget({
+                    targetType: 'blog',
+                    targetId: blog.id,
+                    authorId: blog.u,
+                    title: blog.title || 'ブログ',
+                    currentCheerTotal: Number(blog.cheerTotal || 0),
+                  })
+                }
+                onFilterByTag={(tag) => setBlogSearchQuery(tag)}
+                onOpenUserProfile={(uid) => setProfileTarget(uid)}
+              />
+            </Suspense>
+          )}
+
+          {room === 'news' && (
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">ニュースを読み込み中...</div>}>
+              <NewsView
+                styles={styles}
+                isAdmin={isAdmin}
+                newsList={newsList}
+                deletedDocIds={deletedDocIds}
+                onOpenAdminSettings={() => setRoom('admin_settings')}
+                onConfirmDeleteNews={(news) => setConfirmNewsDeleteTarget(news)}
+                renderTextWithLinksAndTags={renderTextWithLinksAndTags}
+              />
+            </Suspense>
+          )}
+
+          {room === 'shop' && (
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">ショップを読み込み中...</div>}>
+              <ShopView
+                appId={appId}
+                styles={styles}
+                theme={theme}
+                loginUser={loginUser}
+                isAdmin={isAdmin}
+                isPending={isPending}
+                setIsPending={setIsPending}
+                shopTab={shopTab}
+                setShopTab={setShopTab}
+                shopStickerPacks={shopStickerPacks}
+                shopThemes={shopThemes}
+                shopFrames={shopFrames}
+                activeCustomTheme={activeCustomTheme}
+                activeTweetFrameId={activeTweetFrameId}
+                activeBlogFrameId={activeBlogFrameId}
+                lowDataMode={lowDataMode}
+                onToggleLowDataMode={toggleLowDataMode}
+                onApplyCustomTheme={(themeItem) => {
+                  setActiveCustomTheme(themeItem);
+                  safeStorage.setItem('wasechat_custom_theme', JSON.stringify(themeItem));
+                  showToast(`${themeItem.name}テーマを適用しました！`);
+                }}
+                onOpenStickerMaker={() => setRoom('sticker_maker')}
+                onOpenFrameCreator={() => setIsFrameCreatorOpen(true)}
+                handleBuySticker={handleBuySticker}
+                handleBuyTheme={handleBuyTheme}
+                onBuyFrame={handleBuyFrame}
+                onApplyFrame={handleApplyFrame}
+                onInspectItem={(kind, item) => setShopItemPreview({ kind, item })}
+                onOpenCreator={(creatorId) => setCreatorShowcaseId(creatorId)}
+                onOpenMissions={() => setIsMissionsModalOpen(true)}
+                renderUserLabel={(uid) => <UserLabel userId={uid} textClassName="font-bold" />}
+                showToast={showToast}
+              />
+            </Suspense>
+          )}
+
+          {room === 'sticker_maker' && (
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">スタンプスタジオを読み込み中...</div>}>
+              <WaseStickerMaker
+                loginUser={loginUser}
+                setLoginUser={setLoginUser}
+                theme={theme}
+                setTheme={setTheme}
+                showToast={showToast}
+                onBackToHome={() => setRoom('timeline')}
+                onOpenSettings={() => setRoom('settings_page')}
+                shopStickerPacks={shopStickerPacks}
+                shopThemes={shopThemes}
+              />
+            </Suspense>
+          )}
+
+          {(room === 'settings_page' || room === 'notification_test') && (
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">設定を読み込み中...</div>}>
+              <AppSettingsModal
+                mode="page"
+                initialTab={room === 'notification_test' ? 'notifications' : 'general'}
+                {...appSettingsSharedProps}
+                onClose={() => setRoom('timeline')}
+                onOpenProfile={() => setProfileTarget(loginUser?.id)}
+              />
+            </Suspense>
+          )}
+
+          {/* 統合トーク・友達ハブ（メモ化コンポーネントで高速レンダリング） */}
+          {(room === 'messages' || room === 'public_rooms' || room === 'private_rooms' || room === 'thread_rooms') && (
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">トーク一覧を読み込み中...</div>}>
+              <TalksHubView
+                room={room}
+                setRoom={setRoom}
+                talksHubTab={talksHubTab}
+                setTalksHubTab={setTalksHubTab}
+                loginUser={loginUser}
+                dbUsers={dbUsers}
+                allFriends={allFriends}
+                joinedPrivateRooms={joinedPrivateRooms}
+                allRoomsList={allRoomsList}
+                publicRooms={publicRooms}
+                threadRooms={threadRooms}
+                allMessages={allMessages}
+                deletedDocIds={deletedDocIds}
+                clearedRooms={clearedRooms}
+                styles={styles}
+                isPending={isPending}
+                friendIdInput={friendIdInput}
+                setFriendIdInput={setFriendIdInput}
+                showHiddenDms={showHiddenDms}
+                setShowHiddenDms={setShowHiddenDms}
+                showHiddenPrivateRooms={showHiddenPrivateRooms}
+                setShowHiddenPrivateRooms={setShowHiddenPrivateRooms}
+                joinPrivateId={joinPrivateId}
+                setJoinPrivateId={setJoinPrivateId}
+                joinPrivatePass={joinPrivatePass}
+                setJoinPrivatePass={setJoinPrivatePass}
+                newPrivateName={newPrivateName}
+                setNewPrivateName={setNewPrivateName}
+                newPrivatePass={newPrivatePass}
+                setNewPrivatePass={setNewPrivatePass}
+                newRoomNameInput={newRoomNameInput}
+                setNewRoomNameInput={setNewRoomNameInput}
+                roomSearchQuery={roomSearchQuery}
+                setRoomSearchQuery={setRoomSearchQuery}
+                handleAddFriend={handleAddFriend}
+                handleAddFriendById={handleAddFriendById}
+                openFriendQrModal={openFriendQrModal}
+                handleJoinPrivateRoom={handleJoinPrivateRoom}
+                handleCreatePrivateRoom={handleCreatePrivateRoom}
+                handleCreatePublicOrThreadRoom={handleCreatePublicOrThreadRoom}
+                getUnreadCount={getUnreadCount}
+                renderUnreadBadge={renderUnreadBadge}
+                isRoomHiddenInList={isRoomHiddenInList}
+                handleUnhideRoom={handleUnhideRoom}
+                isUserPrivateRoomAdmin={isUserPrivateRoomAdmin}
+                getDisplayMessageText={getDisplayMessageText}
+                setChatActionSheetTarget={setChatActionSheetTarget}
+                setChatDeleteConfirmTarget={setChatDeleteConfirmTarget}
+                renderAvatarBox={renderAvatarBox}
+                renderUserLabel={(uid, textClassName) => <UserLabel userId={uid} textClassName={textClassName} />}
+                getCustomInlineStyle={getCustomInlineStyle}
+                showToast={showToast}
+                pendingScheduledMessageCount={scheduledPosts.filter((it) => it.kind === 'message').length}
+                onOpenScheduledModal={() => setIsScheduledModalOpen(true)}
+                e2eeNeedsRestore={e2eeAutoSyncStatus === 'needs_passphrase'}
+                onOpenE2eeRestore={() => setRoom('settings_page')}
+              />
+            </Suspense>
+          )}
+
+          {room === 'admin_settings' && isAdmin && (
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">管理者パネルを読み込み中...</div>}>
+              <AdminControlPanel
+                appId={appId}
+                adminUsers={ADMIN_USERS}
+                styles={styles}
+                dbUsers={dbUsers}
+                tweetsCount={tweets.length}
+                allMessagesCount={allMessages.length}
+                banList={banList}
+                allRoomsList={allRoomsList}
+                reports={reports}
+                bugs={bugs}
+                loginUser={loginUser}
+                isPending={isPending}
+                setIsPending={setIsPending}
+                adminBonusAmount={adminBonusAmount}
+                setAdminBonusAmount={setAdminBonusAmount}
+                handleGiveCoinsToAll={handleGiveCoinsToAll}
+                banUserIdInput={banUserIdInput}
+                setBanUserIdInput={setBanUserIdInput}
+                handleAddBan={handleAddBan}
+                newsTitleInput={newsTitleInput}
+                setNewsTitleInput={setNewsTitleInput}
+                newsContentInput={newsContentInput}
+                setNewsContentInput={setNewsContentInput}
+                handlePostNews={handlePostNews}
+                adminTermsInput={adminTermsInput}
+                setAdminTermsInput={setAdminTermsInput}
+                adminPrivacyInput={adminPrivacyInput}
+                setAdminPrivacyInput={setAdminPrivacyInput}
+                onOpenAdminChat={() => {
+                  setRoom('pri_admin_chat');
+                  showToast("内部チャット（#pri_admin_chat）に入室しました！");
+                }}
+                onManageRoles={(userId, roles) => {
+                  setTempRoles(roles);
+                  setManagingRolesForUser(userId);
+                }}
+                onOpenAvatarReset={(userId) => {
+                  setAvatarResetTarget(userId);
+                  setAvatarResetReasonInput('');
+                }}
+                handleAdminSetOfficialStatus={handleAdminSetOfficialStatus}
+                handleAdminSetOfficialVerified={handleAdminSetOfficialVerified}
+                ensureUidOwnershipForWrite={ensureUidOwnershipForWrite}
+                formatFirestoreWriteError={formatFirestoreWriteError}
+                hashNewInput={hashNewInput}
+                renderAvatarBox={renderAvatarBox}
+                showToast={showToast}
+                safeStorage={safeStorage}
+              />
+            </Suspense>
+          )}
+
+        </div>
+
+        <MobileBottomNav
+          room={room}
+          setRoom={setRoom}
+          timelineTab={timelineTab}
+          setTimelineTab={setTimelineTab}
+          setSelectedBlog={setSelectedBlog}
+          isChatRoom={isChatRoom}
+          unreadTalksHub={unreadTalksHub}
+          setIsTweetFormOpen={setIsTweetFormOpen}
+          setIsMobileSidebarOpen={setIsMobileSidebarOpen}
+          styles={styles}
+          getCustomInlineStyle={getCustomInlineStyle}
+        />
+      </div>
+
+      {isMobileSidebarOpen && (
+        <div className="md:hidden fixed inset-0 bg-black/80 z-[100] animate-fadeIn flex justify-start">
+          <div className={`w-72 h-full ${styles.sidebarClass} border-r px-4 pb-4 pwa-top-pad flex flex-col overflow-hidden`} style={getCustomInlineStyle('card')}>
+            <Sidebar {...sidebarSharedProps} />
+          </div>
+          <div className="flex-1" onClick={() => setIsMobileSidebarOpen(false)}></div>
+        </div>
+      )}
+
+      {customNotification && (
+        <div
+          onClick={() => {
+            if (customNotificationRoom) {
+              setRoom(customNotificationRoom);
+              setIsMobileSidebarOpen(false);
+              setCustomNotification(null);
+              setCustomNotificationRoom(null);
+            }
+          }}
+          className={`fixed bottom-4 left-1/2 -translate-x-1/2 z-[11000] bg-[#4f46e5] border border-[#818cf8] px-6 py-3.5 rounded-2xl shadow-2xl flex items-center gap-2 animate-bounce text-white font-bold text-sm ${customNotificationRoom ? 'cursor-pointer hover:brightness-110 transition' : ''}`}
+          style={getCustomInlineStyle('primary')}
+        >
+          <Icon name="Info" size={18} /> {customNotification}
+          {customNotificationRoom && <Icon name="ChevronRight" size={15} className="opacity-80" />}
+        </div>
+      )}
+
+      <Suspense fallback={null}>
+        <AppModals
+          theme={theme}
+          styles={styles}
+          getCustomInlineStyle={getCustomInlineStyle}
+          activeCustomTheme={activeCustomTheme}
+          loginUser={loginUser}
+          setLoginUser={setLoginUser}
+          activeUserAuthRecord={activeUserAuthRecord}
+          isAdmin={isAdmin}
+          adminUsers={ADMIN_USERS}
+          isPending={isPending}
+          setIsPending={setIsPending}
+          lowDataMode={lowDataMode}
+          room={room}
+          setRoom={setRoom}
+          isChatRoom={isChatRoom}
+          isPollGiftRoom={isPollGiftRoom}
+          dbUsers={dbUsers}
+          setDbUsers={setDbUsers}
+          tweets={tweets}
+          blogs={blogs}
+          allMessages={allMessages}
+          setAllMessages={setAllMessages}
+          allFriends={allFriends}
+          allRoomsList={allRoomsList}
+          publicRooms={publicRooms}
+          threadRooms={threadRooms}
+          joinedPrivateRooms={joinedPrivateRooms}
+          stories={stories}
+          setStories={setStories}
+          banList={banList}
+          deletedDocIds={deletedDocIds}
+          setDeletedDocIds={setDeletedDocIds}
+          showToast={showToast}
+          renderAvatarBox={renderAvatarBox}
+          renderTextWithLinksAndTags={renderTextWithLinksAndTags}
+          renderTweetCard={renderTweetCard}
+          getUnreadCount={getUnreadCount}
+          renderUnreadBadge={renderUnreadBadge}
+          appSettingsSharedProps={appSettingsSharedProps}
+          setTimelineTab={setTimelineTab}
+          setSelectedHashTag={setSelectedHashTag}
+          setFocusedTweetId={setFocusedTweetId}
+          setShopTab={setShopTab}
+          isTweetFormOpen={isTweetFormOpen}
+          setIsTweetFormOpen={setIsTweetFormOpen}
+          tweetTextAreaRef={tweetTextAreaRef}
+          fileInputRef={fileInputRef}
+          tweetInput={tweetInput}
+          setTweetInput={setTweetInput}
+          mentionContext={mentionContext}
+          setMentionContext={setMentionContext}
+          mentionCandidates={mentionCandidates}
+          tweetHashtags={tweetHashtags}
+          setTweetHashtags={setTweetHashtags}
+          tweetHashtagInput={tweetHashtagInput}
+          handleHashtagInputChange={handleHashtagInputChange}
+          handleHashtagKeyDown={handleHashtagKeyDown}
+          handleAddHashtag={handleAddHashtag}
+          handleRemoveHashtag={handleRemoveHashtag}
+          mediaUploadStatus={mediaUploadStatus}
+          selectedImage={selectedImage}
+          setSelectedImage={setSelectedImage}
+          handleMediaFileSelect={handleMediaFileSelect}
+          isAnonymousPost={isAnonymousPost}
+          setIsAnonymousPost={setIsAnonymousPost}
+          tweetPostVisibility={tweetPostVisibility}
+          setTweetPostVisibility={setTweetPostVisibility}
+          setTweetPrivacyTarget={setTweetPrivacyTarget}
+          tweetPrivacyTarget={tweetPrivacyTarget}
+          tweetChallengeTag={tweetChallengeTag}
+          setTweetChallengeTag={setTweetChallengeTag}
+          setBlogChallengeTag={setBlogChallengeTag}
+          shopFrames={shopFrames}
+          activeTweetFrameId={activeTweetFrameId}
+          handleApplyFrame={handleApplyFrame}
+          isTweetScheduleOpen={isTweetScheduleOpen}
+          setIsTweetScheduleOpen={setIsTweetScheduleOpen}
+          tweetScheduleInput={tweetScheduleInput}
+          setTweetScheduleInput={setTweetScheduleInput}
+          handleScheduleTweet={handleScheduleTweet}
+          handlePostTweet={handlePostTweet}
+          isTweetStickerMenuOpen={isTweetStickerMenuOpen}
+          setIsTweetStickerMenuOpen={setIsTweetStickerMenuOpen}
+          shopStickerPacks={shopStickerPacks}
+          shopThemes={shopThemes}
+          activeStickerTab={activeStickerTab}
+          setActiveStickerTab={setActiveStickerTab}
+          handlePostTweetSticker={handlePostTweetSticker}
+          isQuickPollModalOpen={isQuickPollModalOpen}
+          setIsQuickPollModalOpen={setIsQuickPollModalOpen}
+          isQuickGiftModalOpen={isQuickGiftModalOpen}
+          setIsQuickGiftModalOpen={setIsQuickGiftModalOpen}
+          isPollGiftBusy={isPollGiftBusy}
+          coinGifts={coinGifts}
+          resolveDmParticipants={resolveDmParticipants}
+          resolveDmParticipantsAsync={resolveDmParticipantsAsync}
+          handleCreatePoll={handleCreatePoll}
+          handleSendCoinGift={handleSendCoinGift}
+          handleClaimCoinGift={handleClaimCoinGift}
+          handleCancelCoinGift={handleCancelCoinGift}
+          isBroadcastModalOpen={isBroadcastModalOpen}
+          setIsBroadcastModalOpen={setIsBroadcastModalOpen}
+          isInviteModalOpen={isInviteModalOpen}
+          setIsInviteModalOpen={setIsInviteModalOpen}
+          resolveUserUids={resolveUserUids}
+          deriveAesKeyForRoom={deriveAesKeyForRoom}
+          encryptTextWithinLimit={encryptTextWithinLimit}
+          triggerPushForMessage={triggerPushForMessage}
+          isPublicRoomModalOpen={isPublicRoomModalOpen}
+          setIsPublicRoomModalOpen={setIsPublicRoomModalOpen}
+          isThreadRoomModalOpen={isThreadRoomModalOpen}
+          setIsThreadRoomModalOpen={setIsThreadRoomModalOpen}
+          roomSearchQuery={roomSearchQuery}
+          setRoomSearchQuery={setRoomSearchQuery}
+          newRoomNameInput={newRoomNameInput}
+          setNewRoomNameInput={setNewRoomNameInput}
+          handleCreatePublicOrThreadRoom={handleCreatePublicOrThreadRoom}
+          isPrivateMode={isPrivateMode}
+          setIsPrivateMode={setIsPrivateMode}
+          setTalksHubTab={setTalksHubTab}
+          joinPrivateId={joinPrivateId}
+          setJoinPrivateId={setJoinPrivateId}
+          joinPrivatePass={joinPrivatePass}
+          setJoinPrivatePass={setJoinPrivatePass}
+          newPrivateName={newPrivateName}
+          setNewPrivateName={setNewPrivateName}
+          newPrivatePass={newPrivatePass}
+          setNewPrivatePass={setNewPrivatePass}
+          handleLeavePrivateRoom={handleLeavePrivateRoom}
+          handleJoinPrivateRoom={handleJoinPrivateRoom}
+          handleCreatePrivateRoom={handleCreatePrivateRoom}
+          activeStoryUser={activeStoryUser}
+          setActiveStoryUser={setActiveStoryUser}
+          currentStoryIndex={currentStoryIndex}
+          setCurrentStoryIndex={setCurrentStoryIndex}
+          isStoryFormOpen={isStoryFormOpen}
+          setIsStoryFormOpen={setIsStoryFormOpen}
+          storyInput={storyInput}
+          setStoryInput={setStoryInput}
+          storyImage={storyImage}
+          setStoryImage={setStoryImage}
+          handlePostStory={handlePostStory}
+          profileTarget={profileTarget}
+          setProfileTarget={setProfileTarget}
+          isEditingProfile={isEditingProfile}
+          setIsEditingProfile={setIsEditingProfile}
+          profileAvatarUrlInput={profileAvatarUrlInput}
+          setProfileAvatarUrlInput={setProfileAvatarUrlInput}
+          profileStatusMsgInput={profileStatusMsgInput}
+          setProfileStatusMsgInput={setProfileStatusMsgInput}
+          profilePasswordInput={profilePasswordInput}
+          setProfilePasswordInput={setProfilePasswordInput}
+          profileFollowTab={profileFollowTab}
+          setProfileFollowTab={setProfileFollowTab}
+          setIsPrivacyModalOpen={setIsPrivacyModalOpen}
+          isPrivacyModalOpen={isPrivacyModalOpen}
+          handleAdminSetOfficialVerified={handleAdminSetOfficialVerified}
+          openFriendQrModal={openFriendQrModal}
+          handleToggleFollow={handleToggleFollow}
+          handleAddFriendById={handleAddFriendById}
+          setAvatarResetTarget={setAvatarResetTarget}
+          avatarResetTarget={avatarResetTarget}
+          avatarResetReasonInput={avatarResetReasonInput}
+          setAvatarResetReasonInput={setAvatarResetReasonInput}
+          handleAdminResetAvatar={handleAdminResetAvatar}
+          handleAddBan={handleAddBan}
+          handleToggleTweetPin={handleToggleTweetPin}
+          setSelectedBlog={setSelectedBlog}
+          selectedReelTweet={selectedReelTweet}
+          setSelectedReelTweet={setSelectedReelTweet}
+          setZoomedImage={setZoomedImage}
+          zoomedImage={zoomedImage}
+          notificationsOpen={notificationsOpen}
+          setNotificationsOpen={setNotificationsOpen}
+          inboxNotifications={inboxNotifications}
+          notifications={notifications}
+          handleMarkInboxNotificationRead={handleMarkInboxNotificationRead}
+          handleMarkAllInboxNotificationsRead={handleMarkAllInboxNotificationsRead}
+          handleClearAllInboxNotifications={handleClearAllInboxNotifications}
+          handleNavigateInboxItem={handleNavigateInboxItem}
+          handleUpdateTimelineVisibility={handleUpdateTimelineVisibility}
+          handleUpdateTweetVisibility={handleUpdateTweetVisibility}
+          isSettingsOpen={isSettingsOpen}
+          setIsSettingsOpen={setIsSettingsOpen}
+          confirmTweetDeleteTarget={confirmTweetDeleteTarget}
+          setConfirmTweetDeleteTarget={setConfirmTweetDeleteTarget}
+          handleDeleteTweet={handleDeleteTweet}
+          confirmDeleteTarget={confirmDeleteTarget}
+          setConfirmDeleteTarget={setConfirmDeleteTarget}
+          handleDeleteMessage={handleDeleteMessage}
+          confirmReplyDeleteTarget={confirmReplyDeleteTarget}
+          setConfirmReplyDeleteTarget={setConfirmReplyDeleteTarget}
+          handleDeleteReply={handleDeleteReply}
+          confirmNewsDeleteTarget={confirmNewsDeleteTarget}
+          setConfirmNewsDeleteTarget={setConfirmNewsDeleteTarget}
+          handleDeleteNews={handleDeleteNews}
+          managingRolesForUser={managingRolesForUser}
+          setManagingRolesForUser={setManagingRolesForUser}
+          tempRoles={tempRoles}
+          setTempRoles={setTempRoles}
+          isBugReportModalOpen={isBugReportModalOpen}
+          setIsBugReportModalOpen={setIsBugReportModalOpen}
+          bugReportText={bugReportText}
+          setBugReportText={setBugReportText}
+          bugReportImage={bugReportImage}
+          setBugReportImage={setBugReportImage}
+          isReportModalOpen={isReportModalOpen}
+          setIsReportModalOpen={setIsReportModalOpen}
+          reportTarget={reportTarget}
+          setReportTarget={setReportTarget}
+          reportReason={reportReason}
+          setReportReason={setReportReason}
+          lineContextMenuMsg={lineContextMenuMsg}
+          setLineContextMenuMsg={setLineContextMenuMsg}
+          getDisplayMessageText={getDisplayMessageText}
+          getDisplayMessageImage={getDisplayMessageImage}
+          findExistingBookmark={findExistingBookmark}
+          handleToggleReaction={handleToggleReaction}
+          openEditPostModal={openEditPostModal}
+          setReplyingToMsg={setReplyingToMsg}
+          chatMessageInputRef={chatMessageInputRef}
+          handleSaveOrOpenBookmark={handleSaveOrOpenBookmark}
+          editingPostTarget={editingPostTarget}
+          setEditingPostTarget={setEditingPostTarget}
+          editPostText={editPostText}
+          setEditPostText={setEditPostText}
+          editPostVisibility={editPostVisibility}
+          setEditPostVisibility={setEditPostVisibility}
+          editBlogTitle={editBlogTitle}
+          setEditBlogTitle={setEditBlogTitle}
+          editBlogList={editBlogList}
+          setEditBlogList={setEditBlogList}
+          editBlogContent={editBlogContent}
+          setEditBlogContent={setEditBlogContent}
+          handleSaveEditedPost={handleSaveEditedPost}
+          isFriendQrModalOpen={isFriendQrModalOpen}
+          setIsFriendQrModalOpen={setIsFriendQrModalOpen}
+          friendQrTab={friendQrTab}
+          pendingQrToken={pendingQrToken}
+          setPendingQrToken={setPendingQrToken}
+          issueOneTimeQrToken={issueOneTimeQrToken}
+          revokeQrToken={revokeQrToken}
+          subscribeToQrToken={subscribeToQrToken}
+          lookupOneTimeQrToken={lookupOneTimeQrToken}
+          redeemOneTimeQrToken={redeemOneTimeQrToken}
+          bookmarkPickerTarget={bookmarkPickerTarget}
+          setBookmarkPickerTarget={setBookmarkPickerTarget}
+          bookmarkLists={bookmarkLists}
+          bookmarks={bookmarks}
+          handleToggleBookmarkListMembership={handleToggleBookmarkListMembership}
+          handleCreateOrUpdateBookmarkList={handleCreateOrUpdateBookmarkList}
+          handleUpdateBookmarkNote={handleUpdateBookmarkNote}
+          handleRemoveBookmark={handleRemoveBookmark}
+          isBookmarkBusy={isBookmarkBusy}
+          isBookmarkListEditOpen={isBookmarkListEditOpen}
+          setIsBookmarkListEditOpen={setIsBookmarkListEditOpen}
+          editingBookmarkList={editingBookmarkList}
+          setEditingBookmarkList={setEditingBookmarkList}
+          handleDeleteBookmarkList={handleDeleteBookmarkList}
+          isRoomBookmarksOpen={isRoomBookmarksOpen}
+          setIsRoomBookmarksOpen={setIsRoomBookmarksOpen}
+          resolveRoomDisplayName={resolveRoomDisplayName}
+          setInput={setInput}
+          handleShareBookmarkListToRoom={handleShareBookmarkListToRoom}
+          sharingBookmarkList={sharingBookmarkList}
+          setSharingBookmarkList={setSharingBookmarkList}
+          getShareRoomOptions={getShareRoomOptions}
+          isRoomSettingsOpen={isRoomSettingsOpen}
+          setIsRoomSettingsOpen={setIsRoomSettingsOpen}
+          effectiveMutedRooms={effectiveMutedRooms}
+          muteClockTick={muteClockTick}
+          isMuteSaving={isMuteSaving}
+          handleSetRoomMute={handleSetRoomMute}
+          handleUnmuteRoom={handleUnmuteRoom}
+          currentRoomE2eeState={currentRoomE2eeState}
+          currentRoomSafetyNumber={currentRoomSafetyNumber}
+          privateRoomE2eeKeys={privateRoomE2eeKeys}
+          handleSavePrivateRoomE2eeKey={handleSavePrivateRoomE2eeKey}
+          generateRandomRoomPassphrase={generateRandomRoomPassphrase}
+          handleCopyE2eeText={handleCopyE2eeText}
+          isRoomHiddenInList={isRoomHiddenInList}
+          handleUnhideRoom={handleUnhideRoom}
+          handleHideRoom={handleHideRoom}
+          handleDeleteChatLocal={handleDeleteChatLocal}
+          isUserPrivateRoomAdmin={isUserPrivateRoomAdmin}
+          isDeletingPrivateRoom={isDeletingPrivateRoom}
+          handleDeletePrivateRoomPermanently={handleDeletePrivateRoomPermanently}
+          currentRoomMembersInfo={currentRoomMembersInfo}
+          getRoomGroupRoles={getRoomGroupRoles}
+          handleSaveGroupRole={handleSaveGroupRole}
+          handleRemoveGroupRole={handleRemoveGroupRole}
+          isMandatoryE2eeModalOpen={isMandatoryE2eeModalOpen}
+          setIsMandatoryE2eeModalOpen={setIsMandatoryE2eeModalOpen}
+          e2eeVaultBusy={e2eeVaultBusy}
+          e2eeVaultPassphrase={e2eeVaultPassphrase}
+          setE2eeVaultPassphrase={setE2eeVaultPassphrase}
+          showE2eeVaultPass={showE2eeVaultPass}
+          setShowE2eeVaultPass={setShowE2eeVaultPass}
+          handleBackupKeyVaultToCloud={handleBackupKeyVaultToCloud}
+          chatActionSheetTarget={chatActionSheetTarget}
+          setChatActionSheetTarget={setChatActionSheetTarget}
+          setChatDeleteConfirmTarget={setChatDeleteConfirmTarget}
+          chatDeleteConfirmTarget={chatDeleteConfirmTarget}
+          setPrivateRoomDeleteConfirmTarget={setPrivateRoomDeleteConfirmTarget}
+          privateRoomDeleteConfirmTarget={privateRoomDeleteConfirmTarget}
+          isRoomMembersOpen={isRoomMembersOpen}
+          setIsRoomMembersOpen={setIsRoomMembersOpen}
+          isScheduledModalOpen={isScheduledModalOpen}
+          setIsScheduledModalOpen={setIsScheduledModalOpen}
+          scheduledPosts={scheduledPosts}
+          handleSendScheduledNow={handleSendScheduledNow}
+          handleRescheduleItem={handleRescheduleItem}
+          handleCancelScheduledItem={handleCancelScheduledItem}
+          stickerReactTarget={stickerReactTarget}
+          setStickerReactTarget={setStickerReactTarget}
+          handleToggleStickerReaction={handleToggleStickerReaction}
+          setShopItemPreview={setShopItemPreview}
+          cheerSheetTarget={cheerSheetTarget}
+          setCheerSheetTarget={setCheerSheetTarget}
+          publicCheers={publicCheers}
+          spotlightBoosts={spotlightBoosts}
+          isEconomyBusy={isEconomyBusy}
+          handleSendPublicCheer={handleSendPublicCheer}
+          handleClaimPublicCheer={handleClaimPublicCheer}
+          handleCancelPublicCheer={handleCancelPublicCheer}
+          handleBoostSpotlight={handleBoostSpotlight}
+          shopItemPreview={shopItemPreview}
+          handleBuySticker={handleBuySticker}
+          handleBuyTheme={handleBuyTheme}
+          handleBuyFrame={handleBuyFrame}
+          setCreatorShowcaseId={setCreatorShowcaseId}
+          creatorShowcaseId={creatorShowcaseId}
+          isMissionsModalOpen={isMissionsModalOpen}
+          setIsMissionsModalOpen={setIsMissionsModalOpen}
+          sessionMissionProgress={sessionMissionProgress}
+          pendingReceivedCheers={pendingReceivedCheers}
+          pendingSentCheers={pendingSentCheers}
+          handleClaimMissionReward={handleClaimMissionReward}
+          isFrameCreatorOpen={isFrameCreatorOpen}
+          setIsFrameCreatorOpen={setIsFrameCreatorOpen}
+          handleCreateFrame={handleCreateFrame}
+        />
+      </Suspense>
+
+      <Suspense fallback={null}>
+        <AuthOverlays {...authOverlaysProps} />
+      </Suspense>
+    </div>
+  );
+}

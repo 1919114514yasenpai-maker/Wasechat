@@ -1,0 +1,786 @@
+import React from 'react';
+import Icon from '../common/Icon';
+import {
+  TimelineLockBadge,
+  TIMELINE_VISIBILITY_OPTIONS,
+  getUserTimelineVisibility,
+  type TimelineVisibility,
+} from '../../lib/social/timelinePrivacyHelpers';
+import { type PasskeyInfo, type PasskeyAttachmentMode } from '../../lib/security/passkey';
+import { hasLocalPqPasskeyIdentity } from '../../lib/security/quantumCrypto';
+import {
+  generateRecoveryPassphrase,
+  type StoredE2eeKeyPair,
+  type E2eeKeyVaultRecord,
+} from '../../lib/security/e2ee';
+import { DEFAULT_THEMES } from '../../lib/constants/appDefaults';
+
+const GoogleIcon = ({ size = 18 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" className="shrink-0">
+    <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
+    <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.33 24 12 24Z" />
+    <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.14-1.55.38-2.27V6.58H1.25C.45 8.17 0 9.99 0 12s.45 3.83 1.25 5.42l4.03-3.15Z" />
+    <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98Z" />
+  </svg>
+);
+
+export interface AppSettingsModalProps {
+  theme: string;
+  styles: any;
+  customCardStyle: React.CSSProperties;
+  onClose: () => void;
+  handleShareApp: () => void;
+  notificationDuration: number;
+  onChangeNotificationDuration: (durationMs: number) => void;
+  loginUser: any;
+  activeUserAuthRecord: any;
+  isPending: boolean;
+  handleUpdateTimelineVisibility: (vis: TimelineVisibility) => void;
+  currentUser: any;
+  settingsEmailInput: string;
+  setSettingsEmailInput: (v: string) => void;
+  settingsEmailPassInput: string;
+  setSettingsEmailPassInput: (v: string) => void;
+  settingsLinkError: string;
+  settingsLinkSuccess: string;
+  handleLinkCurrentAccountWithEmail: (email: string, pass: string) => void;
+  handleLinkCurrentAccountWithGoogle: () => void;
+  onSendVerifyEmail: () => void;
+  savedSecretQuestionLabel: string;
+  settingsSecretQuestion: string;
+  setSettingsSecretQuestion: (v: string) => void;
+  settingsSecretAnswer: string;
+  setSettingsSecretAnswer: (v: string) => void;
+  showSettingsSecretAnswer: boolean;
+  setShowSettingsSecretAnswer: React.Dispatch<React.SetStateAction<boolean>>;
+  onSaveSecretQuestion: () => void;
+  savedPasskeys: PasskeyInfo[];
+  passkeyAttachmentMode: PasskeyAttachmentMode;
+  setPasskeyAttachmentMode: (m: PasskeyAttachmentMode) => void;
+  handleRegisterPasskey: () => void;
+  handleDeletePasskey: (credentialId: string) => void;
+  shopThemes: any[];
+  activeCustomTheme: any;
+  onToggleCustomTheme: (themeItem: any, isApplied: boolean) => void;
+  toggleTheme: () => void;
+  lowDataMode: boolean;
+  toggleLowDataMode: () => void;
+  myE2eeKeyPair: StoredE2eeKeyPair | null;
+  e2eeAutoSyncStatus: 'idle' | 'local_only' | 'syncing' | 'zero_knowledge_synced' | 'needs_passphrase' | 'legacy_auto_detected' | 'rules_pending';
+  e2eeCloudVault: E2eeKeyVaultRecord | null;
+  e2eeVaultBusy: boolean;
+  e2eeVaultPassphrase: string;
+  setE2eeVaultPassphrase: (v: string) => void;
+  showE2eeVaultPass: boolean;
+  setShowE2eeVaultPass: React.Dispatch<React.SetStateAction<boolean>>;
+  e2eeBackupImportInput: string;
+  setE2eeBackupImportInput: (v: string) => void;
+  handleDeleteKeyVaultFromCloud: () => void;
+  handleCheckCloudVaultStatus: () => void;
+  handleCopyE2eeText: (text: string, label: string) => void;
+  handleBackupKeyVaultToCloud: () => void;
+  handleRestoreKeyVaultFromCloud: () => void;
+  handleExportE2eeBackup: () => void;
+  handleImportE2eeBackup: () => void;
+  onOpenProfile: () => void;
+  onOpenBugReport: () => void;
+  onOpenPolicyDoc: (doc: 'terms' | 'privacy') => void;
+  mode?: 'modal' | 'page';
+  initialTab?: 'general' | 'notifications';
+  notificationTestSection?: React.ReactNode;
+}
+
+export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
+  theme,
+  styles,
+  customCardStyle,
+  onClose,
+  handleShareApp,
+  notificationDuration,
+  onChangeNotificationDuration,
+  loginUser,
+  activeUserAuthRecord,
+  isPending,
+  handleUpdateTimelineVisibility,
+  currentUser,
+  settingsEmailInput,
+  setSettingsEmailInput,
+  settingsEmailPassInput,
+  setSettingsEmailPassInput,
+  settingsLinkError,
+  settingsLinkSuccess,
+  handleLinkCurrentAccountWithEmail,
+  handleLinkCurrentAccountWithGoogle,
+  onSendVerifyEmail,
+  savedSecretQuestionLabel,
+  settingsSecretQuestion,
+  setSettingsSecretQuestion,
+  settingsSecretAnswer,
+  setSettingsSecretAnswer,
+  showSettingsSecretAnswer,
+  setShowSettingsSecretAnswer,
+  onSaveSecretQuestion,
+  savedPasskeys,
+  passkeyAttachmentMode,
+  setPasskeyAttachmentMode,
+  handleRegisterPasskey,
+  handleDeletePasskey,
+  shopThemes,
+  activeCustomTheme,
+  onToggleCustomTheme,
+  toggleTheme,
+  lowDataMode,
+  toggleLowDataMode,
+  myE2eeKeyPair,
+  e2eeAutoSyncStatus,
+  e2eeCloudVault,
+  e2eeVaultBusy,
+  e2eeVaultPassphrase,
+  setE2eeVaultPassphrase,
+  showE2eeVaultPass,
+  setShowE2eeVaultPass,
+  e2eeBackupImportInput,
+  setE2eeBackupImportInput,
+  handleDeleteKeyVaultFromCloud,
+  handleCheckCloudVaultStatus,
+  handleCopyE2eeText,
+  handleBackupKeyVaultToCloud,
+  handleRestoreKeyVaultFromCloud,
+  handleExportE2eeBackup,
+  handleImportE2eeBackup,
+  onOpenProfile,
+  onOpenBugReport,
+  onOpenPolicyDoc,
+  mode = 'modal',
+  initialTab = 'general',
+  notificationTestSection,
+}) => {
+  const [activeSettingsTab, setActiveSettingsTab] = React.useState<'general' | 'notifications'>(initialTab);
+  React.useEffect(() => {
+    setActiveSettingsTab(initialTab);
+  }, [initialTab]);
+
+  const knownUids = Array.from(
+    new Set(
+      [
+        ...(loginUser?.authUid ? [loginUser.authUid] : []),
+        ...(Array.isArray(loginUser?.authUids) ? loginUser.authUids : []),
+      ].filter(Boolean)
+    )
+  );
+  const fbUid = currentUser?.uid || '';
+  const isUidLinked = Boolean(fbUid && knownUids.includes(fbUid));
+  const isAnon = Boolean(!currentUser || currentUser.isAnonymous);
+  const registeredEmail = loginUser?.email || currentUser?.email || '';
+  const needsSessionSync = Boolean(!isUidLinked || (isAnon && knownUids.length > 0 && !knownUids.includes(fbUid)));
+  const hasEmailProvider = Boolean(currentUser?.providerData?.some((p: any) => p.providerId === 'password'));
+
+  const availableThemes = shopThemes.length > 0 ? shopThemes : DEFAULT_THEMES;
+  const isPageMode = mode === 'page';
+
+  const cardInner = (
+    <>
+        <div className={`flex justify-between items-center border-b pb-3 mb-4 shrink-0 ${styles.borderMain}`}>
+          <h3 className="font-extrabold text-base sm:text-lg flex items-center gap-2"><Icon name="Settings" /> アプリ設定</h3>
+          {!isPageMode && (
+            <button onClick={onClose} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"><Icon name="X" /></button>
+          )}
+        </div>
+
+        {notificationTestSection && (
+          <div className={`grid grid-cols-2 gap-1.5 p-1 rounded-2xl mb-4 shrink-0 border ${styles.borderMain} ${theme === 'dark' ? 'bg-slate-800/70' : 'bg-slate-100'}`}>
+            <button
+              type="button"
+              onClick={() => setActiveSettingsTab('general')}
+              className={`py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 border-0 cursor-pointer transition ${
+                activeSettingsTab === 'general'
+                  ? 'bg-purple-600 text-white shadow-sm'
+                  : 'bg-transparent text-slate-500 dark:text-slate-300 hover:text-purple-500'
+              }`}
+            >
+              <Icon name="Settings" size={14} /> 基本・セキュリティ
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSettingsTab('notifications')}
+              className={`py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 border-0 cursor-pointer transition ${
+                activeSettingsTab === 'notifications'
+                  ? 'bg-purple-600 text-white shadow-sm'
+                  : 'bg-transparent text-slate-500 dark:text-slate-300 hover:text-purple-500'
+              }`}
+            >
+              <Icon name="BellRing" size={14} /> 通知テスト・連携
+            </button>
+          </div>
+        )}
+
+        <div className={`space-y-4 ${isPageMode ? '' : 'overflow-y-auto pr-2 flex-1 min-h-0'}`}>
+          {activeSettingsTab === 'notifications' && notificationTestSection ? (
+            notificationTestSection
+          ) : (
+            <>
+          <div className="p-4 bg-purple-500/10 border border-purple-500/20 rounded-2xl flex flex-col items-center text-center space-y-2">
+            <div className="w-12 h-12 bg-purple-600 rounded-full flex items-center justify-center text-white mb-1">
+              <Icon name="Share2" size={24} />
+            </div>
+            <h4 className="font-black text-sm text-purple-600 dark:text-purple-400">アプリをみんなにシェアしよう！</h4>
+            <button onClick={handleShareApp} className="px-6 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-full text-xs font-black shadow-lg cursor-pointer border-0 flex items-center gap-1.5 transition">
+              <Icon name="Share" size={14} /> シェアしてボーナスをGET
+            </button>
+          </div>
+
+          <div className="space-y-2">
+            <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
+              <span className="flex items-center gap-2 mb-3 text-blue-500">
+                <Icon name="Bell" size={16} /> 通知（ポップアップ）表示時間
+              </span>
+              <select
+                value={notificationDuration}
+                onChange={(e) => onChangeNotificationDuration(parseInt(e.target.value, 10))}
+                className={`w-full p-2.5 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-blue-500 appearance-none`}
+              >
+                <option value={1500}>1.5秒 (短い)</option>
+                <option value={3000}>3秒 (標準)</option>
+                <option value={5000}>5秒 (長い)</option>
+                <option value={10000}>10秒 (とても長い)</option>
+              </select>
+            </div>
+
+            {loginUser && (
+              <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <span className="flex items-center gap-2 text-amber-500">
+                    <Icon name="Lock" size={16} /> 鍵垢・タイムライン公開範囲
+                  </span>
+                  <TimelineLockBadge visibility={getUserTimelineVisibility(activeUserAuthRecord)} size={11} showLabel />
+                </div>
+                <div className="grid grid-cols-1 gap-2">
+                  {TIMELINE_VISIBILITY_OPTIONS.map((opt) => {
+                    const currentVis = getUserTimelineVisibility(activeUserAuthRecord);
+                    const isSelected = currentVis === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={isPending}
+                        onClick={() => handleUpdateTimelineVisibility(opt.id)}
+                        className={`w-full text-left p-2.5 rounded-xl border transition cursor-pointer flex items-center justify-between gap-2 ${
+                          isSelected
+                            ? opt.isLocked
+                              ? 'bg-amber-500/15 border-amber-500 text-amber-600 dark:text-amber-300'
+                              : 'bg-purple-500/15 border-purple-500 text-purple-600 dark:text-purple-300'
+                            : `${styles.bgInput} ${styles.borderMain} hover:border-purple-400`
+                        } disabled:opacity-50`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Icon name={opt.icon} size={14} />
+                          <div className="min-w-0">
+                            <div className="text-xs font-black truncate">{opt.label}</div>
+                          </div>
+                        </div>
+                        {isSelected && <Icon name="Check" size={14} />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <span className="flex items-center gap-2 text-emerald-500">
+                  <Icon name="Mail" size={16} /> メールアドレス・アカウント連携
+                </span>
+                <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${needsSessionSync ? 'bg-amber-500/20 text-amber-500' : 'bg-emerald-500/20 text-emerald-500'}`}>
+                  {needsSessionSync ? '⚠️ 端末未連携' : '✅ 権限有効'}
+                </span>
+              </div>
+
+              <div className="text-[11px] font-bold space-y-1.5 mb-3 text-slate-500 dark:text-slate-300">
+                <div className="flex items-center justify-between gap-2">
+                  <span>登録メール:</span>
+                  <span className="font-mono text-slate-700 dark:text-slate-100 truncate max-w-[200px]">
+                    {registeredEmail || '未登録'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span>現在の認証状態:</span>
+                  <span className="text-[10px] font-mono">
+                    {currentUser?.providerData?.some((p: any) => p.providerId === 'google.com')
+                      ? 'Google連携中'
+                      : hasEmailProvider
+                        ? (currentUser?.emailVerified ? 'メール認証済み' : 'メール連携中（未確認）')
+                        : 'パスキー / 匿名セッション'}
+                  </span>
+                </div>
+              </div>
+
+              {settingsLinkError && (
+                <div className="p-2.5 mb-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-[11px] font-bold text-rose-600 dark:text-rose-300 leading-relaxed">
+                  {settingsLinkError}
+                </div>
+              )}
+
+              {settingsLinkSuccess && (
+                <div className="p-2.5 mb-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-bold text-emerald-600 dark:text-emerald-300 leading-relaxed">
+                  {settingsLinkSuccess}
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <input
+                  type="email"
+                  value={settingsEmailInput}
+                  onChange={(e) => setSettingsEmailInput(e.target.value)}
+                  placeholder="追加・連携するメールアドレス (name@example.com)"
+                  className={`w-full p-2.5 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-emerald-500`}
+                />
+                <input
+                  type="password"
+                  value={settingsEmailPassInput}
+                  onChange={(e) => setSettingsEmailPassInput(e.target.value)}
+                  placeholder="パスワード（新規設定または既存の6文字以上）"
+                  className={`w-full p-2.5 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-emerald-500`}
+                />
+                <button
+                  type="button"
+                  onClick={() => handleLinkCurrentAccountWithEmail(settingsEmailInput, settingsEmailPassInput)}
+                  disabled={isPending || !settingsEmailInput.trim() || settingsEmailPassInput.length < 6}
+                  className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white rounded-xl text-xs font-black cursor-pointer border-0 transition"
+                >
+                  {isPending ? "連携処理中..." : (hasEmailProvider ? "メールアドレスを再連携・更新する" : "メールアドレスを追加・連携する")}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleLinkCurrentAccountWithGoogle}
+                  disabled={isPending}
+                  className="w-full py-2.5 bg-white hover:bg-slate-50 text-slate-800 dark:bg-slate-900 dark:hover:bg-slate-700 dark:text-white rounded-xl text-xs font-black border border-slate-200 dark:border-slate-700 flex items-center justify-center gap-2 cursor-pointer transition"
+                >
+                  <GoogleIcon size={15} />
+                  {isPending ? "連携処理中..." : "Googleアカウントと連携 / 再認証する"}
+                </button>
+
+                {currentUser && currentUser.email && !currentUser.emailVerified && (
+                  <button
+                    type="button"
+                    onClick={onSendVerifyEmail}
+                    className="w-full py-1.5 text-[11px] font-bold text-indigo-500 hover:underline bg-transparent border-0 cursor-pointer"
+                  >
+                    確認メールを再送する ({currentUser.email})
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
+              <span className="flex items-center gap-2 mb-3 text-rose-500">
+                <Icon name="Key" size={16} /> パスワード復元（秘密の質問）設定
+              </span>
+              {savedSecretQuestionLabel && (
+                <div className="mb-3 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-bold text-emerald-600 dark:text-emerald-300">
+                  設定済みの質問: 「{savedSecretQuestionLabel}」
+                </div>
+              )}
+              <div className="space-y-2">
+                <input
+                  type="text"
+                  maxLength={150}
+                  value={settingsSecretQuestion}
+                  onChange={(e) => setSettingsSecretQuestion(e.target.value)}
+                  placeholder="秘密の質問（例：好きな食べ物や思い出の場所は？）"
+                  className={`w-full p-2.5 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-purple-500`}
+                />
+                <div className="relative flex items-center">
+                  <input
+                    type={showSettingsSecretAnswer ? "text" : "password"}
+                    autoComplete="off"
+                    value={settingsSecretAnswer}
+                    onChange={(e) => setSettingsSecretAnswer(e.target.value)}
+                    placeholder="秘密の回答（文字を見ながら入力できます）"
+                    className={`w-full p-2.5 pr-9 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-purple-500`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowSettingsSecretAnswer((v) => !v)}
+                    className="absolute right-2.5 text-slate-400 hover:text-purple-500 bg-transparent border-0 cursor-pointer p-1"
+                    title={showSettingsSecretAnswer ? "回答を隠す" : "回答を表示する"}
+                  >
+                    <Icon name={showSettingsSecretAnswer ? "EyeOff" : "Eye"} size={14} />
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={onSaveSecretQuestion}
+                  disabled={isPending || !settingsSecretQuestion.trim() || !settingsSecretAnswer.trim()}
+                  className="w-full py-2 bg-rose-500 hover:bg-rose-600 disabled:opacity-50 text-white rounded-xl text-xs font-bold cursor-pointer border-0 mt-1"
+                >
+                  {isPending ? "保存中..." : "設定を保存する"}
+                </button>
+              </div>
+            </div>
+
+            <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
+              <span className="flex items-center gap-2 mb-2 text-indigo-500">
+                <Icon name="Key" size={16} /> パスキー（Cloudflare FIDO2 + ML-DSA-65 耐量子）
+              </span>
+              <div className="flex flex-wrap gap-1.5 mb-3 text-[9px] font-mono">
+                <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">ML-DSA-65</span>
+                <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-400 border border-indigo-500/30">HMAC-SHA-512</span>
+                <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-400 border border-purple-500/30">SHA3-512 Seal</span>
+              </div>
+
+              {savedPasskeys.length > 0 && (
+                <div className="mb-3 space-y-2">
+                  <span className="text-[10px] font-black text-slate-400 uppercase">登録済みのパスキー</span>
+                  {savedPasskeys.map((pk) => (
+                    <div key={pk.id} className="flex items-center justify-between p-2.5 rounded-xl bg-purple-500/10 border border-purple-500/20 text-xs">
+                      <div className="flex items-center gap-2 truncate">
+                        <span className="p-1 bg-purple-600 text-white rounded-lg"><Icon name="Key" size={12} /></span>
+                        <div className="truncate">
+                          <div className="font-extrabold truncate flex items-center gap-1.5">
+                            <span className="truncate">{pk.label || "端末パスキー"}</span>
+                            {pk.pqPublicKey && hasLocalPqPasskeyIdentity(pk.id) && (
+                              <span className="text-[8px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-500 shrink-0">ML-DSA-65</span>
+                            )}
+                          </div>
+                          <div className="text-[9px] text-slate-400 font-mono truncate">
+                            {new Date(pk.createdAt).toLocaleString('ja-JP')}{pk.issuer ? ` ・ ${pk.issuer}` : ''}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => handleDeletePasskey(pk.id)}
+                        className="p-1 text-slate-400 hover:text-rose-500 bg-transparent border-0 cursor-pointer"
+                        title="削除"
+                      >
+                        <Icon name="Trash2" size={14} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="mb-3">
+                <span className="text-[10px] font-black text-slate-400 uppercase block mb-1.5">パスキーの保存先方式</span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {([
+                    { id: 'all' as PasskeyAttachmentMode, label: '保存先を選ぶ', desc: '推奨・標準' },
+                    { id: 'cross-platform' as PasskeyAttachmentMode, label: 'スマホ/外部キー', desc: 'Chrome非保存' },
+                    { id: 'platform' as PasskeyAttachmentMode, label: 'この端末のみ', desc: '生体/端末PW' }
+                  ]).map((opt) => {
+                    const active = passkeyAttachmentMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setPasskeyAttachmentMode(opt.id)}
+                        className={`p-2 rounded-xl border text-left transition cursor-pointer ${
+                          active
+                            ? 'bg-indigo-600 text-white border-indigo-500 shadow-sm'
+                            : theme === 'dark'
+                              ? 'bg-slate-900/60 text-slate-300 border-slate-700 hover:border-slate-500'
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="text-[10.5px] font-extrabold leading-tight">{opt.label}</div>
+                        <div className={`text-[9px] mt-0.5 ${active ? 'text-indigo-100' : 'text-slate-400'}`}>{opt.desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <button
+                onClick={handleRegisterPasskey}
+                disabled={isPending}
+                className="w-full py-2.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white rounded-xl text-xs font-black shadow-md flex items-center justify-center gap-2 cursor-pointer transition border-0"
+              >
+                <Icon name="Key" size={14} />
+                {isPending ? "認証器を待機中..." : "新しいパスキーを発行・登録する"}
+              </button>
+            </div>
+
+            <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
+              <span className="flex items-center gap-2 mb-2 text-purple-500">
+                <Icon name="Palette" size={16} /> 着せ替え（所有済み）
+              </span>
+              <div className="flex flex-wrap gap-2 mt-1">
+                {availableThemes.filter((t) => loginUser?.unlockedThemes?.[t.id]).map((themeItem: any) => {
+                  const isApplied = activeCustomTheme?.id === themeItem.id;
+                  return (
+                    <button
+                      key={themeItem.id}
+                      onClick={() => onToggleCustomTheme(themeItem, isApplied)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1 ${isApplied ? 'bg-purple-600 text-white shadow-md' : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-600'}`}
+                    >
+                      {isApplied && <Icon name="Check" size={12} />}
+                      {themeItem.name}
+                    </button>
+                  );
+                })}
+                {Object.keys(loginUser?.unlockedThemes || {}).length === 0 && (
+                  <span className="text-xs text-slate-400 font-bold">所有している着せ替えはありません。</span>
+                )}
+              </div>
+            </div>
+
+            <button onClick={toggleTheme} className={`w-full p-3.5 rounded-2xl flex justify-between items-center text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200'} cursor-pointer`}>
+              <span className="flex items-center gap-2">
+                <Icon name={theme === "dark" ? "Sun" : "Moon"} size={16} /> 外観テーマの変更
+              </span>
+              <span className="text-xs text-slate-400">{theme === 'dark' ? 'ダークモード' : 'ライトモード'}</span>
+            </button>
+
+            <button onClick={toggleLowDataMode} className={`w-full p-3.5 rounded-2xl flex justify-between items-center text-sm font-black border transition ${lowDataMode ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-300' : theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200'} cursor-pointer`}>
+              <span className="flex items-center gap-2">
+                <Icon name="Zap" size={16} /> 軽量・通信節約モード
+              </span>
+              <span className={`text-xs font-black ${lowDataMode ? 'text-emerald-500' : 'text-slate-400'}`}>{lowDataMode ? 'ON（通信量削減中）' : 'OFF'}</span>
+            </button>
+
+            <div className={`w-full p-3.5 rounded-2xl border space-y-2.5 ${theme === 'dark' ? 'bg-emerald-950/20 border-emerald-800/40' : 'bg-emerald-50/70 border-emerald-200'}`}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-2 text-sm font-black text-emerald-700 dark:text-emerald-300">
+                  <Icon name="ShieldCheck" size={16} /> E2EE秘密鍵・ゼロ知識保護管理
+                </span>
+                <span className="text-[10px] font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                  {myE2eeKeyPair?.pubB64 ? `ID:${myE2eeKeyPair.pubB64.slice(0, 8)}` : '未生成'}
+                </span>
+              </div>
+
+              <div className={`text-[11px] font-bold px-2.5 py-2 rounded-xl border leading-relaxed ${
+                e2eeAutoSyncStatus === 'local_only' || e2eeAutoSyncStatus === 'zero_knowledge_synced'
+                  ? (theme === 'dark' ? 'bg-emerald-900/30 border-emerald-700/50 text-emerald-300' : 'bg-emerald-100/80 border-emerald-300 text-emerald-800')
+                  : e2eeAutoSyncStatus === 'legacy_auto_detected'
+                    ? (theme === 'dark' ? 'bg-rose-950/50 border-rose-700/60 text-rose-300' : 'bg-rose-50 border-rose-300 text-rose-800')
+                    : e2eeAutoSyncStatus === 'needs_passphrase' || e2eeAutoSyncStatus === 'rules_pending'
+                      ? (theme === 'dark' ? 'bg-amber-950/40 border-amber-700/60 text-amber-300' : 'bg-amber-50 border-amber-300 text-amber-800')
+                      : (theme === 'dark' ? 'bg-slate-900/60 border-slate-700 text-slate-300' : 'bg-white border-slate-200 text-slate-600')
+              }`}>
+                {e2eeAutoSyncStatus === 'local_only'
+                  ? '🛡️ 端末内のみ保管（完全ゼロ知識）：秘密鍵はこの端末内のみに保存されており、クラウドには送信されません。アプリのソースコードを読まれても解読不可能です。'
+                  : e2eeAutoSyncStatus === 'zero_knowledge_synced'
+                    ? '☁️ ゼロ知識バックアップ済み：あなた専用のパスフレーズ（PBKDF2 21万回＋AES-256-GCM）で暗号化されています。パスフレーズはアプリ内にもサーバーにも保存されません。'
+                    : e2eeAutoSyncStatus === 'legacy_auto_detected'
+                      ? '⚠️ 旧方式の自動同期鍵がクラウドに残っています：コード解析による復号リスクを完全に防ぐため、下のボタンでクラウドの旧鍵を削除するか独自パスフレーズで再暗号化してください。'
+                      : e2eeAutoSyncStatus === 'syncing'
+                        ? '⏳ クラウド上の鍵状態を確認しています...'
+                        : e2eeAutoSyncStatus === 'rules_pending'
+                          ? '⚠️ Firestoreのセキュリティルール反映待ちです（秘密鍵はこの端末内のみで安全に利用されています）'
+                          : e2eeAutoSyncStatus === 'needs_passphrase'
+                            ? '🔑 別端末のゼロ知識バックアップがクラウドにあります。ご自身で設定したパスフレーズを入力して復元してください。'
+                            : '🛡️ 秘密鍵はこの端末内のみで生成・管理されます。他端末と共有したい場合のみ独自パスフレーズでゼロ知識バックアップできます。'}
+              </div>
+
+              {e2eeAutoSyncStatus === 'legacy_auto_detected' && e2eeCloudVault && (
+                <button
+                  type="button"
+                  disabled={e2eeVaultBusy}
+                  onClick={handleDeleteKeyVaultFromCloud}
+                  className="w-full py-2 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-xs font-black border-0 cursor-pointer transition flex items-center justify-center gap-1.5"
+                >
+                  <Icon name="Trash2" size={14} />
+                  {e2eeVaultBusy ? '削除中...' : '今すぐクラウドの旧鍵を削除（端末内のみ保管）'}
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={e2eeVaultBusy}
+                onClick={handleCheckCloudVaultStatus}
+                className={`w-full py-1.5 px-3 rounded-xl text-[11px] font-black border cursor-pointer transition flex items-center justify-center gap-1.5 ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-emerald-300 hover:bg-slate-700' : 'bg-white border-emerald-200 text-emerald-700 hover:bg-emerald-50'}`}
+              >
+                <Icon name="RefreshCw" size={13} />
+                {e2eeVaultBusy ? '確認中...' : 'クラウドの鍵状態を再確認する'}
+              </button>
+
+              <details
+                className="pt-1 border-t border-emerald-500/20"
+                open={e2eeAutoSyncStatus === 'needs_passphrase' || e2eeAutoSyncStatus === 'legacy_auto_detected'}
+              >
+                <summary className="text-[11px] font-bold text-slate-500 dark:text-slate-400 cursor-pointer select-none">
+                  機種変更・複数端末の引き継ぎ設定（独自パスフレーズ / 手動コード）
+                </summary>
+                <div className="mt-2.5 space-y-2.5">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (e2eeAutoSyncStatus === 'needs_passphrase') {
+                        handleRestoreKeyVaultFromCloud();
+                      } else {
+                        handleBackupKeyVaultToCloud();
+                      }
+                    }}
+                    className="space-y-1.5"
+                  >
+                    <input
+                      type="text"
+                      name="username"
+                      autoComplete="username"
+                      value={loginUser?.id ? `wasechat-e2ee:${loginUser.id}` : ''}
+                      readOnly
+                      tabIndex={-1}
+                      aria-hidden="true"
+                      className="hidden"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[10.5px] font-extrabold text-slate-600 dark:text-slate-300">
+                        あなた専用の復元パスフレーズ（8文字以上）
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const gen = generateRecoveryPassphrase();
+                          setE2eeVaultPassphrase(gen);
+                          setShowE2eeVaultPass(true);
+                          handleCopyE2eeText(gen, 'ゼロ知識リカバリーパスフレーズ');
+                        }}
+                        className="text-[10px] font-black text-purple-600 dark:text-purple-400 hover:underline bg-transparent border-0 p-0 cursor-pointer shrink-0"
+                      >
+                        ランダム生成＆コピー
+                      </button>
+                    </div>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+                      ※ 端末のパスワードマネージャー（iCloudキーチェーン / Google等）に保存すると次回もFace ID等で自動入力できます。
+                    </p>
+                    <div className="flex gap-1.5">
+                      <input
+                        type={showE2eeVaultPass ? 'text' : 'password'}
+                        name="e2ee-vault-passphrase"
+                        autoComplete={e2eeAutoSyncStatus === 'needs_passphrase' ? 'current-password' : 'new-password'}
+                        value={e2eeVaultPassphrase}
+                        onChange={(e) => setE2eeVaultPassphrase(e.target.value)}
+                        placeholder="自分だけの合言葉・パスフレーズを入力..."
+                        className={`flex-1 min-w-0 px-3 py-1.5 rounded-xl text-xs font-mono border outline-none ${theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'}`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowE2eeVaultPass((v) => !v)}
+                        className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border cursor-pointer shrink-0 ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-200 text-slate-700'}`}
+                      >
+                        {showE2eeVaultPass ? '隠す' : '表示'}
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={e2eeVaultBusy || e2eeVaultPassphrase.trim().length < 8}
+                        onClick={handleBackupKeyVaultToCloud}
+                        className="py-1.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-[11px] font-black border-0 cursor-pointer transition"
+                      >
+                        ゼロ知識パスで保存
+                      </button>
+                      <button
+                        type="button"
+                        disabled={e2eeVaultBusy || !e2eeVaultPassphrase.trim()}
+                        onClick={handleRestoreKeyVaultFromCloud}
+                        className="py-1.5 px-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 text-white text-[11px] font-black border-0 cursor-pointer transition"
+                      >
+                        独自パスで復元
+                      </button>
+                    </div>
+                  </form>
+
+                  <div className="pt-2 border-t border-emerald-500/15 space-y-1.5">
+                    <button
+                      type="button"
+                      onClick={handleExportE2eeBackup}
+                      className={`w-full py-1.5 px-3 rounded-xl text-[11px] font-black border cursor-pointer transition flex items-center justify-center gap-1.5 ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-emerald-300 hover:bg-slate-700' : 'bg-white border-emerald-200 text-emerald-700 hover:bg-emerald-50'}`}
+                    >
+                      <Icon name="Copy" size={13} />
+                      オフライン手動鍵コードをコピー
+                    </button>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="password"
+                        value={e2eeBackupImportInput}
+                        onChange={(e) => setE2eeBackupImportInput(e.target.value)}
+                        placeholder="手動鍵コードを貼り付け..."
+                        className={`flex-1 min-w-0 px-3 py-1.5 rounded-xl text-xs border outline-none ${theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'}`}
+                      />
+                      <button
+                        type="button"
+                        disabled={!e2eeBackupImportInput.trim()}
+                        onClick={handleImportE2eeBackup}
+                        className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 text-white text-xs font-black border-0 cursor-pointer shrink-0 transition"
+                      >
+                        復元
+                      </button>
+                    </div>
+                  </div>
+
+                  {e2eeCloudVault && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={e2eeVaultBusy}
+                        onClick={handleDeleteKeyVaultFromCloud}
+                        className="text-[10.5px] font-bold text-rose-500 hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                      >
+                        クラウド上のバックアップ鍵を削除
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </details>
+            </div>
+
+            <button onClick={onOpenProfile} className={`w-full p-3.5 rounded-2xl flex justify-between items-center text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200'} cursor-pointer`}>
+              <span className="flex items-center gap-2">
+                <Icon name="User" size={16} /> アカウントを確認・プロフィール編集
+              </span>
+              <Icon name="ChevronRight" size={16} className="text-slate-400" />
+            </button>
+
+            <button onClick={onOpenBugReport} className={`w-full p-3.5 rounded-2xl flex justify-between items-center text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-rose-400 hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-rose-500 hover:bg-slate-200'} cursor-pointer`}>
+              <span className="flex items-center gap-2">
+                <Icon name="Bug" size={16} /> バグ・不具合を報告する
+              </span>
+              <Icon name="ChevronRight" size={16} className="text-slate-400" />
+            </button>
+          </div>
+
+          <div className="flex justify-center gap-4 text-xs font-bold pt-4 border-t border-slate-150 dark:border-slate-800">
+            <a
+              href="/terms.html"
+              onClick={(e) => { e.preventDefault(); onOpenPolicyDoc('terms'); }}
+              className="text-[#7c3aed] dark:text-purple-400 hover:underline hover:opacity-90 cursor-pointer"
+            >
+              利用規約
+            </a>
+            <span className="text-slate-300 dark:text-slate-700">|</span>
+            <a
+              href="/privacy.html"
+              onClick={(e) => { e.preventDefault(); onOpenPolicyDoc('privacy'); }}
+              className="text-[#7c3aed] dark:text-purple-400 hover:underline hover:opacity-90 cursor-pointer"
+            >
+              プライバシーポリシー
+            </a>
+          </div>
+            </>
+          )}
+        </div>
+    </>
+  );
+
+  if (isPageMode) {
+    return (
+      <div className="flex-1 overflow-y-auto animate-fadeIn p-3 sm:p-5 md:p-8 w-full min-h-0">
+        <div className={`max-w-3xl mx-auto p-5 sm:p-6 rounded-3xl shadow-xl border flex flex-col ${styles.bgCard} ${styles.borderMain}`} style={customCardStyle}>
+          {cardInner}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="fixed inset-0 bg-black/85 flex items-center justify-center z-[250] p-4 animate-fadeIn">
+      <div className={`p-6 rounded-3xl w-full max-w-md shadow-2xl flex flex-col max-h-[90dvh] border ${styles.bgCard} ${styles.borderMain}`} style={customCardStyle}>
+        {cardInner}
+      </div>
+    </div>
+  );
+};
+
+export default AppSettingsModal;

@@ -1,0 +1,55 @@
+name: Deploy to Firebase on merge (Hosting and Firestore Rules)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  checks: write
+  contents: read
+  deployments: write
+
+jobs:
+  build_and_deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+
+      - name: Build project
+        run: npm run build
+        env:
+          VITE_CLOUDFLARE_PASSKEY_URL: ${{ vars.VITE_CLOUDFLARE_PASSKEY_URL || secrets.VITE_CLOUDFLARE_PASSKEY_URL || '' }}
+          VITE_CLOUDFLARE_VIDEO_URL: ${{ vars.VITE_CLOUDFLARE_VIDEO_URL || secrets.VITE_CLOUDFLARE_VIDEO_URL || '' }}
+
+      - name: Verify Firebase Credentials
+        run: |
+          if [ -z "$FIREBASE_SECRET" ]; then
+            echo "::error title=Missing Secret::GitHub Secret 'FIREBASE_SERVICE_ACCOUNT_WASECHAT_C6D1F' is not set in Settings > Secrets and variables > Actions."
+            echo "Please see README_GITHUB_DEPLOY.md for setup instructions."
+            exit 1
+          fi
+        env:
+          FIREBASE_SECRET: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_WASECHAT_C6D1F || secrets.FIREBASE_SERVICE_ACCOUNT }}
+
+      - name: Deploy to Firebase (Hosting and Firestore Rules)
+        run: |
+          echo "$FIREBASE_SECRET" > "$RUNNER_TEMP/gcp-key.json"
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/gcp-key.json"
+          npx --yes firebase-tools deploy --only hosting,firestore:rules --project wasechat-c6d1f --non-interactive
+          rm -f "$RUNNER_TEMP/gcp-key.json"
+        env:
+          FIREBASE_SECRET: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_WASECHAT_C6D1F || secrets.FIREBASE_SERVICE_ACCOUNT }}
