@@ -82,14 +82,12 @@
     <title>Wasechat - 暗号化ペアチャット・タイムライン・スタンプSNS</title>
     
     <script>
-      // Service Worker Registration for PWA & Push Notifications (non-blocking)
+      // Service Worker Registration for PWA & Push Notifications
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
-          navigator.serviceWorker.register('/sw.js')
+          navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
             .then((registration) => {
-              setTimeout(() => {
-                try { registration.update(); } catch (e) {}
-              }, 4000);
+              try { registration.update(); } catch (e) {}
             })
             .catch(() => {});
         });
@@ -212,8 +210,64 @@
         <div class="boot-splash-badge">W</div>
         <div style="font-weight:900;font-size:15px;letter-spacing:-0.02em;">Wasechat</div>
         <div class="boot-splash-bar"></div>
+        <div id="boot-recover-box" style="display:none;margin-top:12px;text-align:center;">
+          <div style="font-size:12px;opacity:0.8;margin-bottom:8px;">アプリの読み込みが止まっています</div>
+          <button id="boot-recover-btn" type="button" style="padding:8px 16px;border-radius:10px;border:0;background:#7c3aed;color:#fff;font-weight:800;font-size:12px;cursor:pointer;">キャッシュを修復して再起動</button>
+        </div>
       </div>
     </div>
+    <script>
+      (function() {
+        var recoveredKey = 'wasechat_boot_recovered';
+        async function repairAndReload(forceUi) {
+          try {
+            if ('caches' in window) {
+              var keys = await window.caches.keys();
+              await Promise.all(keys.map(function(k) { return window.caches.delete(k); }));
+            }
+          } catch (e) {}
+          try {
+            if ('serviceWorker' in navigator) {
+              var regs = await navigator.serviceWorker.getRegistrations();
+              await Promise.all(regs.map(function(r) { return r.update().catch(function() {}); }));
+            }
+          } catch (e) {}
+          if (!forceUi) {
+            try {
+              if (!sessionStorage.getItem(recoveredKey)) {
+                sessionStorage.setItem(recoveredKey, '1');
+                window.location.reload();
+                return;
+              }
+            } catch (e) {}
+          }
+          var box = document.getElementById('boot-recover-box');
+          if (box) box.style.display = 'block';
+        }
+        window.addEventListener('error', function(ev) {
+          var t = ev && ev.target;
+          if (t && (t.tagName === 'SCRIPT' || t.tagName === 'LINK')) {
+            var src = t.src || t.href || '';
+            if (src.indexOf('/assets/') !== -1 || src.indexOf('/src/') !== -1) {
+              repairAndReload(false);
+            }
+          }
+        }, true);
+        setTimeout(function() {
+          if (document.querySelector('#root .boot-splash')) {
+            repairAndReload(false);
+          } else {
+            try { sessionStorage.removeItem(recoveredKey); } catch (e) {}
+          }
+        }, 7000);
+        document.addEventListener('click', function(ev) {
+          if (ev.target && ev.target.id === 'boot-recover-btn') {
+            try { sessionStorage.removeItem(recoveredKey); } catch (e) {}
+            repairAndReload(true).then(function() { window.location.reload(); });
+          }
+        });
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

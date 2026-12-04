@@ -1,11 +1,22 @@
-const ASSETS_CACHE = 'wasechat-assets-v6';
-const SHELL_CACHE = 'wasechat-shell-v6';
+const ASSETS_CACHE = 'wasechat-assets-v7';
+const SHELL_CACHE = 'wasechat-shell-v7';
 const SHELL_PRECACHE_URLS = ['/', '/beta.html', '/manifest.json'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(SHELL_CACHE)
-      .then((cache) => cache.addAll(SHELL_PRECACHE_URLS).catch(() => {}))
+      .then((cache) =>
+        Promise.all(
+          SHELL_PRECACHE_URLS.map(async (path) => {
+            try {
+              const resp = await fetch(new Request(path, { cache: 'no-store' }));
+              if (resp && resp.status === 200 && resp.type === 'basic') {
+                await cache.put(path, resp);
+              }
+            } catch {}
+          })
+        )
+      )
       .then(() => self.skipWaiting())
   );
 });
@@ -39,13 +50,27 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/') || url.pathname === '/sw.js') return;
 
-  // 1. Hashed Vite bundles (/assets/*): Cache-First -> zero cellular transfer on repeat loads
+  // 1. Hashed Vite bundles (/assets/*): Cache-First with strict MIME check
   if (url.pathname.startsWith('/assets/')) {
     event.respondWith(
       caches.open(ASSETS_CACHE).then(async (cache) => {
         const cached = await cache.match(req);
-        if (cached) return cached;
+        if (cached) {
+          const cachedCt = (cached.headers.get('content-type') || '').toLowerCase();
+          if (!cachedCt.includes('text/html')) {
+            return cached;
+          }
+          await cache.delete(req).catch(() => {});
+        }
         const resp = await fetch(req);
+        const ct = (resp.headers.get('content-type') || '').toLowerCase();
+        const isCodeAsset = url.pathname.endsWith('.js') || url.pathname.endsWith('.mjs') || url.pathname.endsWith('.css');
+        if (isCodeAsset && ct.includes('text/html')) {
+          // Stale HTML requested a deleted hashed bundle and Firebase rewrote to index.html.
+          // Purge shell cache so the next navigation loads the latest HTML.
+          await caches.delete(SHELL_CACHE).catch(() => {});
+          return Response.error();
+        }
         if (resp && resp.status === 200 && resp.type === 'basic') {
           cache.put(req, resp.clone()).catch(() => {});
         }
@@ -55,32 +80,34 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. App shell navigation: Network-First with fast 650ms timeout fallback to cache for slow/throttled lines
+  // 2. App shell navigation: Network-First (bypassing HTTP cache) with safe cached fallback
   if (req.mode === 'navigate') {
     const isBetaNav = url.pathname === '/beta' || url.pathname === '/beta.html';
     const shellCacheKey = isBetaNav ? '/beta.html' : '/';
     event.respondWith(
       (async () => {
         const cache = await caches.open(SHELL_CACHE);
-        try {
-          const networkPromise = fetch(req).then((resp) => {
-            if (resp && resp.status === 200 && resp.type === 'basic') {
+        const cached = (await cache.match(req)) || (await cache.match(shellCacheKey));
+        const networkPromise = fetch(new Request(req.url, { cache: 'no-store', credentials: 'same-origin' }))
+          .then((resp) => {
+            const ct = (resp.headers.get('content-type') || '').toLowerCase();
+            if (resp && resp.status === 200 && resp.type === 'basic' && ct.includes('text/html')) {
               cache.put(shellCacheKey, resp.clone()).catch(() => {});
             }
             return resp;
-          });
-          const safeNetworkPromise = networkPromise.catch(() => null);
-          const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(null), 650));
-          const winner = await Promise.race([safeNetworkPromise, timeoutPromise]);
-          if (winner) return winner;
-          const cached = (await cache.match(req)) || (await cache.match(shellCacheKey));
-          if (cached) return cached;
-          return (await safeNetworkPromise) || Response.error();
-        } catch {
-          const cached = (await cache.match(req)) || (await cache.match(shellCacheKey));
-          if (cached) return cached;
-          return Response.error();
+          })
+          .catch(() => null);
+
+        event.waitUntil(networkPromise);
+
+        if (!cached) {
+          return (await networkPromise) || Response.error();
         }
+
+        const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(null), 2500));
+        const winner = await Promise.race([networkPromise, timeoutPromise]);
+        if (winner) return winner;
+        return cached;
       })()
     );
     return;
@@ -91,12 +118,14 @@ self.addEventListener('fetch', (event) => {
     url.pathname === '/manifest.json' ||
     url.pathname === '/pwa_icon_512.jpg' ||
     url.pathname === '/terms' ||
-    url.pathname === '/privacy'
+    url.pathname === '/privacy' ||
+    url.pathname === '/terms.html' ||
+    url.pathname === '/privacy.html'
   ) {
     event.respondWith(
       caches.open(SHELL_CACHE).then(async (cache) => {
         const cached = await cache.match(req);
-        const fetchPromise = fetch(req)
+        const fetchPromise = fetch(new Request(req.url, { cache: 'no-cache' }))
           .then((resp) => {
             if (resp && resp.status === 200 && resp.type === 'basic') {
               cache.put(req, resp.clone()).catch(() => {});
