@@ -279,20 +279,14 @@ export function useE2eeSync({
         if (cancelled) return;
         const freshRemoteData =
           serverSnap && serverSnap.exists?.() ? serverSnap.data() : dbUsersRef.current?.[loginUser.id];
-        const currentPushSub =
-          freshRemoteData?.pushSubscription && typeof freshRemoteData.pushSubscription === 'object'
-            ? freshRemoteData.pushSubscription
-            : {};
         const mergedPubHistory = Array.from(
           new Set([myE2eeKeyPair.pubB64, ...localHistPubs, ...extractUserE2eePubKeyList(freshRemoteData)])
         ).slice(0, 8);
-        const nextPushSub = {
-          ...currentPushSub,
+        await fb.upd(userDocRef, {
           e2eePubKey: myE2eeKeyPair.pubB64,
           e2eePubHistory: mergedPubHistory,
           e2eeUpdatedAt: Date.now(),
-        };
-        await fb.upd(userDocRef, { pushSubscription: nextPushSub });
+        });
       } catch (err: any) {
         console.warn('E2EE public key sync warning:', err);
         e2eePubSyncedRef.current = '';

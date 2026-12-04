@@ -16,6 +16,10 @@ export default defineConfig(() => {
       cssMinify: true,
       minify: 'esbuild' as const,
       rollupOptions: {
+        input: {
+          main: path.resolve(__dirname, 'index.html'),
+          beta: path.resolve(__dirname, 'beta.html'),
+        },
         output: {
           manualChunks(id) {
             if (!id.includes('node_modules')) return undefined;

@@ -83,12 +83,260 @@ export type GroupRoleColor =
   | 'cyan'
   | 'slate';
 
+export type GroupRoleLevel = 'admin' | 'co_admin' | 'moderator' | 'member' | 'custom';
+
+export type RoomPermissionKey =
+  | 'sendMessages'
+  | 'inviteMembers'
+  | 'pinMessages'
+  | 'deleteOthersMessages'
+  | 'kickOrBanMembers'
+  | 'editRoomSettings'
+  | 'manageRoles';
+
+export type RoomPermissions = Record<RoomPermissionKey, boolean>;
+
+export interface RoomPermissionItemMeta {
+  key: RoomPermissionKey;
+  label: string;
+  desc: string;
+  icon: string;
+}
+
+export const ROOM_PERMISSION_ITEMS: RoomPermissionItemMeta[] = [
+  {
+    key: 'sendMessages',
+    label: 'メッセージ・スタンプ送信',
+    desc: 'トークや画像・スタンプを送信できます（OFFで閲覧専用）',
+    icon: 'MessageSquare',
+  },
+  {
+    key: 'inviteMembers',
+    label: 'メンバー招待',
+    desc: '友達をこのプライベートルームに招待できます',
+    icon: 'UserPlus',
+  },
+  {
+    key: 'pinMessages',
+    label: 'メッセージ固定（ピン留め）',
+    desc: '重要なメッセージを上部バナーに固定・解除できます',
+    icon: 'Pin',
+  },
+  {
+    key: 'deleteOthersMessages',
+    label: '他人のメッセージ削除',
+    desc: 'ルール違反や不要な他メンバーの発言を削除できます',
+    icon: 'Trash2',
+  },
+  {
+    key: 'kickOrBanMembers',
+    label: 'メンバー追放・ルームBAN',
+    desc: 'メンバーをルームから外したり再入室を制限できます',
+    icon: 'UserX',
+  },
+  {
+    key: 'editRoomSettings',
+    label: 'ルーム設定・E2EE鍵管理',
+    desc: 'グループE2EE暗号鍵やルーム関連設定を変更できます',
+    icon: 'Settings',
+  },
+  {
+    key: 'manageRoles',
+    label: '役職・カスタム権限の管理',
+    desc: 'カスタムロールの作成とメンバーへの権限割り当てができます',
+    icon: 'Shield',
+  },
+];
+
+export const ROLE_PRESET_PERMISSIONS: Record<'admin' | 'co_admin' | 'moderator' | 'member', RoomPermissions> = {
+  admin: {
+    sendMessages: true,
+    inviteMembers: true,
+    pinMessages: true,
+    deleteOthersMessages: true,
+    kickOrBanMembers: true,
+    editRoomSettings: true,
+    manageRoles: true,
+  },
+  co_admin: {
+    sendMessages: true,
+    inviteMembers: true,
+    pinMessages: true,
+    deleteOthersMessages: true,
+    kickOrBanMembers: true,
+    editRoomSettings: true,
+    manageRoles: true,
+  },
+  moderator: {
+    sendMessages: true,
+    inviteMembers: true,
+    pinMessages: true,
+    deleteOthersMessages: true,
+    kickOrBanMembers: true,
+    editRoomSettings: false,
+    manageRoles: false,
+  },
+  member: {
+    sendMessages: true,
+    inviteMembers: true,
+    pinMessages: false,
+    deleteOthersMessages: false,
+    kickOrBanMembers: false,
+    editRoomSettings: false,
+    manageRoles: false,
+  },
+};
+
+export const DEFAULT_CUSTOM_ROLE_PERMISSIONS: RoomPermissions = {
+  sendMessages: true,
+  inviteMembers: false,
+  pinMessages: false,
+  deleteOthersMessages: false,
+  kickOrBanMembers: false,
+  editRoomSettings: false,
+  manageRoles: false,
+};
+
+export const EMPTY_ROOM_PERMISSIONS: RoomPermissions = {
+  sendMessages: false,
+  inviteMembers: false,
+  pinMessages: false,
+  deleteOthersMessages: false,
+  kickOrBanMembers: false,
+  editRoomSettings: false,
+  manageRoles: false,
+};
+
+export interface CustomRoomRole {
+  id: string;
+  label: string;
+  color: GroupRoleColor;
+  permissions: RoomPermissions;
+  updatedAt?: number;
+}
+
+export type CustomRolesMap = Record<string, CustomRoomRole>;
+
 export interface GroupRoleBadge {
   label: string;
   color: GroupRoleColor;
+  level?: GroupRoleLevel;
+  customRoleId?: string;
+  permissions?: Partial<RoomPermissions>;
 }
 
+export const PRESET_GROUP_ROLES: { id: GroupRoleLevel; label: string; color: GroupRoleColor; desc: string }[] = [
+  { id: 'admin', label: '管理者', color: 'rose', desc: '全設定・メンバー管理・削除のフル権限' },
+  { id: 'co_admin', label: '共同管理者', color: 'purple', desc: '管理者とほぼ同等の設定・管理権限' },
+  { id: 'moderator', label: 'モデレーター', color: 'blue', desc: 'メッセージ削除やメンバー管理権限' },
+  { id: 'member', label: 'メンバー', color: 'slate', desc: '読み書き可能な標準権限' },
+  { id: 'custom', label: 'カスタム', color: 'amber', desc: '個別に権限ON/OFFを設定できるロール' },
+];
+
 export type GroupRolesMap = Record<string, GroupRoleBadge>;
+
+const VALID_COLORS: GroupRoleColor[] = ['purple', 'blue', 'emerald', 'amber', 'rose', 'pink', 'cyan', 'slate'];
+
+export function sanitizeRoomPermissions(
+  raw: unknown,
+  fallback: RoomPermissions = ROLE_PRESET_PERMISSIONS.member
+): RoomPermissions {
+  const next: RoomPermissions = { ...fallback };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return next;
+  const obj = raw as Record<string, unknown>;
+  for (const item of ROOM_PERMISSION_ITEMS) {
+    if (typeof obj[item.key] === 'boolean') {
+      next[item.key] = obj[item.key] as boolean;
+    }
+  }
+  return next;
+}
+
+export function sanitizeCustomRoomRoles(raw: unknown): CustomRolesMap {
+  const result: CustomRolesMap = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result;
+  for (const [roleId, roleVal] of Object.entries(raw as Record<string, unknown>)) {
+    if (!roleId || !/^[a-zA-Z0-9_\-]{1,48}$/.test(roleId)) continue;
+    if (!roleVal || typeof roleVal !== 'object' || Array.isArray(roleVal)) continue;
+    const obj = roleVal as Record<string, unknown>;
+    const cleanLabel = typeof obj.label === 'string' ? obj.label.trim().slice(0, 16) : '';
+    if (!cleanLabel) continue;
+    const color = VALID_COLORS.includes(obj.color as GroupRoleColor)
+      ? (obj.color as GroupRoleColor)
+      : 'amber';
+    result[roleId] = {
+      id: roleId,
+      label: cleanLabel,
+      color,
+      permissions: sanitizeRoomPermissions(obj.permissions, DEFAULT_CUSTOM_ROLE_PERMISSIONS),
+      ...(typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? { updatedAt: obj.updatedAt } : {}),
+    };
+    if (Object.keys(result).length >= 20) break;
+  }
+  return result;
+}
+
+export function resolvePresetPermissions(level?: GroupRoleLevel, label?: string): RoomPermissions {
+  if (level === 'admin') return { ...ROLE_PRESET_PERMISSIONS.admin };
+  if (level === 'co_admin') return { ...ROLE_PRESET_PERMISSIONS.co_admin };
+  if (level === 'moderator') return { ...ROLE_PRESET_PERMISSIONS.moderator };
+  if (level === 'member') return { ...ROLE_PRESET_PERMISSIONS.member };
+  if (level === 'custom') return { ...DEFAULT_CUSTOM_ROLE_PERMISSIONS };
+
+  const clean = (label || '').trim();
+  if (clean === '管理者') return { ...ROLE_PRESET_PERMISSIONS.admin };
+  if (clean === '共同管理者') return { ...ROLE_PRESET_PERMISSIONS.co_admin };
+  if (clean === 'モデレーター') return { ...ROLE_PRESET_PERMISSIONS.moderator };
+  if (clean === 'メンバー') return { ...ROLE_PRESET_PERMISSIONS.member };
+  return { ...ROLE_PRESET_PERMISSIONS.member };
+}
+
+export function resolveMemberRoomPermissions(params: {
+  roomData?: any;
+  userId?: string | null;
+  isGlobalAdmin?: boolean;
+  isPrivateRoom?: boolean;
+}): RoomPermissions {
+  const { roomData, userId, isGlobalAdmin = false, isPrivateRoom = false } = params;
+  if (!isPrivateRoom) {
+    return {
+      sendMessages: Boolean(userId),
+      inviteMembers: Boolean(userId),
+      pinMessages: Boolean(userId),
+      deleteOthersMessages: Boolean(isGlobalAdmin),
+      kickOrBanMembers: false,
+      editRoomSettings: Boolean(isGlobalAdmin),
+      manageRoles: false,
+    };
+  }
+  if (!userId) return { ...EMPTY_ROOM_PERMISSIONS };
+  if (isGlobalAdmin || roomData?.creator === userId) {
+    return { ...ROLE_PRESET_PERMISSIONS.admin };
+  }
+  if (roomData?.roomBans && typeof roomData.roomBans === 'object' && roomData.roomBans[userId]) {
+    return { ...EMPTY_ROOM_PERMISSIONS };
+  }
+
+  const badge = roomData?.groupRoles?.[userId] as GroupRoleBadge | undefined;
+  if (!badge) {
+    return { ...ROLE_PRESET_PERMISSIONS.member };
+  }
+
+  let base = resolvePresetPermissions(badge.level, badge.label);
+  if (badge.customRoleId && roomData?.customRoles?.[badge.customRoleId]) {
+    const customTemplate = roomData.customRoles[badge.customRoleId];
+    base = sanitizeRoomPermissions(customTemplate.permissions, base);
+  }
+  if (badge.permissions && typeof badge.permissions === 'object') {
+    base = sanitizeRoomPermissions(badge.permissions, base);
+  }
+  return base;
+}
+
+export function countEnabledRoomPermissions(perms: Partial<RoomPermissions> | undefined | null): number {
+  if (!perms || typeof perms !== 'object') return 0;
+  return ROOM_PERMISSION_ITEMS.reduce((acc, item) => (perms[item.key] ? acc + 1 : acc), 0);
+}
 
 export const GROUP_ROLE_COLORS: {
   id: GroupRoleColor;

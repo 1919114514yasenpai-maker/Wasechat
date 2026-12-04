@@ -19,6 +19,11 @@ interface RoomMembersModalProps {
   renderOfficialBadge: (uid: string) => React.ReactNode;
   onOpenProfile: (uid: string) => void;
   onInviteFriend?: () => void;
+  canInviteMembers?: boolean;
+  canKickOrBanMembers?: boolean;
+  roomBans?: Record<string, any>;
+  onKickMember?: (memberId: string) => Promise<void> | void;
+  onToggleRoomBan?: (memberId: string, shouldBan: boolean) => Promise<void> | void;
 }
 
 function formatLastSeen(lastActive: number | undefined): string {
@@ -50,9 +55,15 @@ export const RoomMembersModal: React.FC<RoomMembersModalProps> = ({
   renderOfficialBadge,
   onOpenProfile,
   onInviteFriend,
+  canInviteMembers = true,
+  canKickOrBanMembers = false,
+  roomBans = {},
+  onKickMember,
+  onToggleRoomBan,
 }) => {
   const [activeTab, setActiveTab] = useState<'all' | 'online'>(isPrivateRoom ? 'all' : 'online');
   const [searchQuery, setSearchQuery] = useState('');
+  const [busyMemberId, setBusyMemberId] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -211,7 +222,7 @@ export const RoomMembersModal: React.FC<RoomMembersModalProps> = ({
                 </button>
               )}
             </div>
-            {isPrivateRoom && onInviteFriend && (
+            {isPrivateRoom && canInviteMembers && onInviteFriend && (
               <button
                 type="button"
                 onClick={() => {
@@ -241,21 +252,25 @@ export const RoomMembersModal: React.FC<RoomMembersModalProps> = ({
               const isCreator = Boolean(creatorId && uid === creatorId);
               const displayName = '';
 
+              const canManageThisMember = isPrivateRoom && canKickOrBanMembers && !isSelf && !isCreator;
+
               return (
-                <button
+                <div
                   key={uid}
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenProfile(uid);
-                  }}
-                  className={`w-full px-3 py-2.5 rounded-2xl flex items-center justify-between gap-3 text-left border-0 cursor-pointer transition ${
+                  className={`w-full px-3 py-2.5 rounded-2xl flex items-center justify-between gap-2 transition ${
                     isDark
                       ? 'bg-transparent hover:bg-slate-800/80 text-white'
                       : 'bg-transparent hover:bg-slate-100/90 text-slate-900'
                   }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenProfile(uid);
+                    }}
+                    className="flex items-center gap-3 min-w-0 flex-1 text-left bg-transparent border-0 cursor-pointer p-0 text-inherit"
+                  >
                     <div className="relative shrink-0">
                       {renderAvatar(uid, 'w-10 h-10 text-xs')}
                       <span
@@ -265,7 +280,7 @@ export const RoomMembersModal: React.FC<RoomMembersModalProps> = ({
                       />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                         <span className="text-xs font-black truncate">
                           {displayName || `@${uid}`}
                         </span>
@@ -294,8 +309,46 @@ export const RoomMembersModal: React.FC<RoomMembersModalProps> = ({
                         {displayName ? `@${uid}` : userDoc?.statusMsg || userDoc?.status || ''}
                       </div>
                     </div>
-                  </div>
+                  </button>
                   <div className="shrink-0 flex items-center gap-1.5">
+                    {canManageThisMember && onKickMember && (
+                      <button
+                        type="button"
+                        disabled={busyMemberId === uid}
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          setBusyMemberId(uid);
+                          try {
+                            await onKickMember(uid);
+                          } finally {
+                            setBusyMemberId(null);
+                          }
+                        }}
+                        className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500 text-amber-600 dark:text-amber-300 hover:text-white text-[10px] font-black border-0 cursor-pointer transition disabled:opacity-40"
+                        title="ルームから追放"
+                      >
+                        追放
+                      </button>
+                    )}
+                    {canManageThisMember && onToggleRoomBan && (
+                      <button
+                        type="button"
+                        disabled={busyMemberId === uid}
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          setBusyMemberId(uid);
+                          try {
+                            await onToggleRoomBan(uid, true);
+                          } finally {
+                            setBusyMemberId(null);
+                          }
+                        }}
+                        className="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-600 dark:text-rose-300 hover:text-white text-[10px] font-black border-0 cursor-pointer transition disabled:opacity-40"
+                        title="追放＆ルームBAN"
+                      >
+                        BAN
+                      </button>
+                    )}
                     {isConnected ? (
                       <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-black">
                         接続中
@@ -305,11 +358,46 @@ export const RoomMembersModal: React.FC<RoomMembersModalProps> = ({
                         {formatLastSeen(userDoc?.lastActive)}
                       </span>
                     )}
-                    <Icon name="ChevronRight" size={14} className="text-slate-400" />
                   </div>
-                </button>
+                </div>
               );
             })
+          )}
+
+          {isPrivateRoom && canKickOrBanMembers && onToggleRoomBan && Object.keys(roomBans || {}).length > 0 && (
+            <div className={`mt-3 pt-3 border-t space-y-2 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+              <div className="text-[11px] font-black text-rose-500 px-1 flex items-center gap-1.5">
+                <Icon name="Ban" size={12} />
+                <span>ルームBAN中のユーザー ({Object.keys(roomBans).length}人)</span>
+              </div>
+              <div className="space-y-1">
+                {Object.keys(roomBans).map((bannedUid) => (
+                  <div
+                    key={bannedUid}
+                    className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border ${
+                      isDark ? 'bg-slate-800/50 border-slate-700' : 'bg-rose-50/70 border-rose-200'
+                    }`}
+                  >
+                    <span className="text-xs font-black truncate">@{bannedUid}</span>
+                    <button
+                      type="button"
+                      disabled={busyMemberId === bannedUid}
+                      onClick={async () => {
+                        setBusyMemberId(bannedUid);
+                        try {
+                          await onToggleRoomBan(bannedUid, false);
+                        } finally {
+                          setBusyMemberId(null);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black border-0 cursor-pointer transition disabled:opacity-40"
+                    >
+                      BAN解除
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
           )}
         </div>
       </div>

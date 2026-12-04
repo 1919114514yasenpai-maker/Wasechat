@@ -143,6 +143,8 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
   const [copiedLink, setCopiedLink] = useState(false);
 
   const [cameraActive, setCameraActive] = useState(false);
+  const [isStartingCamera, setIsStartingCamera] = useState(false);
+  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraError, setCameraError] = useState<string>('');
   const [isLookingUp, setIsLookingUp] = useState(false);
   const [isAdding, setIsAdding] = useState(false);
@@ -153,12 +155,16 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
+  const cameraSessionRef = useRef<number>(0);
+  const lastScanTimeRef = useRef<number>(0);
+  const isScanningFrameRef = useRef<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const rotatingRef = useRef<boolean>(false);
 
   const shareUrl = activeToken ? buildFriendShareUrl(activeToken.token) : '';
 
   const stopCamera = () => {
+    cameraSessionRef.current += 1;
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -172,8 +178,13 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
       streamRef.current = null;
     }
     if (videoRef.current) {
+      try {
+        videoRef.current.pause();
+      } catch {}
       videoRef.current.srcObject = null;
     }
+    isScanningFrameRef.current = false;
+    setIsStartingCamera(false);
     setCameraActive(false);
   };
 
@@ -339,73 +350,214 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
     }
   };
 
-  const startCamera = async () => {
+  const startCamera = async (requestedFacing?: 'environment' | 'user') => {
+    const targetFacing = requestedFacing ?? facingMode;
+    stopCamera();
+    const sessionId = ++cameraSessionRef.current;
     setCameraError('');
     setScanError('');
     setScannedResult(null);
+
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      setCameraError('カメラ機能はHTTPS環境でのみ動作します。「画像から読み取る」をご利用ください。');
+      return;
+    }
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setCameraError('このブラウザ・環境ではカメラを利用できません。「画像から読み取る」をお試しください。');
       return;
     }
 
+    setIsStartingCamera(true);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: 'environment' },
-          width: { ideal: 1280 },
-          height: { ideal: 720 }
+      const constraintCandidates: MediaStreamConstraints[] = [
+        {
+          video: {
+            facingMode: { ideal: targetFacing },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+          audio: false,
         },
-        audio: false
-      });
+        {
+          video: { facingMode: targetFacing },
+          audio: false,
+        },
+        {
+          video: true,
+          audio: false,
+        },
+      ];
+
+      let stream: MediaStream | null = null;
+      let lastErr: any = null;
+      for (const constraints of constraintCandidates) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(constraints);
+          break;
+        } catch (err: any) {
+          lastErr = err;
+          const errName = String(err?.name || '');
+          if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+            throw err;
+          }
+        }
+      }
+
+      if (!stream) {
+        throw lastErr || new Error('カメラストリームを取得できませんでした');
+      }
+
+      if (cameraSessionRef.current !== sessionId) {
+        stream.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch {}
+        });
+        return;
+      }
+
       streamRef.current = stream;
       setCameraActive(true);
-
-      requestAnimationFrame(() => {
-        const video = videoRef.current;
-        if (!video) return;
-        video.srcObject = stream;
-        video.setAttribute('playsinline', 'true');
-        video.play().catch(() => {});
-
-        const scanFrame = () => {
-          if (!streamRef.current || !videoRef.current) return;
-          const vid = videoRef.current;
-          if (vid.readyState >= vid.HAVE_ENOUGH_DATA && vid.videoWidth > 0 && vid.videoHeight > 0) {
-            const canvas = canvasRef.current || document.createElement('canvas');
-            canvasRef.current = canvas;
-            const maxDim = 640;
-            const scale = Math.min(1, maxDim / Math.max(vid.videoWidth, vid.videoHeight));
-            const w = Math.max(1, Math.floor(vid.videoWidth * scale));
-            const h = Math.max(1, Math.floor(vid.videoHeight * scale));
-            if (canvas.width !== w) canvas.width = w;
-            if (canvas.height !== h) canvas.height = h;
-            const ctx = canvas.getContext('2d', { willReadFrequently: true });
-            if (ctx) {
-              ctx.drawImage(vid, 0, 0, w, h);
-              const imgData = ctx.getImageData(0, 0, w, h);
-              const code = jsQR(imgData.data, w, h, { inversionAttempts: 'attemptBoth' });
-              if (code?.data) {
-                handleDetectedPayload(code.data);
-                return;
-              }
-            }
-          }
-          rafRef.current = requestAnimationFrame(scanFrame);
-        };
-
-        rafRef.current = requestAnimationFrame(scanFrame);
-      });
     } catch (err: any) {
       stopCamera();
       const name = String(err?.name || '');
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-        setCameraError('カメラの使用が許可されていません。端末またはブラウザのカメラ権限を許可するか、「画像から読み取る」をご利用ください。');
+        setCameraError('カメラの使用が許可されていません。Safari/ブラウザの設定からカメラ権限を許可するか、「画像から読み取る」をご利用ください。');
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        setCameraError('利用可能なカメラが見つかりませんでした。「画像から読み取る」からQR画像を選択できます。');
+      } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+        setCameraError('カメラが他のアプリで使用中のため起動できませんでした。他アプリを閉じて再度お試しください。');
       } else {
         setCameraError('カメラを起動できませんでした。「画像から読み取る」からスクリーンショット等で追加できます。');
       }
+    } finally {
+      if (cameraSessionRef.current === sessionId) {
+        setIsStartingCamera(false);
+      }
     }
   };
+
+  // Bind MediaStream to <video> and run resilient QR scan loop once cameraActive becomes true
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'scan' || !cameraActive || !streamRef.current) {
+      return;
+    }
+
+    const stream = streamRef.current;
+    const video = videoRef.current;
+    if (!video) return;
+
+    let cancelled = false;
+    const sessionId = cameraSessionRef.current;
+
+    video.muted = true;
+    video.defaultMuted = true;
+    video.playsInline = true;
+    video.autoplay = true;
+    video.setAttribute('muted', 'true');
+    video.setAttribute('playsinline', 'true');
+    video.setAttribute('webkit-playsinline', 'true');
+    video.srcObject = stream;
+
+    const tryPlay = () => {
+      if (cancelled) return;
+      video.play().catch(() => {});
+    };
+
+    const onLoadedMetadata = () => tryPlay();
+    video.addEventListener('loadedmetadata', onLoadedMetadata);
+    tryPlay();
+
+    const BarcodeDetectorCtor =
+      typeof window !== 'undefined' ? (window as any).BarcodeDetector : undefined;
+    let barcodeDetector: any = null;
+    if (typeof BarcodeDetectorCtor === 'function') {
+      try {
+        barcodeDetector = new BarcodeDetectorCtor({ formats: ['qr_code'] });
+      } catch {
+        barcodeDetector = null;
+      }
+    }
+
+    const scanFrame = async () => {
+      if (cancelled || cameraSessionRef.current !== sessionId || !streamRef.current || !videoRef.current) {
+        return;
+      }
+      const vid = videoRef.current;
+      const now = performance.now();
+
+      if (
+        !isScanningFrameRef.current &&
+        now - lastScanTimeRef.current >= 90 &&
+        vid.readyState >= vid.HAVE_CURRENT_DATA &&
+        vid.videoWidth > 0 &&
+        vid.videoHeight > 0
+      ) {
+        lastScanTimeRef.current = now;
+        isScanningFrameRef.current = true;
+        try {
+          if (barcodeDetector) {
+            try {
+              const detected = await barcodeDetector.detect(vid);
+              const val = detected?.[0]?.rawValue;
+              if (val && !cancelled) {
+                isScanningFrameRef.current = false;
+                handleDetectedPayload(String(val));
+                return;
+              }
+            } catch {
+              // Fallback to jsQR
+            }
+          }
+
+          const canvas = canvasRef.current || document.createElement('canvas');
+          canvasRef.current = canvas;
+          const maxDim = 640;
+          const scale = Math.min(1, maxDim / Math.max(vid.videoWidth, vid.videoHeight));
+          const w = Math.max(1, Math.floor(vid.videoWidth * scale));
+          const h = Math.max(1, Math.floor(vid.videoHeight * scale));
+          if (canvas.width !== w) canvas.width = w;
+          if (canvas.height !== h) canvas.height = h;
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          if (ctx) {
+            ctx.drawImage(vid, 0, 0, w, h);
+            const imgData = ctx.getImageData(0, 0, w, h);
+            const code = jsQR(imgData.data, w, h, { inversionAttempts: 'attemptBoth' });
+            if (code?.data && !cancelled) {
+              isScanningFrameRef.current = false;
+              handleDetectedPayload(code.data);
+              return;
+            }
+          }
+        } catch {
+          // Ignore transient frame read errors on Safari/iOS while stream initializes
+        } finally {
+          isScanningFrameRef.current = false;
+        }
+      }
+
+      if (!cancelled && cameraSessionRef.current === sessionId) {
+        rafRef.current = requestAnimationFrame(() => {
+          void scanFrame();
+        });
+      }
+    };
+
+    rafRef.current = requestAnimationFrame(() => {
+      void scanFrame();
+    });
+
+    return () => {
+      cancelled = true;
+      video.removeEventListener('loadedmetadata', onLoadedMetadata);
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, activeTab, cameraActive]);
 
   const handleImageFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -779,27 +931,41 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
             ) : (
               <>
                 <div className="relative rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 aspect-square max-h-64 w-full mx-auto flex flex-col items-center justify-center">
+                  <video
+                    ref={videoRef}
+                    muted
+                    playsInline
+                    autoPlay
+                    className={cameraActive ? 'w-full h-full object-cover' : 'hidden'}
+                  />
                   {cameraActive ? (
                     <>
-                      <video
-                        ref={videoRef}
-                        muted
-                        playsInline
-                        autoPlay
-                        className="w-full h-full object-cover"
-                      />
                       <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
                         <div className="w-44 h-44 border-2 border-purple-400/90 rounded-2xl shadow-[0_0_0_9999px_rgba(0,0,0,0.45)] relative">
                           <div className="absolute inset-x-2 top-1/2 h-0.5 bg-purple-400/80 animate-pulse" />
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={stopCamera}
-                        className="absolute bottom-3 px-4 py-1.5 rounded-full bg-black/70 text-white text-[11px] font-extrabold border border-white/20 cursor-pointer"
-                      >
-                        カメラを停止
-                      </button>
+                      <div className="absolute bottom-3 inset-x-3 flex items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextFacing = facingMode === 'environment' ? 'user' : 'environment';
+                            setFacingMode(nextFacing);
+                            void startCamera(nextFacing);
+                          }}
+                          className="px-3 py-1.5 rounded-full bg-black/70 text-white text-[11px] font-extrabold border border-white/20 cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <Icon name="RefreshCw" size={12} />
+                          カメラ切替
+                        </button>
+                        <button
+                          type="button"
+                          onClick={stopCamera}
+                          className="px-4 py-1.5 rounded-full bg-black/70 text-white text-[11px] font-extrabold border border-white/20 cursor-pointer"
+                        >
+                          カメラを停止
+                        </button>
+                      </div>
                     </>
                   ) : (
                     <div className="p-6 text-center space-y-3">
@@ -808,12 +974,14 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
                       </div>
                       <button
                         type="button"
-                        onClick={startCamera}
-                        disabled={isLookingUp}
-                        className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-xl text-xs border-0 cursor-pointer inline-flex items-center gap-1.5 shadow-md"
+                        onClick={() => {
+                          void startCamera();
+                        }}
+                        disabled={isLookingUp || isStartingCamera}
+                        className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-xl text-xs border-0 cursor-pointer inline-flex items-center gap-1.5 shadow-md disabled:opacity-60"
                       >
-                        <Icon name="Camera" size={15} />
-                        カメラを起動してスキャン
+                        <Icon name={isStartingCamera ? 'RefreshCw' : 'Camera'} size={15} className={isStartingCamera ? 'animate-spin' : ''} />
+                        {isStartingCamera ? 'カメラを起動中...' : 'カメラを起動してスキャン'}
                       </button>
                     </div>
                   )}

@@ -1,7 +1,10 @@
 import {
+  extractPushSubscriptionObjectsFromUserDoc,
   extractRegisteredEndpointsFromUserDoc,
   isSafePushEndpoint,
   isTargetMutedForRoom,
+  mergePublicAndPrivateUserDoc,
+  removeExpiredEndpointsFromPushSubscriptionData,
   sanitizePushRoomId,
   sanitizePushUrl,
   userDocMatchesUid
@@ -89,6 +92,76 @@ describe('pushValidation security helpers', () => {
       ]);
 
       expect(extractRegisteredEndpointsFromUserDoc({}).size).toBe(0);
+    });
+  });
+
+  describe('extractPushSubscriptionObjectsFromUserDoc & pruning', () => {
+    it('filters unsafe push endpoints and prunes expired subscriptions cleanly', () => {
+      const subs = extractPushSubscriptionObjectsFromUserDoc({
+        pushSubscription: {
+          endpoint: 'https://fcm.googleapis.com/fcm/send/valid1',
+          keys: { p256dh: 'pk1', auth: 'ak1' },
+          devices: [
+            {
+              endpoint: 'https://evil.example.com/steal',
+              keys: { p256dh: 'pk_bad', auth: 'ak_bad' }
+            },
+            {
+              endpoint: 'https://web.push.apple.com/sub/valid2',
+              keys: { p256dh: 'pk2', auth: 'ak2' },
+              deviceId: 'dev_2'
+            }
+          ]
+        }
+      });
+      expect(subs).toHaveLength(2);
+      expect(subs.map((s) => s.endpoint)).toEqual([
+        'https://fcm.googleapis.com/fcm/send/valid1',
+        'https://web.push.apple.com/sub/valid2'
+      ]);
+
+      const pruned = removeExpiredEndpointsFromPushSubscriptionData(
+        {
+          endpoint: 'https://fcm.googleapis.com/fcm/send/valid1',
+          keys: { p256dh: 'pk1', auth: 'ak1' },
+          devices: [
+            {
+              endpoint: 'https://fcm.googleapis.com/fcm/send/valid1',
+              keys: { p256dh: 'pk1', auth: 'ak1' }
+            },
+            {
+              endpoint: 'https://web.push.apple.com/sub/valid2',
+              keys: { p256dh: 'pk2', auth: 'ak2' },
+              deviceId: 'dev_2'
+            }
+          ]
+        },
+        new Set(['https://fcm.googleapis.com/fcm/send/valid1'])
+      );
+      expect(pruned?.endpoint).toBe('https://web.push.apple.com/sub/valid2');
+      expect(pruned?.devices).toHaveLength(1);
+    });
+  });
+
+  describe('mergePublicAndPrivateUserDoc', () => {
+    it('overlays private fields without keeping nested e2eePub* keys inside pushSubscription', () => {
+      const merged = mergePublicAndPrivateUserDoc(
+        { id: 'alice', e2eePubKey: 'pub_top', coins: 10 },
+        {
+          id: 'alice',
+          email: 'alice@example.com',
+          mutedRooms: { dm_alice_bob: true },
+          pushSubscription: {
+            endpoint: 'https://fcm.googleapis.com/fcm/send/x',
+            keys: { p256dh: 'k', auth: 'a' },
+            e2eePubKey: 'stale_nested'
+          }
+        }
+      );
+      expect(merged?.email).toBe('alice@example.com');
+      expect(merged?.e2eePubKey).toBe('pub_top');
+      expect(merged?.mutedRooms?.dm_alice_bob).toBe(true);
+      expect(merged?.pushSubscription?.e2eePubKey).toBeUndefined();
     });
   });
 

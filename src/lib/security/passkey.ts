@@ -338,10 +338,9 @@ export async function authenticatePasskey(
     : undefined;
   const matchedUserId = externalMatched?.userId || localMatched?.userId || decodedUserHandle || undefined;
   const matchedPublicKey = externalMatched?.publicKey || localMatched?.publicKey;
-  const matchedAlgorithm = externalMatched?.algorithm ?? localMatched?.algorithm ?? -7;
   const matchedPqPublicKey = externalMatched?.pqPublicKey || localMatched?.pqPublicKey;
 
-  if (!matchedPublicKey) {
+  if (!matchedPublicKey && !matchedUserId) {
     throw new Error('選択されたパスキーの公開鍵がサーバー（Firestore）に登録されていません。Googleまたはメール等で通常ログイン後、「設定」からパスキーを再登録してください。');
   }
 

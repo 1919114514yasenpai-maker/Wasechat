@@ -74,6 +74,88 @@ export function extractRegisteredEndpointsFromUserDoc(userDoc: Record<string, an
   return endpoints;
 }
 
+export interface ServerPushSubscription {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+  deviceId?: string;
+}
+
+export function extractPushSubscriptionObjectsFromUserDoc(
+  userDoc: Record<string, any> | null | undefined
+): ServerPushSubscription[] {
+  const pushSub = userDoc?.pushSubscription;
+  if (!pushSub || typeof pushSub !== 'object') return [];
+  const candidates: any[] = [];
+  if (pushSub.endpoint && pushSub.keys?.p256dh && pushSub.keys?.auth) {
+    candidates.push(pushSub);
+  }
+  if (Array.isArray(pushSub.devices)) {
+    candidates.push(...pushSub.devices);
+  }
+  const seenEndpoints = new Set<string>();
+  const seenKeys = new Set<string>();
+  const out: ServerPushSubscription[] = [];
+  for (const item of candidates) {
+    if (
+      item &&
+      isSafePushEndpoint(item.endpoint) &&
+      item.keys &&
+      typeof item.keys.p256dh === 'string' &&
+      item.keys.p256dh.length > 0 &&
+      typeof item.keys.auth === 'string' &&
+      item.keys.auth.length > 0 &&
+      !seenEndpoints.has(item.endpoint) &&
+      !seenKeys.has(item.keys.p256dh)
+    ) {
+      seenEndpoints.add(item.endpoint);
+      seenKeys.add(item.keys.p256dh);
+      const deviceId = typeof item.deviceId === 'string' && item.deviceId.trim() ? item.deviceId.trim() : undefined;
+      out.push({
+        endpoint: item.endpoint,
+        keys: { p256dh: item.keys.p256dh, auth: item.keys.auth },
+        ...(deviceId ? { deviceId } : {})
+      });
+    }
+  }
+  return out;
+}
+
+export function removeExpiredEndpointsFromPushSubscriptionData(
+  pushSubData: Record<string, any> | null | undefined,
+  expiredEndpoints: Set<string>
+): Record<string, any> | null {
+  const remaining = extractPushSubscriptionObjectsFromUserDoc({ pushSubscription: pushSubData }).filter(
+    (sub) => !expiredEndpoints.has(sub.endpoint)
+  );
+  if (remaining.length === 0) return null;
+  return {
+    endpoint: remaining[0].endpoint,
+    keys: remaining[0].keys,
+    ...(remaining[0].deviceId ? { deviceId: remaining[0].deviceId } : {}),
+    devices: remaining,
+    updatedAt: Date.now()
+  };
+}
+
+export function mergePublicAndPrivateUserDoc(
+  publicDoc: Record<string, any> | null | undefined,
+  privateDoc: Record<string, any> | null | undefined
+): Record<string, any> | null {
+  if (!publicDoc && !privateDoc) return null;
+  const merged: Record<string, any> = {
+    ...(publicDoc || {}),
+    ...(privateDoc || {})
+  };
+  if (merged.pushSubscription && typeof merged.pushSubscription === 'object') {
+    const cleanSub = { ...merged.pushSubscription };
+    delete cleanSub.e2eePubKey;
+    delete cleanSub.e2eePubHistory;
+    delete cleanSub.e2eeUpdatedAt;
+    merged.pushSubscription = cleanSub;
+  }
+  return merged;
+}
+
 export function isTargetMutedForRoom(userDoc: Record<string, any> | null | undefined, roomId: string): boolean {
   if (!roomId || !userDoc?.mutedRooms || typeof userDoc.mutedRooms !== 'object') return false;
   const val = userDoc.mutedRooms[roomId];

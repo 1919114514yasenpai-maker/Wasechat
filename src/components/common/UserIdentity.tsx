@@ -1,7 +1,6 @@
 import React from 'react';
 import Icon from './Icon';
 import OfficialBadge, { isOfficialUserVerified } from './OfficialBadge';
-import { ADMIN_USERS } from '../../lib/constants/appDefaults';
 import { sanitizeCssColor, sanitizeImageSrc } from '../../lib/security/quantumCrypto';
 import { TimelineLockBadge, getUserTimelineVisibility } from '../../lib/social/timelinePrivacyHelpers';
 
@@ -63,13 +62,12 @@ export const UserLabel = ({
   userId: string;
   textClassName?: string;
 }) => {
-  const isSuper = ADMIN_USERS.includes(userId);
   const isDynamicAdmin =
     typeof window !== 'undefined' &&
     (window as any).wase_db_users &&
     ((window as any).wase_db_users[userId]?.role === 'admin' ||
       (window as any).wase_db_users[userId]?.isAdmin === true);
-  const showBadge = isSuper || isDynamicAdmin;
+  const showBadge = isDynamicAdmin;
 
   const isAnon = userId === '匿名' || userId === 'anon';
   const uData =

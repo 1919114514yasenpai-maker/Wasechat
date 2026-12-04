@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Icon from '../common/Icon';
+import { SecureVideo } from '../common/SecureVideo';
 import OfficialBadge, { isOfficialUserVerified } from '../common/OfficialBadge';
 import {
   TimelineLockBadge,
@@ -14,6 +15,8 @@ import {
   resolveStickerReactionDisplay,
   type ShopFrameItem,
 } from '../../lib/social/creatorEconomy';
+
+import { isUserBlocked, type BlockedUsersMap } from '../../lib/social/blockHelpers';
 
 export interface ReelsViewProps {
   tweets: any[];
@@ -31,6 +34,7 @@ export interface ReelsViewProps {
   shopFrames?: ShopFrameItem[];
   shopStickerPacks?: any[];
   theme?: string;
+  blockedUsers?: BlockedUsersMap;
 }
 
 const ReelsView: React.FC<ReelsViewProps> = ({
@@ -49,6 +53,7 @@ const ReelsView: React.FC<ReelsViewProps> = ({
   shopFrames = [],
   shopStickerPacks = [],
   theme = 'dark',
+  blockedUsers,
 }) => {
   const [filterMode, setFilterMode] = useState<'all' | 'following'>('all');
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
@@ -63,13 +68,14 @@ const ReelsView: React.FC<ReelsViewProps> = ({
     const deletedSet = new Set(deletedDocIds);
     return tweets.filter((t) => {
       if (!t?.img || deletedSet.has(t.id)) return false;
+      if (!t.isAnonymous && isUserBlocked(blockedUsers, t.u, loginUser?.id)) return false;
       if (!canViewTweet(t, loginUser?.id, dbUsers)) return false;
       if (filterMode === 'following') {
         return !t.isAnonymous && (t.u === loginUser?.id || followingSet.has(t.u));
       }
       return true;
     });
-  }, [tweets, deletedDocIds, loginUser?.id, dbUsers, filterMode, followingSet]);
+  }, [tweets, deletedDocIds, loginUser?.id, dbUsers, filterMode, followingSet, blockedUsers]);
 
   useEffect(() => {
     setActiveSlideIdx(0);
@@ -178,8 +184,9 @@ const ReelsView: React.FC<ReelsViewProps> = ({
                     {isInWindow && (safeReelVideo || safeReelImg) ? (
                       isReelRevealed ? (
                         isReelVideo && safeReelVideo ? (
-                          <video
+                          <SecureVideo
                             src={safeReelVideo}
+                            tweetId={t.id}
                             controls
                             playsInline
                             loop

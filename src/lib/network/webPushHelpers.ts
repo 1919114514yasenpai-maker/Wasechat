@@ -259,3 +259,23 @@ export async function postPushPayloadWithFailover(payload: string, keepalive = f
   }
   return cfRes;
 }
+
+export async function postServerResolvedPushPayload(payload: string, keepalive = false) {
+  const idToken = await fb.auth.currentUser?.getIdToken().catch(() => '');
+  if (!idToken) return null;
+  const appCheckToken = await getAppCheckToken();
+  try {
+    return await fetch('/api/send-push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+        ...(appCheckToken ? { 'X-Firebase-AppCheck': appCheckToken } : {}),
+      },
+      ...(keepalive ? { keepalive: true } : {}),
+      body: payload,
+    });
+  } catch {
+    return null;
+  }
+}

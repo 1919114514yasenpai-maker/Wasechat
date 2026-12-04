@@ -1,10 +1,12 @@
 import {
   pqHashSecret,
+  pqSaltedHashSecret,
+  verifyPqSaltedSecret,
   isSecureHashFormat,
   constantTimeStringEqual,
 } from './quantumCrypto';
 
-// Legacy SHA-256 implementation for verifying older account passwords/answers
+// Legacy SHA-256 implementation kept read-only for backward verification of pre-migration hashes
 export function hashSHA256(ascii: string): string {
   function rightRotate(value: number, amount: number) {
     return (value >>> amount) | (value << (32 - amount));
@@ -105,7 +107,7 @@ export const isSHA256 = (str: string): boolean => {
 
 export const hashNewInput = (str: string): string => {
   if (!str) return '';
-  return pqHashSecret(str);
+  return pqSaltedHashSecret(str);
 };
 
 export const checkPassword = (inputPass: string, storedPass: string): boolean => {
@@ -113,30 +115,29 @@ export const checkPassword = (inputPass: string, storedPass: string): boolean =>
   const trimmed = inputPass.trim();
   const raw = inputPass;
   const stored = String(storedPass);
+  if (stored.startsWith('v4:')) {
+    return verifyPqSaltedSecret(trimmed, stored) || verifyPqSaltedSecret(raw, stored);
+  }
   const storedLower = stored.toLowerCase();
+  if (!isSecureHashFormat(storedLower)) return false;
 
-  // 1. Post-Quantum SHA3-512 stretched hash (v3)
+  // 1. Legacy v3 stretched hash (SHA3-512 x 4096)
   const pqcTrimmed = pqHashSecret(trimmed);
   const pqcRaw = pqHashSecret(raw);
   if (constantTimeStringEqual(storedLower, pqcTrimmed) || constantTimeStringEqual(storedLower, pqcRaw)) return true;
 
-  // 2. Legacy Salted SHA-256 (v2 salt)
+  // 2. Legacy Salted SHA-256 (v2/v1) & pre-migration SHA-256
   const v2Trimmed = hashSHA256('wasechat_salt_v2_' + trimmed);
   const v2Raw = hashSHA256('wasechat_salt_v2_' + raw);
   if (constantTimeStringEqual(storedLower, v2Trimmed) || constantTimeStringEqual(storedLower, v2Raw)) return true;
 
-  // 3. Legacy salt v1
   const v1Trimmed = hashSHA256('wasechat_salt_' + trimmed);
   const v1Raw = hashSHA256('wasechat_salt_' + raw);
   if (constantTimeStringEqual(storedLower, v1Trimmed) || constantTimeStringEqual(storedLower, v1Raw)) return true;
 
-  // 4. Plain SHA-256
   const pTrimmed = hashSHA256(trimmed);
   const pRaw = hashSHA256(raw);
   if (constantTimeStringEqual(storedLower, pTrimmed) || constantTimeStringEqual(storedLower, pRaw)) return true;
-
-  // 5. Legacy plaintext fallback
-  if (constantTimeStringEqual(stored, trimmed) || constantTimeStringEqual(stored, raw)) return true;
 
   return false;
 };
@@ -145,8 +146,11 @@ export const checkAnswer = (inputAnswer: string, storedAnswer: string): boolean 
   if (!storedAnswer || !inputAnswer) return false;
   const trimmedInput = inputAnswer.trim();
   const stored = String(storedAnswer);
+  if (stored.startsWith('v4:')) {
+    return verifyPqSaltedSecret(trimmedInput, stored);
+  }
   const storedLower = stored.toLowerCase();
-  if (constantTimeStringEqual(stored, trimmedInput)) return true;
+  if (!isSecureHashFormat(storedLower)) return false;
   if (constantTimeStringEqual(storedLower, pqHashSecret(trimmedInput))) return true;
   if (constantTimeStringEqual(storedLower, hashSHA256('wasechat_salt_v2_' + trimmedInput))) return true;
   if (constantTimeStringEqual(storedLower, hashSHA256(trimmedInput))) return true;

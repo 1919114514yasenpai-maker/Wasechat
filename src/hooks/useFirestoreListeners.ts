@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { fb, testConnection } from '../firebase/firebase';
+import { fb, getAppCheckToken, testConnection } from '../firebase/firebase';
 import { getColRef, getDocRef, sanitizePublicUserRecord, stripSensitiveUserFields } from '../lib/firebase/refs';
 import { safeStorage } from '../lib/storage/storage';
 import {
@@ -8,7 +8,6 @@ import {
   hasSufficientSpeedForVerification,
   scheduleIdleTask,
 } from '../lib/network/speedGate';
-import { ADMIN_USERS } from '../lib/constants/appDefaults';
 import { persistListLight, persistMessagesLight, persistUsersLight } from '../lib/storage/persistLight';
 import {
   deriveSharedScopeAesKey,
@@ -16,6 +15,8 @@ import {
   decryptRecordFields,
   decryptKeyVaultFromCloud,
   deriveLegacyAutoVaultPassphrase,
+  extractUserE2eePubKey,
+  extractUserE2eePubKeyList,
   getUserE2eeKeyPairHistory,
   getOrCreateUserE2eeKeyPair,
   clearE2eeRuntimeCaches,
@@ -25,8 +26,10 @@ import {
 import { getOrCreateHybridKemKeypair } from '../lib/security/quantumCrypto';
 import { MAX_BOOKMARKS, MAX_BOOKMARK_LISTS, type BookmarkItem, type BookmarkListItem } from '../lib/social/bookmarkHelpers';
 import { MAX_INBOX_NOTIFICATIONS, type InboxNotificationItem } from '../lib/chat/mentionHelpers';
+import { isUserBlocked, type BlockedUsersMap } from '../lib/social/blockHelpers';
 import type { PollItem, CoinGiftItem } from '../components/chat/modals/PollsGiftsModals';
 import type { ShopFrameItem } from '../lib/social/creatorEconomy';
+import { QA_WORKSPACE_DOC_ID, type QaWorkspaceConfig } from '../lib/workspace/googleWorkspaceQa';
 
 export interface UseFirestoreListenersParams {
   isDbReady: boolean;
@@ -53,6 +56,7 @@ export interface UseFirestoreListenersParams {
   // Refs shared with App / E2EE
   dbUsers: Record<string, any>;
   dbUsersRef: React.MutableRefObject<any>;
+  blockedUsersRef?: React.MutableRefObject<BlockedUsersMap>;
   setDbUsers: React.Dispatch<React.SetStateAction<any>>;
   setBanList: React.Dispatch<React.SetStateAction<any[]>>;
   setPinnedTweetId: React.Dispatch<React.SetStateAction<any>>;
@@ -84,6 +88,7 @@ export interface UseFirestoreListenersParams {
   setPolicyTerms: React.Dispatch<React.SetStateAction<string>>;
   policyPrivacy: string;
   setPolicyPrivacy: React.Dispatch<React.SetStateAction<string>>;
+  setQaWorkspaceConfig?: React.Dispatch<React.SetStateAction<QaWorkspaceConfig | null>>;
   activePolicyDoc: 'privacy' | 'terms' | null;
   setTweets: React.Dispatch<React.SetStateAction<any[]>>;
   setBlogs: React.Dispatch<React.SetStateAction<any[]>>;
@@ -132,6 +137,8 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
   const postLoadVerifyDoneKeyRef = useRef<string>('');
   const lastPostLoadVerifyAttemptRef = useRef<number>(0);
   const hubPreviewFetchedAtRef = useRef<number>(0);
+  const myPrivateUserRef = useRef<Record<string, any> | null>(null);
+  const privateMigrationDoneKeyRef = useRef<string>('');
 
   // ネットワーク速度変化監視
   useEffect(() => {
@@ -223,8 +230,9 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
 
           const activeLogin = loginUserRef.current;
           if (activeLogin?.id) {
-            const [userServerSnap, banServerSnap] = await Promise.all([
+            const [userServerSnap, privServerSnap, banServerSnap] = await Promise.all([
               fb.getDocFromServer(getDocRef('users', activeLogin.id)).catch(() => null),
+              fb.getDocFromServer(getDocRef('users_private', activeLogin.id)).catch(() => null),
               fb.getDocFromServer(getDocRef('bans', activeLogin.id)).catch(() => null),
             ]);
             if (cancelled) return;
@@ -239,8 +247,17 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
               return;
             }
 
+            if (privServerSnap && privServerSnap.exists?.()) {
+              myPrivateUserRef.current = { ...privServerSnap.data(), id: activeLogin.id };
+            }
+
             if (userServerSnap && userServerSnap.exists?.()) {
-              const freshUser = stripSensitiveUserFields({ id: userServerSnap.id, ...userServerSnap.data() });
+              const mergedServer = {
+                id: userServerSnap.id,
+                ...userServerSnap.data(),
+                ...(myPrivateUserRef.current || {}),
+              };
+              const freshUser = stripSensitiveUserFields(mergedServer);
               p.setDbUsers((prev: any) => ({ ...(prev || {}), [freshUser.id]: freshUser }));
               p.setLoginUser((prev: any) => {
                 if (!prev || prev.id !== freshUser.id) return prev;
@@ -380,11 +397,20 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     let u4Timer: any = null;
     const startUsersSub = () => {
       u4 = oS('users', (_list, dict) => {
-        p.setDbUsers(dict);
         const safeDict: any = {};
         Object.keys(dict).forEach((k) => {
           safeDict[k] = sanitizePublicUserRecord(dict[k]);
         });
+        const mergedDict: any = { ...safeDict };
+        const activeId = loginUserRef.current?.id;
+        if (activeId && dict[activeId]) {
+          mergedDict[activeId] = stripSensitiveUserFields({
+            ...dict[activeId],
+            ...(myPrivateUserRef.current || {}),
+            id: activeId,
+          });
+        }
+        p.setDbUsers(mergedDict);
         if (typeof window !== 'undefined') {
           (window as any).wase_db_users = safeDict;
         }
@@ -393,8 +419,8 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
           persistUsersLight(safeDict, safeStorage);
         }, 600);
         p.setLoginUser((prev: any) => {
-          if (prev && dict[prev.id]) {
-            const fresh = stripSensitiveUserFields({ ...dict[prev.id] });
+          if (prev && mergedDict[prev.id]) {
+            const fresh = stripSensitiveUserFields({ ...mergedDict[prev.id] });
             p.setPinnedTweetId(fresh.pinnedTweet || null);
             return fresh;
           }
@@ -410,14 +436,7 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     }
 
     let u7: () => void = () => {};
-    const authUserRec = p.loginUser?.id ? p.dbUsers?.[p.loginUser.id] : null;
-    const isAdminUser = Boolean(
-      p.loginUser &&
-        (ADMIN_USERS.includes(p.loginUser.id) ||
-          (authUserRec
-            ? authUserRec.role === 'admin' || authUserRec.isAdmin === true
-            : p.loginUser.role === 'admin' || p.loginUser.isAdmin))
-    );
+    const isAdminUser = Boolean(p.isAdmin);
     if (isAdminUser) {
       u7 = oS('bans', (list) => {
         const bans: any[] = [];
@@ -560,38 +579,34 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
         }
       );
 
-    const rQ = fb.query(getColRef('replies'), fb.orderBy('time', 'desc'), fb.limit(p.lowDataMode ? 10 : 30));
     const sQ = fb.query(getColRef('stories'), fb.orderBy('time', 'desc'), fb.limit(p.lowDataMode ? 5 : 12));
     const nQ = fb.query(getColRef('news'), fb.orderBy('time', 'desc'), fb.limit(p.lowDataMode ? 5 : 15));
+
+    let storiesCancelled = false;
+    let storiesSeq = 0;
 
     const u1_s = oQ(
       sQ,
       (list) => {
+        const mySeq = ++storiesSeq;
         (async () => {
-          const k = await deriveSharedScopeAesKey('stories');
-          const decList = k
-            ? await Promise.all(list.map((item) => decryptRecordFields(k, item, ['t'], ['img'], 'stories')))
-            : list;
-          p.setStories(decList);
-          persistListLight('wase_stories', decList, 15, safeStorage);
+          try {
+            const k = await deriveSharedScopeAesKey('stories');
+            const decList = k
+              ? await Promise.all(list.map((item) => decryptRecordFields(k, item, ['t'], ['img'], 'stories')))
+              : list;
+            if (storiesCancelled || mySeq !== storiesSeq) return;
+            p.setStories(decList);
+            persistListLight('wase_stories', decList, 15, safeStorage);
+          } catch (err) {
+            console.warn('Stories decrypt warning:', err);
+            if (!storiesCancelled && mySeq === storiesSeq) {
+              p.setStories(list);
+            }
+          }
         })();
       },
       'stories'
-    );
-
-    const u3 = oQ(
-      rQ,
-      (list) => {
-        (async () => {
-          const k = await deriveSharedScopeAesKey('replies');
-          const decList = k
-            ? await Promise.all(list.map((item) => decryptRecordFields(k, item, ['t'], [], 'replies')))
-            : list;
-          p.setAllReplies(decList);
-          persistListLight('wase_all_replies', decList, 35, safeStorage);
-        })();
-      },
-      'replies'
     );
 
     const u6 = oQ(
@@ -611,6 +626,7 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
       if (!hasCachedPolicy || Date.now() - lastPolicyFetch > policyTtl) {
         fb.getDoc(getDocRef('policy', 'terms_and_privacy'))
           .then(async (docSnap: any) => {
+            if (storiesCancelled) return;
             if (docSnap && docSnap.exists()) {
               const d = docSnap.data() || {};
               let termsVal = d.terms || '';
@@ -620,6 +636,7 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
                 if (!termsVal) termsVal = defs.DEFAULT_TERMS;
                 if (!privacyVal) privacyVal = defs.DEFAULT_PRIVACY;
               }
+              if (storiesCancelled) return;
               p.setPolicyTerms(termsVal);
               p.setPolicyPrivacy(privacyVal);
               safeStorage.setItem('wase_policy_terms', termsVal);
@@ -631,10 +648,141 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
       }
     } catch {}
 
+    let uQaConfig: () => void = () => {};
+    if (p.setQaWorkspaceConfig) {
+      uQaConfig = fb.onSnap(
+        getDocRef('policy', QA_WORKSPACE_DOC_ID),
+        (docSnap: any) => {
+          if (storiesCancelled) return;
+          if (docSnap && docSnap.exists?.()) {
+            const data = docSnap.data() || {};
+            if (data.formResponderUrl || data.spreadsheetUrl || data.gasWebAppUrl || data.formTitle) {
+              p.setQaWorkspaceConfig?.(data as QaWorkspaceConfig);
+              return;
+            }
+          }
+          p.setQaWorkspaceConfig?.(null);
+        },
+        () => {}
+      );
+    }
+
     return () => {
-      [u1_s, u3, u6].forEach((f) => f());
+      storiesCancelled = true;
+      [u1_s, u6, uQaConfig].forEach((f) => f());
     };
   }, [p.isDbReady, p.currentUser, p.bootTier2Ready, p.lowDataMode]);
+
+  // Tier-2 返信購読（親投稿の公開範囲に合わせて取得）
+  useEffect(() => {
+    if (!p.isDbReady || !p.currentUser || !p.bootTier2Ready) return;
+
+    let publicReplies: any[] = [];
+    let ownReplies: any[] = [];
+    let parentAuthorReplies: any[] = [];
+
+    const readDeletedIds = (): string[] => {
+      try {
+        const s = safeStorage.getItem('wase_deleted_docs');
+        if (s) {
+          const parsed = JSON.parse(s);
+          if (Array.isArray(parsed)) return parsed;
+        }
+      } catch {}
+      return [];
+    };
+
+    let repliesCancelled = false;
+    let repliesSeq = 0;
+
+    const mergeAndApplyReplies = async () => {
+      const mySeq = ++repliesSeq;
+      const mergedMap = new Map<string, any>();
+      [...publicReplies, ...ownReplies, ...parentAuthorReplies].forEach((item) => {
+        if (item?.id) mergedMap.set(item.id, item);
+      });
+      const mergedList = Array.from(mergedMap.values()).sort((a, b) => (b.time || 0) - (a.time || 0));
+      try {
+        const k = await deriveSharedScopeAesKey('replies');
+        const decList = k
+          ? await Promise.all(mergedList.map((item) => decryptRecordFields(k, item, ['t'], [], 'replies')))
+          : mergedList;
+        if (repliesCancelled || mySeq !== repliesSeq) return;
+        p.setAllReplies(decList);
+        persistListLight('wase_all_replies', decList, 35, safeStorage);
+      } catch (err) {
+        console.warn('Replies decrypt warning:', err);
+        if (!repliesCancelled && mySeq === repliesSeq) {
+          p.setAllReplies(mergedList);
+        }
+      }
+    };
+
+    const subRepliesQuery = (q: any, assign: (items: any[]) => void, label: string) =>
+      fb.onSnap(
+        q,
+        (snap: any) => {
+          const localDeleted = readDeletedIds();
+          const list: any[] = [];
+          snap.forEach((doc: any) => {
+            if (!localDeleted.includes(doc.id)) list.push({ id: doc.id, ...doc.data() });
+          });
+          assign(list);
+          void mergeAndApplyReplies();
+        },
+        (err: any) => {
+          console.warn('Replies sub warning:', label, err);
+        }
+      );
+
+    const rPublicQ = fb.query(
+      getColRef('replies'),
+      fb.where('tweetVisibility', '==', 'public'),
+      fb.orderBy(fb.documentId()),
+      fb.limitToLast(p.lowDataMode ? 12 : 30)
+    );
+    const unsubs: Array<() => void> = [
+      subRepliesQuery(rPublicQ, (items) => {
+        publicReplies = items;
+      }, 'public'),
+    ];
+
+    if (p.loginUser?.id && p.hasActiveFirebaseOwnership) {
+      unsubs.push(
+        subRepliesQuery(
+          fb.query(
+            getColRef('replies'),
+            fb.where('u', '==', p.loginUser.id),
+            fb.orderBy(fb.documentId()),
+            fb.limitToLast(p.lowDataMode ? 8 : 20)
+          ),
+          (items) => {
+            ownReplies = items;
+          },
+          'own'
+        )
+      );
+      unsubs.push(
+        subRepliesQuery(
+          fb.query(
+            getColRef('replies'),
+            fb.where('tweetAuthor', '==', p.loginUser.id),
+            fb.orderBy(fb.documentId()),
+            fb.limitToLast(p.lowDataMode ? 8 : 20)
+          ),
+          (items) => {
+            parentAuthorReplies = items;
+          },
+          'parentAuthor'
+        )
+      );
+    }
+
+    return () => {
+      repliesCancelled = true;
+      unsubs.forEach((u) => u());
+    };
+  }, [p.isDbReady, p.currentUser, p.bootTier2Ready, p.lowDataMode, p.loginUser?.id, p.hasActiveFirebaseOwnership]);
 
   // タイムライン購読
   useEffect(() => {
@@ -655,18 +803,30 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
       return [];
     };
 
+    let timelineCancelled = false;
+    let timelineSeq = 0;
+
     const mergeAndApplyTimeline = async () => {
+      const mySeq = ++timelineSeq;
       const mergedMap = new Map<string, any>();
       [...publicItems, ...mineItems].forEach((item) => {
         if (item?.id) mergedMap.set(item.id, item);
       });
       const mergedList = Array.from(mergedMap.values()).sort((a, b) => (b.time || 0) - (a.time || 0));
-      const k = await deriveSharedScopeAesKey('timeline');
-      const decList = k
-        ? await Promise.all(mergedList.map((item) => decryptRecordFields(k, item, ['t'], ['img'], 'timeline')))
-        : mergedList;
-      p.setTweets(decList);
-      persistListLight('wase_tweets', decList, 30, safeStorage);
+      try {
+        const k = await deriveSharedScopeAesKey('timeline');
+        const decList = k
+          ? await Promise.all(mergedList.map((item) => decryptRecordFields(k, item, ['t'], ['img'], 'timeline')))
+          : mergedList;
+        if (timelineCancelled || mySeq !== timelineSeq) return;
+        p.setTweets(decList);
+        persistListLight('wase_tweets', decList, 30, safeStorage);
+      } catch (err) {
+        console.warn('Timeline decrypt warning:', err);
+        if (!timelineCancelled && mySeq === timelineSeq) {
+          p.setTweets(mergedList);
+        }
+      }
     };
 
     const handleBootMetrics = (snap: any) => {
@@ -740,6 +900,7 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     }
 
     return () => {
+      timelineCancelled = true;
       unsubPublic();
       unsubMine();
     };
@@ -748,6 +909,8 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
   // ブログ購読（画面表示時のみ）
   useEffect(() => {
     if (!p.isDbReady || !p.currentUser || p.room !== 'blog_view') return;
+    let blogsCancelled = false;
+    let blogsSeq = 0;
     const bQ = fb.query(getColRef('blogs'), fb.orderBy('time', 'desc'), fb.limit(p.lowDataMode ? 6 : 12));
     const unsubBlogs = fb.onSnap(
       bQ,
@@ -764,20 +927,32 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
         snap.forEach((doc: any) => {
           if (!localDeleted.includes(doc.id)) list.push({ id: doc.id, ...doc.data() });
         });
+        const mySeq = ++blogsSeq;
         (async () => {
-          const k = await deriveSharedScopeAesKey('blogs');
-          const decList = k
-            ? await Promise.all(list.map((item) => decryptRecordFields(k, item, ['title', 'content'], [], 'blogs')))
-            : list;
-          p.setBlogs(decList);
-          persistListLight('wase_blogs', decList, 15, safeStorage);
+          try {
+            const k = await deriveSharedScopeAesKey('blogs');
+            const decList = k
+              ? await Promise.all(list.map((item) => decryptRecordFields(k, item, ['title', 'content'], [], 'blogs')))
+              : list;
+            if (blogsCancelled || mySeq !== blogsSeq) return;
+            p.setBlogs(decList);
+            persistListLight('wase_blogs', decList, 15, safeStorage);
+          } catch (err) {
+            console.warn('Blogs decrypt warning:', err);
+            if (!blogsCancelled && mySeq === blogsSeq) {
+              p.setBlogs(list);
+            }
+          }
         })();
       },
       (err: any) => {
         console.warn('Blogs sub warning:', err);
       }
     );
-    return () => unsubBlogs();
+    return () => {
+      blogsCancelled = true;
+      unsubBlogs();
+    };
   }, [p.isDbReady, p.currentUser, p.room, p.lowDataMode]);
 
   // ショップ・フレームの購読
@@ -1232,7 +1407,10 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
         if (p.prevInboxIdsRef.current !== null) {
           const newestUnread = list.find(
             (n) =>
-              !n.isRead && !p.prevInboxIdsRef.current!.has(n.id) && (n.createdAt || 0) > p.appStartTimeRef.current - 5000
+              !n.isRead &&
+              !p.prevInboxIdsRef.current!.has(n.id) &&
+              (n.createdAt || 0) > p.appStartTimeRef.current - 5000 &&
+              !(!n.isAnonymous && isUserBlocked(p.blockedUsersRef?.current, n.senderId, p.loginUser?.id))
           );
           if (newestUnread) {
             const who = newestUnread.isAnonymous ? '匿名ユーザー' : `@${newestUnread.senderId}`;
@@ -1298,11 +1476,12 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
 
     if (missingPollIds.size === 0 && missingGiftIds.size === 0) return;
 
+    let cancelled = false;
     missingPollIds.forEach(async (pId) => {
       p.fetchedEmbedIdsRef.current.add(pId);
       try {
         const snap = await fb.getDoc(getDocRef('polls', pId));
-        if (snap.exists()) {
+        if (!cancelled && snap.exists()) {
           const item = { id: snap.id, ...snap.data() } as PollItem;
           p.setPolls((prev) => (prev.some((x) => x.id === item.id) ? prev : [item, ...prev]));
         }
@@ -1313,12 +1492,15 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
       p.fetchedEmbedIdsRef.current.add(gId);
       try {
         const snap = await fb.getDoc(getDocRef('coin_gifts', gId));
-        if (snap.exists()) {
+        if (!cancelled && snap.exists()) {
           const item = { id: snap.id, ...snap.data() } as CoinGiftItem;
           p.setCoinGifts((prev) => (prev.some((x) => x.id === item.id) ? prev : [item, ...prev]));
         }
       } catch {}
     });
+    return () => {
+      cancelled = true;
+    };
   }, [p.isDbReady, p.currentUser?.uid, p.loginUser?.id, p.allMessages, p.polls.length, p.coinGifts.length]);
 
   // アクティブルーム（公開・スレッド・プライベート）のメッセージ購読
@@ -1456,8 +1638,7 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
 
   // 管理者用レポート購読
   useEffect(() => {
-    const isSuperAdmin = p.loginUser && ['Mutsu_0120', 'Mutsu_0120sub', 'wasechat_develop'].includes(p.loginUser.id);
-    if (!p.isDbReady || !p.currentUser || !isSuperAdmin) {
+    if (!p.isDbReady || !p.currentUser || !p.isAdmin) {
       p.setReports([]);
       p.setBugs([]);
       return;
@@ -1481,7 +1662,9 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
         snap.forEach((doc: any) => list.push({ id: doc.id, status: 'Open', ...doc.data() }));
         if (prevBugsLenRef.current !== -1 && list.length > prevBugsLenRef.current) {
           const latest = list[list.length - 1];
-          p.showToast(`[新着バグ報告] @${latest?.u || 'anon'} さんからバグ報告が届きました`);
+          const isQa = String(latest?.id || '').startsWith('qa_') || String(latest?.t || '').startsWith('[質問フォーム]');
+          const prefixLabel = isQa ? '新着質問' : '新着バグ報告';
+          p.showToast(`[${prefixLabel}] @${latest?.u || 'anon'} さんから届きました`);
           p.setInboxNotifications((prev: any) => [
             {
               id: 'bug_notif_' + Date.now(),
@@ -1491,7 +1674,7 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
               senderUid: latest?.u || 'anon',
               type: 'mention_message',
               sourceId: latest?.id || '',
-              excerpt: `[バグ報告] @${latest?.u || 'anon'}: ${latest?.t || ''}`,
+              excerpt: `[${prefixLabel}] @${latest?.u || 'anon'}: ${latest?.t || ''}`,
               isRead: false,
               createdAt: Date.now(),
             },
@@ -1509,5 +1692,206 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
       unsub();
       unsubBugs();
     };
-  }, [p.isDbReady, p.currentUser, p.loginUser?.id]);
+  }, [p.isDbReady, p.currentUser, p.loginUser?.id, p.isAdmin]);
+
+  // 自身の非公開プロフィールデータ購読 (users_private/{id}) + 旧フィールドの自動移行
+  useEffect(() => {
+    if (!p.isDbReady || !p.hasActiveFirebaseOwnership || !p.loginUser?.id || !p.currentUser?.uid) {
+      myPrivateUserRef.current = null;
+      return;
+    }
+    const targetId = p.loginUser.id;
+    const targetUid = p.currentUser.uid;
+    const migrationKey = `${targetId}:${targetUid}`;
+
+    const unsubPrivate = fb.onSnap(
+      getDocRef('users_private', targetId),
+      (snap: any) => {
+        if (!snap || !snap.exists?.()) return;
+        const privData = { ...(snap.data() || {}), id: targetId };
+        myPrivateUserRef.current = privData;
+        p.setDbUsers((prev: any) => {
+          const base = prev?.[targetId] || { id: targetId };
+          return {
+            ...(prev || {}),
+            [targetId]: stripSensitiveUserFields({ ...base, ...privData, id: targetId }),
+          };
+        });
+        p.setLoginUser((prev: any) => {
+          if (!prev || prev.id !== targetId) return prev;
+          return stripSensitiveUserFields({ ...prev, ...privData, id: targetId });
+        });
+      },
+      () => {}
+    );
+
+    if (privateMigrationDoneKeyRef.current !== migrationKey) {
+      privateMigrationDoneKeyRef.current = migrationKey;
+      (async () => {
+        try {
+          const userDocRef = getDocRef('users', targetId);
+          const privDocRef = getDocRef('users_private', targetId);
+          const [userSnap, privSnap] = await Promise.all([
+            fb.getDocFromServer(userDocRef).catch(() => null),
+            fb.getDocFromServer(privDocRef).catch(() => null),
+          ]);
+          if (!userSnap || !userSnap.exists?.()) return;
+          const legacyData: Record<string, any> = userSnap.data() || {};
+          const existingPrivate: Record<string, any> = privSnap && privSnap.exists?.() ? privSnap.data() || {} : {};
+
+          const secretFields = ['pass', 'secretQuestion', 'secretAnswer', 'masterKey'] as const;
+          const privateFields = ['email', 'pushSubscription', 'passkeys', 'lastReadTimes', 'mutedRooms'] as const;
+          const hasLegacySecrets = secretFields.some((k) => legacyData[k] !== undefined);
+          const hasLegacyPrivate = privateFields.some((k) => legacyData[k] !== undefined);
+          const hasNestedE2ee = Boolean(
+            legacyData.pushSubscription &&
+              typeof legacyData.pushSubscription === 'object' &&
+              (legacyData.pushSubscription.e2eePubKey ||
+                legacyData.pushSubscription.e2eePubHistory ||
+                legacyData.pushSubscription.e2eeUpdatedAt)
+          );
+
+          if (!hasLegacySecrets && !hasLegacyPrivate && !hasNestedE2ee) {
+            return;
+          }
+
+          // Try server-side atomic migration first (handles unverified legacy email safely via Admin SDK)
+          let serverMigrated = false;
+          try {
+            const idToken = await fb.auth.currentUser?.getIdToken().catch(() => '');
+            if (idToken) {
+              const appCheckToken = await getAppCheckToken().catch(() => '');
+              const resp = await fetch('/api/account/migrate-private', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${idToken}`,
+                  ...(appCheckToken ? { 'X-Firebase-AppCheck': appCheckToken } : {}),
+                },
+                body: JSON.stringify({ targetUserId: targetId }),
+              });
+              const ctype = (resp.headers.get('content-type') || '').toLowerCase();
+              if (resp.ok && ctype.includes('application/json')) {
+                const json = await resp.json().catch(() => ({}));
+                if (json?.migrated) {
+                  serverMigrated = true;
+                }
+              }
+            }
+          } catch {}
+
+          if (serverMigrated) return;
+
+          // Client-side migration fallback when backend Admin SDK is unavailable (e.g. static Firebase Hosting)
+          const fieldsToDelete: string[] = [];
+
+          // 1) Move legacy secrets to users_secrets/{id}
+          const secretPatch: Record<string, any> = {};
+          secretFields.forEach((k) => {
+            if (typeof legacyData[k] === 'string' && legacyData[k]) {
+              secretPatch[k] = legacyData[k];
+            } else if (legacyData[k] !== undefined) {
+              fieldsToDelete.push(k);
+            }
+          });
+          if (Object.keys(secretPatch).length > 0) {
+            try {
+              await fb.setDoc(getDocRef('users_secrets', targetId), secretPatch, { merge: true });
+              fieldsToDelete.push(...Object.keys(secretPatch));
+            } catch {}
+          }
+
+          // 2) Promote E2EE public keys to top-level public fields on users/{id}
+          const promotedPub = extractUserE2eePubKey(legacyData);
+          const promotedHist = extractUserE2eePubKeyList(legacyData);
+          const publicPromotion: Record<string, any> = {};
+          if (promotedPub && !legacyData.e2eePubKey) {
+            publicPromotion.e2eePubKey = promotedPub;
+          }
+          if (promotedHist.length > 0 && (!Array.isArray(legacyData.e2eePubHistory) || legacyData.e2eePubHistory.length === 0)) {
+            publicPromotion.e2eePubHistory = promotedHist;
+          }
+          if (promotedPub && !legacyData.e2eeUpdatedAt) {
+            publicPromotion.e2eeUpdatedAt = Date.now();
+          }
+
+          // 3) Build sanitized users_private/{id} payload
+          const privatePatch: Record<string, any> = { id: targetId, updatedAt: Date.now() };
+          const migratedPrivKeys: string[] = [];
+
+          if (legacyData.pushSubscription !== undefined) {
+            if (legacyData.pushSubscription && typeof legacyData.pushSubscription === 'object') {
+              const cleanSub: Record<string, any> = { ...legacyData.pushSubscription };
+              delete cleanSub.e2eePubKey;
+              delete cleanSub.e2eePubHistory;
+              delete cleanSub.e2eeUpdatedAt;
+              if (!existingPrivate.pushSubscription) {
+                privatePatch.pushSubscription = Object.keys(cleanSub).length > 0 ? cleanSub : null;
+              }
+            }
+            migratedPrivKeys.push('pushSubscription');
+          }
+          if (Array.isArray(legacyData.passkeys)) {
+            if (!Array.isArray(existingPrivate.passkeys) || existingPrivate.passkeys.length === 0) {
+              privatePatch.passkeys = legacyData.passkeys.slice(0, 10);
+            }
+            migratedPrivKeys.push('passkeys');
+          }
+          if (legacyData.lastReadTimes && typeof legacyData.lastReadTimes === 'object') {
+            privatePatch.lastReadTimes = {
+              ...(legacyData.lastReadTimes || {}),
+              ...(existingPrivate.lastReadTimes || {}),
+            };
+            migratedPrivKeys.push('lastReadTimes');
+          }
+          if (legacyData.mutedRooms && typeof legacyData.mutedRooms === 'object') {
+            privatePatch.mutedRooms = {
+              ...(legacyData.mutedRooms || {}),
+              ...(existingPrivate.mutedRooms || {}),
+            };
+            migratedPrivKeys.push('mutedRooms');
+          }
+          if (typeof legacyData.email === 'string') {
+            const authUser = fb.auth.currentUser;
+            const authVerifiedEmail =
+              authUser?.emailVerified && typeof authUser.email === 'string' ? authUser.email.trim().toLowerCase() : '';
+            const legacyEmailTrimmed = legacyData.email.trim();
+            if (!legacyEmailTrimmed) {
+              migratedPrivKeys.push('email');
+            } else if (existingPrivate.email && existingPrivate.email.trim().toLowerCase() === legacyEmailTrimmed.toLowerCase()) {
+              migratedPrivKeys.push('email');
+            } else if (!existingPrivate.email && authVerifiedEmail && authVerifiedEmail === legacyEmailTrimmed.toLowerCase()) {
+              privatePatch.email = legacyEmailTrimmed;
+              migratedPrivKeys.push('email');
+            }
+          }
+
+          let privateWriteOk = true;
+          if (Object.keys(privatePatch).length > 2) {
+            privateWriteOk = await fb
+              .setDoc(privDocRef, privatePatch, { merge: true })
+              .then(() => true)
+              .catch(() => false);
+          }
+          if (privateWriteOk) {
+            fieldsToDelete.push(...migratedPrivKeys);
+          }
+
+          const finalUserUpdate: Record<string, any> = { ...publicPromotion };
+          fieldsToDelete.forEach((k) => {
+            if (legacyData[k] !== undefined) {
+              finalUserUpdate[k] = fb.delField();
+            }
+          });
+          if (Object.keys(finalUserUpdate).length > 0) {
+            await fb.upd(userDocRef, finalUserUpdate).catch(() => {});
+          }
+        } catch {}
+      })();
+    }
+
+    return () => {
+      unsubPrivate();
+    };
+  }, [p.isDbReady, p.hasActiveFirebaseOwnership, p.loginUser?.id, p.currentUser?.uid]);
 }

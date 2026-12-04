@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import Icon from '../common/Icon';
 import OfficialBadge, { isOfficialUserVerified } from '../common/OfficialBadge';
 import { isVideoMediaSrc } from '../../lib/media/videoCompress';
+import { isUserBlocked, type BlockedUsersMap } from '../../lib/social/blockHelpers';
 
 export interface TalksHubViewProps {
   room: string;
@@ -60,6 +61,7 @@ export interface TalksHubViewProps {
   onOpenScheduledModal?: () => void;
   e2eeNeedsRestore?: boolean;
   onOpenE2eeRestore?: () => void;
+  blockedUsers?: BlockedUsersMap;
 }
 
 const TalksHubView: React.FC<TalksHubViewProps> = ({
@@ -119,6 +121,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
   onOpenScheduledModal,
   e2eeNeedsRestore = false,
   onOpenE2eeRestore,
+  blockedUsers = {},
 }) => {
   const isOfficialUser = Boolean(loginUser && dbUsers[loginUser.id]?.isOfficial);
   const activeTalksTab: 'dm' | 'private' | 'public' | 'thread' = isOfficialUser
@@ -426,7 +429,10 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                     const isHiddenNow = isRoomHiddenInList(dmRoomId);
                     const clearedAt = clearedRooms[dmRoomId] || 0;
                     const latestMsg = latestMsgByRoom.get(dmRoomId);
-                    const previewText = latestMsg
+                    const isFriendBlocked = isUserBlocked(blockedUsers, fId, loginUser?.id);
+                    const previewText = isFriendBlocked
+                      ? 'ブロック中（タップして解除可能）'
+                      : latestMsg
                       ? (() => {
                           const dt = getDisplayMessageText(latestMsg);
                           if (dt && dt.startsWith('__custom_emoji__')) return 'オリジナル絵文字';
@@ -445,7 +451,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                     return (
                       <div
                         key={fId}
-                        className={`group w-full p-2.5 sm:p-3 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`}
+                        className={`group w-full p-2.5 sm:p-3 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`} ${isFriendBlocked ? 'opacity-70' : ''}`}
                         onClick={() => {
                           if (isHiddenNow) handleUnhideRoom(dmRoomId, friendDisplayName);
                           setRoom(dmRoomId);
@@ -463,11 +469,16 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                         <div className="flex items-center gap-2.5 min-w-0 flex-1">
                           <div className="relative shrink-0">
                             {renderAvatarBox(fId, false, 'w-8 h-8 text-[10px]')}
-                            {isOnline && <span className="w-2 h-2 rounded-full bg-emerald-500 absolute -bottom-0.5 -right-0.5 border border-black"></span>}
+                            {isOnline && !isFriendBlocked && <span className="w-2 h-2 rounded-full bg-emerald-500 absolute -bottom-0.5 -right-0.5 border border-black"></span>}
                           </div>
                           <div className="truncate text-left min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
                               {renderUserLabel(fId, 'font-extrabold text-xs')}
+                              {isFriendBlocked && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 text-rose-500 text-[9px] font-black shrink-0">
+                                  ブロック中
+                                </span>
+                              )}
                             </div>
                             <p className={`truncate text-[10px] ${styles.textMuted} mt-0.5`}>{previewText}</p>
                           </div>

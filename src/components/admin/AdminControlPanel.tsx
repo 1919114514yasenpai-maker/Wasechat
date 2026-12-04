@@ -5,10 +5,22 @@ import { fb } from '../../firebase/firebase';
 import { randomBytes, sanitizeImageSrc } from '../../lib/security/quantumCrypto';
 import { DEFAULT_THEMES, DEFAULT_STICKERS } from '../../lib/constants/appDefaults';
 import { submitGithubBugIssue } from '../../lib/network/githubIssue';
+import {
+  scanPublicContentForViolations,
+  type PolicyScanFinding,
+} from '../../lib/security/policyViolationDetector';
+import { isQaSubmissionDoc, type QaWorkspaceConfig } from '../../lib/workspace/googleWorkspaceQa';
+import WorkspaceQaPanel from './WorkspaceQaPanel';
 
 export interface AdminControlPanelProps {
   appId: string;
   adminUsers: string[];
+  isCurrentAdmin?: boolean;
+  currentFbUid?: string;
+  currentAuthEmail?: string;
+  adminRecords?: Array<{ id: string; userId?: string; role?: string; time?: number }>;
+  qaWorkspaceConfig?: QaWorkspaceConfig | null;
+  onConfigUpdated?: (cfg: QaWorkspaceConfig | null) => void;
   styles: any;
   dbUsers: Record<string, any>;
   tweetsCount: number;
@@ -17,6 +29,11 @@ export interface AdminControlPanelProps {
   allRoomsList: any[];
   reports: any[];
   bugs: any[];
+  tweets?: any[];
+  allMessages?: any[];
+  allReplies?: any[];
+  blogs?: any[];
+  onDeleteFlaggedContent?: (kind: PolicyScanFinding['kind'], id: string) => Promise<void>;
   loginUser: any;
   isPending: boolean;
   setIsPending: (v: boolean) => void;
@@ -51,6 +68,12 @@ export interface AdminControlPanelProps {
 export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
   appId,
   adminUsers,
+  isCurrentAdmin = false,
+  currentFbUid = '',
+  currentAuthEmail = '',
+  adminRecords = [],
+  qaWorkspaceConfig = null,
+  onConfigUpdated,
   styles,
   dbUsers,
   tweetsCount,
@@ -59,6 +82,11 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
   allRoomsList,
   reports,
   bugs,
+  tweets = [],
+  allMessages = [],
+  allReplies = [],
+  blogs = [],
+  onDeleteFlaggedContent,
   loginUser,
   isPending,
   setIsPending,
@@ -93,6 +121,49 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
   const getDocRef = (colName: string, docId: string) => fb.doc(fb.db, 'artifacts', appId, 'public', 'data', colName, docId);
   const [bugStatusFilter, setBugStatusFilter] = React.useState<string>('All');
   const [creatingIssueId, setCreatingIssueId] = React.useState<string | null>(null);
+  const [newAdminUidInput, setNewAdminUidInput] = React.useState<string>('');
+  const [newAdminUserIdInput, setNewAdminUserIdInput] = React.useState<string>('');
+  const [scanSeverityFilter, setScanSeverityFilter] = React.useState<'all' | 'block' | 'warning'>('all');
+  const [dismissedScanIds, setDismissedScanIds] = React.useState<Record<string, boolean>>({});
+  const [adminChangeSignal, setAdminChangeSignal] = React.useState(0);
+
+  const policyScanFindings = React.useMemo(() => {
+    const items = [
+      ...tweets.map((tw: any) => ({
+        id: String(tw.id || ''),
+        kind: 'tweet' as const,
+        userId: String(tw.u || 'anon'),
+        text: String(tw.t || ''),
+        time: Number(tw.time) || 0,
+      })),
+      ...allMessages
+        .filter((m: any) => m?.roomId && !String(m.roomId).startsWith('dm_') && !String(m.roomId).startsWith('pri_'))
+        .map((m: any) => ({
+          id: String(m.id || ''),
+          kind: 'message' as const,
+          userId: String(m.u || 'anon'),
+          text: String(m.t || ''),
+          roomId: String(m.roomId || ''),
+          time: Number(m.time) || 0,
+        })),
+      ...allReplies.map((rp: any) => ({
+        id: String(rp.id || ''),
+        kind: 'reply' as const,
+        userId: String(rp.u || 'anon'),
+        text: String(rp.t || ''),
+        time: Number(rp.time) || 0,
+      })),
+      ...blogs.map((b: any) => ({
+        id: String(b.id || ''),
+        kind: 'blog' as const,
+        userId: String(b.u || 'anon'),
+        title: String(b.title || ''),
+        text: String(b.content || ''),
+        time: Number(b.time) || 0,
+      })),
+    ];
+    return scanPublicContentForViolations(items).filter((f) => !dismissedScanIds[`${f.kind}:${f.id}`]);
+  }, [tweets, allMessages, allReplies, blogs, dismissedScanIds]);
 
   const setupShopInitialSeed = async () => {
     setIsPending(true);
@@ -278,7 +349,134 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                 </div>
               </div>
             </div>
+
+            <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4 lg:col-span-3`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-amber-500">
+                  <Icon name="KeyRound" size={16} /> 管理者UID管理 (/admins/&#123;uid&#125;)
+                </h4>
+                {currentFbUid && (
+                  <span className="text-[10px] font-mono text-slate-400">
+                    現在のセッションUID: {currentFbUid}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                <input
+                  value={newAdminUidInput}
+                  onChange={(e) => setNewAdminUidInput(e.target.value)}
+                  placeholder="Firebase UID (必須)"
+                  className={`p-2.5 ${styles.bgInput} rounded-xl text-xs font-mono outline-none border focus:border-amber-500`}
+                />
+                <input
+                  value={newAdminUserIdInput}
+                  onChange={(e) => setNewAdminUserIdInput(e.target.value)}
+                  placeholder="メモ用 Wasechat ID (任意)"
+                  className={`p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-amber-500`}
+                />
+                <button
+                  type="button"
+                  disabled={isPending || !newAdminUidInput.trim()}
+                  onClick={async () => {
+                    const targetUid = newAdminUidInput.trim();
+                    const noteUserId = newAdminUserIdInput.trim().replace(/^@+/, '');
+                    if (!/^[a-zA-Z0-9_\-:.]{1,128}$/.test(targetUid)) {
+                      showToast('有効なFirebase UIDを入力してください');
+                      return;
+                    }
+                    if (noteUserId && !/^[a-zA-Z0-9_\-]{1,48}$/.test(noteUserId)) {
+                      showToast('Wasechat IDの形式が正しくありません');
+                      return;
+                    }
+                    if (!ensureUidOwnershipForWrite('管理者UIDの登録')) return;
+                    try {
+                      setIsPending(true);
+                      await fb.setDoc(getDocRef('admins', targetUid), {
+                        role: 'admin',
+                        ...(noteUserId ? { userId: noteUserId } : {}),
+                        time: Date.now(),
+                      });
+                      setNewAdminUidInput('');
+                      setNewAdminUserIdInput('');
+                      setAdminChangeSignal((s) => s + 1);
+                      showToast(
+                        qaWorkspaceConfig?.spreadsheetUrl || qaWorkspaceConfig?.gasWebAppUrl
+                          ? `管理者UID (${targetUid}) を登録しました（スプレッドシート共有の同期を確認してください）`
+                          : `管理者UID (${targetUid}) を登録しました`
+                      );
+                    } catch (err: any) {
+                      showToast(formatFirestoreWriteError(err, '管理者UIDの登録に失敗しました。'));
+                    } finally {
+                      setIsPending(false);
+                    }
+                  }}
+                  className="py-2.5 px-4 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-xs font-black rounded-xl shadow-md transition border-0 cursor-pointer"
+                >
+                  管理者UIDを追加
+                </button>
+              </div>
+              <div className="space-y-1.5 max-h-32 overflow-y-auto pr-1">
+                {adminRecords.length === 0 ? (
+                  <div className="text-[11px] text-slate-400 italic">登録済み /admins UID レコードはありません。</div>
+                ) : (
+                  adminRecords.map((rec) => (
+                    <div key={rec.id} className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-amber-500/5 border border-amber-500/20 px-3 py-1.5 rounded-lg">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono font-bold text-amber-600 dark:text-amber-400 truncate">{rec.id}</span>
+                        {rec.userId && <span className="text-[10px] font-bold text-slate-500">(@{rec.userId})</span>}
+                        {rec.id === currentFbUid && <span className="text-[9px] font-black text-emerald-500">(現在)</span>}
+                      </div>
+                      {rec.id !== currentFbUid && (
+                        <button
+                          type="button"
+                          disabled={isPending}
+                          onClick={async () => {
+                            if (!confirm(`管理者UID (${rec.id}) を削除しますか？`)) return;
+                            try {
+                              setIsPending(true);
+                              await fb.del(getDocRef('admins', rec.id));
+                              setAdminChangeSignal((s) => s + 1);
+                              showToast(
+                                qaWorkspaceConfig?.spreadsheetUrl || qaWorkspaceConfig?.gasWebAppUrl
+                                  ? `管理者UID (${rec.id}) を削除しました（スプレッドシート共有の同期を確認してください）`
+                                  : `管理者UID (${rec.id}) を削除しました`
+                              );
+                            } catch (err: any) {
+                              showToast(formatFirestoreWriteError(err, '管理者UIDの削除に失敗しました。'));
+                            } finally {
+                              setIsPending(false);
+                            }
+                          }}
+                          className="px-2 py-0.5 bg-rose-600 hover:bg-rose-700 text-white text-[9px] rounded font-black border-0 cursor-pointer"
+                        >
+                          削除
+                        </button>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
           </div>
+
+          <WorkspaceQaPanel
+            styles={styles}
+            getDocRef={getDocRef}
+            adminRecords={adminRecords}
+            dbUsers={dbUsers}
+            bugs={bugs}
+            currentFbUid={currentFbUid}
+            loginUser={loginUser}
+            currentAuthEmail={currentAuthEmail}
+            qaWorkspaceConfig={qaWorkspaceConfig}
+            onConfigUpdated={onConfigUpdated || (() => {})}
+            adminChangeSignal={adminChangeSignal}
+            isPending={isPending}
+            setIsPending={setIsPending}
+            ensureUidOwnershipForWrite={ensureUidOwnershipForWrite}
+            formatFirestoreWriteError={formatFirestoreWriteError}
+            showToast={showToast}
+          />
 
           <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4`}>
             <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-rose-500"><Icon name="Flag" size={16} /> 通報レポート管理</h4>
@@ -289,9 +487,14 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                 reports.map((r) => (
                   <div key={r.id} className="p-3 rounded-xl border border-rose-500/20 bg-rose-500/5 text-[10px] space-y-1.5">
                     <div className="flex justify-between items-start">
-                      <div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {String(r.targetType || '').startsWith('auto_') || String(r.reason || '').startsWith('[自動検知]') ? (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-600 dark:text-amber-300 font-black text-[9px]">
+                            🤖 自動検知
+                          </span>
+                        ) : null}
                         <span className="font-black text-rose-500">通報者: @{r.reporter}</span>
-                        <span className="ml-2 text-slate-400">{new Date(r.time).toLocaleString('ja-JP')}</span>
+                        <span className="text-slate-400">{new Date(r.time).toLocaleString('ja-JP')}</span>
                       </div>
                       <button
                         onClick={async () => {
@@ -320,8 +523,153 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
           </div>
 
           <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-amber-500">
+                  <Icon name="ShieldAlert" size={16} /> 規約違反自動検知スキャン（公開投稿・チャット）
+                </h4>
+                <p className="text-[10.5px] font-bold text-slate-400 mt-0.5">
+                  公開タイムライン・公開チャット・返信・ブログを自動解析します（DM / プライベートルーム等のE2EE領域は除外されます）。
+                </p>
+              </div>
+              <div className="flex items-center gap-1">
+                {([
+                  { id: 'all' as const, label: `すべて (${policyScanFindings.length})` },
+                  { id: 'block' as const, label: `重大 (${policyScanFindings.filter((f) => f.result.severity === 'block').length})` },
+                  { id: 'warning' as const, label: `警告 (${policyScanFindings.filter((f) => f.result.severity === 'warning').length})` },
+                ]).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setScanSeverityFilter(tab.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-black border cursor-pointer transition ${
+                      scanSeverityFilter === tab.id
+                        ? 'bg-amber-500 text-white border-amber-500'
+                        : `${styles.bgInput} ${styles.borderMain} text-slate-500 dark:text-slate-300`
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {(() => {
-              const filteredBugs = bugs.filter((b) => {
+              const visibleFindings = policyScanFindings.filter((f) =>
+                scanSeverityFilter === 'all' ? true : f.result.severity === scanSeverityFilter
+              );
+              if (visibleFindings.length === 0) {
+                return (
+                  <div className="p-4 rounded-xl border border-emerald-500/20 bg-emerald-500/5 text-xs font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-2">
+                    <Icon name="ShieldCheck" size={16} /> 現在、自動検知された公開コンテンツの規約違反はありません。
+                  </div>
+                );
+              }
+              return (
+                <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                  {visibleFindings.map((f) => {
+                    const isBlock = f.result.severity === 'block';
+                    const kindLabel =
+                      f.kind === 'tweet'
+                        ? 'つぶやき'
+                        : f.kind === 'message'
+                          ? `公開チャット (${f.roomId || 'public'})`
+                          : f.kind === 'reply'
+                            ? '返信'
+                            : 'ブログ';
+                    return (
+                      <div
+                        key={`${f.kind}:${f.id}`}
+                        className={`p-3 rounded-xl border text-[11px] space-y-2 ${
+                          isBlock
+                            ? 'border-rose-500/30 bg-rose-500/5'
+                            : 'border-amber-500/30 bg-amber-500/5'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`px-2 py-0.5 rounded font-black text-[9px] text-white ${
+                                isBlock ? 'bg-rose-600' : 'bg-amber-500'
+                              }`}
+                            >
+                              {isBlock ? '重大違反' : '要確認'}
+                            </span>
+                            <span className="font-black">@{f.userId}</span>
+                            <span className="text-[10px] text-slate-400">[{kindLabel}]</span>
+                            {f.time > 0 && (
+                              <span className="text-[10px] text-slate-400">
+                                {new Date(f.time).toLocaleString('ja-JP')}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDismissedScanIds((prev) => ({
+                                ...prev,
+                                [`${f.kind}:${f.id}`]: true,
+                              }))
+                            }
+                            className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+                          >
+                            問題なしとして除外
+                          </button>
+                        </div>
+
+                        <div className="p-2 rounded-lg bg-white/60 dark:bg-black/25 text-xs font-bold break-all">
+                          {f.excerpt}
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5">
+                          {f.result.matches.map((m) => (
+                            <span
+                              key={m.ruleId}
+                              className="px-2 py-0.5 rounded-md text-[10px] font-black bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+                            >
+                              {m.categoryLabel}
+                            </span>
+                          ))}
+                        </div>
+                        <div className="text-[10.5px] font-bold text-rose-600 dark:text-rose-300">
+                          {f.result.primaryReason}
+                        </div>
+
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          {onDeleteFlaggedContent && (
+                            <button
+                              type="button"
+                              disabled={isPending}
+                              onClick={async () => {
+                                if (!confirm(`@${f.userId} の${kindLabel}を削除しますか？`)) return;
+                                await onDeleteFlaggedContent(f.kind, f.id);
+                              }}
+                              className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-[10px] font-black border-0 cursor-pointer transition"
+                            >
+                              投稿を削除
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isPending}
+                            onClick={() => handleAddBan(f.userId, true, f.result.summaryText)}
+                            className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-black border-0 cursor-pointer transition"
+                          >
+                            対象ユーザーをBAN
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+          </div>
+
+          <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 space-y-4`}>
+            {(() => {
+              const regularBugs = bugs.filter((b) => !isQaSubmissionDoc(b));
+              const filteredBugs = regularBugs.filter((b) => {
                 if (bugStatusFilter === 'All') return true;
                 return (b.status || 'Open') === bugStatusFilter;
               });
@@ -387,7 +735,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                         onChange={(e) => setBugStatusFilter(e.target.value)}
                         className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border outline-none ${styles.bgInput} ${styles.borderMain}`}
                       >
-                        <option value="All">すべて ({bugs.length})</option>
+                        <option value="All">すべて ({regularBugs.length})</option>
                         <option value="Open">未対応 (Open)</option>
                         <option value="In Progress">対応中 (In Progress)</option>
                         <option value="Resolved">解決済み (Resolved)</option>
@@ -507,8 +855,9 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                 <tbody>
                   {Object.values(dbUsers).map((u: any) => {
                     const isUserBanned = banList.includes(u.id);
-                    const isSuper = adminUsers.includes(u.id);
-                    const isDynAdmin = u.role === 'admin' || !!u.isAdmin;
+                    const targetUids = Array.from(new Set([u.authUid, ...(Array.isArray(u.authUids) ? u.authUids : [])].filter(Boolean)));
+                    const isUidAdmin = adminRecords.some((a) => targetUids.includes(a.id) || a.userId === u.id);
+                    const isDynAdmin = u.role === 'admin' || !!u.isAdmin || isUidAdmin;
                     const isOfficial = !!u.isOfficial;
 
                     return (
@@ -520,8 +869,8 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                               <span>@{u.id}</span>
                               {isOfficial && <OfficialBadge verified={isOfficialUserVerified(u)} size={13} />}
                             </span>
-                            {isSuper && <span className="text-[8px] text-amber-500 font-black">所有者</span>}
-                            {!isSuper && isDynAdmin && <span className="text-[8px] text-purple-500 font-black">管理者</span>}
+                            {isUidAdmin && <span className="text-[8px] text-amber-500 font-black">UID管理者</span>}
+                            {!isUidAdmin && isDynAdmin && <span className="text-[8px] text-purple-500 font-black">管理者表示</span>}
                             {isOfficial && (
                               <span className={`text-[8px] font-black ${isOfficialUserVerified(u) ? 'text-sky-500' : 'text-slate-400'}`}>
                                 {isOfficialUserVerified(u) ? '公式（認証済み）' : '公式（未認証）'}
@@ -602,47 +951,51 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                         </td>
                         <td className="p-3">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {isSuper ? (
-                              <span className="text-[10px] text-slate-400 font-bold italic">所有者保護</span>
-                            ) : adminUsers.includes(loginUser?.id) ? (
+                            {u.id === loginUser?.id ? (
+                              <span className="text-[10px] text-slate-400 font-bold italic">ログイン中</span>
+                            ) : isCurrentAdmin ? (
                               isDynAdmin ? (
                                 <button
                                   onClick={async () => {
-                                    if (u.id === loginUser?.id) {
-                                      showToast("自分の管理者権限を解除することはできません！");
-                                      return;
-                                    }
                                     if (!ensureUidOwnershipForWrite('管理者権限の解除')) return;
                                     if (confirm(`@${u.id} の管理者権限を解除しますか？`)) {
                                       try {
                                         await fb.upd(getDocRef('users', u.id), { role: 'user', isAdmin: false });
-                                        const targetUids = Array.from(new Set([u.authUid, ...(Array.isArray(u.authUids) ? u.authUids : [])].filter(Boolean)));
                                         for (const targetUid of targetUids) {
-                                          await fb.del(getDocRef('admins', targetUid)).catch(() => {});
+                                          if (targetUid !== currentFbUid) {
+                                            await fb.del(getDocRef('admins', targetUid)).catch(() => {});
+                                          }
                                         }
-                                        showToast(`@${u.id} の管理者権限を解除しました！`);
-                                      } catch (err: any) {
-                                        showToast(formatFirestoreWriteError(err, '管理者権限の解除に失敗しました。'));
+                                          showToast(`@${u.id} の管理者権限を解除しました！`);
+                                          setAdminChangeSignal((s) => s + 1);
+                                        } catch (err: any) {
+                                          showToast(formatFirestoreWriteError(err, '管理者権限の解除に失敗しました。'));
+                                        }
                                       }
-                                    }
-                                  }}
-                                  className="px-2 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-[10px] font-black transition border-0 cursor-pointer shadow-sm"
-                                >
-                                  権限を剥奪
-                                </button>
-                              ) : (
-                                <button
-                                  onClick={async () => {
-                                    if (!ensureUidOwnershipForWrite('管理者権限の付与')) return;
-                                    if (confirm(`@${u.id} を管理者（Admin）に指名しますか？`)) {
-                                      try {
-                                        await fb.upd(getDocRef('users', u.id), { role: 'admin', isAdmin: true });
-                                        const targetUids = Array.from(new Set([u.authUid, ...(Array.isArray(u.authUids) ? u.authUids : [])].filter(Boolean)));
-                                        for (const targetUid of targetUids) {
-                                          await fb.setDoc(getDocRef('admins', targetUid), { role: 'admin', userId: u.id, time: Date.now() }).catch(() => {});
-                                        }
-                                        showToast(`@${u.id} に管理者権限を付与しました！`);
-                                      } catch (err: any) {
+                                    }}
+                                    className="px-2 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-[10px] font-black transition border-0 cursor-pointer shadow-sm"
+                                  >
+                                    権限を剥奪
+                                  </button>
+                                ) : (
+                                  <button
+                                    onClick={async () => {
+                                      if (!ensureUidOwnershipForWrite('管理者権限の付与')) return;
+                                      if (confirm(`@${u.id} を管理者（Admin）に指名しますか？`)) {
+                                        try {
+                                          await fb.upd(getDocRef('users', u.id), { role: 'admin', isAdmin: true });
+                                          for (const targetUid of targetUids) {
+                                            await fb.setDoc(getDocRef('admins', targetUid), {
+                                              role: 'admin',
+                                              userId: u.id,
+                                              active: true,
+                                              grantedByUid: currentFbUid || '',
+                                              time: Date.now()
+                                            }).catch(() => {});
+                                          }
+                                          showToast(`@${u.id} に管理者権限を付与しました！`);
+                                          setAdminChangeSignal((s) => s + 1);
+                                        } catch (err: any) {
                                         showToast(formatFirestoreWriteError(err, '管理者権限の付与に失敗しました。'));
                                       }
                                     }
@@ -684,7 +1037,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                             >
                               画像初期化
                             </button>
-                            {u.id !== loginUser?.id && !isSuper && (
+                            {u.id !== loginUser?.id && !isUidAdmin && !isDynAdmin && (
                               <button
                                 onClick={() => handleAddBan(u.id, !isUserBanned)}
                                 disabled={isPending}

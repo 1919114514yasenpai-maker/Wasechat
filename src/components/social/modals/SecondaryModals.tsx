@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import Icon from '../../common/Icon';
+import { SecureVideo } from '../../common/SecureVideo';
 import OfficialBadge, { isOfficialUserVerified } from '../../common/OfficialBadge';
 import { sanitizeImageSrc } from '../../../lib/security/quantumCrypto';
 import { sanitizeVideoSrc } from '../../../lib/media/videoCompress';
@@ -14,6 +15,7 @@ import {
   isLockedAccount,
   type TimelineVisibility,
 } from '../../../lib/social/timelinePrivacyHelpers';
+import { isUserBlocked, type BlockedUsersMap } from '../../../lib/social/blockHelpers';
 
 interface StoryViewModalProps {
   activeStoryUser: string;
@@ -331,6 +333,8 @@ interface ProfileModalProps {
   onAddFriendById: (targetId: string, notify?: boolean) => void;
   onOpenAvatarReset: (targetId: string) => void;
   onAddBan: (targetId: string, shouldBan: boolean) => void;
+  blockedUsers?: BlockedUsersMap;
+  onToggleBlockUser?: (targetId: string, shouldBlock?: boolean) => void;
   onToggleTweetPin: (tweetId: string | null) => void;
   onOpenBlog: (blog: any) => void;
 }
@@ -372,6 +376,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   onAddFriendById,
   onOpenAvatarReset,
   onAddBan,
+  blockedUsers,
+  onToggleBlockUser,
   onToggleTweetPin,
   onOpenBlog,
 }) => {
@@ -388,6 +394,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const viewerFollowsTarget = Boolean(loginUser?.id && dbUsers?.[loginUser.id]?.following?.[pUser.id]);
   const targetFollowsViewer = Boolean(loginUser?.id && pUser?.following?.[loginUser.id]);
   const isMutualWithViewer = viewerFollowsTarget && targetFollowsViewer;
+  const isBlockedByViewer = !isMe && isUserBlocked(blockedUsers, pUser.id, loginUser?.id);
   const activeFollowList =
     profileFollowTab === 'following'
       ? targetFollowing
@@ -441,6 +448,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 {!isMe && !isMutualWithViewer && targetFollowsViewer && (
                   <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-slate-500/10 border border-slate-400/30 text-slate-500 dark:text-slate-300">
                     フォローされています
+                  </span>
+                )}
+                {isBlockedByViewer && (
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-rose-500/15 border border-rose-500/30 text-rose-600 dark:text-rose-400">
+                    🚫 ブロック中
                   </span>
                 )}
               </div>
@@ -712,6 +724,19 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     >
                       <Icon name="ScanLine" size={12} /> QRで追加
                     </button>
+                    {onToggleBlockUser && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleBlockUser(pUser.id, !isBlockedByViewer)}
+                        className={`px-4 py-1.5 rounded-full text-[10px] font-black border cursor-pointer flex items-center gap-1 transition ${
+                          isBlockedByViewer
+                            ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500 hover:text-white'
+                            : 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-600 hover:text-white'
+                        }`}
+                      >
+                        <Icon name="Ban" size={12} /> {isBlockedByViewer ? 'ブロック解除' : 'ブロック'}
+                      </button>
+                    )}
                   </div>
                 )}
                 {isAdmin && (
@@ -722,7 +747,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     >
                       <Icon name="RefreshCw" size={12} /> 初期画像に戻す（理由付き）
                     </button>
-                    {!adminUsers.includes(pUser.id) && (
+                    {pUser.id !== loginUser?.id && !(pUser.isAdmin || pUser.role === 'admin') && (
                       <button
                         onClick={() => onAddBan(pUser.id, !banList.includes(pUser.id))}
                         disabled={isPending}
@@ -886,8 +911,9 @@ export const SelectedReelTweetModal: React.FC<SelectedReelTweetModalProps> = ({
           const safeReelModalVideo = sanitizeVideoSrc(selectedReelTweet.img);
           if (safeReelModalVideo) {
             return (
-              <video
+              <SecureVideo
                 src={safeReelModalVideo}
+                tweetId={selectedReelTweet.id}
                 controls
                 playsInline
                 preload="metadata"
@@ -946,6 +972,8 @@ interface LineContextMenuModalProps {
   message: any;
   loginUserId?: string;
   isAdmin: boolean;
+  canPinMessage?: boolean;
+  canDeleteMessage?: boolean;
   room: string;
   getDisplayMessageText: (m: any) => string;
   getDisplayMessageImage: (m: any) => string;
@@ -969,6 +997,8 @@ export const LineContextMenuModal: React.FC<LineContextMenuModalProps> = ({
   message: m,
   loginUserId,
   isAdmin,
+  canPinMessage = true,
+  canDeleteMessage,
   room,
   getDisplayMessageText,
   getDisplayMessageImage,
@@ -1120,16 +1150,18 @@ export const LineContextMenuModal: React.FC<LineContextMenuModalProps> = ({
             <span>コピー</span>
           </button>
 
-          <button
-            onClick={async () => {
-              await onTogglePinMessage(m, !isCurrentlyPinned);
-              onClose();
-            }}
-            className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-zinc-200 hover:text-white flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
-          >
-            <Icon name="Pin" size={14} className={isCurrentlyPinned ? 'text-purple-400 fill-current' : 'text-zinc-400'} />
-            <span>{isCurrentlyPinned ? 'ピン留め解除' : 'ピン留め'}</span>
-          </button>
+          {canPinMessage && (
+            <button
+              onClick={async () => {
+                await onTogglePinMessage(m, !isCurrentlyPinned);
+                onClose();
+              }}
+              className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-zinc-200 hover:text-white flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
+            >
+              <Icon name="Pin" size={14} className={isCurrentlyPinned ? 'text-purple-400 fill-current' : 'text-zinc-400'} />
+              <span>{isCurrentlyPinned ? 'ピン留め解除' : 'ピン留め'}</span>
+            </button>
+          )}
 
           {isMe && !m.isSticker && !m.pollId && !m.giftId && (
             <button
@@ -1144,7 +1176,7 @@ export const LineContextMenuModal: React.FC<LineContextMenuModalProps> = ({
             </button>
           )}
 
-          {(isMe || isAdmin) && (
+          {(canDeleteMessage !== undefined ? canDeleteMessage : (isMe || isAdmin)) && (
             <button
               onClick={() => {
                 onRequestDelete(m);

@@ -26,6 +26,9 @@ export function isValidBase64Url(str: unknown, maxLen = 8192): str is string {
   return typeof str === 'string' && str.length > 0 && str.length <= maxLen && /^[A-Za-z0-9\-_]+$/.test(str);
 }
 
+const TRUSTED_RUN_APP_HOST_REGEX =
+  /^ais-(dev|pre)-6ojzjvjuc57edlq5kzxhjo-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i;
+
 export function isAllowedWebAuthnOrigin(origin: string): boolean {
   if (!origin) return false;
   try {
@@ -34,7 +37,7 @@ export function isAllowedWebAuthnOrigin(origin: string): boolean {
       return (
         parsed.hostname === 'wasechat-c6d1f.web.app' ||
         parsed.hostname === 'wasechat-c6d1f.firebaseapp.com' ||
-        parsed.hostname.endsWith('.run.app')
+        TRUSTED_RUN_APP_HOST_REGEX.test(parsed.hostname)
       );
     }
     return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
@@ -95,6 +98,20 @@ export async function signChallengeToken(payload: ChallengePayload, secret: stri
   return `${body}.${bytesToBase64Url(sig)}`;
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init?: RequestInit,
+  timeoutMs = 8000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...(init || {}), signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function verifyChallengeToken(token: string, secret: string): Promise<ChallengePayload> {
   if (!token || typeof token !== 'string' || !token.includes('.') || token.length > 2048) {
     throw new Error('無効なチャレンジトークンです');
@@ -117,7 +134,12 @@ export async function verifyChallengeToken(token: string, secret: string): Promi
   if (!ok) {
     throw new Error('チャレンジトークンの署名検証に失敗しました');
   }
-  const payload = JSON.parse(new TextDecoder().decode(base64UrlToBytes(body))) as ChallengePayload;
+  let payload: ChallengePayload;
+  try {
+    payload = JSON.parse(new TextDecoder().decode(base64UrlToBytes(body))) as ChallengePayload;
+  } catch {
+    throw new Error('チャレンジトークンの解析に失敗しました');
+  }
   if (!payload.exp || Date.now() > payload.exp) {
     throw new Error('パスキーの認証有効期限（2分）が切れました。もう一度お試しください');
   }
@@ -466,12 +488,12 @@ async function getGoogleDatastoreAccessToken(sa: FirebaseServiceAccount): Promis
     },
     sa.privateKeyPem
   );
-  const resp = await fetch('https://oauth2.googleapis.com/token', {
+  const resp = await fetchWithTimeout('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${encodeURIComponent(jwt)}`
   });
-  const data = (await resp.json()) as any;
+  const data = (await resp.json().catch(() => null)) as any;
   if (!resp.ok || !data?.access_token) {
     throw new Error('Firebase Service Account トークン取得に失敗しました');
   }
@@ -518,7 +540,7 @@ export async function fetchFirestorePublicDocWithToken(
   if (appCheckToken) {
     headers['X-Firebase-AppCheck'] = appCheckToken;
   }
-  const resp = await fetch(url, { headers });
+  const resp = await fetchWithTimeout(url, { headers });
   if (resp.status === 404) return null;
   if (!resp.ok) {
     throw new Error(`Firestore検証読み取りエラー (${resp.status})`);
@@ -532,6 +554,46 @@ export async function fetchFirestorePublicDocWithToken(
   return out;
 }
 
+export function encodeFirestoreValue(val: any): Record<string, any> {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'string') return { stringValue: val };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    if (Number.isInteger(val) && Number.isSafeInteger(val)) {
+      return { integerValue: String(val) };
+    }
+    return { doubleValue: Number.isFinite(val) ? val : 0 };
+  }
+  if (Array.isArray(val)) {
+    return {
+      arrayValue: {
+        values: val.map((item) => encodeFirestoreValue(item))
+      }
+    };
+  }
+  if (typeof val === 'object') {
+    const fields: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (v !== undefined) {
+        fields[k] = encodeFirestoreValue(v);
+      }
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+function decodeFirestoreDocument(docJson: any): { id: string; data: Record<string, any> } {
+  const fullName = String(docJson?.name || '');
+  const id = fullName.split('/').pop() || '';
+  const data: Record<string, any> = {};
+  const fields = docJson?.fields || {};
+  for (const [k, v] of Object.entries(fields)) {
+    data[k] = decodeFirestoreValue(v);
+  }
+  return { id, data };
+}
+
 export async function fetchFirestorePublicDoc(
   sa: FirebaseServiceAccount,
   collectionName: string,
@@ -539,6 +601,95 @@ export async function fetchFirestorePublicDoc(
 ): Promise<Record<string, any> | null> {
   const token = await getGoogleDatastoreAccessToken(sa);
   return fetchFirestorePublicDocWithToken(sa.projectId, token, collectionName, docId);
+}
+
+export async function patchFirestorePublicDoc(params: {
+  sa: FirebaseServiceAccount;
+  collectionName: string;
+  docId: string;
+  fields: Record<string, any>;
+  deleteFieldPaths?: string[];
+  replaceWholeDoc?: boolean;
+}): Promise<void> {
+  const { sa, collectionName, docId, fields, deleteFieldPaths = [], replaceWholeDoc = false } = params;
+  const token = await getGoogleDatastoreAccessToken(sa);
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(sa.projectId)}/databases/(default)/documents/artifacts/${FIREBASE_APP_ID}/public/data/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
+
+  const encodedFields: Record<string, any> = {};
+  const maskPaths = new Set<string>(deleteFieldPaths);
+  for (const [k, v] of Object.entries(fields)) {
+    if (v !== undefined) {
+      encodedFields[k] = encodeFirestoreValue(v);
+      maskPaths.add(k);
+    }
+  }
+
+  let url = baseUrl;
+  if (!replaceWholeDoc) {
+    const qs = Array.from(maskPaths)
+      .map((fp) => `updateMask.fieldPaths=${encodeURIComponent(fp)}`)
+      .join('&');
+    if (qs) url = `${baseUrl}?${qs}`;
+  }
+
+  const resp = await fetchWithTimeout(url, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ fields: encodedFields })
+  });
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`Firestore書き込みエラー (${resp.status}): ${stripControlChars(errText, 120)}`);
+  }
+}
+
+export async function queryFirestorePublicCollection(params: {
+  sa: FirebaseServiceAccount;
+  collectionName: string;
+  fieldPath: string;
+  op: 'EQUAL' | 'ARRAY_CONTAINS';
+  value: string;
+  limit?: number;
+}): Promise<Array<{ id: string; data: Record<string, any> }>> {
+  const { sa, collectionName, fieldPath, op, value, limit = 10 } = params;
+  const token = await getGoogleDatastoreAccessToken(sa);
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(sa.projectId)}/databases/(default)/documents/artifacts/${FIREBASE_APP_ID}/public/data:runQuery`;
+  const resp = await fetchWithTimeout(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: collectionName }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath },
+            op,
+            value: { stringValue: value }
+          }
+        },
+        limit
+      }
+    })
+  });
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`Firestoreクエリエラー (${resp.status}): ${stripControlChars(errText, 120)}`);
+  }
+  const rows = (await resp.json()) as any[];
+  if (!Array.isArray(rows)) return [];
+  const results: Array<{ id: string; data: Record<string, any> }> = [];
+  for (const row of rows) {
+    if (row?.document?.name) {
+      results.push(decodeFirestoreDocument(row.document));
+    }
+  }
+  return results;
 }
 
 export async function verifyPasskeyAgainstFirestoreWithBearerToken(params: {
@@ -557,12 +708,18 @@ export async function verifyPasskeyAgainstFirestoreWithBearerToken(params: {
   if (banDoc?.banned === true) {
     throw new Error('このアカウントは現在利用制限されています');
   }
-  const userDoc = await fetchFirestorePublicDocWithToken(projectId, idToken, 'users', userId);
+  const [userDoc, privateDoc] = await Promise.all([
+    fetchFirestorePublicDocWithToken(projectId, idToken, 'users', userId),
+    fetchFirestorePublicDocWithToken(projectId, idToken, 'users_private', userId).catch(() => null)
+  ]);
   if (!userDoc) {
     throw new Error('対象ユーザーがFirestoreに見つかりません');
   }
-  const passkeys = Array.isArray(userDoc.passkeys) ? userDoc.passkeys : [];
-  const authoritativePasskey = passkeys.find((p: any) => p && p.id === credentialId);
+  const privatePasskeys = Array.isArray(privateDoc?.passkeys) ? privateDoc.passkeys : [];
+  const legacyPasskeys = Array.isArray(userDoc.passkeys) ? userDoc.passkeys : [];
+  const authoritativePasskey =
+    privatePasskeys.find((p: any) => p && p.id === credentialId) ||
+    legacyPasskeys.find((p: any) => p && p.id === credentialId);
   if (!authoritativePasskey || !authoritativePasskey.publicKey) {
     throw new Error('Firestore上の登録済みパスキーが見つかりません');
   }
@@ -586,12 +743,18 @@ export async function verifyPasskeyAgainstFirestoreAndMintToken(params: {
   if (banDoc?.banned === true) {
     throw new Error('このアカウントは現在利用制限されています');
   }
-  const userDoc = await fetchFirestorePublicDoc(sa, 'users', userId);
+  const [userDoc, privateDoc] = await Promise.all([
+    fetchFirestorePublicDoc(sa, 'users', userId),
+    fetchFirestorePublicDoc(sa, 'users_private', userId).catch(() => null)
+  ]);
   if (!userDoc) {
     throw new Error('対象ユーザーがFirestoreに見つかりません');
   }
-  const passkeys = Array.isArray(userDoc.passkeys) ? userDoc.passkeys : [];
-  const authoritativePasskey = passkeys.find((p: any) => p && p.id === credentialId);
+  const privatePasskeys = Array.isArray(privateDoc?.passkeys) ? privateDoc.passkeys : [];
+  const legacyPasskeys = Array.isArray(userDoc.passkeys) ? userDoc.passkeys : [];
+  const authoritativePasskey =
+    privatePasskeys.find((p: any) => p && p.id === credentialId) ||
+    legacyPasskeys.find((p: any) => p && p.id === credentialId);
   if (!authoritativePasskey || !authoritativePasskey.publicKey) {
     throw new Error('Firestore上の登録済みパスキーが見つかりません');
   }
@@ -630,12 +793,12 @@ export async function createFirebaseCustomToken(params: {
 
 let cachedFirebaseJwks: { keys: any[]; expMs: number } | null = null;
 
-async function getFirebasePublicJwks(): Promise<any[]> {
+async function getFirebasePublicJwks(forceRefresh = false): Promise<any[]> {
   const now = Date.now();
-  if (cachedFirebaseJwks && cachedFirebaseJwks.expMs > now && cachedFirebaseJwks.keys.length > 0) {
+  if (!forceRefresh && cachedFirebaseJwks && cachedFirebaseJwks.expMs > now && cachedFirebaseJwks.keys.length > 0) {
     return cachedFirebaseJwks.keys;
   }
-  const resp = await fetch('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com');
+  const resp = await fetchWithTimeout('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com');
   if (!resp.ok) {
     throw new Error(`Firebase公開鍵の取得に失敗しました (${resp.status})`);
   }
@@ -660,8 +823,14 @@ export async function verifyFirebaseIdToken(
     throw new Error('Firebase認証トークン形式が不正です');
   }
   const [headerB64, payloadB64, sigB64] = parts;
-  const header = JSON.parse(new TextDecoder().decode(base64UrlToBytes(headerB64)));
-  const payload = JSON.parse(new TextDecoder().decode(base64UrlToBytes(payloadB64)));
+  let header: any;
+  let payload: any;
+  try {
+    header = JSON.parse(new TextDecoder().decode(base64UrlToBytes(headerB64)));
+    payload = JSON.parse(new TextDecoder().decode(base64UrlToBytes(payloadB64)));
+  } catch {
+    throw new Error('Firebase認証トークンの解析に失敗しました');
+  }
   if (header?.alg !== 'RS256' || !header?.kid) {
     throw new Error('サポートされていないトークン署名方式です');
   }
@@ -683,10 +852,13 @@ export async function verifyFirebaseIdToken(
     throw new Error('Firebase認証トークンの発行時刻が不正です');
   }
 
-  const jwks = await getFirebasePublicJwks();
-  const jwk = jwks.find((k: any) => k?.kid === header.kid);
+  let jwks = await getFirebasePublicJwks(false);
+  let jwk = jwks.find((k: any) => k?.kid === header.kid);
   if (!jwk) {
-    cachedFirebaseJwks = null;
+    jwks = await getFirebasePublicJwks(true);
+    jwk = jwks.find((k: any) => k?.kid === header.kid);
+  }
+  if (!jwk) {
     throw new Error('一致するFirebase公開鍵が見つかりません');
   }
   const cryptoKey = await crypto.subtle.importKey(

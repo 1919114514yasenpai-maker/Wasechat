@@ -40,14 +40,34 @@ export function isVideoFile(file: File | null | undefined): boolean {
   return VIDEO_EXT_REGEX.test(file.name || '');
 }
 
+export interface VideoUploadMetadata {
+  visibility?: 'public' | 'private';
+  roomId?: string;
+  peerId?: string;
+  participantUids?: string[];
+}
+
+export interface VideoPlaybackContext {
+  roomId?: string;
+  messageId?: string;
+  tweetId?: string;
+}
+
+const RELATIVE_VIDEO_PROXY_REGEX =
+  /^\/api\/(?:private-)?video-proxy\?key=(?:videos(?:%2F|\/)[A-Za-z0-9_.\-]+|private_videos(?:%2F|\/)[A-Za-z0-9_\-]+(?:%2F|\/)[A-Za-z0-9_.\-]+)(?:&ticket=[A-Za-z0-9_\-.%]+)?$/i;
+const HTTPS_VIDEO_PROXY_REGEX =
+  /^https:\/\/[a-z0-9.-]+(?::\d+)?\/(?:api\/)?(?:private-)?video-proxy\?key=(?:videos(?:%2F|\/)[A-Za-z0-9_.\-]+|private_videos(?:%2F|\/)[A-Za-z0-9_\-]+(?:%2F|\/)[A-Za-z0-9_.\-]+)(?:&ticket=[A-Za-z0-9_\-.%]+)?$/i;
+const PUBLIC_OR_PRIVATE_VIDEO_KEY_REGEX =
+  /^(?:videos\/[A-Za-z0-9_.\-]{1,200}|private_videos\/[A-Za-z0-9_\-]{1,128}\/[A-Za-z0-9_.\-]{1,200})$/;
+
 export function isVideoMediaSrc(src: unknown): src is string {
   if (typeof src !== 'string') return false;
   const trimmed = src.trim();
   if (!trimmed) return false;
-  if (/^\/api\/video-proxy\?key=videos(?:%2F|\/)[A-Za-z0-9_.\-%]+$/i.test(trimmed)) {
+  if (RELATIVE_VIDEO_PROXY_REGEX.test(trimmed)) {
     return true;
   }
-  if (/^https:\/\/[a-z0-9.-]+(?::\d+)?\/(?:api\/)?video-proxy\?key=videos(?:%2F|\/)[A-Za-z0-9_.\-%]+$/i.test(trimmed)) {
+  if (HTTPS_VIDEO_PROXY_REGEX.test(trimmed)) {
     return true;
   }
   if (/^blob:(https?:\/\/[^/\s]+)?\/[A-Za-z0-9\-]+$/i.test(trimmed)) {
@@ -62,7 +82,7 @@ export function isVideoMediaSrc(src: unknown): src is string {
 export function sanitizeVideoSrc(src: unknown): string | null {
   if (!isVideoMediaSrc(src)) return null;
   const trimmed = src.trim();
-  if (trimmed.startsWith('/api/video-proxy?')) return trimmed;
+  if (/^\/api\/(?:private-)?video-proxy\?/.test(trimmed)) return trimmed;
   if (trimmed.startsWith('blob:')) return trimmed;
   try {
     const parsed = new URL(trimmed);
@@ -70,6 +90,45 @@ export function sanitizeVideoSrc(src: unknown): string | null {
   } catch {
     return null;
   }
+}
+
+export function parseVideoProxyUrlKey(rawSrc: unknown): {
+  fileKey: string;
+  isPrivate: boolean;
+  origin: string | null;
+  ticket: string | null;
+  pathname: string;
+} | null {
+  if (typeof rawSrc !== 'string') return null;
+  const trimmed = rawSrc.trim();
+  if (!RELATIVE_VIDEO_PROXY_REGEX.test(trimmed) && !HTTPS_VIDEO_PROXY_REGEX.test(trimmed)) {
+    return null;
+  }
+  try {
+    const isRelative = trimmed.startsWith('/');
+    const parsed = new URL(trimmed, 'https://wasechat.local');
+    const rawKey = parsed.searchParams.get('key') || '';
+    if (!rawKey || rawKey.includes('..') || !PUBLIC_OR_PRIVATE_VIDEO_KEY_REGEX.test(rawKey)) {
+      return null;
+    }
+    const isPrivate = rawKey.startsWith('private_videos/') || parsed.pathname.includes('private-video-proxy');
+    if (isPrivate && !rawKey.startsWith('private_videos/')) return null;
+    if (!isPrivate && !rawKey.startsWith('videos/')) return null;
+    const rawTicket = parsed.searchParams.get('ticket');
+    return {
+      fileKey: rawKey,
+      isPrivate,
+      origin: isRelative ? null : parsed.origin,
+      ticket: rawTicket && /^[A-Za-z0-9_\-.]{16,1024}$/.test(rawTicket) ? rawTicket : null,
+      pathname: parsed.pathname,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function isProtectedVideoProxySrc(src: unknown): boolean {
+  return parseVideoProxyUrlKey(src) !== null;
 }
 
 export function formatBytesCompact(bytes: number): string {
@@ -525,7 +584,8 @@ function sendVideoUploadXhr(
   mimeType: string,
   idToken: string,
   appCheckToken?: string,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  metadata?: VideoUploadMetadata
 ): Promise<{ url: string; fileKey: string; bytes: number }> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -533,6 +593,29 @@ function sendVideoUploadXhr(
     xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
     xhr.setRequestHeader('Content-Type', mimeType || 'video/mp4');
     xhr.setRequestHeader('X-Video-Filename', safeName);
+    if (metadata?.visibility) {
+      xhr.setRequestHeader('X-Video-Visibility', metadata.visibility);
+    }
+    if (metadata?.roomId) {
+      const cleanRoom = metadata.roomId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+      if (cleanRoom) xhr.setRequestHeader('X-Video-Room-Id', cleanRoom);
+    }
+    if (metadata?.peerId) {
+      const cleanPeer = metadata.peerId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+      if (cleanPeer) xhr.setRequestHeader('X-Video-Peer-Id', cleanPeer);
+    }
+    if (Array.isArray(metadata?.participantUids) && metadata.participantUids.length > 0) {
+      const cleanUids = Array.from(
+        new Set(
+          metadata.participantUids
+            .map((u) => String(u || '').replace(/[^a-zA-Z0-9_:-]/g, '').slice(0, 128))
+            .filter(Boolean)
+        )
+      )
+        .slice(0, 32)
+        .join(',');
+      if (cleanUids) xhr.setRequestHeader('X-Video-Participant-Uids', cleanUids);
+    }
     if (appCheckToken) {
       xhr.setRequestHeader('X-Firebase-AppCheck', appCheckToken);
     }
@@ -617,7 +700,8 @@ export async function uploadVideoToB2(
   filename: string,
   idToken: string,
   appCheckToken?: string,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  metadata?: VideoUploadMetadata
 ): Promise<{ url: string; fileKey: string; bytes: number }> {
   const safeName = (filename || `video_${Date.now()}.mp4`).replace(/[^a-zA-Z0-9_.-]/g, '_');
   const mimeType = (blob.type || 'video/mp4').split(';')[0].trim();
@@ -634,7 +718,8 @@ export async function uploadVideoToB2(
         mimeType,
         idToken,
         appCheckToken,
-        onProgress
+        onProgress,
+        metadata
       );
     } catch (err) {
       lastError = err instanceof Error ? err : new Error('アップロードに失敗しました');
@@ -653,4 +738,150 @@ export async function uploadVideoToB2(
 
   throw lastError || new Error('動画のアップロードに失敗しました');
 }
+
+const TICKET_CACHE_TTL_MS = 180_000;
+const TICKET_FETCH_TIMEOUT_MS = 12_000;
+const videoTicketCache = new Map<string, { url: string; expMs: number }>();
+const videoTicketInFlight = new Map<string, Promise<string>>();
+
+export function clearVideoTicketCache(): void {
+  videoTicketCache.clear();
+  videoTicketInFlight.clear();
+}
+
+function buildVideoTicketCacheKey(
+  uid: string,
+  fileKey: string,
+  context?: VideoPlaybackContext
+): string {
+  return `${uid}|${fileKey}|${context?.roomId || ''}|${context?.messageId || ''}|${context?.tweetId || ''}`;
+}
+
+export function invalidateVideoTicketCacheEntry(
+  rawSrc: string,
+  context?: VideoPlaybackContext
+): void {
+  const parsed = parseVideoProxyUrlKey(rawSrc);
+  if (!parsed) return;
+  for (const key of videoTicketCache.keys()) {
+    const parts = key.split('|');
+    if (
+      parts[1] === parsed.fileKey &&
+      (!context ||
+        (parts[2] === (context.roomId || '') &&
+          parts[3] === (context.messageId || '') &&
+          parts[4] === (context.tweetId || '')))
+    ) {
+      videoTicketCache.delete(key);
+    }
+  }
+}
+
+export async function resolveAuthorizedVideoSrc(
+  rawSrc: string,
+  context?: VideoPlaybackContext,
+  forceRefresh = false
+): Promise<string> {
+  const safe = sanitizeVideoSrc(rawSrc);
+  if (!safe) {
+    throw new Error('不正な動画URLです');
+  }
+  const parsed = parseVideoProxyUrlKey(safe);
+  if (!parsed) {
+    return safe;
+  }
+  if (parsed.ticket && !forceRefresh) {
+    return safe;
+  }
+
+  const { fb, getAppCheckToken } = await import('../../firebase/firebase');
+  const currentUser = fb.auth.currentUser;
+  if (!currentUser) {
+    throw new Error('動画の再生にはログインが必要です');
+  }
+
+  const cacheKey = buildVideoTicketCacheKey(currentUser.uid, parsed.fileKey, context);
+  if (forceRefresh) {
+    videoTicketCache.delete(cacheKey);
+  }
+  const now = Date.now();
+  const cached = videoTicketCache.get(cacheKey);
+  if (cached && cached.expMs > now + 10_000) {
+    return cached.url;
+  }
+
+  const pending = videoTicketInFlight.get(cacheKey);
+  if (pending) return pending;
+
+  const task = (async () => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller
+      ? setTimeout(() => {
+          controller.abort();
+        }, TICKET_FETCH_TIMEOUT_MS)
+      : null;
+    try {
+      const idToken = await currentUser.getIdToken();
+      const appCheckToken = await getAppCheckToken().catch(() => '');
+      const ticketEndpoint = parsed.origin
+        ? `${parsed.origin}${parsed.pathname.startsWith('/api/') ? '/api/video-ticket' : '/video-ticket'}`
+        : '/api/video-ticket';
+
+      const baseUrlWithoutTicket = safe.replace(/&ticket=[^&]*/i, '');
+      const resp = await fetch(ticketEndpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+          ...(appCheckToken ? { 'X-Firebase-AppCheck': appCheckToken } : {}),
+        },
+        body: JSON.stringify({
+          key: parsed.fileKey,
+          url: baseUrlWithoutTicket,
+          ...(context?.roomId ? { roomId: context.roomId } : {}),
+          ...(context?.messageId ? { messageId: context.messageId } : {}),
+          ...(context?.tweetId ? { tweetId: context.tweetId } : {}),
+        }),
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || typeof json?.ticket !== 'string' || !json.ticket) {
+        throw new Error(json?.error || `動画の再生認可に失敗しました (${resp.status})`);
+      }
+
+      const authorizedUrl =
+        typeof json.authorizedUrl === 'string' && sanitizeVideoSrc(json.authorizedUrl)
+          ? json.authorizedUrl
+          : `${baseUrlWithoutTicket}${baseUrlWithoutTicket.includes('?') ? '&' : '?'}ticket=${encodeURIComponent(json.ticket)}`;
+
+      if (videoTicketCache.size > 300) {
+        for (const [k, v] of videoTicketCache.entries()) {
+          if (Date.now() > v.expMs) videoTicketCache.delete(k);
+        }
+        if (videoTicketCache.size > 300) {
+          const firstKey = videoTicketCache.keys().next().value;
+          if (firstKey) videoTicketCache.delete(firstKey);
+        }
+      }
+      const ttlMs =
+        typeof json.expiresInSec === 'number' && Number.isFinite(json.expiresInSec) && json.expiresInSec > 15
+          ? Math.min(TICKET_CACHE_TTL_MS, Math.max(15_000, (json.expiresInSec - 20) * 1000))
+          : TICKET_CACHE_TTL_MS;
+      videoTicketCache.set(cacheKey, { url: authorizedUrl, expMs: Date.now() + ttlMs });
+      return authorizedUrl;
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        throw new Error('動画の認証リクエストがタイムアウトしました。再度お試しください。');
+      }
+      throw err;
+    } finally {
+      if (timeoutId !== null) clearTimeout(timeoutId);
+      videoTicketInFlight.delete(cacheKey);
+    }
+  })();
+
+  videoTicketInFlight.set(cacheKey, task);
+  return task;
+}
+
 

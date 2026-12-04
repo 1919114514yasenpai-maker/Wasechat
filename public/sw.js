@@ -1,6 +1,6 @@
-const ASSETS_CACHE = 'wasechat-assets-v5';
-const SHELL_CACHE = 'wasechat-shell-v5';
-const SHELL_PRECACHE_URLS = ['/', '/manifest.json'];
+const ASSETS_CACHE = 'wasechat-assets-v6';
+const SHELL_CACHE = 'wasechat-shell-v6';
+const SHELL_PRECACHE_URLS = ['/', '/beta.html', '/manifest.json'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -57,24 +57,27 @@ self.addEventListener('fetch', (event) => {
 
   // 2. App shell navigation: Network-First with fast 650ms timeout fallback to cache for slow/throttled lines
   if (req.mode === 'navigate') {
+    const isBetaNav = url.pathname === '/beta' || url.pathname === '/beta.html';
+    const shellCacheKey = isBetaNav ? '/beta.html' : '/';
     event.respondWith(
       (async () => {
         const cache = await caches.open(SHELL_CACHE);
         try {
           const networkPromise = fetch(req).then((resp) => {
             if (resp && resp.status === 200 && resp.type === 'basic') {
-              cache.put('/', resp.clone()).catch(() => {});
+              cache.put(shellCacheKey, resp.clone()).catch(() => {});
             }
             return resp;
           });
+          const safeNetworkPromise = networkPromise.catch(() => null);
           const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(null), 650));
-          const winner = await Promise.race([networkPromise, timeoutPromise]);
+          const winner = await Promise.race([safeNetworkPromise, timeoutPromise]);
           if (winner) return winner;
-          const cached = (await cache.match(req)) || (await cache.match('/'));
+          const cached = (await cache.match(req)) || (await cache.match(shellCacheKey));
           if (cached) return cached;
-          return await networkPromise;
+          return (await safeNetworkPromise) || Response.error();
         } catch {
-          const cached = (await cache.match(req)) || (await cache.match('/'));
+          const cached = (await cache.match(req)) || (await cache.match(shellCacheKey));
           if (cached) return cached;
           return Response.error();
         }
@@ -265,19 +268,26 @@ self.addEventListener('notificationclick', (event) => {
 // Handle custom scheduled notification from the app
 self.addEventListener('message', (event) => {
   if (event.data && event.data.action === 'schedule-notification') {
-    const delay = event.data.delay || 5000;
-    const title = event.data.title || 'Wasechat タイマー通知';
-    const body = event.data.body || '通知センターへのテスト通知です！';
-    
+    const rawDelay = Number(event.data.delay);
+    const delay = Number.isFinite(rawDelay) ? Math.min(Math.max(0, rawDelay), 60000) : 5000;
+    const title = String(event.data.title || 'Wasechat タイマー通知').slice(0, 120);
+    const body = String(event.data.body || '通知センターへのテスト通知です！').slice(0, 300);
     const iconUrl = self.location.origin + '/pwa_icon_512.jpg';
-    // Use self.registration to trigger the notification
-    setTimeout(() => {
-      self.registration.showNotification(title, {
-        body: body,
-        icon: iconUrl,
-        badge: iconUrl,
-        vibrate: [100, 50, 100],
-      });
-    }, delay);
+
+    event.waitUntil(
+      new Promise((resolve) => {
+        setTimeout(() => {
+          self.registration
+            .showNotification(title, {
+              body,
+              icon: iconUrl,
+              badge: iconUrl,
+              vibrate: [100, 50, 100],
+            })
+            .catch(() => {})
+            .finally(resolve);
+        }, delay);
+      })
+    );
   }
 });

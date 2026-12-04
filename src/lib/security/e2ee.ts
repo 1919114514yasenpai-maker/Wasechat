@@ -742,20 +742,43 @@ export async function encryptTextWithinLimit(
   aesKey: CryptoKey | null,
   plaintext: string,
   aad: string,
-  maxLen: number
+  maxLen: number,
+  opts?: { failClosed?: boolean }
 ): Promise<{ value: string; encrypted: boolean }> {
   const alreadyEncrypted = plaintext.startsWith(E2EE_TEXT_PREFIX);
-  if (!aesKey || !plaintext || alreadyEncrypted) {
-    return { value: plaintext, encrypted: alreadyEncrypted };
+  if (!plaintext) {
+    return { value: '', encrypted: false };
+  }
+  if (alreadyEncrypted) {
+    return { value: plaintext, encrypted: true };
+  }
+  if (!aesKey) {
+    if (opts?.failClosed) {
+      throw new Error('E2EE暗号鍵が準備されていないため送信を中止しました');
+    }
+    return { value: plaintext.slice(0, maxLen), encrypted: false };
   }
   try {
-    const enc = await encryptE2eeText(aesKey, plaintext, aad);
+    let candidate = plaintext;
+    let enc = await encryptE2eeText(aesKey, candidate, aad);
+    if (opts?.failClosed) {
+      while (enc.length > maxLen && candidate.length > 10) {
+        candidate = candidate.slice(0, Math.floor(candidate.length * 0.8));
+        enc = await encryptE2eeText(aesKey, candidate, aad);
+      }
+      if (enc.length > maxLen) {
+        throw new Error('暗号文が文字数上限を超えたため送信を中止しました');
+      }
+      return { value: enc, encrypted: true };
+    }
     if (enc.length <= maxLen) {
       return { value: enc, encrypted: true };
     }
-    // If ciphertext exceeds Firestore field limit (e.g. long text near 200-char limit), keep plaintext safely within limit
     return { value: plaintext.slice(0, maxLen), encrypted: false };
-  } catch {
+  } catch (err) {
+    if (opts?.failClosed) {
+      throw err instanceof Error ? err : new Error('E2EE暗号化に失敗しました');
+    }
     return { value: plaintext.slice(0, maxLen), encrypted: false };
   }
 }
@@ -764,20 +787,33 @@ export async function encryptImageWithinLimit(
   aesKey: CryptoKey | null,
   dataUrl: string | null | undefined,
   aad: string,
-  maxLen: number
+  maxLen: number,
+  opts?: { failClosed?: boolean }
 ): Promise<{ value: string | null; encrypted: boolean }> {
   if (!dataUrl) return { value: null, encrypted: false };
   const alreadyEncrypted = dataUrl.startsWith(E2EE_IMAGE_PREFIX);
-  if (!aesKey || alreadyEncrypted) {
-    return { value: dataUrl, encrypted: alreadyEncrypted };
+  if (alreadyEncrypted) {
+    return { value: dataUrl, encrypted: true };
+  }
+  if (!aesKey) {
+    if (opts?.failClosed) {
+      throw new Error('E2EE暗号鍵が準備されていないため画像の暗号化を中止しました');
+    }
+    return { value: dataUrl.length <= maxLen ? dataUrl : null, encrypted: false };
   }
   try {
     const enc = await encryptE2eeImage(aesKey, dataUrl, aad);
     if (enc.length <= maxLen) {
       return { value: enc, encrypted: true };
     }
+    if (opts?.failClosed) {
+      return { value: null, encrypted: false };
+    }
     return { value: dataUrl.length <= maxLen ? dataUrl : null, encrypted: false };
-  } catch {
+  } catch (err) {
+    if (opts?.failClosed) {
+      throw err instanceof Error ? err : new Error('E2EE画像暗号化に失敗しました');
+    }
     return { value: dataUrl.length <= maxLen ? dataUrl : null, encrypted: false };
   }
 }

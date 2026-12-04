@@ -193,11 +193,19 @@ export const NotificationTestView: React.FC<NotificationTestViewProps> = ({
                 } catch {}
 
                 if (!sub) {
-                  const userSnap = await fb.getDoc(getDocRef('users', loginUser.id));
-                  if (userSnap.exists()) {
-                    const userData: any = userSnap.data();
-                    const savedSubs = extractValidPushSubscriptions(userData?.pushSubscription);
+                  const privSnap = await fb.getDoc(getDocRef('users_private', loginUser.id)).catch(() => null);
+                  if (privSnap?.exists?.()) {
+                    const privData: any = privSnap.data();
+                    const savedSubs = extractValidPushSubscriptions(privData?.pushSubscription);
                     if (savedSubs.length > 0) sub = savedSubs[0];
+                  }
+                  if (!sub) {
+                    const userSnap = await fb.getDoc(getDocRef('users', loginUser.id)).catch(() => null);
+                    if (userSnap?.exists?.()) {
+                      const userData: any = userSnap.data();
+                      const savedSubs = extractValidPushSubscriptions(userData?.pushSubscription);
+                      if (savedSubs.length > 0) sub = savedSubs[0];
+                    }
                   }
                 }
 

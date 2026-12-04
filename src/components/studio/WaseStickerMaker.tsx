@@ -4,7 +4,6 @@ import Icon from '../common/Icon';
 import { safeStorage } from '../../lib/storage/storage';
 import { sanitizeImageSrc, sanitizeMessageText } from '../../lib/security/quantumCrypto';
 
-const ADMIN_USERS = ["Mutsu_0120", "Mutsu_0120sub", "wasechat_develop",];
 const appId = 'c_68da442d1d346823_migration_html-842';
 const STORAGE_KEY = "wase_sticker_maker_my_stickers";
 
@@ -80,6 +79,7 @@ const PREMIUM_TEMPLATES = [
 interface WaseStickerMakerProps {
   loginUser: any;
   setLoginUser: (user: any) => void;
+  isAdminUser?: boolean;
   theme: string;
   setTheme: (t: string) => void;
   showToast: (msg: string) => void;
@@ -89,7 +89,7 @@ interface WaseStickerMakerProps {
   shopThemes?: any[];
 }
 
-export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTheme, showToast, onBackToHome, onOpenSettings, shopStickerPacks = [], shopThemes = [] }: WaseStickerMakerProps) {
+export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser = false, theme, setTheme, showToast, onBackToHome, onOpenSettings, shopStickerPacks = [], shopThemes = [] }: WaseStickerMakerProps) {
   // 状態定義
   const [view, setView] = useState<"home" | "studio" | "pack-creator" | "theme-creator" | "admin">("home");
   const [isPending, setIsPending] = useState(false);
@@ -170,7 +170,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, theme, setTh
   const getAuthUid = () => fb.auth.currentUser?.uid || loginUser?.authUid || '';
   const getMyStickersColRef = (uid: string) => fb.col(fb.db, 'artifacts', appId, 'public', 'data', `my_stickers_${uid}`);
 
-  const isAdmin = Boolean(loginUser && (ADMIN_USERS.includes(loginUser.id) || loginUser.role === 'admin' || !!loginUser.isAdmin));
+  const isAdmin = Boolean(loginUser && isAdminUser);
   const currentFbUser = fb.auth.currentUser;
   const knownUids = Array.from(new Set([
     ...(loginUser?.authUid ? [loginUser.authUid] : []),

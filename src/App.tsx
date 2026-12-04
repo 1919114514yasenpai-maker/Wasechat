@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback, Suspense } from 'react';
 import { fb, getAppCheckToken } from './firebase/firebase';
+import { getAppVersionLabel } from './lib/constants/appVersion';
 import Icon from './components/common/Icon';
 import { safeStorage, initIdbCacheRestore } from './lib/storage/storage';
 import { isSlowConnectionInfo } from './lib/network/speedGate';
@@ -16,6 +17,11 @@ import { useE2eeSync } from './hooks/useE2eeSync';
 import { usePushNotifications } from './hooks/usePushNotifications';
 import { useAuthHandlers } from './hooks/useAuthHandlers';
 import { useCreatorEconomy } from './hooks/useCreatorEconomy';
+import {
+  QA_QUESTION_DOC_PREFIX,
+  formatQaBugPayload,
+  type QaWorkspaceConfig,
+} from './lib/workspace/googleWorkspaceQa';
 const AppSettingsModal = React.lazy(() => import('./components/settings/AppSettingsModal'));
 const AdminControlPanel = React.lazy(() => import('./components/admin/AdminControlPanel'));
 const ShopView = React.lazy(() => import('./components/social/ShopView'));
@@ -40,6 +46,13 @@ const ChatRoomView = React.lazy(() => import('./components/chat/ChatRoomView'));
 import {
   hashNewInput,
 } from './lib/security/passwordHash';
+import {
+  checkAndRecordSpamBurst,
+  detectPolicyViolation,
+  mergeViolationResults,
+  type PolicyScanFinding,
+} from './lib/security/policyViolationDetector';
+import type { PolicyViolationModalState } from './components/common/PolicyViolationModal';
 import {
   loadBlogDrafts,
   saveBlogDrafts,
@@ -102,10 +115,28 @@ import {
   pruneExpiredMutedRooms,
   extractSingleReactionEmoji,
   parseQuotedReplyMessage,
+  resolveMemberRoomPermissions,
+  sanitizeCustomRoomRoles,
+  sanitizeRoomPermissions,
+  resolvePresetPermissions,
+  ROOM_PERMISSION_ITEMS,
   type MutedRoomsMap,
   type GroupRoleColor,
+  type GroupRoleBadge,
   type GroupRolesMap,
+  type RoomPermissions,
+  type CustomRoomRole,
+  type CustomRolesMap,
 } from './lib/chat/roomHelpers';
+import {
+  extractDmPeerFromRoomId,
+  isUserBlocked,
+  loadBlockedUsersLocal,
+  MAX_BLOCKED_USERS,
+  normalizeBlockedUsersMap,
+  saveBlockedUsersLocal,
+  type BlockedUsersMap,
+} from './lib/social/blockHelpers';
 import {
   type PollItem,
   type CoinGiftItem,
@@ -232,6 +263,40 @@ export default function App() {
       return {};
     }
   });
+
+  // LINE風・個人ブロックリスト（自分の画面のみ相手の投稿・メッセージ・通知を非表示にする）
+  const [blockedUsers, setBlockedUsers] = useState<BlockedUsersMap>({});
+  const blockedUsersRef = useRef<BlockedUsersMap>({});
+  const lastLocalBlockMutationAtRef = useRef<number>(0);
+
+  useEffect(() => {
+    blockedUsersRef.current = blockedUsers;
+  }, [blockedUsers]);
+
+  useEffect(() => {
+    if (!loginUser?.id) {
+      setBlockedUsers({});
+      blockedUsersRef.current = {};
+      lastLocalBlockMutationAtRef.current = 0;
+      return;
+    }
+    const localMap = loadBlockedUsersLocal(safeStorage, loginUser.id);
+    setBlockedUsers(localMap);
+    blockedUsersRef.current = localMap;
+  }, [loginUser?.id]);
+
+  useEffect(() => {
+    if (!loginUser?.id) return;
+    if (loginUser.blockedUsers && typeof loginUser.blockedUsers === 'object') {
+      const serverTs = typeof loginUser.updatedAt === 'number' ? loginUser.updatedAt : 0;
+      if (lastLocalBlockMutationAtRef.current === 0 || serverTs > lastLocalBlockMutationAtRef.current) {
+        const normalized = normalizeBlockedUsersMap(loginUser.blockedUsers);
+        setBlockedUsers(normalized);
+        blockedUsersRef.current = normalized;
+        saveBlockedUsersLocal(safeStorage, loginUser.id, normalized);
+      }
+    }
+  }, [loginUser?.id, loginUser?.blockedUsers, loginUser?.updatedAt]);
 
   // パスキー (WebAuthn + ML-DSA-65 ハイブリッド) & 耐量子KEM状態
   const [isPasskeyAvail, setIsPasskeyAvail] = useState(false);
@@ -388,6 +453,9 @@ export default function App() {
   const [allReplies, setAllReplies] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_all_replies'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
   const [allFriends, setAllFriends] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_all_friends'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
   const [banList, setBanList] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_ban_list'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
+  const [hasAdminUidDoc, setHasAdminUidDoc] = useState<boolean>(false);
+  const [adminRecords, setAdminRecords] = useState<Array<{ id: string; userId?: string; role?: string; time?: number }>>([]);
+  const adminSyncAttemptedUidRef = useRef<string>('');
   const [publicRooms, setPublicRooms] = useState<any>(() => { try { const s = safeStorage.getItem('wase_public_rooms'); const p = s ? JSON.parse(s) : null; return (p && typeof p === 'object') ? p : { 'public': '公開チャット部屋', 'public_24h': 'スレッド' }; } catch(e) { return { 'public': '公開チャット部屋', 'public_24h': 'スレッド' }; } });
   const [allRoomsList, setAllRoomsList] = useState<any[]>([]);
   const [stories, setStories] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_stories'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr.filter(Boolean) : []; } catch(e) { return []; } }); 
@@ -424,6 +492,7 @@ export default function App() {
   });
   const [adminTermsInput, setAdminTermsInput] = useState<string>('');
   const [adminPrivacyInput, setAdminPrivacyInput] = useState<string>('');
+  const [qaWorkspaceConfig, setQaWorkspaceConfig] = useState<QaWorkspaceConfig | null>(null);
   
   const [shopStickerPacks, setShopStickerPacks] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_shop_stickers'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
   const [shopThemes, setShopThemes] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_shop_themes'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
@@ -554,6 +623,27 @@ export default function App() {
       const appCheckToken = await getAppCheckToken().catch(() => undefined);
       setMediaUploadStatus('動画をアップロード中 0%');
 
+      const isPrivateVideo =
+        (target === 'chat' && (room.startsWith('dm_') || (room.startsWith('pri_') && room !== 'private_rooms'))) ||
+        (target === 'timeline' && !isAnonymousPost && tweetPostVisibility !== 'public');
+      const peerId =
+        target === 'chat' && room.startsWith('dm_')
+          ? resolveDmPeerId(room, loginUser.id)
+          : undefined;
+      const participantUids = isPrivateVideo
+        ? Array.from(
+            new Set(
+              [
+                fb.auth.currentUser.uid,
+                ...(peerId && dbUsers?.[peerId]?.authUid ? [dbUsers[peerId].authUid] : []),
+                ...(peerId && Array.isArray(dbUsers?.[peerId]?.authUids) ? dbUsers[peerId].authUids : []),
+                ...(dbUsers?.[loginUser.id]?.authUid ? [dbUsers[loginUser.id].authUid] : []),
+                ...(Array.isArray(dbUsers?.[loginUser.id]?.authUids) ? dbUsers[loginUser.id].authUids : []),
+              ].filter((u): u is string => typeof u === 'string' && u.length > 0)
+            )
+          )
+        : undefined;
+
       const uploaded = await uploadVideoToB2(
         compressed.blob,
         `wasechat_${Date.now()}.${compressed.extension}`,
@@ -561,6 +651,12 @@ export default function App() {
         appCheckToken || undefined,
         (pct) => {
           setMediaUploadStatus(`動画をアップロード中 ${pct}%`);
+        },
+        {
+          visibility: isPrivateVideo ? 'private' : 'public',
+          ...(target === 'chat' && room ? { roomId: room } : {}),
+          ...(peerId ? { peerId } : {}),
+          ...(participantUids && participantUids.length > 0 ? { participantUids } : {}),
         }
       );
 
@@ -884,7 +980,73 @@ export default function App() {
   const [avatarResetTarget, setAvatarResetTarget] = useState<string | null>(null);
   const [avatarResetReasonInput, setAvatarResetReasonInput] = useState('');
   const [dismissedAvatarResetAt, setDismissedAvatarResetAt] = useState<number>(0);
+  const [policyViolationModal, setPolicyViolationModal] = useState<PolicyViolationModalState | null>(null);
+  const lastAutoViolationReportAtRef = useRef<number>(0);
   const [notifPermission, setNotifPermission] = useState(typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'default');
+
+  const guardPolicyViolation = (
+    text: string,
+    opts: {
+      context: 'tweet' | 'message' | 'reply' | 'blog' | 'blog_comment' | 'story' | 'profile';
+      targetLabel: string;
+      isConfidential?: boolean;
+      scopeKey?: string;
+      bypassWarning?: boolean;
+    },
+    onProceedAfterWarning: () => void
+  ): boolean => {
+    const baseResult = detectPolicyViolation(text, {
+      context: opts.context,
+      isConfidential: opts.isConfidential,
+    });
+    const spamScope = opts.scopeKey || `${opts.context}:${loginUser?.id || 'anon'}`;
+    const burstResult = !opts.bypassWarning
+      ? checkAndRecordSpamBurst(spamScope, text, Date.now(), baseResult.severity !== 'block')
+      : null;
+    const evaluation = mergeViolationResults(baseResult, burstResult);
+
+    if (evaluation.severity === 'none') return true;
+
+    if (evaluation.shouldBlock) {
+      setPolicyViolationModal({
+        evaluation,
+        targetLabel: opts.targetLabel,
+        canProceed: false,
+        isConfidential: opts.isConfidential,
+      });
+      if (!opts.isConfidential && loginUser?.id && currentUser?.uid) {
+        const nowMs = Date.now();
+        if (nowMs - lastAutoViolationReportAtRef.current > 30_000) {
+          lastAutoViolationReportAtRef.current = nowMs;
+          const autoRepId = generateSecureId('rep_auto');
+          fb.setDoc(getDocRef('reports', autoRepId), {
+            reporter: loginUser.id,
+            targetId: `${opts.context}_${nowMs}`,
+            targetType: `auto_${opts.context}`,
+            targetUser: loginUser.id,
+            targetContent: String(text || '').slice(0, 500),
+            reason: `[自動検知] ${evaluation.summaryText}`.slice(0, 950),
+            time: nowMs,
+            status: 'pending',
+          }).catch(() => {});
+        }
+      }
+      return false;
+    }
+
+    if (evaluation.shouldWarn && !opts.bypassWarning) {
+      setPolicyViolationModal({
+        evaluation,
+        targetLabel: opts.targetLabel,
+        canProceed: true,
+        isConfidential: opts.isConfidential,
+        onProceed: onProceedAfterWarning,
+      });
+      return false;
+    }
+
+    return true;
+  };
 
   // ページフォーカス・権限イベント・設定画面表示時に通知権限をチェックする（1秒ポーリング廃止）
   useEffect(() => {
@@ -986,15 +1148,8 @@ export default function App() {
     }
   };
 
-  const authUserRecord = loginUser?.id ? dbUsers?.[loginUser.id] : null;
-  const isAdmin = Boolean(
-    loginUser && (
-      ADMIN_USERS.includes(loginUser.id) ||
-      (authUserRecord ? (authUserRecord.role === 'admin' || authUserRecord.isAdmin === true) : (loginUser.role === 'admin' || !!loginUser.isAdmin))
-    )
-  );
-
   const currentFbUid = fb.auth.currentUser?.uid || currentUser?.uid || '';
+  const isAdmin = Boolean(isDbReady && loginUser && currentFbUid && hasAdminUidDoc);
   const activeUserAuthRecord = loginUser?.id ? (dbUsers?.[loginUser.id] || loginUser) : null;
   useEffect(() => {
     if (isTweetFormOpen) {
@@ -1051,20 +1206,68 @@ export default function App() {
     return () => { cancelled = true; };
   }, [isSettingsOpen, loginUser?.id, isDbReady, hasActiveFirebaseOwnership]);
 
-  // Ensure verified admin UID has an explicit /admins/{uid} record
+  // Verify explicit UID-based admin authority strictly from /admins/{uid}
   useEffect(() => {
-    if (!isDbReady || !isAdmin || !hasActiveFirebaseOwnership || !currentFbUid) return;
-    if (
-      loginUser?.id &&
-      (ADMIN_USERS.includes(loginUser.id) || (currentUser?.email === 'aimutsu0120@gmail.com' && currentUser?.emailVerified))
-    ) {
-      fb.setDoc(
-        getDocRef('admins', currentFbUid),
-        { role: 'admin', userId: loginUser.id, time: Date.now() },
-        { merge: true }
-      ).catch(() => {});
+    if (!isDbReady || !currentFbUid) {
+      setHasAdminUidDoc(false);
+      return;
     }
-  }, [isDbReady, isAdmin, hasActiveFirebaseOwnership, currentFbUid, currentUser?.email, currentUser?.emailVerified, loginUser?.id]);
+    const unsubAdminDoc = fb.onSnap(
+      getDocRef('admins', currentFbUid),
+      (snap: any) => {
+        setHasAdminUidDoc(Boolean(snap && snap.exists() && snap.data()?.role === 'admin'));
+      },
+      () => {
+        setHasAdminUidDoc(false);
+      }
+    );
+    return () => {
+      unsubAdminDoc();
+    };
+  }, [isDbReady, currentFbUid]);
+
+  // Server-assisted admin UID bootstrap if session UID/verified email is server-allowlisted
+  useEffect(() => {
+    if (!isDbReady || !currentFbUid || hasAdminUidDoc || isCurrentFbAnon) return;
+    if (adminSyncAttemptedUidRef.current === currentFbUid) return;
+    adminSyncAttemptedUidRef.current = currentFbUid;
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await fb.auth.currentUser?.getIdToken().catch(() => '');
+        if (!token || cancelled) return;
+        await fetch('/api/admin/sync-uid', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ userId: loginUser?.id || '' }),
+        });
+      } catch {}
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isDbReady, currentFbUid, hasAdminUidDoc, isCurrentFbAnon, loginUser?.id]);
+
+  // Subscribe to /admins list when verified admin
+  useEffect(() => {
+    if (!isDbReady || !isAdmin) {
+      setAdminRecords([]);
+      return;
+    }
+    const unsubAdminsList = fb.onSnap(
+      getColRef('admins'),
+      (snap: any) => {
+        const list: Array<{ id: string; userId?: string; role?: string; time?: number }> = [];
+        snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() }));
+        setAdminRecords(list);
+      },
+      () => setAdminRecords([])
+    );
+    return () => unsubAdminsList();
+  }, [isDbReady, isAdmin]);
 
   const toastTimerRef = useRef<any>(null);
   const newsBonusClaimedRef = useRef<string>('');
@@ -1198,6 +1401,7 @@ export default function App() {
     const myFollowing = dbUsers[loginUser.id]?.following ? Object.keys(dbUsers[loginUser.id].following) : [];
     tweets.forEach(t => {
       if (!prevTweetsRef.current.find(pt => pt.id === t.id)) {
+        if (!t.isAnonymous && isUserBlocked(blockedUsersRef.current, t.u, loginUser.id)) return;
         if (myFollowing.includes(t.u) && t.u !== loginUser.id && canViewTweet(t, loginUser.id, dbUsers)) {
           setNotifications(prev => {
             const updated = [{ id: 'tweet_' + t.id, type: 'tweet', u: t.u, t: t.t, time: Date.now(), room: 'timeline' }, ...prev.slice(0, 19)];
@@ -1345,6 +1549,7 @@ export default function App() {
     timelineLimitBoost,
     dbUsers,
     dbUsersRef,
+    blockedUsersRef,
     setDbUsers,
     setBanList,
     setPinnedTweetId,
@@ -1372,6 +1577,7 @@ export default function App() {
     setPolicyTerms,
     policyPrivacy,
     setPolicyPrivacy,
+    setQaWorkspaceConfig,
     activePolicyDoc,
     setTweets,
     setBlogs,
@@ -1759,11 +1965,18 @@ export default function App() {
 
       // ミュート中のルームは通知を抑止する
       if (isRoomMutedForUser(effectiveMutedRooms, m.roomId)) return;
+      // ブロック中の相手からのメッセージ・DMは通知を抑止する
+      if (!m.isAnonymous && isUserBlocked(blockedUsersRef.current, m.u, loginUser.id)) return;
+      const dmPeerForNotif =
+        typeof m.roomId === 'string' && m.roomId.startsWith('dm_')
+          ? resolveDmPeerId(m.roomId, loginUser.id, m.participants)
+          : '';
+      if (dmPeerForNotif && isUserBlocked(blockedUsersRef.current, dmPeerForNotif, loginUser.id)) return;
 
       const isDM =
         typeof m.roomId === 'string' &&
         m.roomId.startsWith('dm_') &&
-        Boolean(resolveDmPeerId(m.roomId, loginUser.id, m.participants));
+        Boolean(dmPeerForNotif);
       const isPrivateJoined =
         typeof m.roomId === 'string' &&
         m.roomId.startsWith('pri_') &&
@@ -1853,7 +2066,7 @@ export default function App() {
             setCurrentUser(user); 
             setFirebaseStatus("ready"); 
             setIsDbReady(true); 
-            console.log("Wasechat v3.1.0 - PWA Ready");
+            console.log(`Wasechat ${getAppVersionLabel()} - PWA Ready`);
 
             // Googleまたはメール認証ユーザーの場合、プロファイルを自動復元
             if (!user.isAnonymous) {
@@ -1877,23 +2090,51 @@ export default function App() {
                   setLoginUser((prev: any) => prev || uData);
                   if (uData.pinnedTweet) setPinnedTweetId(uData.pinnedTweet);
                 } else {
-                  // ローカル連携バックアップの確認
+                  let restoredDoc: any = null;
                   const localId = safeStorage.getItem('wase_linked_account_' + user.uid);
                   if (localId) {
                     const d = await fb.getDoc(getDocRef('users', localId)).catch(() => null);
                     if (d && d.exists()) {
-                      const uData: any = { id: d.id, ...d.data() };
-                      if (user.displayName && uData.name === user.displayName && uData.name !== uData.id) {
-                        uData.name = uData.id;
-                        fb.upd(getDocRef('users', uData.id), { name: uData.id }).catch(() => {});
+                      const dData: any = d.data() || {};
+                      const known = [dData.authUid, ...(Array.isArray(dData.authUids) ? dData.authUids : [])];
+                      if (known.includes(user.uid)) {
+                        restoredDoc = d;
                       }
-                      delete uData.pass;
-                      delete uData.secretQuestion;
-                      delete uData.secretAnswer;
-                      delete uData.masterKey;
-                      setLoginUser((prev: any) => prev || uData);
-                      if (uData.pinnedTweet) setPinnedTweetId(uData.pinnedTweet);
                     }
+                  }
+                  if (!restoredDoc && user.email && user.emailVerified) {
+                    try {
+                      const idToken = await user.getIdToken();
+                      const resp = await fetch('/api/account/link-sync', {
+                        method: 'POST',
+                        headers: {
+                          'Content-Type': 'application/json',
+                          Authorization: `Bearer ${idToken}`,
+                        },
+                        body: JSON.stringify({ mode: 'email_sync' }),
+                      });
+                      const contentType = String(resp.headers.get('content-type') || '');
+                      if (resp.ok && contentType.includes('application/json')) {
+                        const syncData = await resp.json().catch(() => ({}));
+                        if (syncData?.linked && syncData?.userId) {
+                          const d = await fb.getDoc(getDocRef('users', syncData.userId)).catch(() => null);
+                          if (d && d.exists()) restoredDoc = d;
+                        }
+                      }
+                    } catch {}
+                  }
+                  if (restoredDoc) {
+                    const uData: any = { id: restoredDoc.id, ...restoredDoc.data() };
+                    if (user.displayName && uData.name === user.displayName && uData.name !== uData.id) {
+                      uData.name = uData.id;
+                      fb.upd(getDocRef('users', uData.id), { name: uData.id }).catch(() => {});
+                    }
+                    delete uData.pass;
+                    delete uData.secretQuestion;
+                    delete uData.secretAnswer;
+                    delete uData.masterKey;
+                    setLoginUser((prev: any) => prev || uData);
+                    if (uData.pinnedTweet) setPinnedTweetId(uData.pinnedTweet);
                   }
                 }
               } catch(fetchErr) {
@@ -2058,6 +2299,15 @@ export default function App() {
     }
   };
 
+  const isE2eeRequiredRoom = (targetRoomId: string): boolean => {
+    if (!targetRoomId) return false;
+    if (targetRoomId.startsWith('dm_')) return true;
+    if (targetRoomId.startsWith('pri_') && targetRoomId !== 'private_rooms') {
+      return Boolean(privateRoomE2eeKeys[targetRoomId]?.trim());
+    }
+    return false;
+  };
+
   const publishMessageRecord = async (params: {
     roomId: string;
     text: string;
@@ -2072,6 +2322,10 @@ export default function App() {
 
     const msgId = generateSecureId('msg');
     const dmMeta = await resolveDmParticipantsAsync(targetRoomId);
+    const requiresE2ee = isE2eeRequiredRoom(targetRoomId);
+    const isConfidentialRoom =
+      targetRoomId.startsWith('dm_') || (targetRoomId.startsWith('pri_') && targetRoomId !== 'private_rooms');
+
     let finalText = plainTextToSave;
     let finalImage: string | null = plainImageToSave;
     let didEncrypt = false;
@@ -2079,29 +2333,39 @@ export default function App() {
       targetRoomId,
       Array.isArray((dmMeta as any)?.participants) ? ((dmMeta as any).participants as string[]) : undefined
     );
+    if (requiresE2ee && !aesKey) {
+      throw new Error('E2EE暗号鍵が準備されていないため、非公開チャットへは送信できません');
+    }
     if (aesKey) {
       if (plainTextToSave) {
-        let candidatePlain = plainTextToSave;
-        let encText = await encryptE2eeText(aesKey, candidatePlain, targetRoomId);
-        while (encText.length > 995 && candidatePlain.length > 20) {
-          candidatePlain = candidatePlain.slice(0, Math.floor(candidatePlain.length * 0.8));
-          encText = await encryptE2eeText(aesKey, candidatePlain, targetRoomId);
+        const encRes = await encryptTextWithinLimit(aesKey, plainTextToSave, targetRoomId, 1000, {
+          failClosed: requiresE2ee,
+        });
+        if (requiresE2ee && !encRes.encrypted) {
+          throw new Error('本文のE2EE暗号化に失敗したため送信を中止しました');
         }
-        if (encText.length <= 1000) {
-          finalText = encText;
-          didEncrypt = true;
-        }
+        finalText = encRes.value;
+        didEncrypt = didEncrypt || encRes.encrypted;
       }
       if (plainImageToSave) {
         let candidateImg = plainImageToSave;
-        let encImg = await encryptE2eeImage(aesKey, candidateImg, targetRoomId);
-        if (encImg.length > 99000) {
+        let encRes = await encryptImageWithinLimit(aesKey, candidateImg, targetRoomId, 100000, {
+          failClosed: requiresE2ee,
+        });
+        if (!encRes.value) {
           candidateImg = await compressImage(plainImageToSave, true);
-          encImg = await encryptE2eeImage(aesKey, candidateImg, targetRoomId);
+          encRes = await encryptImageWithinLimit(aesKey, candidateImg, targetRoomId, 100000, {
+            failClosed: requiresE2ee,
+          });
         }
-        if (encImg.length <= 100000) {
-          finalImage = encImg;
-          didEncrypt = true;
+        if (requiresE2ee && (!encRes.encrypted || !encRes.value)) {
+          throw new Error('画像のE2EE暗号化に失敗したため送信を中止しました');
+        }
+        if (encRes.value) {
+          finalImage = encRes.value;
+          didEncrypt = didEncrypt || encRes.encrypted;
+        } else {
+          finalImage = null;
         }
       }
     }
@@ -2134,7 +2398,7 @@ export default function App() {
       persistMessagesLight(next, safeStorage);
       return next;
     });
-    triggerPushForMessage(msgDoc, plainTextToSave);
+    triggerPushForMessage(msgDoc, isConfidentialRoom ? undefined : plainTextToSave);
     const mentionedIds = extractMentionUserIds(plainTextToSave);
     if (mentionedIds.length > 0) {
       const allowedRecipients = mentionedIds.filter((targetId) => {
@@ -2158,7 +2422,7 @@ export default function App() {
           sourceId: msgDoc.id,
           roomId: targetRoomId,
           roomName: resolveRoomDisplayName(targetRoomId),
-          excerpt: plainTextToSave,
+          excerpt: isConfidentialRoom ? '🔒 新着の非公開メッセージ' : plainTextToSave,
           isAnonymous: params.isAnonymous,
         });
       }
@@ -2266,13 +2530,23 @@ export default function App() {
     };
   }, [isDbReady, currentUser?.uid, loginUser?.id, bootTier2Ready, scheduledPosts]);
 
-  const handleBlogSubmit = async () => {
+  const handleBlogSubmit = async (bypassPolicyWarning: unknown = false) => {
+    const skipPolicyWarn = bypassPolicyWarning === true;
     if (!blogTitleInput.trim() || !blogContentInput.trim()) {
       showToast("タイトルと内容を入力してください");
       return;
     }
     if (blogContentInput.length > 30000) {
       showToast("内容は30,000文字以内で入力してください");
+      return;
+    }
+    if (
+      !guardPolicyViolation(
+        `${blogTitleInput}\n${blogContentInput}`,
+        { context: 'blog', targetLabel: 'ブログ記事', bypassWarning: skipPolicyWarn },
+        () => { void handleBlogSubmit(true); }
+      )
+    ) {
       return;
     }
     try {
@@ -2366,7 +2640,7 @@ export default function App() {
     setHasAutosaveDraft(false);
   };
 
-  const handleScheduleBlog = (scheduledAt: number) => {
+  const handleScheduleBlog = (scheduledAt: number, bypassPolicyWarning = false) => {
     if (!loginUser?.id) return;
     if (!blogTitleInput.trim() || !blogContentInput.trim()) {
       showToast("タイトルと内容を入力してください");
@@ -2378,6 +2652,15 @@ export default function App() {
     }
     if (scheduledAt <= Date.now() + 15000) {
       showToast("現在時刻より未来の日時を指定してください");
+      return;
+    }
+    if (
+      !guardPolicyViolation(
+        `${blogTitleInput}\n${blogContentInput}`,
+        { context: 'blog', targetLabel: 'ブログ予約投稿', bypassWarning: bypassPolicyWarning === true },
+        () => handleScheduleBlog(scheduledAt, true)
+      )
+    ) {
       return;
     }
     const item: ScheduledPostItem = {
@@ -2409,7 +2692,7 @@ export default function App() {
     showToast(`⏰ ${new Date(scheduledAt).toLocaleString('ja-JP')} にブログを予約しました`);
   };
 
-  const handleScheduleTweet = (scheduledAt: number) => {
+  const handleScheduleTweet = (scheduledAt: number, bypassPolicyWarning = false) => {
     if (!loginUser?.id) return;
     if (checkNeedsLinkGuard()) return;
     let textToPost = tweetInput;
@@ -2432,6 +2715,16 @@ export default function App() {
     }
     if (scheduledAt <= Date.now() + 15000) {
       showToast("現在時刻より未来の日時を指定してください");
+      return;
+    }
+    if (
+      textToPost.trim() &&
+      !guardPolicyViolation(
+        textToPost,
+        { context: 'tweet', targetLabel: 'つぶやき予約投稿', bypassWarning: bypassPolicyWarning === true },
+        () => handleScheduleTweet(scheduledAt, true)
+      )
+    ) {
       return;
     }
     const item: ScheduledPostItem = {
@@ -2459,9 +2752,20 @@ export default function App() {
     showToast(`⏰ ${new Date(scheduledAt).toLocaleString('ja-JP')} に投稿を予約しました`);
   };
 
-  const handleScheduleMessage = (scheduledAt: number) => {
+  const handleScheduleMessage = (scheduledAt: number, bypassPolicyWarning = false) => {
     if (!loginUser?.id || !isChatRoom) return;
     if (checkNeedsLinkGuard()) return;
+    if (room.startsWith('dm_')) {
+      const dmPeer = resolveDmPeerId(room, loginUser.id);
+      if (dmPeer && isUserBlocked(blockedUsers, dmPeer, loginUser.id)) {
+        showToast('🚫 ブロック中のユーザーにはDMを予約送信できません（ブロック解除後に送信できます）');
+        return;
+      }
+    }
+    if (room.startsWith('pri_') && room !== 'private_rooms' && !getRoomPermissionsForUser(room).sendMessages) {
+      showToast('このプライベートルームではメッセージ送信が制限されています');
+      return;
+    }
     if (!input.trim() && !chatSelectedImage) {
       showToast("送信するメッセージまたは画像を入力してください");
       return;
@@ -2471,6 +2775,23 @@ export default function App() {
       return;
     }
     const rawBody = sanitizeMessageText(input.trim());
+    const isConfRoom = room.startsWith('dm_') || (room.startsWith('pri_') && room !== 'private_rooms');
+    if (
+      rawBody &&
+      !guardPolicyViolation(
+        rawBody,
+        {
+          context: 'message',
+          targetLabel: 'チャット予約メッセージ',
+          isConfidential: isConfRoom,
+          scopeKey: `sched_msg:${room}:${loginUser.id}`,
+          bypassWarning: bypassPolicyWarning === true,
+        },
+        () => handleScheduleMessage(scheduledAt, true)
+      )
+    ) {
+      return;
+    }
     const activeReply = replyingToMsg && replyingToMsg.roomId === room ? replyingToMsg : null;
     const replyPrefix = activeReply
       ? `>> @${activeReply.u}「${activeReply.preview.replace(/[「」\r\n]/g, ' ').slice(0, 40)}」\n`
@@ -2578,12 +2899,27 @@ export default function App() {
     }
   };
 
-  const handleAddBlogComment = async (blogId: string, currentComments: any[]) => {
+  const handleAddBlogComment = async (blogId: string, currentComments: any[], bypassPolicyWarning = false) => {
     if (!loginUser || !blogCommentInput.trim()) return;
+    const commentText = sanitizeMessageText(blogCommentInput.trim());
+    if (
+      !guardPolicyViolation(
+        commentText,
+        {
+          context: 'blog_comment',
+          targetLabel: 'ブログコメント',
+          scopeKey: `blog_comment:${blogId}:${loginUser.id}`,
+          bypassWarning: bypassPolicyWarning === true,
+        },
+        () => { void handleAddBlogComment(blogId, currentComments, true); }
+      )
+    ) {
+      return;
+    }
     const newComment = {
       id: Date.now().toString(),
       u: loginUser.id,
-      text: blogCommentInput.trim(),
+      text: commentText,
       time: Date.now()
     };
     try {
@@ -2691,7 +3027,7 @@ export default function App() {
           const s = safeStorage.getItem('wase_db_users');
           if (s) {
             const dict = JSON.parse(s);
-            dict[nextUser.id] = nextUser;
+            dict[nextUser.id] = sanitizePublicUserRecord(nextUser);
             persistUsersLight(dict, safeStorage);
           }
         } catch(e){}
@@ -2816,12 +3152,13 @@ export default function App() {
     return allMessages
       .filter((m) => {
         if (!m || m.roomId !== room || !m.isPinned || deletedDocIdSet.has(m.id)) return false;
+        if (!m.isAnonymous && isUserBlocked(blockedUsers, m.u, loginUser?.id)) return false;
         if (clearedRooms[room] && (m.time || 0) <= clearedRooms[room]) return false;
         if (threadRooms[m.roomId] && Date.now() - (m.time || 0) >= 24 * 60 * 60 * 1000) return false;
         return true;
       })
       .sort((a, b) => (b.time || 0) - (a.time || 0))[0] || null;
-  }, [allMessages, room, deletedDocIdSet, clearedRooms, threadRooms]);
+  }, [allMessages, room, deletedDocIdSet, clearedRooms, threadRooms, blockedUsers, loginUser?.id]);
 
   const normalizedChatSearch = chatSearchQuery.trim().toLowerCase();
 
@@ -2830,6 +3167,7 @@ export default function App() {
     return allMessages
       .filter((m) => {
         if (deletedDocIdSet.has(m.id) || m.roomId !== room) return false;
+        if (!m.isAnonymous && isUserBlocked(blockedUsers, m.u, loginUser?.id)) return false;
         if (roomClearedAt > 0 && (m.time || 0) <= roomClearedAt) return false;
         if (threadRooms[m.roomId] && Date.now() - (m.time || 0) >= 24 * 60 * 60 * 1000) return false;
         if (selectedHashTag) {
@@ -2839,7 +3177,7 @@ export default function App() {
         return true;
       })
       .sort((a, b) => (a.time || 0) - (b.time || 0));
-  }, [allMessages, deletedDocIdSet, room, clearedRooms, threadRooms, selectedHashTag, decryptedMessages]);
+  }, [allMessages, deletedDocIdSet, room, clearedRooms, threadRooms, selectedHashTag, decryptedMessages, blockedUsers, loginUser?.id]);
 
   const visibleRoomMsgs = useMemo(() => {
     if (!normalizedChatSearch) return roomAllMsgs;
@@ -2863,10 +3201,14 @@ export default function App() {
     if (active.length === 0) return null;
     const spot = active[0];
     const matched = tweets.find(
-      (tw) => tw.id === spot.targetId && !deletedDocIdSet.has(tw.id) && canViewTweet(tw, loginUser?.id, dbUsers)
+      (tw) =>
+        tw.id === spot.targetId &&
+        !deletedDocIdSet.has(tw.id) &&
+        !(!tw.isAnonymous && isUserBlocked(blockedUsers, tw.u, loginUser?.id)) &&
+        canViewTweet(tw, loginUser?.id, dbUsers)
     );
     return matched ? { spot, tweet: matched } : null;
-  }, [spotlightBoosts, tweets, deletedDocIdSet, loginUser?.id, dbUsers]);
+  }, [spotlightBoosts, tweets, deletedDocIdSet, loginUser?.id, dbUsers, blockedUsers]);
 
   const pendingReceivedCheers = useMemo(() => {
     if (!loginUser?.id) return [];
@@ -2965,6 +3307,11 @@ export default function App() {
       if (rId === room) continue;
       if (hiddenRoomSet.has(rId)) continue;
       if (m.u === loginUser.id) continue;
+      if (!m.isAnonymous && isUserBlocked(blockedUsers, m.u, loginUser.id)) continue;
+      if (rId.startsWith('dm_')) {
+        const peer = extractDmPeerFromRoomId(rId, loginUser.id);
+        if (peer && isUserBlocked(blockedUsers, peer, loginUser.id)) continue;
+      }
       if (deletedDocIdSet.has(m.id)) continue;
       if (threadRooms[rId] && now - (m.time || 0) >= dayMs) continue;
       const lastRead = Math.max(roomLastRead[rId] || 0, clearedRooms[rId] || 0);
@@ -2973,7 +3320,7 @@ export default function App() {
       }
     }
     return map;
-  }, [loginUser?.id, room, hiddenRoomSet, allMessages, deletedDocIdSet, threadRooms, roomLastRead, clearedRooms]);
+  }, [loginUser?.id, room, hiddenRoomSet, allMessages, deletedDocIdSet, threadRooms, roomLastRead, clearedRooms, blockedUsers]);
 
   const getUnreadCount = useCallback(
     (targetRoomId: string): number => (targetRoomId ? unreadCountsByRoom.get(targetRoomId) || 0 : 0),
@@ -3109,23 +3456,51 @@ export default function App() {
     };
   };
 
-  const handleSendMessage = async () => {
+  const handleSendMessage = async (bypassPolicyWarning: unknown = false) => {
     if (checkNeedsLinkGuard()) return;
     if ((!input.trim() && !chatSelectedImage) || !loginUser) return;
+    if (room.startsWith('dm_')) {
+      const dmPeer = resolveDmPeerId(room, loginUser.id);
+      if (dmPeer && isUserBlocked(blockedUsers, dmPeer, loginUser.id)) {
+        showToast('🚫 ブロック中のユーザーにはDMを送信できません（ブロック解除後に送信できます）');
+        return;
+      }
+    }
+    if (room.startsWith('pri_') && room !== 'private_rooms' && !getRoomPermissionsForUser(room).sendMessages) {
+      showToast('このプライベートルームではメッセージ送信が制限されています');
+      return;
+    }
+    const skipPolicyWarn = bypassPolicyWarning === true;
     const rawBody = sanitizeMessageText(input.trim());
+    const isConfidentialRoom =
+      room.startsWith('dm_') || (room.startsWith('pri_') && room !== 'private_rooms');
+    if (
+      rawBody &&
+      !guardPolicyViolation(
+        rawBody,
+        {
+          context: 'message',
+          targetLabel: isConfidentialRoom ? '非公開チャットメッセージ' : '公開チャットメッセージ',
+          isConfidential: isConfidentialRoom,
+          scopeKey: `msg:${room}:${loginUser.id}`,
+          bypassWarning: skipPolicyWarn,
+        },
+        () => { void handleSendMessage(true); }
+      )
+    ) {
+      return;
+    }
     const activeReply = replyingToMsg && replyingToMsg.roomId === room ? replyingToMsg : null;
     const replyPrefix = activeReply
       ? `>> @${activeReply.u}「${activeReply.preview.replace(/[「」\r\n]/g, ' ').slice(0, 40)}」\n`
       : '';
     const plainTextToSave = (replyPrefix + rawBody).slice(0, 1000);
     const plainImageToSave = chatSelectedImage ? (sanitizeImageSrc(chatSelectedImage) || null) : null;
-    setInput('');
-    setChatSelectedImage(null);
-    setReplyingToMsg(null);
     const msgId = generateSecureId('msg');
     const dmMeta = await resolveDmParticipantsAsync(room);
+    const requiresE2ee = isE2eeRequiredRoom(room);
 
-    // E2EE有効ルーム（DM自動 / プライベートルーム鍵設定済み）は端末内で暗号化してから送信
+    // E2EE必須ルーム（DM / 鍵設定済みプライベートルーム）は fail-closed で暗号化できなければ送信中止
     let finalText = plainTextToSave;
     let finalImage: string | null = plainImageToSave;
     let didEncrypt = false;
@@ -3133,41 +3508,63 @@ export default function App() {
       room,
       Array.isArray((dmMeta as any)?.participants) ? ((dmMeta as any).participants as string[]) : undefined
     );
+    if (requiresE2ee && !aesKey) {
+      if (room.startsWith('dm_') && e2eeAutoSyncStatus === 'needs_passphrase') {
+        showToast('🔑 別端末のE2EE鍵を復元してからDMを送信してください（暗号化保護のため送信を中止しました）');
+      } else {
+        showToast('🔒 暗号鍵の準備ができていないため、平文送信を防ぐため送信を中止しました');
+      }
+      return;
+    }
+
     if (aesKey) {
       try {
         if (plainTextToSave) {
-          let candidatePlain = plainTextToSave;
-          let encText = await encryptE2eeText(aesKey, candidatePlain, room);
-          // Firestoreの messages.t 上限 (1000文字) を確実に厳守
-          while (encText.length > 995 && candidatePlain.length > 20) {
-            candidatePlain = candidatePlain.slice(0, Math.floor(candidatePlain.length * 0.8));
-            encText = await encryptE2eeText(aesKey, candidatePlain, room);
+          const encRes = await encryptTextWithinLimit(aesKey, plainTextToSave, room, 1000, {
+            failClosed: requiresE2ee,
+          });
+          if (requiresE2ee && !encRes.encrypted) {
+            showToast('🔒 本文のE2EE暗号化に失敗したため送信を中止しました');
+            return;
           }
-          if (encText.length <= 1000) {
-            finalText = encText;
-            didEncrypt = true;
-          }
+          finalText = encRes.value;
+          didEncrypt = didEncrypt || encRes.encrypted;
         }
         if (plainImageToSave) {
           let candidateImg = plainImageToSave;
-          let encImg = await encryptE2eeImage(aesKey, candidateImg, room);
-          if (encImg.length > 99000) {
+          let encRes = await encryptImageWithinLimit(aesKey, candidateImg, room, 100000, {
+            failClosed: requiresE2ee,
+          });
+          if (!encRes.value) {
             candidateImg = await compressImage(plainImageToSave, true);
-            encImg = await encryptE2eeImage(aesKey, candidateImg, room);
+            encRes = await encryptImageWithinLimit(aesKey, candidateImg, room, 100000, {
+              failClosed: requiresE2ee,
+            });
           }
-          if (encImg.length <= 100000) {
-            finalImage = encImg;
-            didEncrypt = true;
+          if (encRes.value && (!requiresE2ee || encRes.encrypted)) {
+            finalImage = encRes.value;
+            didEncrypt = didEncrypt || encRes.encrypted;
+          } else if (requiresE2ee) {
+            showToast('🔒 画像サイズ超過または暗号化エラーのため送信を中止しました（平文保存は行いません）');
+            return;
           } else {
-            showToast('⚠️ 画像サイズが大きすぎるため暗号化をスキップしました');
+            showToast('⚠️ 画像サイズが大きすぎるため画像を添付できませんでした');
+            finalImage = null;
           }
         }
-      } catch (encErr) {
+      } catch (encErr: any) {
+        if (requiresE2ee) {
+          console.warn('Fail-closed E2EE error:', encErr);
+          showToast(`🔒 ${encErr?.message || 'E2EE暗号化に失敗したため送信を中止しました'}`);
+          return;
+        }
         console.warn('E2EE encryption fallback:', encErr);
       }
-    } else if (room.startsWith('dm_') && e2eeAutoSyncStatus === 'needs_passphrase') {
-      showToast('🔑 別端末のE2EE鍵が未復元のため一時的に通常送信されました（「鍵を復元」で過去のDMも復号できます）');
     }
+
+    setInput('');
+    setChatSelectedImage(null);
+    setReplyingToMsg(null);
 
     const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: finalText, time: Date.now(), isAnonymous: isAnonymousPost, ...dmMeta };
     if (finalImage) msgDoc.img = finalImage;
@@ -3193,7 +3590,7 @@ export default function App() {
 
     try { 
       await fb.setDoc(getDocRef('messages', msgDoc.id), msgDoc); 
-      triggerPushForMessage(msgDoc, plainTextToSave);
+      triggerPushForMessage(msgDoc, isConfidentialRoom ? undefined : plainTextToSave);
       const mentionedIds = extractMentionUserIds(plainTextToSave);
       if (mentionedIds.length > 0) {
         const allowedRecipients = mentionedIds.filter((targetId) => {
@@ -3217,7 +3614,7 @@ export default function App() {
             sourceId: msgDoc.id,
             roomId: room,
             roomName: resolveRoomDisplayName(room),
-            excerpt: plainTextToSave,
+            excerpt: isConfidentialRoom ? '🔒 新着の非公開メッセージ' : plainTextToSave,
             isAnonymous: isAnonymousPost,
           });
         }
@@ -3233,13 +3630,32 @@ export default function App() {
   ) => {
     if (checkNeedsLinkGuard()) return;
     if (!loginUser) return;
-    setIsStickerMenuOpen(false);
-    const msgId = generateSecureId('msg');
+    if (room.startsWith('dm_')) {
+      const dmPeer = resolveDmPeerId(room, loginUser.id);
+      if (dmPeer && isUserBlocked(blockedUsers, dmPeer, loginUser.id)) {
+        showToast('🚫 ブロック中のユーザーにはスタンプを送信できません（ブロック解除後に送信できます）');
+        return;
+      }
+    }
+    if (room.startsWith('pri_') && room !== 'private_rooms' && !getRoomPermissionsForUser(room).sendMessages) {
+      showToast('このプライベートルームではスタンプ送信が制限されています');
+      return;
+    }
+    const requiresE2ee = isE2eeRequiredRoom(room);
+    const isConfidentialRoom =
+      room.startsWith('dm_') || (room.startsWith('pri_') && room !== 'private_rooms');
     const dmMeta = await resolveDmParticipantsAsync(room);
     const aesKey = await deriveAesKeyForRoom(
       room,
       Array.isArray((dmMeta as any)?.participants) ? ((dmMeta as any).participants as string[]) : undefined
     );
+    if (requiresE2ee && !aesKey) {
+      showToast('🔒 暗号鍵が未準備のためスタンプ送信を中止しました');
+      return;
+    }
+
+    setIsStickerMenuOpen(false);
+    const msgId = generateSecureId('msg');
 
     const isImageData =
       typeof sticker === 'string' &&
@@ -3247,65 +3663,78 @@ export default function App() {
     let msgDoc: any;
     let decryptedEntry: { t?: string; img?: string; failed: boolean } | null = null;
 
-    if (isImageData) {
-      // Firestoreの100KB制限＆E2EE暗号化時のサイズ増加(約1.35倍)を確実にクリアするよう自動最適化
-      const maxPlainChars = aesKey ? 68000 : 94000;
-      const preparedSticker = sticker.startsWith('data:image/')
-        ? await compressStickerForLimit(sticker, maxPlainChars)
-        : sticker;
+    try {
+      if (isImageData) {
+        // Firestoreの100KB制限＆E2EE暗号化時のサイズ増加(約1.35倍)を確実にクリアするよう自動最適化
+        const maxPlainChars = aesKey ? 68000 : 94000;
+        const preparedSticker = sticker.startsWith('data:image/')
+          ? await compressStickerForLimit(sticker, maxPlainChars)
+          : sticker;
 
-      const markerText = opts?.isCustomEmoji
-        ? `__custom_emoji__:${opts.label || 'emoji'}`
-        : '__custom_sticker__';
-      const [encMarker, encImgRaw] = await Promise.all([
-        encryptTextWithinLimit(aesKey, markerText, room, 1000),
-        encryptImageWithinLimit(aesKey, preparedSticker, room, 99500),
-      ]);
+        const markerText = opts?.isCustomEmoji
+          ? `__custom_emoji__:${opts.label || 'emoji'}`
+          : '__custom_sticker__';
+        const [encMarker, encImgRaw] = await Promise.all([
+          encryptTextWithinLimit(aesKey, markerText, room, 1000, { failClosed: requiresE2ee }),
+          encryptImageWithinLimit(aesKey, preparedSticker, room, 99500, { failClosed: requiresE2ee }),
+        ]);
 
-      let finalImgValue = encImgRaw.value;
-      let finalImgEncrypted = encImgRaw.encrypted;
-      // 万一上限超過でnullになった場合はさらに軽量化して再圧縮
-      if (!finalImgValue && preparedSticker.startsWith('data:image/')) {
-        const ultraCompact = await compressStickerForLimit(preparedSticker, 48000);
-        const retryEnc = await encryptImageWithinLimit(aesKey, ultraCompact, room, 99500);
-        finalImgValue = retryEnc.value || (ultraCompact.length <= 99500 ? ultraCompact : null);
-        finalImgEncrypted = retryEnc.encrypted;
-      }
+        let finalImgValue = encImgRaw.value;
+        let finalImgEncrypted = encImgRaw.encrypted;
+        // 万一上限超過でnullになった場合はさらに軽量化して再圧縮
+        if (!finalImgValue && preparedSticker.startsWith('data:image/')) {
+          const ultraCompact = await compressStickerForLimit(preparedSticker, 48000);
+          const retryEnc = await encryptImageWithinLimit(aesKey, ultraCompact, room, 99500, {
+            failClosed: requiresE2ee,
+          });
+          finalImgValue = retryEnc.value || (!requiresE2ee && ultraCompact.length <= 99500 ? ultraCompact : null);
+          finalImgEncrypted = retryEnc.encrypted;
+        }
 
-      if (!finalImgValue) {
-        showToast('⚠️ スタンプ画像が大きすぎるため送信できませんでした');
-        return;
-      }
+        if (!finalImgValue || (requiresE2ee && (!encMarker.encrypted || !finalImgEncrypted))) {
+          showToast('🔒 スタンプ画像の暗号化またはサイズ最適化に失敗したため送信を中止しました');
+          return;
+        }
 
-      msgDoc = {
-        id: msgId,
-        roomId: room,
-        u: loginUser.id,
-        t: encMarker.value,
-        img: finalImgValue,
-        isSticker: true,
-        time: Date.now(),
-        isAnonymous: isAnonymousPost,
-        ...dmMeta,
-      };
-      if (encMarker.encrypted || finalImgEncrypted) {
-        decryptedEntry = { t: markerText, img: preparedSticker, failed: false };
+        msgDoc = {
+          id: msgId,
+          roomId: room,
+          u: loginUser.id,
+          t: encMarker.value,
+          img: finalImgValue,
+          isSticker: true,
+          time: Date.now(),
+          isAnonymous: isAnonymousPost,
+          ...dmMeta,
+        };
+        if (encMarker.encrypted || finalImgEncrypted) {
+          decryptedEntry = { t: markerText, img: preparedSticker, failed: false };
+        }
+      } else {
+        const encSticker = await encryptTextWithinLimit(aesKey, sticker, room, 1000, {
+          failClosed: requiresE2ee,
+        });
+        if (requiresE2ee && !encSticker.encrypted) {
+          showToast('🔒 スタンプのE2EE暗号化に失敗したため送信を中止しました');
+          return;
+        }
+        msgDoc = {
+          id: msgId,
+          roomId: room,
+          u: loginUser.id,
+          t: encSticker.value,
+          isSticker: true,
+          time: Date.now(),
+          isAnonymous: isAnonymousPost,
+          ...dmMeta,
+        };
+        if (encSticker.encrypted) {
+          decryptedEntry = { t: sticker, failed: false };
+        }
       }
-    } else {
-      const encSticker = await encryptTextWithinLimit(aesKey, sticker, room, 1000);
-      msgDoc = {
-        id: msgId,
-        roomId: room,
-        u: loginUser.id,
-        t: encSticker.value,
-        isSticker: true,
-        time: Date.now(),
-        isAnonymous: isAnonymousPost,
-        ...dmMeta,
-      };
-      if (encSticker.encrypted) {
-        decryptedEntry = { t: sticker, failed: false };
-      }
+    } catch (encErr: any) {
+      showToast(`🔒 ${encErr?.message || 'E2EE暗号化に失敗したためスタンプ送信を中止しました'}`);
+      return;
     }
 
     if (decryptedEntry) {
@@ -3322,7 +3751,10 @@ export default function App() {
 
     try { 
       await fb.setDoc(getDocRef('messages', msgDoc.id), msgDoc); 
-      triggerPushForMessage(msgDoc, opts?.isCustomEmoji ? 'カスタム絵文字を送信しました ✨' : 'スタンプを送信しました 🎨');
+      triggerPushForMessage(
+        msgDoc,
+        isConfidentialRoom ? undefined : opts?.isCustomEmoji ? 'カスタム絵文字を送信しました ✨' : 'スタンプを送信しました 🎨'
+      );
     } catch (e) { 
       console.warn("Firestore error on sticker send: using local state fallback", e);
     }
@@ -4008,11 +4440,24 @@ export default function App() {
     }
   };
 
+  const visibleInboxNotifications = useMemo(
+    () =>
+      inboxNotifications.filter(
+        (n) => !(!n?.isAnonymous && isUserBlocked(blockedUsers, n?.senderId, loginUser?.id))
+      ),
+    [inboxNotifications, blockedUsers, loginUser?.id]
+  );
+
+  const visibleSessionNotifications = useMemo(
+    () => notifications.filter((s) => !isUserBlocked(blockedUsers, s?.u, loginUser?.id)),
+    [notifications, blockedUsers, loginUser?.id]
+  );
+
   const unreadInboxCount =
-    inboxNotifications.filter((n) => !n.isRead).length +
-    notifications.filter((s) => {
+    visibleInboxNotifications.filter((n) => !n.isRead).length +
+    visibleSessionNotifications.filter((s) => {
       const rawSource = String(s?.id || '').replace(/^(msg_|tweet_)/, '');
-      return !inboxNotifications.some((n) => n.sourceId === rawSource);
+      return !visibleInboxNotifications.some((n) => n.sourceId === rawSource);
     }).length;
 
   const handleDeleteTweet = async (tweet: any) => {
@@ -4042,8 +4487,13 @@ export default function App() {
 
   const handleDeleteMessage = async (msg: any) => {
     if (!msg) return;
-    if (!isAdmin && msg.u !== loginUser?.id) {
-      showToast("削除は投稿者本人または管理者のみ実行できます");
+    const canDeleteByRoomPerm =
+      typeof msg.roomId === 'string' &&
+      msg.roomId.startsWith('pri_') &&
+      msg.roomId !== 'private_rooms' &&
+      getRoomPermissionsForUser(msg.roomId).deleteOthersMessages;
+    if (!isAdmin && msg.u !== loginUser?.id && !canDeleteByRoomPerm) {
+      showToast("削除は投稿者本人または削除権限のある管理者のみ実行できます");
       setConfirmDeleteTarget(null);
       return;
     }
@@ -4113,9 +4563,41 @@ export default function App() {
     }
   };
 
-  const handleSaveEditedPost = async () => {
+  const handleSaveEditedPost = async (bypassPolicyWarning: unknown = false) => {
     if (!editingPostTarget || !loginUser) return;
     if (checkNeedsLinkGuard()) return;
+    const skipPolicyWarn = bypassPolicyWarning === true;
+    const editCheckText =
+      editingPostTarget.kind === 'blog'
+        ? `${editBlogTitle.trim()}\n${editBlogContent.trim()}`
+        : sanitizeMessageText(editPostText).trim();
+    const editRoomId = editingPostTarget.kind === 'message' ? (editingPostTarget.item.roomId || room) : '';
+    const isEditConfidential =
+      editingPostTarget.kind === 'message' &&
+      (editRoomId.startsWith('dm_') || (editRoomId.startsWith('pri_') && editRoomId !== 'private_rooms'));
+    if (
+      editCheckText &&
+      !guardPolicyViolation(
+        editCheckText,
+        {
+          context:
+            editingPostTarget.kind === 'blog'
+              ? 'blog'
+              : editingPostTarget.kind === 'reply'
+                ? 'reply'
+                : editingPostTarget.kind === 'tweet'
+                  ? 'tweet'
+                  : 'message',
+          targetLabel: '編集内容',
+          isConfidential: isEditConfidential,
+          scopeKey: `edit:${editingPostTarget.kind}:${loginUser.id}`,
+          bypassWarning: skipPolicyWarn,
+        },
+        () => { void handleSaveEditedPost(true); }
+      )
+    ) {
+      return;
+    }
     const now = Date.now();
     setIsPending(true);
     try {
@@ -4129,11 +4611,24 @@ export default function App() {
         }
         const targetRoomId = msg.roomId || room;
         const participants = Array.isArray(msg.participants) ? msg.participants : undefined;
+        const requiresE2ee = isE2eeRequiredRoom(targetRoomId) || isE2eeText(msg.t);
         const aesKey = await deriveAesKeyForRoom(targetRoomId, participants);
+        if (requiresE2ee && cleanText && !aesKey) {
+          showToast('🔒 暗号鍵が未準備のため暗号化メッセージの編集を中止しました');
+          setIsPending(false);
+          return;
+        }
         let finalText = cleanText;
         let didEncrypt = false;
         if (aesKey && cleanText) {
-          const encRes = await encryptTextWithinLimit(aesKey, cleanText, targetRoomId, 1000);
+          const encRes = await encryptTextWithinLimit(aesKey, cleanText, targetRoomId, 1000, {
+            failClosed: requiresE2ee,
+          });
+          if (requiresE2ee && !encRes.encrypted) {
+            showToast('🔒 編集内容のE2EE暗号化に失敗したため保存を中止しました');
+            setIsPending(false);
+            return;
+          }
           finalText = encRes.value;
           didEncrypt = encRes.encrypted;
         }
@@ -4171,6 +4666,21 @@ export default function App() {
           await fb.upd(getDocRef('timeline', tweet.id), payloadWithEdited);
         } catch {
           await fb.upd(getDocRef('timeline', tweet.id), payloadCompat);
+        }
+        if (editPostVisibility !== (tweet.visibility || 'public')) {
+          try {
+            const relRepliesSnap = await fb.getDocs(
+              fb.query(getColRef('replies'), fb.where('tweetId', '==', tweet.id))
+            );
+            await Promise.all(
+              relRepliesSnap.docs.map((rd: any) =>
+                fb.upd(getDocRef('replies', rd.id), { tweetVisibility: editPostVisibility }).catch(() => {})
+              )
+            );
+          } catch {}
+          setAllReplies((prev) =>
+            prev.map((r) => (r.tweetId === tweet.id ? { ...r, tweetVisibility: editPostVisibility } : r))
+          );
         }
         const updatedTweets = tweets.map((tw) =>
           tw.id === tweet.id ? { ...tw, t: cleanText, visibility: editPostVisibility, editedAt: now } : tw
@@ -4257,8 +4767,9 @@ export default function App() {
     }
   };
 
-   const handlePostTweet = async (overrideText: any = null, isRT = false, rtImage: string | null = null) => {
+   const handlePostTweet = async (overrideText: any = null, isRT = false, rtImage: string | null = null, bypassPolicyWarning: unknown = false) => {
     if (checkNeedsLinkGuard()) return;
+    const skipPolicyWarn = bypassPolicyWarning === true;
     let textToPost = overrideText || tweetInput;
     if (!overrideText) {
       const tags = [...tweetHashtags];
@@ -4278,6 +4789,22 @@ export default function App() {
     textToPost = sanitizeMessageText(textToPost);
     if ((!textToPost.trim() && !selectedImage) || !loginUser) return;
     if (textToPost.length > 200) return showToast("文字数が多すぎます");
+    if (
+      textToPost.trim() &&
+      !isRT &&
+      !guardPolicyViolation(
+        textToPost,
+        {
+          context: 'tweet',
+          targetLabel: 'つぶやき投稿',
+          scopeKey: `tweet:${loginUser.id}`,
+          bypassWarning: skipPolicyWarn,
+        },
+        () => { void handlePostTweet(overrideText, isRT, rtImage, true); }
+      )
+    ) {
+      return;
+    }
     
     setIsPending(true); 
     const tweetId = generateSecureId('tweet');
@@ -5031,6 +5558,10 @@ export default function App() {
         showToast("この部屋はパブリックルームです。公開チャットから入出できます。");
         return;
       }
+      if (roomData.roomBans && typeof roomData.roomBans === 'object' && loginUser?.id && roomData.roomBans[loginUser.id]) {
+        showToast("このプライベートルームからBANされているため入室できません。");
+        return;
+      }
       if (roomData.passHash && typeof roomData.passHash === 'string') {
         const inputHash = pqHashSecret(joinPrivatePass.trim(), 'wasechat_room_v1');
         if (!joinPrivatePass.trim() || !constantTimeStringEqual(inputHash, roomData.passHash)) {
@@ -5090,6 +5621,10 @@ export default function App() {
       if (!roomData?.isPrivate) {
         setRoom(cleanId);
         setIsMobileSidebarOpen(false);
+        return;
+      }
+      if (roomData.roomBans && typeof roomData.roomBans === 'object' && roomData.roomBans[loginUser.id]) {
+        showToast("このプライベートルームからBANされているため招待リンクから入室できません。");
         return;
       }
       const uid = fb.auth.currentUser?.uid || currentUser?.uid || '';
@@ -5218,13 +5753,17 @@ export default function App() {
     showToast(`「${rName}」から退出しました`);
   };
 
-  const isUserPrivateRoomAdmin = (targetRoomId: string): boolean => {
+  const isPrivateRoomCreatorOrAdmin = (targetRoomId: string): boolean => {
     if (!loginUser?.id || !targetRoomId || !targetRoomId.startsWith('pri_') || targetRoomId === 'private_rooms') {
       return false;
     }
     const roomData = allRoomsList.find((r) => r && r.id === targetRoomId);
     if (!roomData) return false;
     return roomData.creator === loginUser.id || isAdmin;
+  };
+
+  const isUserPrivateRoomAdmin = (targetRoomId: string): boolean => {
+    return isPrivateRoomCreatorOrAdmin(targetRoomId);
   };
 
   // グループロール（プライベートルーム内だけで表示されるカスタムロール）
@@ -5235,23 +5774,129 @@ export default function App() {
     return roomData.groupRoles as GroupRolesMap;
   };
 
+  const getRoomCustomRoles = (targetRoomId: string): CustomRolesMap => {
+    if (!targetRoomId || !targetRoomId.startsWith('pri_') || targetRoomId === 'private_rooms') return {};
+    const roomData = allRoomsList.find((r) => r && r.id === targetRoomId);
+    if (!roomData || !roomData.customRoles || typeof roomData.customRoles !== 'object') return {};
+    return sanitizeCustomRoomRoles(roomData.customRoles);
+  };
+
+  const getRoomBansMap = (targetRoomId: string): Record<string, any> => {
+    if (!targetRoomId || !targetRoomId.startsWith('pri_') || targetRoomId === 'private_rooms') return {};
+    const roomData = allRoomsList.find((r) => r && r.id === targetRoomId);
+    if (!roomData || !roomData.roomBans || typeof roomData.roomBans !== 'object' || Array.isArray(roomData.roomBans)) {
+      return {};
+    }
+    return roomData.roomBans as Record<string, any>;
+  };
+
+  const getRoomPermissionsForUser = (targetRoomId: string, userId = loginUser?.id): RoomPermissions => {
+    const isPrivate = Boolean(targetRoomId && targetRoomId.startsWith('pri_') && targetRoomId !== 'private_rooms');
+    const roomData = isPrivate ? allRoomsList.find((r) => r && r.id === targetRoomId) : undefined;
+    const targetIsGlobalAdmin = userId === loginUser?.id ? isAdmin : Boolean(dbUsers?.[userId || '']?.isAdmin);
+    return resolveMemberRoomPermissions({
+      roomData,
+      userId,
+      isGlobalAdmin: targetIsGlobalAdmin,
+      isPrivateRoom: isPrivate,
+    });
+  };
+
+  const buildRoomPermissionUids = (
+    roomData: any,
+    nextGroupRoles: GroupRolesMap,
+    nextCustomRoles: CustomRolesMap,
+    nextRoomBans: Record<string, any> = roomData?.roomBans || {}
+  ) => {
+    const permSets: Record<string, Set<string>> = {};
+    for (const item of ROOM_PERMISSION_ITEMS) {
+      permSets[item.key] = new Set<string>();
+    }
+    const readOnlySet = new Set<string>();
+    const members: string[] = Array.isArray(roomData?.members) ? roomData.members : [];
+    const syntheticRoom = {
+      ...roomData,
+      groupRoles: nextGroupRoles,
+      customRoles: nextCustomRoles,
+      roomBans: nextRoomBans,
+    };
+
+    for (const memberId of members) {
+      if (!memberId || memberId === roomData?.creator) continue;
+      if (nextRoomBans && nextRoomBans[memberId]) continue;
+      const memberPerms = resolveMemberRoomPermissions({
+        roomData: syntheticRoom,
+        userId: memberId,
+        isGlobalAdmin: false,
+        isPrivateRoom: true,
+      });
+      const uids = resolveUserUids(memberId);
+      for (const uid of uids) {
+        if (!uid) continue;
+        for (const item of ROOM_PERMISSION_ITEMS) {
+          if (memberPerms[item.key]) {
+            permSets[item.key].add(uid);
+          }
+        }
+        if (!memberPerms.sendMessages) {
+          readOnlySet.add(uid);
+        }
+      }
+    }
+
+    const permUids: Record<string, string[]> = {};
+    for (const item of ROOM_PERMISSION_ITEMS) {
+      permUids[item.key] = Array.from(permSets[item.key]).slice(0, 200);
+    }
+    const readOnlyUids = Array.from(readOnlySet).slice(0, 200);
+    return { permUids, readOnlyUids };
+  };
+
   const handleSaveGroupRole = async (
     targetRoomId: string,
     memberId: string,
-    label: string,
-    color: GroupRoleColor
+    role: GroupRoleBadge
   ) => {
-    if (!loginUser?.id || !isUserPrivateRoomAdmin(targetRoomId) || !memberId) return;
-    const cleanLabel = sanitizeMessageText(label).trim().slice(0, 16);
+    if (!loginUser?.id || !targetRoomId.startsWith('pri_') || !memberId) return;
+    if (!getRoomPermissionsForUser(targetRoomId).manageRoles) {
+      showToast('⚠️ 役職・カスタム権限を管理する権限がありません');
+      return;
+    }
+    const roomData = allRoomsList.find((r) => r && r.id === targetRoomId);
+    if (roomData?.creator === memberId) {
+      showToast('⚠️ グループ作成者の権限は変更できません');
+      return;
+    }
+    const cleanLabel = sanitizeMessageText(role.label || '').trim().slice(0, 16);
     if (!cleanLabel) return;
-    const currentRoles = { ...getRoomGroupRoles(targetRoomId) };
-    currentRoles[memberId] = { label: cleanLabel, color };
+    const customRolesMap = getRoomCustomRoles(targetRoomId);
+    const matchedCustomRole =
+      role.customRoleId && customRolesMap[role.customRoleId] ? customRolesMap[role.customRoleId] : undefined;
+    const fallbackPerms = matchedCustomRole
+      ? matchedCustomRole.permissions
+      : resolvePresetPermissions(role.level, cleanLabel);
+    const sanitizedPerms = sanitizeRoomPermissions(role.permissions, fallbackPerms);
+    const nextBadge: GroupRoleBadge = {
+      label: cleanLabel,
+      color: role.color || 'purple',
+      level: role.level || 'custom',
+      ...(matchedCustomRole ? { customRoleId: matchedCustomRole.id } : {}),
+      permissions: sanitizedPerms,
+    };
+    const currentRoles = { ...getRoomGroupRoles(targetRoomId), [memberId]: nextBadge };
+    const { permUids, readOnlyUids } = buildRoomPermissionUids(roomData, currentRoles, customRolesMap);
     try {
-      await fb.upd(getDocRef('rooms', targetRoomId), { groupRoles: currentRoles });
+      await fb.upd(getDocRef('rooms', targetRoomId), {
+        groupRoles: currentRoles,
+        permUids,
+        readOnlyUids,
+      });
       setAllRoomsList((prev) =>
-        prev.map((r) => (r?.id === targetRoomId ? { ...r, groupRoles: currentRoles } : r))
+        prev.map((r) =>
+          r?.id === targetRoomId ? { ...r, groupRoles: currentRoles, permUids, readOnlyUids } : r
+        )
       );
-      showToast(`🏷️ @${memberId} にグループロール「${cleanLabel}」を設定しました`);
+      showToast(`🏷️ @${memberId} の権限・ロール「${cleanLabel}」を保存しました`);
     } catch (e) {
       console.error('Failed to save group role:', e);
       showToast('⚠️ グループロールの保存に失敗しました');
@@ -5259,19 +5904,326 @@ export default function App() {
   };
 
   const handleRemoveGroupRole = async (targetRoomId: string, memberId: string) => {
-    if (!loginUser?.id || !isUserPrivateRoomAdmin(targetRoomId) || !memberId) return;
+    if (!loginUser?.id || !targetRoomId.startsWith('pri_') || !memberId) return;
+    if (!getRoomPermissionsForUser(targetRoomId).manageRoles) {
+      showToast('⚠️ 役職・カスタム権限を管理する権限がありません');
+      return;
+    }
+    const roomData = allRoomsList.find((r) => r && r.id === targetRoomId);
+    const customRolesMap = getRoomCustomRoles(targetRoomId);
     const currentRoles = { ...getRoomGroupRoles(targetRoomId) };
     delete currentRoles[memberId];
+    const { permUids, readOnlyUids } = buildRoomPermissionUids(roomData, currentRoles, customRolesMap);
     try {
-      await fb.upd(getDocRef('rooms', targetRoomId), { groupRoles: currentRoles });
+      await fb.upd(getDocRef('rooms', targetRoomId), {
+        groupRoles: currentRoles,
+        permUids,
+        readOnlyUids,
+      });
       setAllRoomsList((prev) =>
-        prev.map((r) => (r?.id === targetRoomId ? { ...r, groupRoles: currentRoles } : r))
+        prev.map((r) =>
+          r?.id === targetRoomId ? { ...r, groupRoles: currentRoles, permUids, readOnlyUids } : r
+        )
       );
       showToast(`🏷️ @${memberId} のグループロールを解除しました`);
     } catch (e) {
       console.error('Failed to remove group role:', e);
       showToast('⚠️ グループロールの解除に失敗しました');
     }
+  };
+
+  const handleSaveCustomRoomRole = async (targetRoomId: string, role: CustomRoomRole) => {
+    if (!loginUser?.id || !targetRoomId.startsWith('pri_') || !role?.id) return;
+    if (!getRoomPermissionsForUser(targetRoomId).manageRoles) {
+      showToast('⚠️ カスタムロールを編集する権限がありません');
+      return;
+    }
+    const roomData = allRoomsList.find((r) => r && r.id === targetRoomId);
+    const cleanLabel = sanitizeMessageText(role.label || '').trim().slice(0, 16);
+    if (!cleanLabel) {
+      showToast('ロール名を入力してください');
+      return;
+    }
+    const currentCustomRoles = getRoomCustomRoles(targetRoomId);
+    const nextCustomRoles = sanitizeCustomRoomRoles({
+      ...currentCustomRoles,
+      [role.id]: {
+        ...role,
+        label: cleanLabel,
+        updatedAt: Date.now(),
+      },
+    });
+    const currentGroupRoles = { ...getRoomGroupRoles(targetRoomId) };
+    const updatedRoleObj = nextCustomRoles[role.id];
+    if (updatedRoleObj) {
+      for (const [mId, badge] of Object.entries(currentGroupRoles)) {
+        if (badge?.customRoleId === role.id) {
+          currentGroupRoles[mId] = {
+            ...badge,
+            label: updatedRoleObj.label,
+            color: updatedRoleObj.color,
+            permissions: { ...updatedRoleObj.permissions },
+          };
+        }
+      }
+    }
+    const { permUids, readOnlyUids } = buildRoomPermissionUids(roomData, currentGroupRoles, nextCustomRoles);
+    try {
+      await fb.upd(getDocRef('rooms', targetRoomId), {
+        customRoles: nextCustomRoles,
+        groupRoles: currentGroupRoles,
+        permUids,
+        readOnlyUids,
+      });
+      setAllRoomsList((prev) =>
+        prev.map((r) =>
+          r?.id === targetRoomId
+            ? { ...r, customRoles: nextCustomRoles, groupRoles: currentGroupRoles, permUids, readOnlyUids }
+            : r
+        )
+      );
+      showToast(`🛡️ カスタムロール「${cleanLabel}」を保存しました`);
+    } catch (e) {
+      console.error('Failed to save custom room role:', e);
+      showToast('⚠️ カスタムロールの保存に失敗しました');
+    }
+  };
+
+  const handleDeleteCustomRoomRole = async (targetRoomId: string, roleId: string) => {
+    if (!loginUser?.id || !targetRoomId.startsWith('pri_') || !roleId) return;
+    if (!getRoomPermissionsForUser(targetRoomId).manageRoles) {
+      showToast('⚠️ カスタムロールを削除する権限がありません');
+      return;
+    }
+    const roomData = allRoomsList.find((r) => r && r.id === targetRoomId);
+    const nextCustomRoles = { ...getRoomCustomRoles(targetRoomId) };
+    const deletedLabel = nextCustomRoles[roleId]?.label || roleId;
+    delete nextCustomRoles[roleId];
+    const currentGroupRoles = { ...getRoomGroupRoles(targetRoomId) };
+    for (const [mId, badge] of Object.entries(currentGroupRoles)) {
+      if (badge?.customRoleId === roleId) {
+        const nextBadge = { ...badge };
+        delete nextBadge.customRoleId;
+        currentGroupRoles[mId] = nextBadge;
+      }
+    }
+    const { permUids, readOnlyUids } = buildRoomPermissionUids(roomData, currentGroupRoles, nextCustomRoles);
+    try {
+      await fb.upd(getDocRef('rooms', targetRoomId), {
+        customRoles: nextCustomRoles,
+        groupRoles: currentGroupRoles,
+        permUids,
+        readOnlyUids,
+      });
+      setAllRoomsList((prev) =>
+        prev.map((r) =>
+          r?.id === targetRoomId
+            ? { ...r, customRoles: nextCustomRoles, groupRoles: currentGroupRoles, permUids, readOnlyUids }
+            : r
+        )
+      );
+      showToast(`🗑️ カスタムロール「${deletedLabel}」を削除しました`);
+    } catch (e) {
+      console.error('Failed to delete custom room role:', e);
+      showToast('⚠️ カスタムロールの削除に失敗しました');
+    }
+  };
+
+  const handleKickPrivateRoomMember = async (targetRoomId: string, memberId: string) => {
+    if (!loginUser?.id || !targetRoomId.startsWith('pri_') || !memberId) return;
+    if (!getRoomPermissionsForUser(targetRoomId).kickOrBanMembers) {
+      showToast('⚠️ メンバーを追放する権限がありません');
+      return;
+    }
+    const roomData = allRoomsList.find((r) => r && r.id === targetRoomId);
+    if (!roomData) return;
+    if (roomData.creator === memberId || memberId === loginUser.id) {
+      showToast('⚠️ ルーム作成者や自分自身は追放できません');
+      return;
+    }
+    const curMembers: string[] = Array.isArray(roomData.members) ? roomData.members : [];
+    const nextMembers = curMembers.filter((m) => m !== memberId);
+    const targetUidSet = new Set(resolveUserUids(memberId));
+    const remainingUidSet = new Set<string>();
+    for (const m of nextMembers) {
+      for (const u of resolveUserUids(m)) remainingUidSet.add(u);
+    }
+    const curMemberUids: string[] = Array.isArray(roomData.memberUids) ? roomData.memberUids : [];
+    const nextMemberUids = curMemberUids.filter((uid) => !targetUidSet.has(uid) || remainingUidSet.has(uid));
+    const nextGroupRoles = { ...getRoomGroupRoles(targetRoomId) };
+    delete nextGroupRoles[memberId];
+    const customRolesMap = getRoomCustomRoles(targetRoomId);
+    const nextRoomData = { ...roomData, members: nextMembers, memberUids: nextMemberUids };
+    const { permUids, readOnlyUids } = buildRoomPermissionUids(nextRoomData, nextGroupRoles, customRolesMap);
+    try {
+      await fb.upd(getDocRef('rooms', targetRoomId), {
+        members: nextMembers,
+        memberUids: nextMemberUids,
+        groupRoles: nextGroupRoles,
+        permUids,
+        readOnlyUids,
+      });
+      setAllRoomsList((prev) =>
+        prev.map((r) =>
+          r?.id === targetRoomId
+            ? {
+                ...r,
+                members: nextMembers,
+                memberUids: nextMemberUids,
+                groupRoles: nextGroupRoles,
+                permUids,
+                readOnlyUids,
+              }
+            : r
+        )
+      );
+      showToast(`👢 @${memberId} をルームから退室させました`);
+    } catch (e) {
+      console.error('Failed to kick member:', e);
+      showToast('⚠️ メンバーの退室処理に失敗しました');
+    }
+  };
+
+  const handleTogglePrivateRoomBan = async (
+    targetRoomId: string,
+    memberId: string,
+    shouldBan: boolean
+  ) => {
+    if (!loginUser?.id || !targetRoomId.startsWith('pri_') || !memberId) return;
+    if (!getRoomPermissionsForUser(targetRoomId).kickOrBanMembers) {
+      showToast('⚠️ メンバーをルームBANする権限がありません');
+      return;
+    }
+    const roomData = allRoomsList.find((r) => r && r.id === targetRoomId);
+    if (!roomData) return;
+    if (shouldBan && (roomData.creator === memberId || memberId === loginUser.id)) {
+      showToast('⚠️ ルーム作成者や自分自身はルームBANできません');
+      return;
+    }
+    const nextRoomBans = { ...getRoomBansMap(targetRoomId) };
+    if (shouldBan) {
+      nextRoomBans[memberId] = { bannedAt: Date.now(), bannedBy: loginUser.id };
+    } else {
+      delete nextRoomBans[memberId];
+    }
+    const curMembers: string[] = Array.isArray(roomData.members) ? roomData.members : [];
+    const nextMembers = shouldBan ? curMembers.filter((m) => m !== memberId) : curMembers;
+    let nextMemberUids: string[] = Array.isArray(roomData.memberUids) ? roomData.memberUids : [];
+    if (shouldBan) {
+      const targetUidSet = new Set(resolveUserUids(memberId));
+      const remainingUidSet = new Set<string>();
+      for (const m of nextMembers) {
+        for (const u of resolveUserUids(m)) remainingUidSet.add(u);
+      }
+      nextMemberUids = nextMemberUids.filter((uid) => !targetUidSet.has(uid) || remainingUidSet.has(uid));
+    }
+    const nextGroupRoles = { ...getRoomGroupRoles(targetRoomId) };
+    if (shouldBan) delete nextGroupRoles[memberId];
+    const customRolesMap = getRoomCustomRoles(targetRoomId);
+    const nextRoomData = { ...roomData, members: nextMembers, memberUids: nextMemberUids };
+    const { permUids, readOnlyUids } = buildRoomPermissionUids(
+      nextRoomData,
+      nextGroupRoles,
+      customRolesMap,
+      nextRoomBans
+    );
+    try {
+      await fb.upd(getDocRef('rooms', targetRoomId), {
+        members: nextMembers,
+        memberUids: nextMemberUids,
+        roomBans: nextRoomBans,
+        groupRoles: nextGroupRoles,
+        permUids,
+        readOnlyUids,
+      });
+      setAllRoomsList((prev) =>
+        prev.map((r) =>
+          r?.id === targetRoomId
+            ? {
+                ...r,
+                members: nextMembers,
+                memberUids: nextMemberUids,
+                roomBans: nextRoomBans,
+                groupRoles: nextGroupRoles,
+                permUids,
+                readOnlyUids,
+              }
+            : r
+        )
+      );
+      showToast(
+        shouldBan
+          ? `🚫 @${memberId} をこのルームからBANしました`
+          : `✅ @${memberId} のルームBANを解除しました`
+      );
+    } catch (e) {
+      console.error('Failed to update room ban:', e);
+      showToast('⚠️ ルームBANの更新に失敗しました');
+    }
+  };
+
+  // LINE風の個人ユーザーブロック（自分の画面からのみ対象ユーザーの投稿・チャット・通知を非表示にする）
+  const handleToggleBlockUser = async (
+    targetId: string,
+    shouldBlock?: boolean,
+    reason?: string
+  ): Promise<boolean> => {
+    if (!loginUser?.id) return false;
+    const cleanId = String(targetId || '').trim().replace(/^@+/, '');
+    if (!cleanId || cleanId === 'anon') return false;
+    if (cleanId === loginUser.id) {
+      showToast('自分自身をブロックすることはできません');
+      return false;
+    }
+    if (!/^[a-zA-Z0-9_\-]{1,48}$/.test(cleanId)) {
+      showToast('ユーザーIDの形式が正しくありません');
+      return false;
+    }
+    const currentlyBlocked = Boolean(blockedUsers[cleanId]);
+    const targetState = typeof shouldBlock === 'boolean' ? shouldBlock : !currentlyBlocked;
+    const nextMap: BlockedUsersMap = { ...blockedUsers };
+    const now = Date.now();
+    if (targetState) {
+      if (!nextMap[cleanId] && Object.keys(nextMap).length >= MAX_BLOCKED_USERS) {
+        showToast(`ブロック上限（${MAX_BLOCKED_USERS}人）に達しています`);
+        return false;
+      }
+      nextMap[cleanId] = {
+        blockedAt: now,
+        ...(reason && reason.trim() ? { reason: reason.trim().slice(0, 120) } : {}),
+      };
+    } else {
+      delete nextMap[cleanId];
+    }
+
+    lastLocalBlockMutationAtRef.current = now;
+    blockedUsersRef.current = nextMap;
+    setBlockedUsers(nextMap);
+    saveBlockedUsersLocal(safeStorage, loginUser.id, nextMap);
+    setLoginUser((prev: any) => (prev ? { ...prev, blockedUsers: nextMap, updatedAt: now } : prev));
+
+    if (isDbReady && ensureUidOwnershipForWrite('ブロック設定')) {
+      try {
+        await fb.setDoc(
+          getDocRef('users_private', loginUser.id),
+          {
+            id: loginUser.id,
+            blockedUsers: nextMap,
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+      } catch (err) {
+        console.warn('Failed to persist blockedUsers to users_private (local fallback active):', err);
+      }
+    }
+
+    showToast(
+      targetState
+        ? `🚫 @${cleanId} をブロックしました（投稿・メッセージ・通知を自分の画面から非表示）`
+        : `✅ @${cleanId} のブロックを解除しました`
+    );
+    return true;
   };
 
   // グループ管理者（作成者）によるプライベートルーム完全削除（Firestoreのメッセージ＆ルーム本体を削除）
@@ -5370,9 +6322,20 @@ export default function App() {
     prevExistingPriRoomsRef.current = currentPriIds;
   }, [allRoomsList, room]);
 
-  const handlePostStory = async () => {
+  const handlePostStory = async (bypassPolicyWarning: unknown = false) => {
+    const skipPolicyWarn = bypassPolicyWarning === true;
     if (!storyInput.trim() && !storyImage) {
       showToast("テキストまたは画像を入力してください");
+      return;
+    }
+    if (
+      storyInput.trim() &&
+      !guardPolicyViolation(
+        storyInput.trim(),
+        { context: 'story', targetLabel: 'ストーリー投稿', bypassWarning: skipPolicyWarn },
+        () => { void handlePostStory(true); }
+      )
+    ) {
       return;
     }
     if (await checkBanStatus(loginUser.id)) return setLoginUser(null);
@@ -5430,7 +6393,16 @@ export default function App() {
       showToast("ユーザーIDの形式が正しくありません（半角英数字・_・- のみ）");
       return false;
     }
-    if (ADMIN_USERS.includes(cleanId)) {
+    const targetUserRecord = dbUsers[cleanId];
+    const targetAuthUids = Array.from(
+      new Set([targetUserRecord?.authUid, ...(Array.isArray(targetUserRecord?.authUids) ? targetUserRecord.authUids : [])].filter(Boolean))
+    );
+    const isTargetAdmin =
+      cleanId === loginUser?.id ||
+      adminRecords.some((a) => targetAuthUids.includes(a.id) || a.userId === cleanId) ||
+      targetUserRecord?.isAdmin === true ||
+      targetUserRecord?.role === 'admin';
+    if (isBan && isTargetAdmin) {
       showToast("管理者をBANすることはできません！");
       return false;
     }
@@ -5711,6 +6683,7 @@ export default function App() {
     return sortedDbTweets.filter((t) => {
       if (!t) return false;
       if (deletedDocIdSet.has(t.id)) return false;
+      if (!t.isAnonymous && isUserBlocked(blockedUsers, t.u, loginUser?.id)) return false;
       if (!canViewTweet(t, loginUser?.id, dbUsers)) return false;
       if (timelineTab === 'following' && !(t.u === loginUser?.id || myFollowingSet.has(t.u))) return false;
       if (timelineTab === 'recommended' && !(t.likes && Object.keys(t.likes).length > 0)) return false;
@@ -5722,12 +6695,13 @@ export default function App() {
       }
       return true;
     });
-  }, [sortedDbTweets, deletedDocIdSet, loginUser?.id, dbUsers, timelineTab, myFollowingList, selectedHashTag, timelineSearchQuery]);
+  }, [sortedDbTweets, deletedDocIdSet, loginUser?.id, dbUsers, blockedUsers, timelineTab, myFollowingList, selectedHashTag, timelineSearchQuery]);
 
   const repliesByTweetId = useMemo(() => {
     const map = new Map<string, any[]>();
     for (const r of allReplies) {
       if (!r || !r.tweetId || deletedDocIdSet.has(r.id)) continue;
+      if (!r.isAnonymous && isUserBlocked(blockedUsers, r.u, loginUser?.id)) continue;
       let arr = map.get(r.tweetId);
       if (!arr) {
         arr = [];
@@ -5737,7 +6711,7 @@ export default function App() {
     }
     map.forEach((arr) => arr.sort((a, b) => (a.time || 0) - (b.time || 0)));
     return map;
-  }, [allReplies, deletedDocIdSet]);
+  }, [allReplies, deletedDocIdSet, blockedUsers, loginUser?.id]);
 
   const renderTextWithLinksAndTags = useCallback(
     (text: string, inverse: boolean = false) =>
@@ -5795,11 +6769,35 @@ export default function App() {
     }
   };
 
-  const handleSubmitTweetReply = async (t: any, tr: string) => {
+  const handleSubmitTweetReply = async (t: any, tr: string, bypassPolicyWarning: unknown = false) => {
     if (!tr || !loginUser) return;
+    const skipPolicyWarn = bypassPolicyWarning === true;
+    if (
+      !guardPolicyViolation(
+        tr,
+        {
+          context: 'reply',
+          targetLabel: 'つぶやき返信',
+          scopeKey: `reply:${t.id}:${loginUser.id}`,
+          bypassWarning: skipPolicyWarn,
+        },
+        () => { void handleSubmitTweetReply(t, tr, true); }
+      )
+    ) {
+      return;
+    }
     const replyKey = await deriveSharedScopeAesKey('replies');
     const encReply = await encryptTextWithinLimit(replyKey, tr, 'replies', 500);
-    const replyDoc = { id: generateSecureId('reply'), tweetId: t.id, u: loginUser.id, t: encReply.value, time: Date.now() };
+    const parentVisibility = t.visibility || getEffectiveTweetVisibility(t, dbUsers) || 'public';
+    const replyDoc = {
+      id: generateSecureId('reply'),
+      tweetId: t.id,
+      tweetVisibility: parentVisibility,
+      tweetAuthor: t.u,
+      u: loginUser.id,
+      t: encReply.value,
+      time: Date.now(),
+    };
     try {
       await fb.setDoc(getDocRef('replies', replyDoc.id), replyDoc);
       const mentionedIds = extractMentionUserIds(tr);
@@ -5834,6 +6832,10 @@ export default function App() {
   };
 
   const handleUnpinRoomMsg = async (msg: any) => {
+    if (msg?.roomId?.startsWith('pri_') && !getRoomPermissionsForUser(msg.roomId).pinMessages) {
+      showToast('⚠️ メッセージの固定解除権限がありません');
+      return;
+    }
     try {
       await fb.upd(getDocRef('messages', msg.id), { isPinned: false });
       showToast('メッセージの固定を解除しました');
@@ -5903,6 +6905,7 @@ export default function App() {
         existingBookmark={findExistingBookmark('tweet', t.id)}
         onSaveOrOpenBookmark={(target) => handleSaveOrOpenBookmark('tweet', target)}
         onSubmitReply={handleSubmitTweetReply}
+        onBlockUser={(userId) => { void handleToggleBlockUser(userId, true); }}
       />
     );
   };
@@ -6178,6 +7181,39 @@ export default function App() {
     handleImportE2eeBackup,
     onOpenBugReport: () => setIsBugReportModalOpen(true),
     onOpenPolicyDoc: (doc: 'terms' | 'privacy') => setActivePolicyDoc(doc),
+    blockedUsersMap: blockedUsers,
+    onUnblockUser: (uid: string) => { void handleToggleBlockUser(uid, false); },
+    qaWorkspaceConfig,
+    onSubmitQaQuestion: async (payload: { email: string; category: string; questionBody: string }) => {
+      const cleanBody = String(payload.questionBody || '').trim();
+      if (!cleanBody) {
+        showToast('質問内容を入力してください');
+        return false;
+      }
+      if (loginUser?.id && !ensureUidOwnershipForWrite('質問の送信')) {
+        return false;
+      }
+      const reporterId = loginUser?.id || 'anon';
+      const nowTs = Date.now();
+      const qaDocId = `${QA_QUESTION_DOC_PREFIX}${nowTs}_${Math.random().toString(36).slice(2, 6)}`;
+      try {
+        await fb.setDoc(getDocRef('bugs', qaDocId), {
+          u: reporterId,
+          t: formatQaBugPayload({
+            email: payload.email,
+            category: payload.category,
+            questionBody: cleanBody,
+          }),
+          status: 'Open',
+          time: nowTs,
+        });
+        showToast('質問を送信しました！運営管理者へ共有されます');
+        return true;
+      } catch (err: any) {
+        showToast(formatFirestoreWriteError(err, '質問の送信に失敗しました'));
+        return false;
+      }
+    },
     notificationTestSection: notificationTestNode,
   };
 
@@ -6348,6 +7384,7 @@ export default function App() {
               renderAvatarBox={renderAvatarBox}
               renderTextWithLinksAndTags={renderTextWithLinksAndTags}
               renderTweetCard={renderTweetCard}
+              blockedUsers={blockedUsers}
             />
             </Suspense>
           )}
@@ -6359,6 +7396,7 @@ export default function App() {
                 deletedDocIds={deletedDocIds}
                 loginUser={loginUser}
                 dbUsers={dbUsers}
+                blockedUsers={blockedUsers}
                 lowDataMode={lowDataMode}
                 revealedImageIds={revealedImageIds}
                 setRevealedImageIds={setRevealedImageIds}
@@ -6472,6 +7510,15 @@ export default function App() {
               input={input}
               setInput={setInput}
               handleSendMessage={handleSendMessage}
+              blockedDmPartnerId={(() => {
+                if (!room.startsWith('dm_')) return null;
+                const peer = resolveDmPeerId(room, loginUser?.id);
+                return peer && isUserBlocked(blockedUsers, peer, loginUser?.id) ? peer : null;
+              })()}
+              onUnblockDmPartner={(partnerId) => { void handleToggleBlockUser(partnerId, false); }}
+              canSendMessages={room.startsWith('pri_') ? getRoomPermissionsForUser(room).sendMessages : true}
+              canInviteMembers={room.startsWith('pri_') ? getRoomPermissionsForUser(room).inviteMembers : true}
+              canPinMessages={room.startsWith('pri_') ? getRoomPermissionsForUser(room).pinMessages : true}
             />
             </Suspense>
           )}
@@ -6559,6 +7606,7 @@ export default function App() {
                 }
                 onFilterByTag={(tag) => setBlogSearchQuery(tag)}
                 onOpenUserProfile={(uid) => setProfileTarget(uid)}
+                blockedUsers={blockedUsers}
               />
             </Suspense>
           )}
@@ -6622,6 +7670,7 @@ export default function App() {
               <WaseStickerMaker
                 loginUser={loginUser}
                 setLoginUser={setLoginUser}
+                isAdminUser={isAdmin}
                 theme={theme}
                 setTheme={setTheme}
                 showToast={showToast}
@@ -6705,6 +7754,7 @@ export default function App() {
                 onOpenScheduledModal={() => setIsScheduledModalOpen(true)}
                 e2eeNeedsRestore={e2eeAutoSyncStatus === 'needs_passphrase'}
                 onOpenE2eeRestore={() => setRoom('settings_page')}
+                blockedUsers={blockedUsers}
               />
             </Suspense>
           )}
@@ -6714,6 +7764,12 @@ export default function App() {
               <AdminControlPanel
                 appId={appId}
                 adminUsers={ADMIN_USERS}
+                isCurrentAdmin={isAdmin}
+                currentFbUid={currentFbUid}
+                currentAuthEmail={currentUser?.email || ''}
+                adminRecords={adminRecords}
+                qaWorkspaceConfig={qaWorkspaceConfig}
+                onConfigUpdated={setQaWorkspaceConfig}
                 styles={styles}
                 dbUsers={dbUsers}
                 tweetsCount={tweets.length}
@@ -6722,6 +7778,34 @@ export default function App() {
                 allRoomsList={allRoomsList}
                 reports={reports}
                 bugs={bugs}
+                tweets={tweets}
+                allMessages={allMessages}
+                allReplies={allReplies}
+                blogs={blogs}
+                onDeleteFlaggedContent={async (kind: PolicyScanFinding['kind'], id: string) => {
+                  if (kind === 'tweet') {
+                    const target = tweets.find((tw) => tw.id === id) || { id, u: '' };
+                    await handleDeleteTweet(target);
+                  } else if (kind === 'message') {
+                    const target = allMessages.find((m) => m.id === id) || { id, u: '' };
+                    await handleDeleteMessage(target);
+                  } else if (kind === 'reply') {
+                    const target = allReplies.find((rp) => rp.id === id) || { id, u: '' };
+                    await handleDeleteReply(target);
+                  } else if (kind === 'blog') {
+                    setIsPending(true);
+                    try {
+                      await fb.del(getDocRef('blogs', id));
+                      markDocDeleted(id);
+                      setBlogs((prev) => prev.filter((b) => b.id !== id));
+                      showToast('ブログをFirestoreから完全に削除しました 🗑️');
+                    } catch (err: any) {
+                      showToast('削除に失敗しました: ' + (err?.message || '権限エラー'));
+                    } finally {
+                      setIsPending(false);
+                    }
+                  }
+                }}
                 loginUser={loginUser}
                 isPending={isPending}
                 setIsPending={setIsPending}
@@ -6984,8 +8068,8 @@ export default function App() {
           zoomedImage={zoomedImage}
           notificationsOpen={notificationsOpen}
           setNotificationsOpen={setNotificationsOpen}
-          inboxNotifications={inboxNotifications}
-          notifications={notifications}
+          inboxNotifications={visibleInboxNotifications}
+          notifications={visibleSessionNotifications}
           handleMarkInboxNotificationRead={handleMarkInboxNotificationRead}
           handleMarkAllInboxNotificationsRead={handleMarkAllInboxNotificationsRead}
           handleClearAllInboxNotifications={handleClearAllInboxNotifications}
@@ -6994,6 +8078,8 @@ export default function App() {
           handleUpdateTweetVisibility={handleUpdateTweetVisibility}
           isSettingsOpen={isSettingsOpen}
           setIsSettingsOpen={setIsSettingsOpen}
+          policyViolationModal={policyViolationModal}
+          setPolicyViolationModal={setPolicyViolationModal}
           confirmTweetDeleteTarget={confirmTweetDeleteTarget}
           setConfirmTweetDeleteTarget={setConfirmTweetDeleteTarget}
           handleDeleteTweet={handleDeleteTweet}
@@ -7095,12 +8181,23 @@ export default function App() {
           handleHideRoom={handleHideRoom}
           handleDeleteChatLocal={handleDeleteChatLocal}
           isUserPrivateRoomAdmin={isUserPrivateRoomAdmin}
+          isPrivateRoomCreatorOrAdmin={isPrivateRoomCreatorOrAdmin}
+          getRoomPermissionsForUser={getRoomPermissionsForUser}
+          getRoomCustomRoles={getRoomCustomRoles}
+          getRoomBansMap={getRoomBansMap}
           isDeletingPrivateRoom={isDeletingPrivateRoom}
           handleDeletePrivateRoomPermanently={handleDeletePrivateRoomPermanently}
           currentRoomMembersInfo={currentRoomMembersInfo}
           getRoomGroupRoles={getRoomGroupRoles}
           handleSaveGroupRole={handleSaveGroupRole}
           handleRemoveGroupRole={handleRemoveGroupRole}
+          handleSaveCustomRoomRole={handleSaveCustomRoomRole}
+          handleDeleteCustomRoomRole={handleDeleteCustomRoomRole}
+          handleKickPrivateRoomMember={handleKickPrivateRoomMember}
+          handleTogglePrivateRoomBan={handleTogglePrivateRoomBan}
+          blockedUsers={blockedUsers}
+          handleToggleBlockUser={handleToggleBlockUser}
+          resolveDmPeerId={resolveDmPeerId}
           isMandatoryE2eeModalOpen={isMandatoryE2eeModalOpen}
           setIsMandatoryE2eeModalOpen={setIsMandatoryE2eeModalOpen}
           e2eeVaultBusy={e2eeVaultBusy}

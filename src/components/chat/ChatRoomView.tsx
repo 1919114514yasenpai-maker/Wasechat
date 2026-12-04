@@ -1,5 +1,7 @@
 import React, { Suspense } from 'react';
 import Icon from '../common/Icon';
+import PolicyWarningBanner from '../common/PolicyWarningBanner';
+import { SecureVideo } from '../common/SecureVideo';
 import { UserLabel, getAnonId, isSingleEmoji } from '../common/UserIdentity';
 import { AppThemeStyles } from '../../lib/constants/themeStyles';
 import { sanitizeImageSrc } from '../../lib/security/quantumCrypto';
@@ -133,6 +135,11 @@ export interface ChatRoomViewProps {
   input: string;
   setInput: (v: string) => void;
   handleSendMessage: () => void;
+  blockedDmPartnerId?: string | null;
+  onUnblockDmPartner?: (targetId: string) => void;
+  canSendMessages?: boolean;
+  canInviteMembers?: boolean;
+  canPinMessages?: boolean;
 }
 
 export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
@@ -231,6 +238,11 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   input,
   setInput,
   handleSendMessage,
+  blockedDmPartnerId = null,
+  onUnblockDmPartner,
+  canSendMessages = true,
+  canInviteMembers = true,
+  canPinMessages = true,
 }) => {
   return (
     <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn w-full relative min-h-0">
@@ -251,18 +263,40 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
               <Icon name="Users" size={12} />
               <span>メンバー ({currentRoomMembersInfo.allMemberIds.length})</span>
             </button>
-            <button
-              onClick={() => {
-                if (confirm('友達にこの部屋の招待メッセージ（DM）を送信しますか？')) {
-                  setIsInviteModalOpen(true);
-                }
-              }}
-              className="px-2 py-1 sm:px-3 sm:py-1.5 bg-purple-100 hover:bg-purple-200 text-purple-600 dark:bg-purple-900/30 dark:hover:bg-purple-900/50 dark:text-purple-400 rounded-lg text-[11px] sm:text-xs font-black transition-colors border-0 cursor-pointer shrink-0"
-            >
-              <Icon name="UserPlus" size={12} className="inline mr-1" />
-              招待
-            </button>
+            {canInviteMembers && (
+              <button
+                onClick={() => {
+                  if (confirm('友達にこの部屋の招待メッセージ（DM）を送信しますか？')) {
+                    setIsInviteModalOpen(true);
+                  }
+                }}
+                className="px-2 py-1 sm:px-3 sm:py-1.5 bg-purple-100 hover:bg-purple-200 text-purple-600 dark:bg-purple-900/30 dark:hover:bg-purple-900/50 dark:text-purple-400 rounded-lg text-[11px] sm:text-xs font-black transition-colors border-0 cursor-pointer shrink-0"
+              >
+                <Icon name="UserPlus" size={12} className="inline mr-1" />
+                招待
+              </button>
+            )}
           </div>
+        </div>
+      )}
+
+      {blockedDmPartnerId && (
+        <div className="bg-rose-500/15 border-b border-rose-500/30 px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-bold text-rose-600 dark:text-rose-300 shrink-0 z-20 animate-fadeIn">
+          <span className="flex items-center gap-1.5 min-w-0">
+            <Icon name="Ban" size={14} className="shrink-0" />
+            <span className="truncate">
+              @{blockedDmPartnerId} をブロック中です（メッセージ送受信・通知が停止されています）
+            </span>
+          </span>
+          {onUnblockDmPartner && (
+            <button
+              type="button"
+              onClick={() => onUnblockDmPartner(blockedDmPartnerId)}
+              className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black border-0 cursor-pointer shrink-0 transition"
+            >
+              ブロック解除
+            </button>
+          )}
         </div>
       )}
 
@@ -304,14 +338,16 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
               @{pinnedRoomMsg.u}: {pinnedRoomMsg.t || (pinnedRoomMsg.isSticker ? 'スタンプ' : '画像')}
             </span>
           </span>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              onClick={() => onUnpinRoomMsg(pinnedRoomMsg)}
-              className="px-2 py-1 bg-transparent border border-purple-500/35 hover:bg-purple-550/20 rounded-lg text-[9px] cursor-pointer text-purple-600 dark:text-purple-300 font-black transition-all"
-            >
-              固定解除
-            </button>
-          </div>
+          {canPinMessages && (
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={() => onUnpinRoomMsg(pinnedRoomMsg)}
+                className="px-2 py-1 bg-transparent border border-purple-500/35 hover:bg-purple-550/20 rounded-lg text-[9px] cursor-pointer text-purple-600 dark:text-purple-300 font-black transition-all"
+              >
+                固定解除
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -681,8 +717,10 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                                         onClick={(e) => e.stopPropagation()}
                                         className="relative overflow-hidden rounded-xl max-w-full bg-black"
                                       >
-                                        <video
+                                        <SecureVideo
                                           src={safeMsgVideo}
+                                          roomId={room}
+                                          messageId={m.id}
                                           controls
                                           playsInline
                                           preload="metadata"
@@ -879,6 +917,34 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
       </div>
 
       {/* 下部メッセージ入力ドック */}
+      {blockedDmPartnerId ? (
+        <div
+          className={`px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] border-t ${styles.bgCard} border-slate-200 dark:border-slate-800 z-30 shrink-0 flex items-center justify-between gap-3`}
+          style={getCustomInlineStyle('card')}
+        >
+          <span className="text-xs font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+            <Icon name="Ban" size={14} className="text-rose-500 shrink-0" />
+            ブロック中のためメッセージを送信できません
+          </span>
+          {onUnblockDmPartner && (
+            <button
+              type="button"
+              onClick={() => onUnblockDmPartner(blockedDmPartnerId)}
+              className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black border-0 cursor-pointer shrink-0 transition"
+            >
+              ブロック解除
+            </button>
+          )}
+        </div>
+      ) : !canSendMessages ? (
+        <div
+          className={`px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] border-t ${styles.bgCard} border-slate-200 dark:border-slate-800 z-30 shrink-0 flex items-center justify-center gap-2 text-xs font-bold text-slate-500 dark:text-slate-400`}
+          style={getCustomInlineStyle('card')}
+        >
+          <Icon name="Lock" size={14} className="text-amber-500 shrink-0" />
+          <span>現在のロール権限ではこのルームにメッセージを送信できません（閲覧専用）</span>
+        </div>
+      ) : (
       <div
         className={`px-2 pt-2 sm:p-4 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] sm:pb-[max(1rem,env(safe-area-inset-bottom,0px))] border-t ${styles.bgCard} border-slate-200 dark:border-slate-800 z-30 shrink-0`}
         style={getCustomInlineStyle('card')}
@@ -953,6 +1019,16 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
               </div>
             );
           })()}
+
+        <PolicyWarningBanner
+          text={input}
+          options={{
+            context: 'message',
+            isConfidential: room.startsWith('dm_') || room.startsWith('pri_'),
+          }}
+          compact
+          className="mb-2"
+        />
 
         {isMobileAttachTrayOpen && (
           <div
@@ -1187,7 +1263,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
           {chatSelectedImage && !mediaUploadStatus && (
             <div className="absolute bottom-full mb-3 left-2 sm:left-4 p-2 rounded-2xl bg-black/80 flex items-center gap-2 z-[45] shadow-lg">
               {isVideoMediaSrc(chatSelectedImage) ? (
-                <video src={chatSelectedImage} controls playsInline muted className="max-h-20 rounded-lg bg-black" />
+                <SecureVideo src={chatSelectedImage} roomId={room} controls playsInline muted className="max-h-20 rounded-lg bg-black" />
               ) : (
                 <img src={chatSelectedImage} className="max-h-16 rounded-lg pointer-events-none" />
               )}
@@ -1387,6 +1463,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
           </button>
         </div>
       </div>
+      )}
     </div>
   );
 };

@@ -5,7 +5,7 @@ import { safeStorage } from '../lib/storage/storage';
 import { isRoomMutedForUser } from '../lib/chat/roomHelpers';
 import { extractMentionUserIds } from '../lib/chat/mentionHelpers';
 import { isVideoMediaSrc } from '../lib/media/videoCompress';
-import { isE2eeText } from '../lib/security/e2ee';
+import { isE2eeText, isE2eeImage } from '../lib/security/e2ee';
 import {
   VAPID_PUBLIC_KEY,
   urlBase64ToUint8Array,
@@ -14,6 +14,7 @@ import {
   removeExpiredEndpointsFromPushSub,
   extractCleanSubFromBrowser,
   postPushPayloadWithFailover,
+  postServerResolvedPushPayload,
 } from '../lib/network/webPushHelpers';
 
 export interface UsePushNotificationsParams {
@@ -253,14 +254,31 @@ export function usePushNotifications({
         return;
       }
 
+      const privDocRef = getDocRef('users_private', loginUser.id);
       const userDocRef = getDocRef('users', loginUser.id);
-      const serverSnap: any = await fb.getDocFromServer(userDocRef).catch(() => null);
-      const currentUserDoc =
-        serverSnap && serverSnap.exists?.() ? serverSnap.data() : dbUsersRef.current?.[loginUser.id] || loginUser;
-      const mergedPushSub = mergeDevicePushSubscription(currentUserDoc?.pushSubscription, cleanSubscription);
-      await fb.upd(userDocRef, {
-        pushSubscription: mergedPushSub,
-      });
+      const [privSnap, userSnap] = await Promise.all([
+        fb.getDocFromServer(privDocRef).catch(() => null),
+        fb.getDocFromServer(userDocRef).catch(() => null),
+      ]);
+      const currentPrivateDoc =
+        privSnap && privSnap.exists?.() ? privSnap.data() : undefined;
+      const legacyUserDoc =
+        userSnap && userSnap.exists?.() ? userSnap.data() : dbUsersRef.current?.[loginUser.id] || loginUser;
+      const existingPushSub = currentPrivateDoc?.pushSubscription || legacyUserDoc?.pushSubscription;
+      const mergedPushSub = mergeDevicePushSubscription(existingPushSub, cleanSubscription);
+      // Do not keep E2EE public keys nested inside private pushSubscription anymore
+      delete (mergedPushSub as any).e2eePubKey;
+      delete (mergedPushSub as any).e2eePubHistory;
+      delete (mergedPushSub as any).e2eeUpdatedAt;
+      await fb.setDoc(
+        privDocRef,
+        {
+          id: loginUser.id,
+          pushSubscription: mergedPushSub,
+          updatedAt: Date.now(),
+        },
+        { merge: true }
+      );
       hasActiveWebPushSubRef.current = true;
       showToast('🎉 バックグラウンドプッシュ通知を購読しました！');
     } catch (err: any) {
@@ -319,12 +337,12 @@ export function usePushNotifications({
 
           hasActiveWebPushSubRef.current = true;
 
-          const userDocRef = getDocRef('users', loginUser.id);
-          const serverSnap: any = await fb.getDocFromServer(userDocRef).catch(() => null);
+          const privDocRef = getDocRef('users_private', loginUser.id);
+          const privSnap: any = await fb.getDocFromServer(privDocRef).catch(() => null);
           if (cancelled) return;
           const existingData =
-            serverSnap && serverSnap.exists?.()
-              ? serverSnap.data()?.pushSubscription
+            privSnap && privSnap.exists?.()
+              ? privSnap.data()?.pushSubscription
               : (dbUsersRef.current?.[loginUser.id] || loginUser)?.pushSubscription;
           const rawDeviceCount = Array.isArray(existingData?.devices) ? existingData.devices.length : 0;
           const hasUntaggedLegacyDevices =
@@ -342,10 +360,19 @@ export function usePushNotifications({
             );
           if (!alreadySynced) {
             const mergedPushSub = mergeDevicePushSubscription(existingData, cleanSub);
+            delete (mergedPushSub as any).e2eePubKey;
+            delete (mergedPushSub as any).e2eePubHistory;
+            delete (mergedPushSub as any).e2eeUpdatedAt;
             await fb
-              .upd(userDocRef, {
-                pushSubscription: mergedPushSub,
-              })
+              .setDoc(
+                privDocRef,
+                {
+                  id: loginUser.id,
+                  pushSubscription: mergedPushSub,
+                  updatedAt: Date.now(),
+                },
+                { merge: true }
+              )
               .catch(() => {});
           }
         } catch {}
@@ -368,11 +395,35 @@ export function usePushNotifications({
   ) => {
     try {
       if (!targetUserId || !loginUser?.id) return;
+
+      // For other users, pushSubscription & mutedRooms are isolated in users_private:
+      // resolve and authorize delivery strictly on the server without reading peer secrets client-side.
+      if (targetUserId !== loginUser.id) {
+        const serverPayload = JSON.stringify({
+          targetUserId,
+          senderUserId: loginUser.id,
+          ...(messageId ? { messageId } : {}),
+          title,
+          body,
+          ...(pushTag ? { tag: pushTag } : {}),
+          ...(roomId ? { roomId } : {}),
+          url: roomId ? `/?room=${encodeURIComponent(roomId)}` : '/',
+        });
+        await postServerResolvedPushPayload(serverPayload, true);
+        return;
+      }
+
       let targetUserData = dbUsers?.[targetUserId];
       if (!targetUserData || !targetUserData.pushSubscription) {
-        const targetUserSnap = await fb.getDoc(getDocRef('users', targetUserId));
-        if (targetUserSnap.exists()) {
-          targetUserData = targetUserSnap.data();
+        const privSnap = await fb.getDoc(getDocRef('users_private', targetUserId)).catch(() => null);
+        if (privSnap?.exists?.()) {
+          targetUserData = { ...(targetUserData || {}), ...privSnap.data() };
+        }
+      }
+      if (!targetUserData || !targetUserData.pushSubscription) {
+        const targetUserSnap = await fb.getDoc(getDocRef('users', targetUserId)).catch(() => null);
+        if (targetUserSnap?.exists?.()) {
+          targetUserData = { ...targetUserSnap.data(), ...(targetUserData || {}) };
         }
       }
       if (roomId && isRoomMutedForUser(targetUserData?.mutedRooms, roomId)) {
@@ -413,9 +464,15 @@ export function usePushNotifications({
       if (expiredEndpoints.size > 0 && (targetUserId === loginUser?.id || isAdmin)) {
         const nextPushSub = removeExpiredEndpointsFromPushSub(targetPushData, expiredEndpoints);
         await fb
-          .upd(getDocRef('users', targetUserId), {
-            pushSubscription: nextPushSub,
-          })
+          .setDoc(
+            getDocRef('users_private', targetUserId),
+            {
+              id: targetUserId,
+              pushSubscription: nextPushSub,
+              updatedAt: Date.now(),
+            },
+            { merge: true }
+          )
           .catch(() => {});
       }
     } catch (error) {
@@ -425,28 +482,39 @@ export function usePushNotifications({
 
   const triggerPushForMessage = async (msgDoc: any, plainTextOverride?: string) => {
     if (!loginUser || !msgDoc?.roomId) return;
-    let resolvedBody = typeof plainTextOverride === 'string' ? plainTextOverride : String(msgDoc.t || '');
-    if (!plainTextOverride && isE2eeText(resolvedBody)) {
-      try {
-        const decRes = await decryptRoomTextWithCompat(msgDoc.roomId, resolvedBody, msgDoc.participants);
-        if (decRes.text !== null) resolvedBody = decRes.text;
-      } catch {}
+    const isDm = msgDoc.roomId.startsWith('dm_');
+    const isPrivateRoom = msgDoc.roomId.startsWith('pri_') && msgDoc.roomId !== 'private_rooms';
+    const isEncryptedPayload = isE2eeText(msgDoc.t) || isE2eeImage(msgDoc.img);
+    const isConfidential = isDm || isPrivateRoom || isEncryptedPayload;
+
+    let displayText = '🔒 新着メッセージが届きました';
+    if (isConfidential) {
+      if (msgDoc.isSticker) {
+        displayText = '🔒 スタンプが届きました';
+      } else if (isDm) {
+        displayText = '🔒 新着のダイレクトメッセージが届きました';
+      } else {
+        displayText = '🔒 プライベートルームに新着メッセージが届きました';
+      }
+    } else {
+      const resolvedBody = typeof plainTextOverride === 'string' ? plainTextOverride : String(msgDoc.t || '');
+      const isVideoAttachment = isVideoMediaSrc(msgDoc.img);
+      displayText = msgDoc.isSticker
+        ? 'スタンプを送信しました 🎨'
+        : resolvedBody && !isE2eeText(resolvedBody)
+        ? resolvedBody
+        : isVideoAttachment
+        ? '動画を送信しました 🎬'
+        : '画像を送信しました 📷';
     }
-    const isVideoAttachment = isVideoMediaSrc(msgDoc.img);
-    const displayText = msgDoc.isSticker
-      ? 'スタンプを送信しました 🎨'
-      : resolvedBody && !isE2eeText(resolvedBody)
-      ? resolvedBody
-      : isVideoAttachment
-      ? '動画を送信しました 🎬'
-      : '画像を送信しました 📷';
+
     const pushTag = msgDoc.id ? `msg_${msgDoc.id}` : `msg_${Date.now()}`;
     const pushedUserIds = new Set<string>();
     const senderLabel = msgDoc.isAnonymous ? '匿名' : `@${loginUser.id}`;
     const verifiedMessageId = typeof msgDoc.id === 'string' && msgDoc.id.startsWith('msg_') ? msgDoc.id : undefined;
 
     let dmTargetUserId = '';
-    if (msgDoc.roomId.startsWith('dm_')) {
+    if (isDm) {
       dmTargetUserId = resolveDmPeerId(msgDoc.roomId, loginUser.id, msgDoc.participants);
       if (dmTargetUserId && dmTargetUserId !== loginUser.id) {
         pushedUserIds.add(dmTargetUserId);
@@ -463,7 +531,7 @@ export function usePushNotifications({
 
     let priRoomMembers: string[] | null = null;
     let priRoomName = 'プライベートルーム';
-    if (msgDoc.roomId.startsWith('pri_') && msgDoc.roomId !== 'private_rooms') {
+    if (isPrivateRoom) {
       let priRoom = allRoomsList.find((r) => r.id === msgDoc.roomId);
       if (!priRoom) {
         try {
@@ -483,12 +551,10 @@ export function usePushNotifications({
       }
     }
 
-    if (msgDoc.t) {
+    if (!isConfidential && msgDoc.t && !isE2eeText(msgDoc.t)) {
       const mentions = extractMentionUserIds(msgDoc.t);
       mentions.forEach((targetId) => {
         if (!targetId || targetId === loginUser.id || pushedUserIds.has(targetId)) return;
-        if (msgDoc.roomId.startsWith('dm_') && targetId !== dmTargetUserId) return;
-        if (msgDoc.roomId.startsWith('pri_') && (!priRoomMembers || !priRoomMembers.includes(targetId))) return;
         pushedUserIds.add(targetId);
         sendPushNotificationToUser(
           targetId,

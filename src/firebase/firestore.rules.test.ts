@@ -281,8 +281,8 @@ describe('Wasechat Security Fortress Rules', () => {
     await assertSucceeds(adminDb.doc(`${rootPath}/stamp_applications/modern_pack_1`).update({ status: 'approved' }));
   });
 
-  // [13] Verified-Email Cross-Device Sync & Unverified Spoofing Denial
-  it('Payload [13] - Should allow verified matching email to sync authUid without dropping authUids and deny unverified email', async () => {
+  // [13] Client-Side Account-Linking Modification Blocking (Server-Only Enforcement)
+  it('Payload [13] - Should deny client-side modification of authUid, authUids, email, or authProvider even with verified email', async () => {
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       await ctx.firestore().doc(`${rootPath}/users/user_multi`).set({
         id: 'user_multi',
@@ -311,10 +311,19 @@ describe('Wasechat Security Fortress Rules', () => {
       email_verified: true,
       firebase: { sign_in_provider: 'password' }
     });
-    await assertSucceeds(verifiedCtx.firestore().doc(`${rootPath}/users/user_multi`).update({
+    await assertFails(verifiedCtx.firestore().doc(`${rootPath}/users/user_multi`).update({
       authUid: 'ipad_uid',
       authUids: ['pc_uid', 'ipad_uid'],
       authProvider: 'password'
+    }));
+
+    const ownerCtx = testEnv.authenticatedContext('pc_uid', {
+      email: 'member@example.com',
+      email_verified: true,
+      firebase: { sign_in_provider: 'google.com' }
+    });
+    await assertFails(ownerCtx.firestore().doc(`${rootPath}/users/user_multi`).update({
+      email: 'new-email@example.com'
     }));
   });
 
@@ -669,8 +678,22 @@ describe('Wasechat Security Fortress Rules', () => {
     });
     await assertSucceeds(adminCtx.firestore().doc(`${rootPath}/users/Everychat`).update({ isOfficial: true }));
 
-    // Mutsu_0120 owner UID (even without /admins/{uid} doc or aimutsu0120 email) passes isAdmin() for official & shop approvals
-    const mutsuCtx = testEnv.authenticatedContext('mutsu_uid');
+    // Mutsu_0120 owner UID without /admins/{uid} doc (even with admin email) MUST be denied admin operations
+    const mutsuCtx = testEnv.authenticatedContext('mutsu_uid', {
+      email: 'aimutsu0120@gmail.com',
+      email_verified: true
+    });
+    await assertFails(mutsuCtx.firestore().doc(`${rootPath}/users/Everychat`).update({ isOfficial: false }));
+    await assertFails(mutsuCtx.firestore().doc(`${rootPath}/stamp_applications/legacy_app_null`).update({ status: 'rejected' }));
+
+    // Existing admin grants /admins/mutsu_uid; afterwards Mutsu_0120 passes isAdmin()
+    await assertSucceeds(adminCtx.firestore().doc(`${rootPath}/admins/mutsu_uid`).set({
+      role: 'admin',
+      userId: 'Mutsu_0120',
+      active: true,
+      grantedByUid: 'admin_uid',
+      time: Date.now()
+    }));
     await assertSucceeds(mutsuCtx.firestore().doc(`${rootPath}/users/Everychat`).update({ isOfficial: false }));
     await assertSucceeds(mutsuCtx.firestore().doc(`${rootPath}/stamp_applications/legacy_app_null`).update({ status: 'rejected' }));
 
@@ -1116,6 +1139,215 @@ describe('Wasechat Security Fortress Rules', () => {
       roomId: 'dm_alice_bob',
       participants: ['alice', 'bob'],
       participantUids: ['alice_uid', 'bob_uid']
+    }));
+  });
+
+  // [31] Display Role Self-Modification Blocking (H)
+  it('Payload [31] - Should block users from setting or modifying roles, roleName, or roleColor while allowing admins', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/admins/admin_uid`).set({ role: 'admin', userId: 'admin_u', time: 0 });
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', time: 0 });
+    });
+
+    const aliceCtx = testEnv.authenticatedContext('alice_uid');
+    const bobCtx = testEnv.authenticatedContext('bob_uid');
+    const adminCtx = testEnv.authenticatedContext('admin_uid');
+
+    // New user cannot self-assign display roles on create
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/users/bob`).set({
+      id: 'bob',
+      authUid: 'bob_uid',
+      roles: [{ name: '運営スタッフ', color: '#ef4444' }],
+      time: Date.now()
+    }));
+
+    // Existing owner cannot self-update roles, roleName, or roleColor
+    await assertFails(aliceCtx.firestore().doc(`${rootPath}/users/alice`).update({
+      roleName: '公式運営',
+      roleColor: '#ef4444'
+    }));
+    await assertFails(aliceCtx.firestore().doc(`${rootPath}/users/alice`).update({
+      roles: [{ name: 'モデレーター', color: '#8b5cf6' }]
+    }));
+
+    // Admin can set display roles
+    await assertSucceeds(adminCtx.firestore().doc(`${rootPath}/users/alice`).update({
+      roles: [{ name: 'コミュニティサポーター', color: '#10b981' }],
+      roleName: 'コミュニティサポーター',
+      roleColor: '#10b981'
+    }));
+  });
+
+  // [32] Strict /admins/{uid} Lifecycle & Self-Delete Blocking (A)
+  it('Payload [32] - Should restrict /admins/{uid} reads/writes and block self-deletion', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/admins/admin_1`).set({ role: 'admin', userId: 'admin1', active: true, time: 0 });
+      await db.doc(`${rootPath}/admins/admin_2`).set({ role: 'admin', userId: 'admin2', active: true, time: 0 });
+    });
+
+    const userCtx = testEnv.authenticatedContext('regular_uid');
+    const admin1Ctx = testEnv.authenticatedContext('admin_1');
+
+    // Regular user cannot read other admins, list admins, or write to /admins
+    await assertFails(userCtx.firestore().doc(`${rootPath}/admins/admin_1`).get());
+    await assertFails(userCtx.firestore().collection(`${rootPath}/admins`).get());
+    await assertFails(userCtx.firestore().doc(`${rootPath}/admins/regular_uid`).set({ role: 'admin', time: Date.now() }));
+
+    // Regular user CAN check own non-existent /admins/{self} doc (get returns null cleanly without throwing)
+    await assertSucceeds(userCtx.firestore().doc(`${rootPath}/admins/regular_uid`).get());
+
+    // Admin cannot delete themselves, but can list and delete another admin
+    await assertSucceeds(admin1Ctx.firestore().collection(`${rootPath}/admins`).get());
+    await assertFails(admin1Ctx.firestore().doc(`${rootPath}/admins/admin_1`).delete());
+    await assertSucceeds(admin1Ctx.firestore().doc(`${rootPath}/admins/admin_2`).delete());
+  });
+
+  // [33] Parent Tweet Visibility Inheritance on Replies (F)
+  it('Payload [33] - Should restrict non-public timeline replies to reply author, parent tweet author, and admins', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', time: 0 });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', time: 0 });
+      await db.doc(`${rootPath}/users/eve`).set({ id: 'eve', authUid: 'eve_uid', time: 0 });
+      await db.doc(`${rootPath}/timeline/tweet_pub`).set({
+        id: 'tweet_pub',
+        u: 'alice',
+        t: 'Public post',
+        visibility: 'public',
+        time: 1000
+      });
+      await db.doc(`${rootPath}/timeline/tweet_mut`).set({
+        id: 'tweet_mut',
+        u: 'alice',
+        t: 'Mutual-only post',
+        visibility: 'mutual',
+        time: 1001
+      });
+    });
+
+    const aliceCtx = testEnv.authenticatedContext('alice_uid');
+    const bobCtx = testEnv.authenticatedContext('bob_uid');
+    const eveCtx = testEnv.authenticatedContext('eve_uid');
+
+    // Bob cannot create reply on Alice's mutual tweet if claiming tweetVisibility: 'public'
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/replies/rep_spoof`).set({
+      id: 'rep_spoof',
+      tweetId: 'tweet_mut',
+      u: 'bob',
+      t: 'Spoofed visibility',
+      time: Date.now(),
+      tweetVisibility: 'public',
+      tweetAuthor: 'alice'
+    }));
+
+    // Alice replies to her own mutual tweet with matching visibility/author
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/replies/rep_mut_1`).set({
+      id: 'rep_mut_1',
+      tweetId: 'tweet_mut',
+      u: 'alice',
+      t: 'Private reply note',
+      time: Date.now(),
+      tweetVisibility: 'mutual',
+      tweetAuthor: 'alice'
+    }));
+
+    // Bob replies to Alice's public tweet
+    await assertSucceeds(bobCtx.firestore().doc(`${rootPath}/replies/rep_pub_1`).set({
+      id: 'rep_pub_1',
+      tweetId: 'tweet_pub',
+      u: 'bob',
+      t: 'Public reply',
+      time: Date.now(),
+      tweetVisibility: 'public',
+      tweetAuthor: 'alice'
+    }));
+
+    // Eve cannot read non-public reply directly or blanket-list replies
+    await assertFails(eveCtx.firestore().doc(`${rootPath}/replies/rep_mut_1`).get());
+    await assertFails(eveCtx.firestore().collection(`${rootPath}/replies`).get());
+
+    // Eve can read public reply and query tweetVisibility == 'public'
+    await assertSucceeds(eveCtx.firestore().doc(`${rootPath}/replies/rep_pub_1`).get());
+    const pubReplies = await assertSucceeds(
+      eveCtx.firestore().collection(`${rootPath}/replies`).where('tweetVisibility', '==', 'public').get()
+    );
+    expect(pubReplies.docs.map((d) => d.id)).toEqual(['rep_pub_1']);
+
+    // Alice can sync tweetVisibility after making tweet_mut public
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/timeline/tweet_mut`).update({ visibility: 'public' }));
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/replies/rep_mut_1`).update({ tweetVisibility: 'public' }));
+  });
+
+  // [34] Public Profile vs Private User Data Separation (D)
+  it('Payload [34] - Should isolate email, pushSubscription, passkeys, lastReadTimes, and mutedRooms in users_private', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/admins/admin_uid`).set({ role: 'admin', userId: 'admin_u', time: 0 });
+      await db.doc(`${rootPath}/users/alice`).set({
+        id: 'alice',
+        authUid: 'alice_uid',
+        email: 'alice@example.com',
+        pushSubscription: { endpoint: 'https://fcm.googleapis.com/fcm/send/legacy' },
+        passkeys: [{ id: 'pk_1', publicKey: 'pub_1' }],
+        lastReadTimes: { public: 1000 },
+        mutedRooms: { dm_alice_bob: true },
+        time: 0
+      });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', time: 0 });
+      await db.doc(`${rootPath}/users_private/alice`).set({
+        id: 'alice',
+        email: 'alice@example.com',
+        pushSubscription: { endpoint: 'https://fcm.googleapis.com/fcm/send/a1' },
+        lastReadTimes: { dm_alice_bob: 2000 },
+        mutedRooms: { dm_alice_bob: true },
+        updatedAt: 1000
+      });
+    });
+
+    const aliceCtx = testEnv.authenticatedContext('alice_uid', { email: 'alice@example.com', email_verified: true });
+    const bobCtx = testEnv.authenticatedContext('bob_uid', { email: 'bob@example.com', email_verified: true });
+    const adminCtx = testEnv.authenticatedContext('admin_uid');
+
+    // Non-owner Bob cannot get Alice's users_private doc or list users_private
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/users_private/alice`).get());
+    await assertFails(bobCtx.firestore().collection(`${rootPath}/users_private`).get());
+
+    // Owner Alice and Admin can get Alice's users_private doc, though owner still cannot list
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/users_private/alice`).get());
+    await assertFails(aliceCtx.firestore().collection(`${rootPath}/users_private`).get());
+    await assertSucceeds(adminCtx.firestore().doc(`${rootPath}/users_private/alice`).get());
+
+    // Owner Alice cannot self-update email inside users_private
+    await assertFails(aliceCtx.firestore().doc(`${rootPath}/users_private/alice`).update({
+      email: 'spoofed@example.com'
+    }));
+
+    // Owner Alice CAN update pushSubscription / mutedRooms / lastReadTimes in users_private
+    await assertSucceeds(aliceCtx.firestore().doc(`${rootPath}/users_private/alice`).update({
+      lastReadTimes: { dm_alice_bob: 3000 },
+      mutedRooms: { dm_alice_bob: false },
+      updatedAt: Date.now()
+    }));
+
+    // Bob cannot create a new public users/{id} doc containing restricted private fields
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/users/charlie`).set({
+      id: 'charlie',
+      authUid: 'bob_uid',
+      email: 'bob@example.com',
+      time: Date.now()
+    }));
+
+    // Bob cannot add restricted private fields (email, pushSubscription, passkeys, lastReadTimes, mutedRooms) to users/{id}
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/users/bob`).update({ email: 'bob@example.com' }));
+    await assertFails(bobCtx.firestore().doc(`${rootPath}/users/bob`).update({ mutedRooms: { public: true } }));
+
+    // Bob CAN update public top-level E2EE public keys on users/{id}
+    await assertSucceeds(bobCtx.firestore().doc(`${rootPath}/users/bob`).update({
+      e2eePubKey: 'jwk_pub_bob',
+      e2eePubHistory: ['jwk_pub_bob'],
+      e2eeUpdatedAt: Date.now()
     }));
   });
 });

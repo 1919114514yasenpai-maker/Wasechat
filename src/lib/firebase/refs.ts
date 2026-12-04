@@ -22,6 +22,9 @@ export function sanitizePublicUserRecord(u: any) {
   delete copy.email;
   delete copy.pushSubscription;
   delete copy.passkeys;
+  delete copy.lastReadTimes;
+  delete copy.mutedRooms;
+  delete copy.blockedUsers;
   if (pubKey) copy.e2eePubKey = pubKey;
   if (pubHistory.length > 0) copy.e2eePubHistory = pubHistory;
   return copy;

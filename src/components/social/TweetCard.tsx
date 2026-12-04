@@ -1,10 +1,12 @@
 import React, { Suspense } from 'react';
 import Icon from '../common/Icon';
+import { SecureVideo } from '../common/SecureVideo';
 import { UserLabel, isSingleEmoji } from '../common/UserIdentity';
 import { AppThemeStyles } from '../../lib/constants/themeStyles';
 import { estimateDataUrlKb } from '../../lib/media/imageCompress';
 import { sanitizeImageSrc, sanitizeMessageText } from '../../lib/security/quantumCrypto';
 import { sanitizeVideoSrc } from '../../lib/media/videoCompress';
+import { detectPolicyViolation } from '../../lib/security/policyViolationDetector';
 import {
   resolveCardFrame,
   getCardFrameInlineStyle,
@@ -73,6 +75,7 @@ export interface TweetCardProps {
   existingBookmark?: BookmarkItem;
   onSaveOrOpenBookmark: (t: any) => void;
   onSubmitReply: (t: any, text: string) => Promise<void>;
+  onBlockUser?: (userId: string) => void;
 }
 
 export const TweetCard: React.FC<TweetCardProps> = ({
@@ -120,13 +123,20 @@ export const TweetCard: React.FC<TweetCardProps> = ({
   existingBookmark,
   onSaveOrOpenBookmark,
   onSubmitReply,
+  onBlockUser,
 }) => {
+  const [revealPolicyFlagged, setRevealPolicyFlagged] = React.useState(false);
   if (!t) return null;
   const likes = t.likes ? Object.keys(t.likes) : [];
   const isLiked = likes.includes(loginUser?.id);
   const isAnon = !!t.isAnonymous;
   const isMe = t.u === loginUser?.id;
   const isMentioningMe = textMentionsUser(t.t, loginUser?.id);
+  const policyFlag = React.useMemo(() => {
+    if (isMe || t.isSticker || !t.t) return null;
+    const res = detectPolicyViolation(t.t, { context: 'tweet' });
+    return res.shouldBlock ? res : null;
+  }, [isMe, t.isSticker, t.t]);
   const cardFrame = t.frameId ? resolveCardFrame(t.frameId, shopFrames) : null;
   const cardFrameStyle = cardFrame ? getCardFrameInlineStyle(cardFrame.id, shopFrames, theme) : undefined;
   const stickerEntries = getReactionEntries(t.stickerReactions);
@@ -213,17 +223,36 @@ export const TweetCard: React.FC<TweetCardProps> = ({
           </button>
         )}
         {!isMe && (
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              if (!loginUser) return showToast('ログインしていません');
-              onRequestReport({ id: t.id, type: 'tweet', u: t.u, t: t.t });
-            }}
-            className="p-1.5 text-slate-400 hover:text-rose-500 bg-transparent border-0 cursor-pointer transition-colors"
-            title="通報する"
-          >
-            <Icon name="Flag" size={14} />
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!loginUser) return showToast('ログインしていません');
+                onRequestReport({ id: t.id, type: 'tweet', u: t.u, t: t.t });
+              }}
+              className="p-1.5 text-slate-400 hover:text-rose-500 bg-transparent border-0 cursor-pointer transition-colors"
+              title="通報する"
+            >
+              <Icon name="Flag" size={14} />
+            </button>
+            {onBlockUser && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (!loginUser) return showToast('ログインしていません');
+                  if (confirm(`@${t.u} をブロックしますか？\nブロックすると、あなたの画面で相手の投稿・メッセージ・通知が非表示になります（相手には通知されません）。`)) {
+                    onBlockUser(t.u);
+                  }
+                }}
+                className="p-1.5 text-slate-400 hover:text-rose-600 bg-transparent border-0 cursor-pointer transition-colors"
+                title="このユーザーをブロック"
+              >
+                <Icon name="UserX" size={14} />
+              </button>
+            )}
+          </>
         )}
       </div>
 
@@ -326,6 +355,39 @@ export const TweetCard: React.FC<TweetCardProps> = ({
               </span>
             )}
           </div>
+        ) : policyFlag && !revealPolicyFlagged ? (
+          <div className="mb-4 p-3 rounded-2xl border border-rose-500/30 bg-rose-500/10 space-y-2">
+            <div className="flex items-center gap-2 text-xs font-black text-rose-600 dark:text-rose-300">
+              <Icon name="ShieldAlert" size={15} className="shrink-0" />
+              <span>利用規約違反の可能性がある投稿のため保護表示中</span>
+            </div>
+            <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300 leading-relaxed">
+              検知理由: {policyFlag.primaryReason}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRevealPolicyFlagged(true);
+                }}
+                className="px-2.5 py-1 rounded-xl text-[11px] font-black bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 cursor-pointer"
+              >
+                内容を表示する
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (!loginUser) return showToast('ログインしていません');
+                  onRequestReport({ id: t.id, type: 'tweet', u: t.u, t: t.t });
+                }}
+                className="px-2.5 py-1 rounded-xl text-[11px] font-black bg-rose-600 hover:bg-rose-700 text-white border-0 cursor-pointer"
+              >
+                通報する
+              </button>
+            </div>
+          </div>
         ) : (
           <p className="text-[13px] md:text-sm whitespace-pre-wrap leading-relaxed break-all mb-4 tracking-wide pl-1 text-slate-800 dark:text-slate-200">
             {renderTextWithLinksAndTags(t.t)}
@@ -342,8 +404,9 @@ export const TweetCard: React.FC<TweetCardProps> = ({
                 onClick={(e) => e.stopPropagation()}
                 className={`w-full overflow-hidden rounded-xl border ${styles.borderMain} bg-black mb-4 flex items-center justify-center`}
               >
-                <video
+                <SecureVideo
                   src={safeVid}
+                  tweetId={t.id}
                   controls
                   playsInline
                   preload={lowDataMode ? 'none' : 'metadata'}

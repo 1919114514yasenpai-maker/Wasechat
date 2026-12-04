@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import Icon from '../common/Icon';
+import PolicyWarningBanner from '../common/PolicyWarningBanner';
 import {
   formatDateTimeLocalInput,
   getScheduleQuickPresets,
@@ -16,6 +17,7 @@ import {
   resolveStickerReactionDisplay,
   type ShopFrameItem,
 } from '../../lib/social/creatorEconomy';
+import { isUserBlocked, type BlockedUsersMap } from '../../lib/social/blockHelpers';
 
 export interface BlogWriteViewProps {
   styles: any;
@@ -273,6 +275,11 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
             </div>
           </div>
 
+          <PolicyWarningBanner
+            text={`${blogTitleInput}\n${blogContentInput}`}
+            options={{ context: 'blog' }}
+          />
+
           {(setBlogFrameId || setBlogChallengeTag) && (
             <div className={`p-3.5 rounded-2xl border ${styles.borderMain} ${theme === 'dark' ? 'bg-slate-900/50' : 'bg-slate-50'} space-y-2.5`}>
               {setBlogChallengeTag && (
@@ -481,6 +488,7 @@ export interface BlogViewProps {
   onOpenCheerSheet?: (blog: any) => void;
   onFilterByTag?: (tag: string) => void;
   onOpenUserProfile?: (uid: string) => void;
+  blockedUsers?: BlockedUsersMap;
 }
 
 export const BlogView: React.FC<BlogViewProps> = ({
@@ -519,16 +527,30 @@ export const BlogView: React.FC<BlogViewProps> = ({
   onOpenCheerSheet,
   onFilterByTag,
   onOpenUserProfile,
+  blockedUsers,
 }) => {
+  const visibleBlogs = useMemo(
+    () =>
+      blogs.filter((b) => {
+        if (!b) return false;
+        if (!b.isAnonymous && isUserBlocked(blockedUsers, b.u, loginUser?.id)) return false;
+        return true;
+      }),
+    [blogs, blockedUsers, loginUser?.id]
+  );
+
   const uniqueLists = useMemo(
-    () => Array.from(new Set(blogs.map((b) => b.listName).filter(Boolean))),
-    [blogs]
+    () => Array.from(new Set(visibleBlogs.map((b) => b.listName).filter(Boolean))),
+    [visibleBlogs]
   );
 
   const liveSelectedBlog = useMemo(() => {
     if (!selectedBlog) return null;
-    return blogs.find((b) => b.id === selectedBlog.id) || selectedBlog;
-  }, [blogs, selectedBlog]);
+    const found = visibleBlogs.find((b) => b.id === selectedBlog.id);
+    if (found) return found;
+    if (!selectedBlog.isAnonymous && isUserBlocked(blockedUsers, selectedBlog.u, loginUser?.id)) return null;
+    return selectedBlog;
+  }, [visibleBlogs, selectedBlog, blockedUsers, loginUser?.id]);
 
   const activeBlogSpotlight = useMemo(() => {
     const active = spotlightBoosts
@@ -536,12 +558,12 @@ export const BlogView: React.FC<BlogViewProps> = ({
       .sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0));
     if (active.length === 0) return null;
     const spot = active[0];
-    const matched = blogs.find((bl) => bl.id === spot.targetId);
+    const matched = visibleBlogs.find((bl) => bl.id === spot.targetId);
     return matched ? { spot, blog: matched } : null;
-  }, [spotlightBoosts, blogs]);
+  }, [spotlightBoosts, visibleBlogs]);
 
   const filteredBlogs = useMemo(() => {
-    let list = [...blogs];
+    let list = [...visibleBlogs];
     const q = blogSearchQuery.trim().toLowerCase();
     if (q) {
       list = list.filter(
@@ -563,7 +585,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
       );
     }
     return list;
-  }, [blogs, blogSearchQuery, selectedBlogList, blogTab]);
+  }, [visibleBlogs, blogSearchQuery, selectedBlogList, blogTab]);
 
   const renderStickerStrip = (blog: any, compact: boolean) => {
     const entries = getReactionEntries(blog.stickerReactions);
@@ -704,28 +726,37 @@ export const BlogView: React.FC<BlogViewProps> = ({
               </div>
 
               <div className="space-y-4 pt-6 border-t border-slate-100 dark:border-slate-800">
-                <h3 className="font-black text-sm">コメント ({liveSelectedBlog.comments?.length || 0})</h3>
-                <div className="space-y-3">
-                  {(liveSelectedBlog.comments || []).map((c: any) => (
-                    <div key={c.id} className="flex gap-3 text-sm group/blogcomment">
-                      {renderAvatar(c.u, 'w-8 h-8')}
-                      <div className="flex-1 flex gap-2 items-start">
-                        <div className={`p-3 rounded-2xl ${styles.bgInput} inline-block`}>
-                          <div className="font-bold text-[10px] text-slate-500 mb-1 flex items-center gap-2">
-                            <span>@{c.u}</span>
-                            {c.time && <span className="text-[9px] text-slate-400 font-normal">{new Date(c.time).toLocaleString('ja-JP')}</span>}
+                {(() => {
+                  const visibleComments = (liveSelectedBlog.comments || []).filter(
+                    (c: any) => !(!c?.isAnonymous && isUserBlocked(blockedUsers, c?.u, loginUser?.id))
+                  );
+                  return (
+                    <>
+                      <h3 className="font-black text-sm">コメント ({visibleComments.length})</h3>
+                      <div className="space-y-3">
+                        {visibleComments.map((c: any) => (
+                          <div key={c.id} className="flex gap-3 text-sm group/blogcomment">
+                            {renderAvatar(c.u, 'w-8 h-8')}
+                            <div className="flex-1 flex gap-2 items-start">
+                              <div className={`p-3 rounded-2xl ${styles.bgInput} inline-block`}>
+                                <div className="font-bold text-[10px] text-slate-500 mb-1 flex items-center gap-2">
+                                  <span>@{c.u}</span>
+                                  {c.time && <span className="text-[9px] text-slate-400 font-normal">{new Date(c.time).toLocaleString('ja-JP')}</span>}
+                                </div>
+                                <div className="font-medium whitespace-pre-wrap">{c.text}</div>
+                              </div>
+                              {(loginUser?.id === c.u || loginUser?.id === liveSelectedBlog.u || isAdmin) && (
+                                <button onClick={() => handleDeleteBlogComment(liveSelectedBlog.id, liveSelectedBlog.comments, c.id)} className="p-1.5 text-slate-400 hover:text-rose-500 opacity-0 group-hover/blogcomment:opacity-100 transition-opacity bg-transparent border-0 cursor-pointer" title="コメントを完全削除">
+                                  <Icon name="Trash2" size={14} />
+                                </button>
+                              )}
+                            </div>
                           </div>
-                          <div className="font-medium whitespace-pre-wrap">{c.text}</div>
-                        </div>
-                        {(loginUser?.id === c.u || loginUser?.id === liveSelectedBlog.u || isAdmin) && (
-                          <button onClick={() => handleDeleteBlogComment(liveSelectedBlog.id, liveSelectedBlog.comments, c.id)} className="p-1.5 text-slate-400 hover:text-rose-500 opacity-0 group-hover/blogcomment:opacity-100 transition-opacity bg-transparent border-0 cursor-pointer" title="コメントを完全削除">
-                            <Icon name="Trash2" size={14} />
-                          </button>
-                        )}
+                        ))}
                       </div>
-                    </div>
-                  ))}
-                </div>
+                    </>
+                  );
+                })()}
                 {loginUser && (
                   <div className="flex gap-2 mt-4">
                     <input value={blogCommentInput} onChange={(e) => setBlogCommentInput(e.target.value)} placeholder="コメントを追加..." className={`flex-1 p-3 text-xs rounded-xl ${styles.bgInput} outline-none border focus:border-purple-500`} />
@@ -807,7 +838,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
                 {uniqueLists.map((listName: any) => (
                   <div key={listName} onClick={() => setSelectedBlogList(listName)} className={`${styles.bgCard} p-5 rounded-2xl border ${styles.borderMain} hover:border-purple-400 cursor-pointer transition-all flex items-center justify-between group`}>
                     <div className="font-black text-sm group-hover:text-purple-600 transition-colors flex items-center gap-2"><Icon name="List" size={16} /> {listName}</div>
-                    <div className="text-[10px] text-slate-500 font-bold bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-full">{blogs.filter((b) => b.listName === listName).length}件</div>
+                    <div className="text-[10px] text-slate-500 font-bold bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-full">{visibleBlogs.filter((b) => b.listName === listName).length}件</div>
                   </div>
                 ))}
               </div>

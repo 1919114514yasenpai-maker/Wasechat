@@ -14,6 +14,10 @@ import {
   type E2eeKeyVaultRecord,
 } from '../../lib/security/e2ee';
 import { DEFAULT_THEMES } from '../../lib/constants/appDefaults';
+import { getBlockedUserIds, type BlockedUsersMap } from '../../lib/social/blockHelpers';
+import { type QaWorkspaceConfig } from '../../lib/workspace/googleWorkspaceQa';
+import { APP_VERSION_BETA, APP_VERSION_LTS, getAppVersionLabel, isBetaChannel } from '../../lib/constants/appVersion';
+import SafetyFaqSection from './SafetyFaqSection';
 
 const GoogleIcon = ({ size = 18 }: { size?: number }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" className="shrink-0">
@@ -85,8 +89,16 @@ export interface AppSettingsModalProps {
   onOpenProfile: () => void;
   onOpenBugReport: () => void;
   onOpenPolicyDoc: (doc: 'terms' | 'privacy') => void;
+  blockedUsersMap?: BlockedUsersMap;
+  onUnblockUser?: (userId: string) => void;
+  qaWorkspaceConfig?: QaWorkspaceConfig | null;
+  onSubmitQaQuestion?: (payload: {
+    email: string;
+    category: string;
+    questionBody: string;
+  }) => Promise<boolean>;
   mode?: 'modal' | 'page';
-  initialTab?: 'general' | 'notifications';
+  initialTab?: 'general' | 'notifications' | 'faq';
   notificationTestSection?: React.ReactNode;
 }
 
@@ -151,11 +163,18 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   onOpenProfile,
   onOpenBugReport,
   onOpenPolicyDoc,
+  blockedUsersMap = {},
+  onUnblockUser,
+  qaWorkspaceConfig = null,
+  onSubmitQaQuestion,
   mode = 'modal',
   initialTab = 'general',
   notificationTestSection,
 }) => {
-  const [activeSettingsTab, setActiveSettingsTab] = React.useState<'general' | 'notifications'>(initialTab);
+  const blockedIds = React.useMemo(() => getBlockedUserIds(blockedUsersMap), [blockedUsersMap]);
+  const [activeSettingsTab, setActiveSettingsTab] = React.useState<'general' | 'notifications' | 'faq'>(initialTab);
+  const currentAppVersion = getAppVersionLabel();
+  const onBetaEntry = isBetaChannel();
   React.useEffect(() => {
     setActiveSettingsTab(initialTab);
   }, [initialTab]);
@@ -187,36 +206,60 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
           )}
         </div>
 
-        {notificationTestSection && (
-          <div className={`grid grid-cols-2 gap-1.5 p-1 rounded-2xl mb-4 shrink-0 border ${styles.borderMain} ${theme === 'dark' ? 'bg-slate-800/70' : 'bg-slate-100'}`}>
-            <button
-              type="button"
-              onClick={() => setActiveSettingsTab('general')}
-              className={`py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 border-0 cursor-pointer transition ${
-                activeSettingsTab === 'general'
-                  ? 'bg-purple-600 text-white shadow-sm'
-                  : 'bg-transparent text-slate-500 dark:text-slate-300 hover:text-purple-500'
-              }`}
-            >
-              <Icon name="Settings" size={14} /> 基本・セキュリティ
-            </button>
+        <div className={`grid ${notificationTestSection ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5 p-1 rounded-2xl mb-4 shrink-0 border ${styles.borderMain} ${theme === 'dark' ? 'bg-slate-800/70' : 'bg-slate-100'}`}>
+          <button
+            type="button"
+            onClick={() => setActiveSettingsTab('general')}
+            className={`py-2 px-2 sm:px-3 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 border-0 cursor-pointer transition ${
+              activeSettingsTab === 'general'
+                ? 'bg-purple-600 text-white shadow-sm'
+                : 'bg-transparent text-slate-500 dark:text-slate-300 hover:text-purple-500'
+            }`}
+          >
+            <Icon name="Settings" size={14} /> <span className="truncate">基本・セキュリティ</span>
+          </button>
+          {notificationTestSection && (
             <button
               type="button"
               onClick={() => setActiveSettingsTab('notifications')}
-              className={`py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 border-0 cursor-pointer transition ${
+              className={`py-2 px-2 sm:px-3 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 border-0 cursor-pointer transition ${
                 activeSettingsTab === 'notifications'
                   ? 'bg-purple-600 text-white shadow-sm'
                   : 'bg-transparent text-slate-500 dark:text-slate-300 hover:text-purple-500'
               }`}
             >
-              <Icon name="BellRing" size={14} /> 通知テスト・連携
+              <Icon name="BellRing" size={14} /> <span className="truncate">通知テスト・連携</span>
             </button>
-          </div>
-        )}
+          )}
+          <button
+            type="button"
+            onClick={() => setActiveSettingsTab('faq')}
+            className={`py-2 px-2 sm:px-3 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1.5 border-0 cursor-pointer transition ${
+              activeSettingsTab === 'faq'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'bg-transparent text-slate-500 dark:text-slate-300 hover:text-emerald-500'
+            }`}
+          >
+            <Icon name="HelpCircle" size={14} /> <span className="truncate">安全機能・FAQ</span>
+          </button>
+        </div>
 
         <div className={`space-y-4 ${isPageMode ? '' : 'overflow-y-auto pr-2 flex-1 min-h-0'}`}>
           {activeSettingsTab === 'notifications' && notificationTestSection ? (
             notificationTestSection
+          ) : activeSettingsTab === 'faq' ? (
+            <SafetyFaqSection
+              theme={theme}
+              styles={styles}
+              onOpenPolicyDoc={onOpenPolicyDoc}
+              onOpenBugReport={onOpenBugReport}
+              onBackToGeneral={() => setActiveSettingsTab('general')}
+              qaWorkspaceConfig={qaWorkspaceConfig}
+              loginUserId={loginUser?.id || ''}
+              registeredEmail={registeredEmail}
+              onCopyText={handleCopyE2eeText}
+              onSubmitQaQuestion={onSubmitQaQuestion}
+            />
           ) : (
             <>
           <div className="p-4 bg-purple-500/10 border border-purple-500/20 rounded-2xl flex flex-col items-center text-center space-y-2">
@@ -726,9 +769,66 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
               </details>
             </div>
 
+            {onUnblockUser && (
+              <div className={`p-4 rounded-2xl border space-y-2.5 ${theme === 'dark' ? 'bg-slate-800/40 border-slate-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-800'}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-black">
+                    <Icon name="Ban" size={16} className="text-rose-500" />
+                    <span>ブロック中のユーザー管理</span>
+                  </div>
+                  <span className="text-[11px] font-black text-slate-400 tabular-nums">{blockedIds.length}人</span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  LINEのブロックと同様に、相手からのタイムライン投稿・DMメッセージ・メンション通知などをあなたの画面でのみ非表示にします（相手のアカウント自体は停止されません）。
+                </p>
+                {blockedIds.length === 0 ? (
+                  <div className="text-[11px] font-bold text-slate-400 py-2 text-center">
+                    現在ブロック中のユーザーはいません
+                  </div>
+                ) : (
+                  <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
+                    {blockedIds.map((bUid) => {
+                      const entry = blockedUsersMap?.[bUid];
+                      return (
+                        <div
+                          key={bUid}
+                          className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border ${
+                            theme === 'dark' ? 'bg-slate-900/80 border-slate-700' : 'bg-white border-slate-200'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-black truncate">@{bUid}</div>
+                            {entry?.blockedAt && (
+                              <div className="text-[10px] text-slate-400 font-bold">
+                                {new Date(entry.blockedAt).toLocaleDateString('ja-JP')} にブロック
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onUnblockUser(bUid)}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-600 dark:text-emerald-300 hover:text-white text-[11px] font-black border-0 cursor-pointer shrink-0 transition"
+                          >
+                            ブロック解除
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
             <button onClick={onOpenProfile} className={`w-full p-3.5 rounded-2xl flex justify-between items-center text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200'} cursor-pointer`}>
               <span className="flex items-center gap-2">
                 <Icon name="User" size={16} /> アカウントを確認・プロフィール編集
+              </span>
+              <Icon name="ChevronRight" size={16} className="text-slate-400" />
+            </button>
+
+            <button onClick={() => setActiveSettingsTab('faq')} className={`w-full p-3.5 rounded-2xl flex justify-between items-center text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-emerald-400 hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-emerald-700 hover:bg-slate-200'} cursor-pointer`}>
+              <span className="flex items-center gap-2">
+                <Icon name="HelpCircle" size={16} /> 安全機能・利用ガイドライン FAQ
               </span>
               <Icon name="ChevronRight" size={16} className="text-slate-400" />
             </button>
@@ -739,6 +839,59 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
               </span>
               <Icon name="ChevronRight" size={16} className="text-slate-400" />
             </button>
+
+            <div className={`w-full p-4 rounded-2xl flex flex-col gap-3 text-sm font-black border ${theme === 'dark' ? 'bg-slate-800/70 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-2 text-purple-500 dark:text-purple-400">
+                  <Icon name="Info" size={16} /> アプリバージョン
+                </span>
+                <span className={`text-[10px] font-mono px-2.5 py-0.5 rounded-full ${onBetaEntry ? 'bg-purple-500/20 text-purple-500 dark:text-purple-300' : 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-300'}`}>
+                  {onBetaEntry ? 'Beta版' : 'LTS（標準）'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-300">
+                <span>現在のバージョン</span>
+                <span className="font-mono font-black text-slate-800 dark:text-white">
+                  Wasechat {currentAppVersion}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onBetaEntry) {
+                      window.location.assign('/');
+                    }
+                  }}
+                  disabled={!onBetaEntry}
+                  className={`py-2 px-3 rounded-xl border text-xs font-black transition flex flex-col items-center gap-0.5 ${
+                    !onBetaEntry
+                      ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm cursor-default'
+                      : `${styles.bgInput} ${styles.borderMain} text-slate-600 dark:text-slate-300 hover:border-emerald-400 cursor-pointer`
+                  }`}
+                >
+                  <span className="text-[11px]">LTS安定版</span>
+                  <span className="text-[9px] opacity-80">{APP_VERSION_LTS} (/)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!onBetaEntry) {
+                      window.location.assign('/beta.html');
+                    }
+                  }}
+                  disabled={onBetaEntry}
+                  className={`py-2 px-3 rounded-xl border text-xs font-black transition flex flex-col items-center gap-0.5 ${
+                    onBetaEntry
+                      ? 'bg-purple-600 text-white border-purple-500 shadow-sm cursor-default'
+                      : `${styles.bgInput} ${styles.borderMain} text-slate-600 dark:text-slate-300 hover:border-purple-400 cursor-pointer`
+                  }`}
+                >
+                  <span className="text-[11px]">Beta版</span>
+                  <span className="text-[9px] opacity-80">{APP_VERSION_BETA} (/beta.html)</span>
+                </button>
+              </div>
+            </div>
           </div>
 
           <div className="flex justify-center gap-4 text-xs font-bold pt-4 border-t border-slate-150 dark:border-slate-800">

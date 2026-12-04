@@ -1,5 +1,7 @@
 import React, { Suspense } from 'react';
 import Icon from '../../common/Icon';
+import PolicyWarningBanner from '../../common/PolicyWarningBanner';
+import { SecureVideo } from '../../common/SecureVideo';
 import { isVideoMediaSrc } from '../../../lib/media/videoCompress';
 import {
   TimelineLockBadge,
@@ -223,6 +225,12 @@ export const TweetComposerModal: React.FC<TweetComposerModalProps> = ({
             </div>
           </div>
         </div>
+        <PolicyWarningBanner
+          text={tweetInput}
+          options={{ context: 'tweet' }}
+          compact
+          className="mt-2 ml-0 sm:ml-16"
+        />
         {mediaUploadStatus && (
           <div className="ml-16 mb-3 mt-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-purple-500/15 text-purple-600 dark:text-purple-300 text-xs font-black">
             <Icon name="Loader2" size={14} className="animate-spin" />
@@ -232,7 +240,7 @@ export const TweetComposerModal: React.FC<TweetComposerModalProps> = ({
         {selectedImage && !mediaUploadStatus && (
           <div className="relative inline-block ml-16 mb-4 mt-2">
             {isVideoMediaSrc(selectedImage) ? (
-              <video src={selectedImage} controls playsInline muted className="max-h-36 rounded-xl bg-black" />
+              <SecureVideo src={selectedImage} controls playsInline muted className="max-h-36 rounded-xl bg-black" />
             ) : (
               <img src={selectedImage} className="max-h-28 rounded-xl" />
             )}

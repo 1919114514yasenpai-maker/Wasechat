@@ -1,9 +1,7 @@
 import { fb } from '../firebase/firebase';
 import { getColRef, getDocRef, stripSensitiveUserFields } from '../lib/firebase/refs';
-import { ADMIN_USERS } from '../lib/constants/appDefaults';
 import { safeStorage } from '../lib/storage/storage';
 import { safeCookie } from '../lib/storage/cookie';
-import { checkPassword } from '../lib/security/passwordHash';
 import { sealLocalJson } from '../lib/security/quantumCrypto';
 import {
   registerPasskey,
@@ -64,8 +62,39 @@ export interface UseAuthHandlersParams {
 }
 
 export function useAuthHandlers(p: UseAuthHandlersParams) {
+  const syncAccountLinkViaServer = async (params: {
+    idToken: string;
+    mode: 'email_sync' | 'link_self' | 'link_legacy';
+    targetUserId?: string;
+    legacyPassword?: string;
+    previousIdToken?: string;
+  }) => {
+    const resp = await fetch('/api/account/link-sync', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${params.idToken}`,
+      },
+      body: JSON.stringify({
+        mode: params.mode,
+        ...(params.targetUserId ? { targetUserId: params.targetUserId } : {}),
+        ...(params.legacyPassword ? { legacyPassword: params.legacyPassword } : {}),
+        ...(params.previousIdToken ? { previousIdToken: params.previousIdToken } : {}),
+      }),
+    });
+    const contentType = String(resp.headers.get('content-type') || '');
+    if (!contentType.includes('application/json')) {
+      throw new Error('サーバー側アカウント連携APIが利用できません（サーバー環境でご利用ください）');
+    }
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data?.error || `アカウント連携エラー (${resp.status})`);
+    }
+    return data as { linked?: boolean; userId?: string; notFound?: boolean; patch?: Record<string, any> };
+  };
+
   const checkBanStatus = async (userId: string) => {
-    if (!userId || ADMIN_USERS.includes(userId)) return false;
+    if (!userId) return false;
     if (p.banList.includes(userId)) return true;
     try {
       const doc = await fb.getDoc(getDocRef('bans', userId));
@@ -94,15 +123,29 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
         const localId = safeStorage.getItem('wase_linked_account_' + user.uid);
         if (localId) {
           const d = await fb.getDoc(getDocRef('users', localId)).catch(() => null);
-          if (d && d.exists()) matchedDoc = d;
+          if (d && d.exists()) {
+            const dData: any = d.data() || {};
+            const knownUids = [dData.authUid, ...(Array.isArray(dData.authUids) ? dData.authUids : [])];
+            if (knownUids.includes(user.uid)) {
+              matchedDoc = d;
+            }
+          }
         }
+      }
+      if (!matchedDoc && user.email && user.emailVerified) {
+        try {
+          const idToken = await user.getIdToken();
+          const syncRes = await syncAccountLinkViaServer({ idToken, mode: 'email_sync' });
+          if (syncRes.linked && syncRes.userId) {
+            const d = await fb.getDoc(getDocRef('users', syncRes.userId)).catch(() => null);
+            if (d && d.exists()) matchedDoc = d;
+          }
+        } catch {}
       }
 
       if (matchedDoc) {
         const foundUser = stripSensitiveUserFields({ id: matchedDoc.id, ...matchedDoc.data() });
-        const isBanned = ADMIN_USERS.includes(foundUser.id)
-          ? false
-          : await checkBanStatus(foundUser.id).catch(() => false);
+        const isBanned = await checkBanStatus(foundUser.id).catch(() => false);
         if (isBanned) {
           p.setUiError('このアカウントは制限されています。');
           p.setIsPending(false);
@@ -179,15 +222,29 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
         const localId = safeStorage.getItem('wase_linked_account_' + user.uid);
         if (localId) {
           const d = await fb.getDoc(getDocRef('users', localId)).catch(() => null);
-          if (d && d.exists()) matchedDoc = d;
+          if (d && d.exists()) {
+            const dData: any = d.data() || {};
+            const knownUids = [dData.authUid, ...(Array.isArray(dData.authUids) ? dData.authUids : [])];
+            if (knownUids.includes(user.uid)) {
+              matchedDoc = d;
+            }
+          }
         }
+      }
+      if (!matchedDoc && user.email && user.emailVerified) {
+        try {
+          const idToken = await user.getIdToken();
+          const syncRes = await syncAccountLinkViaServer({ idToken, mode: 'email_sync' });
+          if (syncRes.linked && syncRes.userId) {
+            const d = await fb.getDoc(getDocRef('users', syncRes.userId)).catch(() => null);
+            if (d && d.exists()) matchedDoc = d;
+          }
+        } catch {}
       }
 
       if (matchedDoc) {
         const foundUser = stripSensitiveUserFields({ id: matchedDoc.id, ...matchedDoc.data() });
-        const isBanned = ADMIN_USERS.includes(foundUser.id)
-          ? false
-          : await checkBanStatus(foundUser.id).catch(() => false);
+        const isBanned = await checkBanStatus(foundUser.id).catch(() => false);
         if (isBanned) {
           p.setUiError('このアカウントは制限されています。');
           p.setIsPending(false);
@@ -245,17 +302,31 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
       };
       let firestoreSynced = false;
       try {
+        const privRef = getDocRef('users_private', p.loginUser.id);
         const uRef = getDocRef('users', p.loginUser.id);
-        await fb.upd(uRef, {
-          passkeys: fb.arrayUnion(firestorePasskeyEntry),
-        });
+        const [privSnap, uSnap] = await Promise.all([
+          fb.getDocFromServer(privRef).catch(() => null),
+          fb.getDocFromServer(uRef).catch(() => null),
+        ]);
+        const existingList = [
+          ...(Array.isArray(privSnap?.exists?.() ? privSnap.data()?.passkeys : null) ? privSnap.data().passkeys : []),
+          ...(Array.isArray(uSnap?.exists?.() ? uSnap.data()?.passkeys : null) ? uSnap.data().passkeys : []),
+        ].filter((x: any) => x && x.id && x.id !== passkey.id);
+        const nextPasskeys = [...existingList, firestorePasskeyEntry].slice(-10);
+        await fb.setDoc(
+          privRef,
+          {
+            id: p.loginUser.id,
+            passkeys: nextPasskeys,
+            updatedAt: Date.now(),
+          },
+          { merge: true }
+        );
         firestoreSynced = true;
         p.setDbUsers((prev: any) => {
           const cur = prev?.[p.loginUser.id];
           if (!cur) return prev;
-          const prevList = Array.isArray(cur.passkeys) ? cur.passkeys : [];
-          const nextList = [...prevList.filter((x: any) => x.id !== passkey.id), firestorePasskeyEntry];
-          return { ...prev, [p.loginUser.id]: { ...cur, passkeys: nextList } };
+          return { ...prev, [p.loginUser.id]: { ...cur, passkeys: nextPasskeys } };
         });
       } catch (e: any) {
         console.warn('Could not save passkey to firestore:', e);
@@ -281,13 +352,28 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
     removeLocalPasskey(credentialId);
     p.setSavedPasskeys(getLocalPasskeys());
     try {
-      const uRef = getDocRef('users', p.loginUser.id);
-      const snap = await fb.getDoc(uRef);
-      if (snap.exists()) {
-        const uData: any = snap.data();
-        const updated = (uData.passkeys || []).filter((x: any) => x.id !== credentialId);
-        await fb.upd(uRef, { passkeys: updated });
+      const privRef = getDocRef('users_private', p.loginUser.id);
+      const privSnap = await fb.getDoc(privRef).catch(() => null);
+      if (privSnap?.exists?.()) {
+        const privData: any = privSnap.data();
+        const updated = (privData.passkeys || []).filter((x: any) => x.id !== credentialId);
+        await fb.setDoc(
+          privRef,
+          { id: p.loginUser.id, passkeys: updated, updatedAt: Date.now() },
+          { merge: true }
+        );
       }
+      p.setDbUsers((prev: any) => {
+        const cur = prev?.[p.loginUser.id];
+        if (!cur || !Array.isArray(cur.passkeys)) return prev;
+        return {
+          ...prev,
+          [p.loginUser.id]: {
+            ...cur,
+            passkeys: cur.passkeys.filter((x: any) => x.id !== credentialId),
+          },
+        };
+      });
     } catch {}
     p.showToast('パスキーを削除しました');
   };
@@ -365,9 +451,7 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
         throw new Error('パスキーに紐づくユーザーが見つかりませんでした。別の方法でログインしてください。');
       }
 
-      const isBanned = ADMIN_USERS.includes(targetUserId)
-        ? false
-        : await checkBanStatus(targetUserId).catch(() => false);
+      const isBanned = await checkBanStatus(targetUserId).catch(() => false);
       if (isBanned) {
         throw new Error('このアカウントは現在利用制限されています。');
       }
@@ -388,8 +472,29 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
         throw new Error('アカウントデータを取得できませんでした。ネットワーク接続をご確認のうえ再試行してください。');
       }
 
-      const matchedServerPasskey = Array.isArray(userDoc.passkeys)
-        ? userDoc.passkeys.find((x: any) => x && x.id === res.credentialId)
+      let currentFbUid = fb.auth.currentUser?.uid || '';
+      let customTokenSignedIn = false;
+      let privateDocData: any = null;
+      if (res.firebaseCustomToken) {
+        try {
+          const customCred = await fb.signInCustomToken(res.firebaseCustomToken);
+          if (customCred?.user) {
+            p.setCurrentUser(customCred.user);
+            currentFbUid = customCred.user.uid;
+            customTokenSignedIn = true;
+            const privSnap = await fb.getDoc(getDocRef('users_private', targetUserId)).catch(() => null);
+            if (privSnap?.exists?.()) {
+              privateDocData = privSnap.data();
+            }
+          }
+        } catch (ctErr) {
+          console.warn('Firebase Custom Token sign-in warning:', ctErr);
+        }
+      }
+
+      const mergedUserDoc = privateDocData ? { ...userDoc, ...privateDocData, id: userDoc.id || targetUserId } : userDoc;
+      const matchedServerPasskey = Array.isArray(mergedUserDoc.passkeys)
+        ? mergedUserDoc.passkeys.find((x: any) => x && x.id === res.credentialId)
         : null;
       if (matchedServerPasskey && !localKeys.some((k) => k.id === res.credentialId)) {
         saveLocalPasskey({
@@ -407,22 +512,7 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
         p.setSavedPasskeys(getLocalPasskeys());
       }
 
-      const clean = stripSensitiveUserFields(userDoc);
-      let currentFbUid = fb.auth.currentUser?.uid || '';
-      let customTokenSignedIn = false;
-      if (res.firebaseCustomToken) {
-        try {
-          const customCred = await fb.signInCustomToken(res.firebaseCustomToken);
-          if (customCred?.user) {
-            p.setCurrentUser(customCred.user);
-            currentFbUid = customCred.user.uid;
-            customTokenSignedIn = true;
-          }
-        } catch (ctErr) {
-          console.warn('Firebase Custom Token sign-in warning:', ctErr);
-        }
-      }
-
+      const clean = stripSensitiveUserFields(mergedUserDoc);
       const knownUids = Array.from(
         new Set([...(clean.authUid ? [clean.authUid] : []), ...(Array.isArray(clean.authUids) ? clean.authUids : [])].filter(Boolean))
       );
@@ -467,48 +557,17 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
     }
     p.setIsPending(true);
     try {
-      const userDocRef = getDocRef('users', targetId);
-      const snap = await fb.getDoc(userDocRef);
-      if (!snap.exists()) {
-        p.setUiError('指定されたWasechat IDが見つかりません。');
-        p.setIsPending(false);
-        return;
-      }
-      const ud: any = { id: snap.id, ...snap.data() };
-      let storedPass = ud.pass;
-      const secretSnap = await fb.getDoc(getDocRef('users_secrets', targetId)).catch(() => null);
-      if (secretSnap && secretSnap.exists()) {
-        storedPass = secretSnap.data().pass;
-      }
-      if (!storedPass) {
-        p.setUiError(
-          'セキュリティ強化によりクライアントからの旧パスワード引き継ぎは停止されました。登録済みメールアドレスでの認証、または管理者によるアカウント紐付けをご利用ください。'
-        );
-        p.setIsPending(false);
-        return;
-      }
-      if (!checkPassword(inputPass, storedPass)) {
-        p.setUiError('パスワードが一致しません。大文字・小文字や全角・半角をご確認ください。');
-        p.setIsPending(false);
-        return;
-      }
-
-      const currentUids = ud.authUids || (ud.authUid ? [ud.authUid] : []);
-      const newUids = currentUids.includes(p.pendingAuthUser.uid)
-        ? currentUids
-        : [...currentUids, p.pendingAuthUser.uid];
-
-      const updatePayload: any = {
-        authUid: p.pendingAuthUser.uid,
-        authUids: newUids,
-        email: p.pendingAuthUser.email || '',
-        authProvider: p.pendingAuthUser.providerData?.[0]?.providerId === 'google.com' ? 'google' : 'password',
-        isMigrated: true,
-        disabledLegacyLogin: true,
-      };
-
-      await fb.upd(userDocRef, updatePayload);
-      const linkedUser = stripSensitiveUserFields({ ...ud, ...updatePayload });
+      const idToken = await p.pendingAuthUser.getIdToken();
+      const res = await syncAccountLinkViaServer({
+        idToken,
+        mode: 'link_legacy',
+        targetUserId: targetId,
+        legacyPassword: inputPass,
+      });
+      const snap = await fb.getDoc(getDocRef('users', targetId));
+      const baseData: any = snap.exists() ? { id: snap.id, ...snap.data() } : { id: targetId };
+      const linkedUser = stripSensitiveUserFields({ ...baseData, ...(res.patch || {}) });
+      safeStorage.setItem('wase_linked_account_' + p.pendingAuthUser.uid, targetId);
       p.setLoginUser(linkedUser);
       p.setIsLinkModalOpen(false);
       p.setPendingAuthUser(null);
@@ -518,13 +577,7 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
     } catch (err: any) {
       console.error('Link account error:', err);
       const msg = String(err?.message || err || '');
-      if (msg.includes('permission') || msg.includes('Missing or insufficient permissions')) {
-        p.setUiError(
-          'セキュリティ強化により、本人確認済みメール以外のアカウント引き継ぎはブロックされました。登録済みメールでの認証または管理者サポートをご利用ください。'
-        );
-      } else {
-        p.setUiError('引き継ぎエラー: ' + msg);
-      }
+      p.setUiError(msg || '引き継ぎに失敗しました');
     } finally {
       p.setIsPending(false);
     }
@@ -552,7 +605,8 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
         return;
       }
 
-      const newUser: any = {
+      const verifiedEmail = p.pendingAuthUser.emailVerified ? (p.pendingAuthUser.email || '') : '';
+      const newUserPublic: any = {
         id: newId,
         name: newId,
         coins: 50,
@@ -562,12 +616,20 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
         statusMsg: 'よろしくお願いします！',
         authUid: p.pendingAuthUser.uid,
         authUids: [p.pendingAuthUser.uid],
-        email: p.pendingAuthUser.email || '',
         authProvider: p.pendingAuthUser.providerData?.[0]?.providerId === 'google.com' ? 'google' : 'password',
       };
 
-      await fb.setDoc(userDocRef, newUser);
-      p.setLoginUser(newUser);
+      await fb.setDoc(userDocRef, newUserPublic);
+      await fb.setDoc(
+        getDocRef('users_private', newId),
+        {
+          id: newId,
+          ...(verifiedEmail ? { email: verifiedEmail } : {}),
+          updatedAt: Date.now(),
+        },
+        { merge: true }
+      ).catch(() => {});
+      p.setLoginUser({ ...newUserPublic, ...(verifiedEmail ? { email: verifiedEmail } : {}) });
       p.setIsLinkModalOpen(false);
       p.setPendingAuthUser(null);
       p.setNewWaseIdInput('');
@@ -589,6 +651,10 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
     try {
       let user: any;
       const currentAuthUser = fb.auth.currentUser;
+      const previousIdToken =
+        currentAuthUser && !currentAuthUser.isAnonymous
+          ? await currentAuthUser.getIdToken().catch(() => '')
+          : '';
       const hasGoogleProvider = Boolean(currentAuthUser?.providerData?.some((pr: any) => pr.providerId === 'google.com'));
 
       if (currentAuthUser && !hasGoogleProvider) {
@@ -668,19 +734,15 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
         return;
       }
 
-      const newUids = Array.from(new Set([...existingKnownUids, user.uid].filter(Boolean)));
-      const upd: any = {
-        authUid: user.uid,
-        authUids: newUids,
-        email: user.email || freshUserDoc?.email || p.loginUser.email || '',
-        authProvider: 'google',
-        isMigrated: true,
-        disabledLegacyLogin: true,
-      };
+      const idToken = await user.getIdToken();
+      const syncRes = await syncAccountLinkViaServer({
+        idToken,
+        mode: 'link_self',
+        targetUserId: p.loginUser.id,
+        ...(previousIdToken ? { previousIdToken } : {}),
+      });
 
-      await fb.upd(getDocRef('users', p.loginUser.id), upd);
-
-      const updatedUser = stripSensitiveUserFields({ ...(freshUserDoc || p.loginUser), ...upd });
+      const updatedUser = stripSensitiveUserFields({ ...(freshUserDoc || p.loginUser), ...(syncRes.patch || {}) });
       p.setLoginUser(updatedUser);
       const sealed = sealLocalJson(updatedUser);
       safeStorage.setItem('wase_login_user', sealed);
@@ -748,6 +810,10 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
     try {
       let cred: any;
       const currentAuthUser = fb.auth.currentUser;
+      const previousIdToken =
+        currentAuthUser && !currentAuthUser.isAnonymous
+          ? await currentAuthUser.getIdToken().catch(() => '')
+          : '';
       const hasPasswordProvider = Boolean(
         currentAuthUser?.providerData?.some((pr: any) => pr.providerId === 'password')
       );
@@ -817,40 +883,26 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
         console.warn('User query check warning:', checkErr);
       }
 
-      const newUids = Array.from(
-        new Set(
-          [
-            ...(Array.isArray(p.loginUser.authUids) ? p.loginUser.authUids : []),
-            ...(p.loginUser.authUid ? [p.loginUser.authUid] : []),
-            user.uid,
-          ].filter(Boolean)
-        )
-      );
+      const idToken = await user.getIdToken();
+      const syncRes = await syncAccountLinkViaServer({
+        idToken,
+        mode: 'link_self',
+        targetUserId: p.loginUser.id,
+        ...(previousIdToken ? { previousIdToken } : {}),
+      });
 
-      const hasGoogleOnUid = Boolean(user?.providerData?.some((pr: any) => pr.providerId === 'google.com'));
-      const upd: any = {
-        authUid: user.uid,
-        authUids: newUids,
-        email: user.email || trimmedEmail,
-        authProvider: hasGoogleOnUid ? 'google' : 'password',
-        isMigrated: true,
-        disabledLegacyLogin: true,
-      };
-
-      await fb.upd(getDocRef('users', p.loginUser.id), upd);
-
-      const updatedUser = { ...p.loginUser, ...upd };
+      const updatedUser = stripSensitiveUserFields({ ...p.loginUser, ...(syncRes.patch || {}) });
       p.setLoginUser(updatedUser);
       const sealed = sealLocalJson(updatedUser);
       safeStorage.setItem('wase_login_user', sealed);
       safeCookie.setItem('wase_login_user', sealed);
       safeStorage.setItem('wase_linked_account_' + user.uid, p.loginUser.id);
-      p.setSettingsEmailInput(updatedUser.email);
+      p.setSettingsEmailInput(updatedUser.email || trimmedEmail);
       p.setSettingsEmailPassInput('');
       p.setIsEnforcedLegacyLinkModalOpen(false);
       const successMsg = verifyMailSent
-        ? `メールアドレス (${updatedUser.email}) を追加・連携しました！確認メールも送信しました。`
-        : `メールアドレス (${updatedUser.email}) を追加・連携しました！`;
+        ? `メールアドレス (${updatedUser.email || trimmedEmail}) を追加・連携しました！確認メールも送信しました。`
+        : `メールアドレス (${updatedUser.email || trimmedEmail}) を追加・連携しました！`;
       p.setSettingsLinkSuccess(successMsg);
       p.showToast('メールアドレスと連携しました！着せ替え・スタンプ申請や投稿が有効です。🎉');
     } catch (err: any) {

@@ -19,6 +19,7 @@ import {
 import OfficialBadge, { isOfficialUserVerified } from '../common/OfficialBadge';
 import { UserLabel } from '../common/UserIdentity';
 import ConfirmDeleteModal from '../common/ConfirmDeleteModal';
+import PolicyViolationModal from '../common/PolicyViolationModal';
 import type { AppThemeStyles } from '../../lib/constants/themeStyles';
 import { submitGithubBugIssue } from '../../lib/network/githubIssue';
 
@@ -317,6 +318,8 @@ export const AppModals: React.FC<any> = (p) => {
     handleUpdateTweetVisibility,
     isSettingsOpen,
     setIsSettingsOpen,
+    policyViolationModal,
+    setPolicyViolationModal,
     // Delete & Moderation & Edit & Context menu
     confirmTweetDeleteTarget,
     setConfirmTweetDeleteTarget,
@@ -422,12 +425,23 @@ export const AppModals: React.FC<any> = (p) => {
     handleHideRoom,
     handleDeleteChatLocal,
     isUserPrivateRoomAdmin,
+    isPrivateRoomCreatorOrAdmin,
+    getRoomPermissionsForUser,
+    getRoomCustomRoles,
+    getRoomBansMap,
     isDeletingPrivateRoom,
     handleDeletePrivateRoomPermanently,
     currentRoomMembersInfo,
     getRoomGroupRoles,
     handleSaveGroupRole,
     handleRemoveGroupRole,
+    handleSaveCustomRoomRole,
+    handleDeleteCustomRoomRole,
+    handleKickPrivateRoomMember,
+    handleTogglePrivateRoomBan,
+    blockedUsers,
+    handleToggleBlockUser,
+    resolveDmPeerId,
     isMandatoryE2eeModalOpen,
     setIsMandatoryE2eeModalOpen,
     e2eeVaultBusy,
@@ -661,6 +675,18 @@ export const AppModals: React.FC<any> = (p) => {
               setIsPending(true);
               try {
                 if (room.startsWith('pri_')) {
+                  const roomBans = getRoomBansMap?.(room) || {};
+                  if (roomBans[fId]) {
+                    showToast(`@${fId} はこのルームからBANされているため招待できません（メンバー一覧からBAN解除できます）`);
+                    setIsPending(false);
+                    return;
+                  }
+                  const perms = getRoomPermissionsForUser?.(room);
+                  if (perms && !perms.inviteMembers) {
+                    showToast('メンバーの招待権限がありません');
+                    setIsPending(false);
+                    return;
+                  }
                   let friendUids = resolveUserUids(fId);
                   if (friendUids.length === 0) {
                     const fSnap = await fb.getDoc(getDocRef('users', fId)).catch(() => null);
@@ -687,14 +713,19 @@ export const AppModals: React.FC<any> = (p) => {
                 const plainInviteText = `プライベートルーム「${roomName}」に招待されました！下のリンクからパスワードなしで入室できます。\n${inviteUrl}`;
                 const msgId = generateSecureId('msg');
                 const dmMeta = await resolveDmParticipantsAsync(dmRoomId);
-                let storedInviteText = plainInviteText;
+                let storedInviteText: string | null = null;
                 try {
                   const dmAesKey = await deriveAesKeyForRoom(dmRoomId);
                   if (dmAesKey) {
-                    const enc = await encryptTextWithinLimit(dmAesKey, plainInviteText, dmRoomId, 1000);
-                    storedInviteText = enc.value;
+                    const enc = await encryptTextWithinLimit(dmAesKey, plainInviteText, dmRoomId, 1000, { failClosed: true });
+                    if (enc.encrypted && enc.value) storedInviteText = enc.value;
                   }
                 } catch {}
+                if (!storedInviteText) {
+                  showToast(`✅ ${fId}さんをルームに追加しました（※E2EE鍵未準備のため招待DMは送信しませんでした）`);
+                  setIsInviteModalOpen(false);
+                  return;
+                }
                 const msgDoc: any = {
                   id: msgId,
                   roomId: dmRoomId,
@@ -705,8 +736,8 @@ export const AppModals: React.FC<any> = (p) => {
                   ...dmMeta,
                 };
                 await fb.setDoc(getDocRef('messages', msgId), msgDoc);
-                triggerPushForMessage(msgDoc, `📩 プライベートルーム「${roomName}」に招待されました`);
-                showToast(`${fId}さんをルームに追加し、招待リンクDMを送信しました！`);
+                triggerPushForMessage(msgDoc);
+                showToast(`${fId}さんをルームに追加し、暗号化招待DMを送信しました！`);
                 setIsInviteModalOpen(false);
               } catch (err: any) {
                 const msg = String(err?.message || err || '');
@@ -949,6 +980,8 @@ export const AppModals: React.FC<any> = (p) => {
               setAvatarResetReasonInput('');
             }}
             onAddBan={handleAddBan}
+            blockedUsers={blockedUsers}
+            onToggleBlockUser={handleToggleBlockUser}
             onToggleTweetPin={handleToggleTweetPin}
             onOpenBlog={(blog) => {
               setSelectedBlog(blog);
@@ -1275,51 +1308,70 @@ export const AppModals: React.FC<any> = (p) => {
 
       {lineContextMenuMsg && (
         <Suspense fallback={null}>
-          <LineContextMenuModal
-            message={lineContextMenuMsg}
-            loginUserId={loginUser?.id}
-            isAdmin={isAdmin}
-            room={room}
-            getDisplayMessageText={getDisplayMessageText}
-            getDisplayMessageImage={getDisplayMessageImage}
-            renderTextWithLinksAndTags={renderTextWithLinksAndTags}
-            getCustomInlineStyle={getCustomInlineStyle}
-            isBookmarked={Boolean(findExistingBookmark('message', lineContextMenuMsg.id))}
-            extractSingleReactionEmoji={extractSingleReactionEmoji}
-            parseQuotedReplyMessage={parseQuotedReplyMessage}
-            onClose={() => setLineContextMenuMsg(null)}
-            onToggleReaction={handleToggleReaction}
-            onCopyText={(txt) => {
-              navigator.clipboard.writeText(txt);
-              showToast('コピーしました 📋');
-            }}
-            onTogglePinMessage={async (m, nextPinned) => {
-              try {
-                await fb.upd(getDocRef('messages', m.id), { isPinned: nextPinned });
-                showToast(nextPinned ? 'メッセージを固定しました 📌' : 'メッセージの固定を解除しました');
-              } catch (err: any) {
-                console.warn('Firestore error on message pin', err);
-                const updatedMessages = allMessages.map((msg: any) =>
-                  msg.id === m.id ? { ...msg, isPinned: nextPinned } : msg
-                );
-                setAllMessages(updatedMessages);
-                persistMessagesLight(updatedMessages, safeStorage);
-                showToast(nextPinned ? '⚠️DB一時制限: ローカルで固定しました' : '⚠️DB一時制限: ローカルで解除しました');
-              }
-            }}
-            onEditMessage={(m) => openEditPostModal({ kind: 'message', item: m })}
-            onRequestDelete={(m) => setConfirmDeleteTarget(m)}
-            onRequestReport={(m, preview) => {
-              if (!loginUser) return showToast('ログインしていません');
-              setReportTarget({ id: m.id, type: 'message', u: m.u, t: preview });
-              setIsReportModalOpen(true);
-            }}
-            onReplyToMessage={(replyInfo) => {
-              setReplyingToMsg(replyInfo);
-              requestAnimationFrame(() => chatMessageInputRef.current?.focus());
-            }}
-            onSaveOrOpenBookmark={(m) => handleSaveOrOpenBookmark('message', m, m.roomId || room)}
-          />
+          {(() => {
+            const msgRoomId = lineContextMenuMsg.roomId || room;
+            const perms = getRoomPermissionsForUser?.(msgRoomId);
+            const isPriRoom = typeof msgRoomId === 'string' && msgRoomId.startsWith('pri_') && msgRoomId !== 'private_rooms';
+            const canPin = isPriRoom ? Boolean(perms?.pinMessages) : true;
+            const canDelete = Boolean(
+              lineContextMenuMsg.u === loginUser?.id ||
+                isAdmin ||
+                (isPriRoom && perms?.deleteOthersMessages)
+            );
+            return (
+              <LineContextMenuModal
+                message={lineContextMenuMsg}
+                loginUserId={loginUser?.id}
+                isAdmin={isAdmin}
+                canPinMessage={canPin}
+                canDeleteMessage={canDelete}
+                room={room}
+                getDisplayMessageText={getDisplayMessageText}
+                getDisplayMessageImage={getDisplayMessageImage}
+                renderTextWithLinksAndTags={renderTextWithLinksAndTags}
+                getCustomInlineStyle={getCustomInlineStyle}
+                isBookmarked={Boolean(findExistingBookmark('message', lineContextMenuMsg.id))}
+                extractSingleReactionEmoji={extractSingleReactionEmoji}
+                parseQuotedReplyMessage={parseQuotedReplyMessage}
+                onClose={() => setLineContextMenuMsg(null)}
+                onToggleReaction={handleToggleReaction}
+                onCopyText={(txt) => {
+                  navigator.clipboard.writeText(txt);
+                  showToast('コピーしました 📋');
+                }}
+                onTogglePinMessage={async (m, nextPinned) => {
+                  if (isPriRoom && !canPin) {
+                    showToast('メッセージの固定権限がありません');
+                    return;
+                  }
+                  try {
+                    await fb.upd(getDocRef('messages', m.id), { isPinned: nextPinned });
+                    showToast(nextPinned ? 'メッセージを固定しました 📌' : 'メッセージの固定を解除しました');
+                  } catch (err: any) {
+                    console.warn('Firestore error on message pin', err);
+                    const updatedMessages = allMessages.map((msg: any) =>
+                      msg.id === m.id ? { ...msg, isPinned: nextPinned } : msg
+                    );
+                    setAllMessages(updatedMessages);
+                    persistMessagesLight(updatedMessages, safeStorage);
+                    showToast(nextPinned ? '⚠️DB一時制限: ローカルで固定しました' : '⚠️DB一時制限: ローカルで解除しました');
+                  }
+                }}
+                onEditMessage={(m) => openEditPostModal({ kind: 'message', item: m })}
+                onRequestDelete={(m) => setConfirmDeleteTarget(m)}
+                onRequestReport={(m, preview) => {
+                  if (!loginUser) return showToast('ログインしていません');
+                  setReportTarget({ id: m.id, type: 'message', u: m.u, t: preview });
+                  setIsReportModalOpen(true);
+                }}
+                onReplyToMessage={(replyInfo) => {
+                  setReplyingToMsg(replyInfo);
+                  requestAnimationFrame(() => chatMessageInputRef.current?.focus());
+                }}
+                onSaveOrOpenBookmark={(m) => handleSaveOrOpenBookmark('message', m, m.roomId || room)}
+              />
+            );
+          })()}
         </Suspense>
       )}
 
@@ -1483,61 +1535,94 @@ export const AppModals: React.FC<any> = (p) => {
 
       {isRoomSettingsOpen && isChatRoom && (
         <Suspense fallback={null}>
-          <RoomSettingsModal
-            isOpen={isRoomSettingsOpen && isChatRoom}
-            onClose={() => setIsRoomSettingsOpen(false)}
-            roomId={room}
-            roomName={resolveRoomDisplayName(room)}
-            isDark={theme === 'dark'}
-            muteUntil={effectiveMutedRooms?.[room]}
-            nowTick={muteClockTick}
-            isSaving={isMuteSaving}
-            onSetMuteDuration={(durationMs) => handleSetRoomMute(room, durationMs)}
-            onUnmute={() => handleUnmuteRoom(room)}
-            isPrivateRoom={room.startsWith('pri_') && room !== 'private_rooms'}
-            onInviteFriend={
-              room.startsWith('pri_') && room !== 'private_rooms' ? () => setIsInviteModalOpen(true) : undefined
-            }
-            onLeavePrivateRoom={
-              room.startsWith('pri_') && room !== 'private_rooms' ? () => handleLeavePrivateRoom(room) : undefined
-            }
-            e2eeActive={currentRoomE2eeState.active}
-            e2eeStatusText={currentRoomE2eeState.statusText}
-            e2eeSafetyNumber={currentRoomSafetyNumber}
-            privateRoomE2eeKey={privateRoomE2eeKeys[room] || ''}
-            onSavePrivateRoomE2eeKey={
-              room.startsWith('pri_') && room !== 'private_rooms'
-                ? (secret) => handleSavePrivateRoomE2eeKey(room, secret)
-                : undefined
-            }
-            onGenerateRandomE2eeKey={generateRandomRoomPassphrase}
-            onCopyText={handleCopyE2eeText}
-            isRoomHidden={isRoomHiddenInList(room)}
-            onToggleHideRoom={() => {
-              if (isRoomHiddenInList(room)) {
-                handleUnhideRoom(room);
-              } else {
-                handleHideRoom(room);
-              }
-            }}
-            onClearRoomHistory={() => handleDeleteChatLocal(room)}
-            isPrivateRoomAdmin={isUserPrivateRoomAdmin(room)}
-            isDeletingPrivateRoom={isDeletingPrivateRoom}
-            onDeletePrivateRoomPermanently={
-              isUserPrivateRoomAdmin(room) ? () => handleDeletePrivateRoomPermanently(room) : undefined
-            }
-            groupMembers={currentRoomMembersInfo.allMemberIds}
-            groupRoles={getRoomGroupRoles(room)}
-            dbUsers={dbUsers}
-            onSaveGroupRole={
-              isUserPrivateRoomAdmin(room)
-                ? (memberId, label, color) => handleSaveGroupRole(room, memberId, label, color)
-                : undefined
-            }
-            onRemoveGroupRole={
-              isUserPrivateRoomAdmin(room) ? (memberId) => handleRemoveGroupRole(room, memberId) : undefined
-            }
-          />
+          {(() => {
+            const isPri = room.startsWith('pri_') && room !== 'private_rooms';
+            const perms = getRoomPermissionsForUser?.(room);
+            const isCreatorOrAdmin = isPrivateRoomCreatorOrAdmin ? isPrivateRoomCreatorOrAdmin(room) : isUserPrivateRoomAdmin(room);
+            const dmPartnerId = room.startsWith('dm_') && loginUser?.id
+              ? resolveDmPeerId?.(room, loginUser.id) || ''
+              : '';
+            const isDmBlocked = Boolean(dmPartnerId && blockedUsers?.[dmPartnerId]);
+            return (
+              <RoomSettingsModal
+                isOpen={isRoomSettingsOpen && isChatRoom}
+                onClose={() => setIsRoomSettingsOpen(false)}
+                roomId={room}
+                roomName={resolveRoomDisplayName(room)}
+                isDark={theme === 'dark'}
+                muteUntil={effectiveMutedRooms?.[room]}
+                nowTick={muteClockTick}
+                isSaving={isMuteSaving}
+                onSetMuteDuration={(durationMs) => handleSetRoomMute(room, durationMs)}
+                onUnmute={() => handleUnmuteRoom(room)}
+                isPrivateRoom={isPri}
+                onInviteFriend={
+                  isPri && (perms ? perms.inviteMembers : true) ? () => setIsInviteModalOpen(true) : undefined
+                }
+                onLeavePrivateRoom={isPri ? () => handleLeavePrivateRoom(room) : undefined}
+                e2eeActive={currentRoomE2eeState.active}
+                e2eeStatusText={currentRoomE2eeState.statusText}
+                e2eeSafetyNumber={currentRoomSafetyNumber}
+                privateRoomE2eeKey={privateRoomE2eeKeys[room] || ''}
+                onSavePrivateRoomE2eeKey={
+                  isPri ? (secret) => handleSavePrivateRoomE2eeKey(room, secret) : undefined
+                }
+                onGenerateRandomE2eeKey={generateRandomRoomPassphrase}
+                onCopyText={handleCopyE2eeText}
+                isRoomHidden={isRoomHiddenInList(room)}
+                onToggleHideRoom={() => {
+                  if (isRoomHiddenInList(room)) {
+                    handleUnhideRoom(room);
+                  } else {
+                    handleHideRoom(room);
+                  }
+                }}
+                onClearRoomHistory={() => handleDeleteChatLocal(room)}
+                isPrivateRoomAdmin={isCreatorOrAdmin}
+                isCreatorOrGlobalAdmin={isCreatorOrAdmin}
+                canManageRoles={Boolean(perms ? perms.manageRoles : isCreatorOrAdmin)}
+                canEditRoomSettings={Boolean(perms ? perms.editRoomSettings : isCreatorOrAdmin)}
+                canInviteMembers={Boolean(perms ? perms.inviteMembers : true)}
+                roomCreatorId={currentRoomMembersInfo.creatorId}
+                myRoomPermissions={isPri ? perms : undefined}
+                isDeletingPrivateRoom={isDeletingPrivateRoom}
+                onDeletePrivateRoomPermanently={
+                  isCreatorOrAdmin ? () => handleDeletePrivateRoomPermanently(room) : undefined
+                }
+                groupMembers={currentRoomMembersInfo.allMemberIds}
+                groupRoles={getRoomGroupRoles(room)}
+                customRoles={getRoomCustomRoles?.(room) || {}}
+                dbUsers={dbUsers}
+                onSaveGroupRole={
+                  (perms ? perms.manageRoles : isCreatorOrAdmin)
+                    ? (memberId, role) => handleSaveGroupRole(room, memberId, role)
+                    : undefined
+                }
+                onRemoveGroupRole={
+                  (perms ? perms.manageRoles : isCreatorOrAdmin)
+                    ? (memberId) => handleRemoveGroupRole(room, memberId)
+                    : undefined
+                }
+                onSaveCustomRoomRole={
+                  (perms ? perms.manageRoles : isCreatorOrAdmin)
+                    ? (role) => handleSaveCustomRoomRole(room, role)
+                    : undefined
+                }
+                onDeleteCustomRoomRole={
+                  (perms ? perms.manageRoles : isCreatorOrAdmin)
+                    ? (roleId) => handleDeleteCustomRoomRole(room, roleId)
+                    : undefined
+                }
+                dmPartnerId={dmPartnerId || null}
+                isDmPartnerBlocked={isDmBlocked}
+                onToggleBlockDmPartner={
+                  dmPartnerId
+                    ? () => handleToggleBlockUser?.(dmPartnerId, !isDmBlocked)
+                    : undefined
+                }
+              />
+            );
+          })()}
         </Suspense>
       )}
 
@@ -1623,26 +1708,48 @@ export const AppModals: React.FC<any> = (p) => {
 
       {isRoomMembersOpen && isChatRoom && !room.startsWith('dm_') && (
         <Suspense fallback={null}>
-          <RoomMembersModal
-            isOpen={isRoomMembersOpen && isChatRoom && !room.startsWith('dm_')}
-            onClose={() => setIsRoomMembersOpen(false)}
-            roomId={room}
-            roomName={resolveRoomDisplayName(room)}
-            isPrivateRoom={currentRoomMembersInfo.isPrivate}
-            creatorId={currentRoomMembersInfo.creatorId}
-            groupRoles={getRoomGroupRoles(room)}
-            connectedUserIds={currentRoomMembersInfo.connectedUserIds}
-            allMemberIds={currentRoomMembersInfo.allMemberIds}
-            currentUserId={loginUser?.id || ''}
-            dbUsers={dbUsers}
-            isDark={theme === 'dark'}
-            renderAvatar={(uid, sizeClass) => renderAvatarBox(uid, false, sizeClass)}
-            renderOfficialBadge={(uid) =>
-              dbUsers?.[uid]?.isOfficial ? <OfficialBadge verified={isOfficialUserVerified(dbUsers[uid])} size={13} /> : null
-            }
-            onOpenProfile={(uid) => setProfileTarget(uid)}
-            onInviteFriend={currentRoomMembersInfo.isPrivate ? () => setIsInviteModalOpen(true) : undefined}
-          />
+          {(() => {
+            const perms = getRoomPermissionsForUser?.(room);
+            return (
+              <RoomMembersModal
+                isOpen={isRoomMembersOpen && isChatRoom && !room.startsWith('dm_')}
+                onClose={() => setIsRoomMembersOpen(false)}
+                roomId={room}
+                roomName={resolveRoomDisplayName(room)}
+                isPrivateRoom={currentRoomMembersInfo.isPrivate}
+                creatorId={currentRoomMembersInfo.creatorId}
+                groupRoles={getRoomGroupRoles(room)}
+                roomBans={getRoomBansMap?.(room) || {}}
+                connectedUserIds={currentRoomMembersInfo.connectedUserIds}
+                allMemberIds={currentRoomMembersInfo.allMemberIds}
+                currentUserId={loginUser?.id || ''}
+                dbUsers={dbUsers}
+                isDark={theme === 'dark'}
+                canInviteMembers={currentRoomMembersInfo.isPrivate ? Boolean(perms?.inviteMembers) : false}
+                canKickOrBanMembers={currentRoomMembersInfo.isPrivate ? Boolean(perms?.kickOrBanMembers) : false}
+                renderAvatar={(uid, sizeClass) => renderAvatarBox(uid, false, sizeClass)}
+                renderOfficialBadge={(uid) =>
+                  dbUsers?.[uid]?.isOfficial ? <OfficialBadge verified={isOfficialUserVerified(dbUsers[uid])} size={13} /> : null
+                }
+                onOpenProfile={(uid) => setProfileTarget(uid)}
+                onInviteFriend={
+                  currentRoomMembersInfo.isPrivate && (perms ? perms.inviteMembers : true)
+                    ? () => setIsInviteModalOpen(true)
+                    : undefined
+                }
+                onKickMember={
+                  currentRoomMembersInfo.isPrivate && perms?.kickOrBanMembers
+                    ? (memberId) => handleKickPrivateRoomMember(room, memberId)
+                    : undefined
+                }
+                onToggleRoomBan={
+                  currentRoomMembersInfo.isPrivate && perms?.kickOrBanMembers
+                    ? (memberId, shouldBan) => handleTogglePrivateRoomBan(room, memberId, shouldBan)
+                    : undefined
+                }
+              />
+            );
+          })()}
         </Suspense>
       )}
 
@@ -1817,6 +1924,16 @@ export const AppModals: React.FC<any> = (p) => {
             onClose={() => setIsFrameCreatorOpen(false)}
           />
         </Suspense>
+      )}
+
+      {policyViolationModal && (
+        <PolicyViolationModal
+          state={policyViolationModal}
+          styles={styles}
+          customCardStyle={getCustomInlineStyle('card')}
+          onClose={() => setPolicyViolationModal(null)}
+          onOpenTerms={() => appSettingsSharedProps?.onOpenPolicyDoc?.('terms')}
+        />
       )}
     </>
   );

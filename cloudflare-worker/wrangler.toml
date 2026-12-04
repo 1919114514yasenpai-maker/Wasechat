@@ -5,7 +5,7 @@ workers_dev = true
 
 [vars]
 # 許可するオリジン（本番 Firebase Hosting / AI Studio プレビュー / ローカル開発）
-ALLOWED_ORIGINS = "https://wasechat-c6d1f.web.app,https://wasechat-c6d1f.firebaseapp.com,https://*.run.app,http://localhost:3000,http://127.0.0.1:3000"
+ALLOWED_ORIGINS = "https://wasechat-c6d1f.web.app,https://wasechat-c6d1f.firebaseapp.com,https://ais-dev-6ojzjvjuc57edlq5kzxhjo-*.run.app,https://ais-pre-6ojzjvjuc57edlq5kzxhjo-*.run.app,http://localhost:3000,http://127.0.0.1:3000"
 
 # オプション: 使い捨てチャレンジ厳格チェック＆公開鍵・署名カウンタのエッジ保存を有効にする場合は KV をバインドしてください
 # [[kv_namespaces]]

@@ -4,6 +4,7 @@ import { GoogleIcon } from '../common/UserIdentity';
 import { AppThemeStyles } from '../../lib/constants/themeStyles';
 import { type PasskeyInfo } from '../../lib/security/passkey';
 import { hasLocalPqPasskeyIdentity } from '../../lib/security/quantumCrypto';
+import { getAppVersionLabel } from '../../lib/constants/appVersion';
 
 export interface LoginViewProps {
   theme: string;
@@ -321,7 +322,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
       {/* ログイン画面右下のバージョン表記 */}
       <div className="fixed bottom-3 right-4 text-[10px] font-mono font-semibold text-slate-400 dark:text-slate-500 select-none opacity-80 z-50 pointer-events-none">
-        Wasechat v3.1.0
+        Wasechat {getAppVersionLabel()}
       </div>
 
       {modals}

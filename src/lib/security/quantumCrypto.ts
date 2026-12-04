@@ -75,12 +75,52 @@ export function pqHashSecret(input: string, domain = 'wasechat_pqc_v3'): string 
   return bytesToHex(digest);
 }
 
+export function pqSaltedHashSecret(input: string, existingSaltB64?: string): string {
+  if (!input) return '';
+  const saltBytes = existingSaltB64 ? fromBase64Url(existingSaltB64) : randomBytes(16);
+  const saltB64 = existingSaltB64 || toBase64Url(saltBytes);
+  const enc = new TextEncoder();
+  const domain = 'wasechat_pqc_v4';
+  const inputBytes = enc.encode(`${domain}:${saltB64}:${input.trim()}`);
+  let digest = sha3_512(inputBytes);
+  const domainBytes = enc.encode(domain);
+  for (let i = 0; i < 4095; i++) {
+    const buf = new Uint8Array(digest.length + saltBytes.length + domainBytes.length + 2);
+    buf.set(digest, 0);
+    buf.set(saltBytes, digest.length);
+    buf.set(domainBytes, digest.length + saltBytes.length);
+    buf[digest.length + saltBytes.length + domainBytes.length] = i & 0xff;
+    buf[digest.length + saltBytes.length + domainBytes.length + 1] = (i >> 8) & 0xff;
+    digest = sha3_512(buf);
+  }
+  return `v4:${saltB64}:${toBase64Url(digest)}`;
+}
+
+export function verifyPqSaltedSecret(input: string, stored: string): boolean {
+  if (!input || !stored || !stored.startsWith('v4:')) return false;
+  const parts = stored.split(':');
+  if (parts.length !== 3) return false;
+  const [, saltB64, hashB64] = parts;
+  if (!saltB64 || !hashB64 || saltB64.length < 16 || saltB64.length > 32) return false;
+  try {
+    const expected = pqSaltedHashSecret(input, saltB64);
+    return constantTimeStringEqual(expected, stored);
+  } catch {
+    return false;
+  }
+}
+
 export function isPqStretchedHash(str: unknown): boolean {
-  return typeof str === 'string' && /^[0-9a-f]{128}$/i.test(str);
+  return typeof str === 'string' && (/^v4:[A-Za-z0-9\-_]{16,32}:[A-Za-z0-9\-_]{64,96}$/.test(str) || /^[0-9a-f]{128}$/i.test(str));
 }
 
 export function isSecureHashFormat(str: unknown): boolean {
-  return typeof str === 'string' && (/^[0-9a-f]{64}$/i.test(str) || /^[0-9a-f]{128}$/i.test(str));
+  return (
+    typeof str === 'string' &&
+    (/^v4:[A-Za-z0-9\-_]{16,32}:[A-Za-z0-9\-_]{64,96}$/.test(str) ||
+      /^[0-9a-f]{64}$/i.test(str) ||
+      /^[0-9a-f]{128}$/i.test(str))
+  );
 }
 
 export function constantTimeStringEqual(a: string, b: string): boolean {

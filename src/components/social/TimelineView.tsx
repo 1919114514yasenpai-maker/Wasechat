@@ -12,6 +12,7 @@ import {
   getUserTimelineVisibility,
 } from '../../lib/social/timelinePrivacyHelpers';
 import type { BookmarkItem, BookmarkListItem } from '../../lib/social/bookmarkHelpers';
+import { isUserBlocked, type BlockedUsersMap } from '../../lib/social/blockHelpers';
 
 const ReelsView = React.lazy(() => import('./ReelsView'));
 
@@ -75,6 +76,7 @@ export interface TimelineViewProps {
   renderAvatarBox: (uid: string, isAnon: boolean, sizeClass?: string) => React.ReactNode;
   renderTextWithLinksAndTags: (text: string, inverse?: boolean) => React.ReactNode;
   renderTweetCard: (t: any, isPinned: boolean) => React.ReactNode;
+  blockedUsers?: BlockedUsersMap;
 }
 
 export const TimelineView: React.FC<TimelineViewProps> = ({
@@ -137,6 +139,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
   renderAvatarBox,
   renderTextWithLinksAndTags,
   renderTweetCard,
+  blockedUsers,
 }) => {
   return (
     <div className="flex-1 flex flex-col overflow-hidden relative min-h-0 w-full">
@@ -221,6 +224,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
             shopFrames={shopFrames}
             shopStickerPacks={shopStickerPacks}
             theme={theme}
+            blockedUsers={blockedUsers}
           />
         </Suspense>
       ) : (
@@ -672,7 +676,10 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                   {/* ストーリー横スクロールリスト */}
                   {(() => {
                     const activeStories = stories.filter(
-                      (s: any) => !deletedDocIdSet.has(s.id) && Date.now() - (s.time || 0) < 24 * 60 * 60 * 1000
+                      (s: any) =>
+                        !deletedDocIdSet.has(s.id) &&
+                        Date.now() - (s.time || 0) < 24 * 60 * 60 * 1000 &&
+                        !(!s.isAnonymous && isUserBlocked(blockedUsers, s.u, loginUser?.id))
                     );
                     const myActiveStories = activeStories.filter((s: any) => s.u === loginUser.id);
                     const hasMyStory = myActiveStories.length > 0;
@@ -752,6 +759,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                       const t = tweets.find((x) => x.id === pinnedTweetId);
                       if (
                         !t ||
+                        (!t.isAnonymous && isUserBlocked(blockedUsers, t.u, loginUser?.id)) ||
                         !canViewTweet(t, loginUser?.id, dbUsers) ||
                         (timelineTab === 'following' && !(t.u === loginUser.id || myFollowingList.includes(t.u)))
                       ) {

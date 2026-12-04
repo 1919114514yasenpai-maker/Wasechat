@@ -40,7 +40,8 @@ const ML_DSA_65_SIG_BYTES = 3309;
 const DEFAULT_TRUSTED_ORIGINS = [
   'https://wasechat-c6d1f.web.app',
   'https://wasechat-c6d1f.firebaseapp.com',
-  'https://*.run.app',
+  'https://ais-dev-6ojzjvjuc57edlq5kzxhjo-*.run.app',
+  'https://ais-pre-6ojzjvjuc57edlq5kzxhjo-*.run.app',
   'http://localhost:3000',
   'http://127.0.0.1:3000'
 ];
@@ -65,11 +66,39 @@ function pruneCaches(now: number) {
     for (const [k, exp] of consumedNonces.entries()) {
       if (now > exp) consumedNonces.delete(k);
     }
+    if (consumedNonces.size > 5000) {
+      let toDrop = consumedNonces.size - 5000;
+      for (const k of consumedNonces.keys()) {
+        if (toDrop-- <= 0) break;
+        consumedNonces.delete(k);
+      }
+    }
   }
   if (ipRateLimits.size > 2000) {
     for (const [k, v] of ipRateLimits.entries()) {
       if (now > v.resetAt) ipRateLimits.delete(k);
     }
+    if (ipRateLimits.size > 5000) {
+      let toDrop = ipRateLimits.size - 5000;
+      for (const k of ipRateLimits.keys()) {
+        if (toDrop-- <= 0) break;
+        ipRateLimits.delete(k);
+      }
+    }
+  }
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init?: RequestInit,
+  timeoutMs = 8000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...(init || {}), signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -107,14 +136,28 @@ function isOriginAllowed(origin: string, env: Env): boolean {
 
   const normalized = `${parsed.protocol}//${parsed.host}`;
   for (const pattern of patterns) {
-    if (pattern === '*') return true;
+    if (pattern === '*') continue;
     if (pattern === normalized) return true;
-    if (pattern.includes('*.')) {
+    if (pattern.includes('*')) {
       const [patProto, patHost] = pattern.split('://');
-      if (patProto === parsed.protocol.replace(':', '') && patHost?.startsWith('*.')) {
+      if (!patProto || !patHost || patProto !== parsed.protocol.replace(':', '')) continue;
+      if (patHost.startsWith('*.')) {
         const suffix = patHost.slice(1);
         if (parsed.hostname.endsWith(suffix) && parsed.hostname.length > suffix.length) {
           return true;
+        }
+      } else {
+        const starIdx = patHost.indexOf('*');
+        if (starIdx !== -1 && patHost.indexOf('*', starIdx + 1) === -1) {
+          const prefix = patHost.slice(0, starIdx);
+          const suffix = patHost.slice(starIdx + 1);
+          if (
+            parsed.hostname.startsWith(prefix) &&
+            parsed.hostname.endsWith(suffix) &&
+            parsed.hostname.length > prefix.length + suffix.length
+          ) {
+            return true;
+          }
         }
       }
     }
@@ -248,12 +291,12 @@ async function getGoogleDatastoreAccessToken(sa: FirebaseServiceAccount): Promis
     },
     sa.privateKeyPem
   );
-  const resp = await fetch('https://oauth2.googleapis.com/token', {
+  const resp = await fetchWithTimeout('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${encodeURIComponent(jwt)}`
   });
-  const data = (await resp.json()) as any;
+  const data = (await resp.json().catch(() => null)) as any;
   if (!resp.ok || !data?.access_token) {
     throw new Error('Firebase Service Account トークン取得に失敗しました');
   }
@@ -293,7 +336,7 @@ async function fetchFirestorePublicDoc(
 ): Promise<Record<string, any> | null> {
   const token = await getGoogleDatastoreAccessToken(sa);
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(sa.projectId)}/databases/(default)/documents/artifacts/${FIREBASE_APP_ID}/public/data/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
-  const resp = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  const resp = await fetchWithTimeout(url, { headers: { Authorization: `Bearer ${token}` } });
   if (resp.status === 404) return null;
   if (!resp.ok) throw new Error(`Firestore検証読み取りエラー (${resp.status})`);
   const docJson = (await resp.json()) as any;
@@ -317,10 +360,16 @@ async function lookupAuthoritativePasskeyInFirestore(
   if (banDoc?.banned === true) {
     throw new Error('このアカウントは現在利用制限されています');
   }
-  const userDoc = await fetchFirestorePublicDoc(sa, 'users', userId);
+  const [userDoc, privateDoc] = await Promise.all([
+    fetchFirestorePublicDoc(sa, 'users', userId),
+    fetchFirestorePublicDoc(sa, 'users_private', userId).catch(() => null)
+  ]);
   if (!userDoc) throw new Error('対象ユーザーがFirestoreに見つかりません');
-  const passkeys = Array.isArray(userDoc.passkeys) ? userDoc.passkeys : [];
-  const authoritativePasskey = passkeys.find((p: any) => p && p.id === credentialId);
+  const privatePasskeys = Array.isArray(privateDoc?.passkeys) ? privateDoc.passkeys : [];
+  const legacyPasskeys = Array.isArray(userDoc.passkeys) ? userDoc.passkeys : [];
+  const authoritativePasskey =
+    privatePasskeys.find((p: any) => p && p.id === credentialId) ||
+    legacyPasskeys.find((p: any) => p && p.id === credentialId);
   if (!authoritativePasskey || !authoritativePasskey.publicKey) {
     throw new Error('Firestore上の登録済みパスキーが見つかりません');
   }
