@@ -380,49 +380,17 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
     try {
       const localKeys = getLocalPasskeys();
       const allowIds = Array.isArray(specificAllowIds) && specificAllowIds.length > 0 ? specificAllowIds : undefined;
-      let resolvedUserDocFromLookup: any = null;
 
       const res = await authenticatePasskey(allowIds, async (credentialId, decodedUserHandle) => {
-        const findInList = (users: any[]) => {
-          for (const u of users) {
-            const found = u?.passkeys?.find((x: any) => x && x.id === credentialId);
-            if (found && found.publicKey) {
-              resolvedUserDocFromLookup = u;
-              return {
-                userId: u.id,
-                publicKey: found.publicKey,
-                algorithm: found.algorithm,
-                pqPublicKey: found.pqPublicKey,
-              };
-            }
-          }
-          return undefined;
-        };
-
-        const fromMem = findInList(Object.values(p.dbUsers || {}) as any[]);
-        if (fromMem) return fromMem;
-
-        try {
-          if (!fb.auth.currentUser) {
-            await fb.signAnon(fb.auth).catch(() => null);
-          }
-          if (decodedUserHandle) {
-            const directSnap = await fb.getDoc(getDocRef('users', decodedUserHandle)).catch(() => null);
-            if (directSnap?.exists?.()) {
-              const docObj = { id: directSnap.id, ...directSnap.data() };
-              const matched = findInList([docObj]);
-              if (matched) return matched;
-            }
-          }
-          const allSnap = await fb.getDocs(getColRef('users')).catch(() => null);
-          if (allSnap && !allSnap.empty) {
-            const liveList: any[] = [];
-            allSnap.forEach((d: any) => liveList.push({ id: d.id, ...d.data() }));
-            const matched = findInList(liveList);
-            if (matched) return matched;
-          }
-        } catch (lookupErr) {
-          console.warn('Passkey live Firestore lookup fallback failed:', lookupErr);
+        // 以前はここで users コレクション全件を取得し、全ユーザーの passkeys を
+        // 走査していたが、全員のクレデンシャル情報をクライアントへ渡す設計に
+        // なるため廃止した（あわせて、sanitize 済みの dbUsers に対するメモリ内
+        // 検索も構造的にヒットしないデッドコードだったため除去）。
+        // credentialId → userId の解決は、authenticator が返す userHandle と、
+        // サーバー側検証（Firestore の権威ある公開鍵との照合＋Custom Token 発行）
+        // に委ねる。同端末のパスキーは authenticatePasskey 内のローカル保存分で解決される。
+        if (decodedUserHandle) {
+          return { userId: decodedUserHandle };
         }
         return undefined;
       });
@@ -432,13 +400,6 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
       }
 
       let targetUserId = res.userId;
-      if (!targetUserId) {
-        try {
-          const allUsers = Object.values(p.dbUsers) as any[];
-          const matched = allUsers.find((u) => u.passkeys && u.passkeys.some((x: any) => x.id === res.credentialId));
-          if (matched) targetUserId = matched.id;
-        } catch {}
-      }
       if (!targetUserId) {
         const exactLocal = localKeys.find((k) => k.id === res.credentialId);
         if (exactLocal?.userId) targetUserId = exactLocal.userId;
@@ -458,9 +419,6 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
         if (snap.exists()) userDoc = { id: snap.id, ...snap.data() };
       } catch {}
 
-      if (!userDoc && resolvedUserDocFromLookup?.id === targetUserId) {
-        userDoc = resolvedUserDocFromLookup;
-      }
       if (!userDoc && p.dbUsers[targetUserId]) {
         userDoc = p.dbUsers[targetUserId];
       }

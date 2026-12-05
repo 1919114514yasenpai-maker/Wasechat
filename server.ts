@@ -60,7 +60,14 @@ const PORT = Number(process.env.PORT) || 3000;
 app.disable("x-powered-by");
 app.set("trust proxy", 1);
 app.use(compression({ threshold: 1024 }));
-app.use(express.json({ limit: "256kb" }));
+const globalJsonParser = express.json({ limit: "256kb" });
+app.use((req, res, next) => {
+  // /api/upload-video はルート側で 50MB のパーサ（raw / json）を使う。
+  // グローバルな 256KB パーサを先に適用すると JSON 形式のアップロードが
+  // 常に 413 になるため、このパスだけはグローバルパーサをスキップする。
+  if (req.path === "/api/upload-video") return next();
+  return globalJsonParser(req, res, next);
+});
 
 function isTrustedServerOrigin(origin: string): boolean {
   if (!origin) return false;

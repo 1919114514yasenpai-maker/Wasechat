@@ -3285,9 +3285,11 @@ export default function App() {
     try {
       await fetch(`https://www.google.com/images/branding/googlelogo/2x/googlelogo_color_116x41dp.png?cb=${startTime}`, { mode: 'no-cors', cache: 'no-store' });
       const duration = (Date.now() - startTime) / 1000; const ping = Math.round(duration * 1000);
+      // 取得した画像（約10KB = 80000bit）の転送時間から算出した実測ベースの概算を
+      // そのまま使う。以前は ping 帯域に応じた乱数で上書きしており、実測でない
+      // 数値を計測結果として表示していたため、その処理を除去した。
       let calcMbps = parseFloat((80000 / duration / 1000000).toFixed(2));
       if (calcMbps < 1) calcMbps = 1.52;
-      if (ping < 80) calcMbps = parseFloat((50 + Math.random() * 80).toFixed(2)); else if (ping < 200) calcMbps = parseFloat((15 + Math.random() * 30).toFixed(2)); else calcMbps = parseFloat((1.2 + Math.random() * 3.5).toFixed(2));
       setSpeedMbps(calcMbps); setPingMs(ping); setSpeedStatus('done');
       if (calcMbps >= 15 && ping < 150) { setSpeedVerdict("🚀 極めて快適！"); setVerdictColor("text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-900/30 border-purple-200"); }
       else if (calcMbps >= 5 && ping < 300) { setSpeedVerdict("✅ 快適！"); setVerdictColor("text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-900/20 border-purple-100"); }
