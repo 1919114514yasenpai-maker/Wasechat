@@ -19,20 +19,21 @@ import { initializeAppCheck, ReCaptchaEnterpriseProvider, getToken, type AppChec
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, addDoc, getDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, limit, limitToLast, documentId, getDocFromServer, increment, where, getDocs, deleteField, arrayUnion, runTransaction, serverTimestamp, writeBatch } from "firebase/firestore";
 
 const firebaseConfig = {
-  apiKey: (import.meta as any).env?.VITE_FIREBASE_API_KEY ?? "",
-  authDomain: (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN ?? "",
-  databaseURL: (import.meta as any).env?.VITE_FIREBASE_DATABASE_URL ?? "",
-  projectId: (import.meta as any).env?.VITE_FIREBASE_PROJECT_ID ?? "",
-  storageBucket: (import.meta as any).env?.VITE_FIREBASE_STORAGE_BUCKET ?? "",
-  messagingSenderId: (import.meta as any).env?.VITE_FIREBASE_MESSAGING_SENDER_ID ?? "",
-  appId: (import.meta as any).env?.VITE_FIREBASE_APP_ID ?? "",
-  measurementId: (import.meta as any).env?.VITE_FIREBASE_MEASUREMENT_ID ?? "",
+  apiKey: (import.meta as any).env?.VITE_FIREBASE_API_KEY || "AIzaSyCK8yqjpDPz1J-yRusOWTNOy9Ve9NFj8uI",
+  authDomain: (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN || "wasechat-c6d1f.firebaseapp.com",
+  databaseURL: (import.meta as any).env?.VITE_FIREBASE_DATABASE_URL || "https://wasechat-c6d1f-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: (import.meta as any).env?.VITE_FIREBASE_PROJECT_ID || "wasechat-c6d1f",
+  storageBucket: (import.meta as any).env?.VITE_FIREBASE_STORAGE_BUCKET || "wasechat-c6d1f.firebasestorage.app",
+  messagingSenderId: (import.meta as any).env?.VITE_FIREBASE_MESSAGING_SENDER_ID || "492649860873",
+  appId: (import.meta as any).env?.VITE_FIREBASE_APP_ID || "1:492649860873:web:9ff9ff0b50d6f5365e8dd8",
+  measurementId: (import.meta as any).env?.VITE_FIREBASE_MEASUREMENT_ID || "G-DFN78CVS74",
 };
 
 export const app = initializeApp(firebaseConfig);
 
 const APP_CHECK_SITE_KEY =
-  (typeof import.meta !== "undefined" && (import.meta as any).env?.VITE_FIREBASE_APP_CHECK_SITE_KEY) || "";
+  (typeof import.meta !== "undefined" && (import.meta as any).env?.VITE_FIREBASE_APP_CHECK_SITE_KEY) ||
+  "6LekozQuAAAAAOz7z7fPltG3gqu_alxURko_-E1d";
 
 export const appCheck: AppCheck | null = (() => {
   if (typeof window === "undefined" || !APP_CHECK_SITE_KEY) return null;
