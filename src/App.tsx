@@ -3254,7 +3254,18 @@ export default function App() {
             fb.orderBy(fb.documentId()),
             fb.limitToLast(250)
           );
-      const snap = await fb.getDocs(q);
+      let snap: any;
+      try {
+        snap = await fb.getDocs(q);
+      } catch (primaryErr) {
+        if (!isDmRoom) throw primaryErr;
+        // DMは orderBy(documentId()) 付きクエリがインデックス不足等で失敗することがあるため、
+        // array-contains + limit のみの単純クエリで再試行する（roomId はメモリ内で絞る）
+        console.warn('Load older DM messages primary query failed, retrying without orderBy:', primaryErr);
+        snap = await fb.getDocs(
+          fb.query(getColRef('messages'), fb.where('participantUids', 'array-contains', currentUser.uid), fb.limit(400))
+        );
+      }
       const list: any[] = [];
       snap.forEach((d: any) => {
         const data = d.data();
@@ -3501,6 +3512,23 @@ export default function App() {
     const plainImageToSave = chatSelectedImage ? (sanitizeImageSrc(chatSelectedImage) || null) : null;
     const msgId = generateSecureId('msg');
     const dmMeta = await resolveDmParticipantsAsync(room);
+    if (room.startsWith('dm_')) {
+      // 相手の認証UIDが participantUids に入っていないDMは、ルール上 相手が二度と読めない。
+      // 送信できたように見えて届かない事故を防ぐため、その場合は送信を中止する。
+      const myUidSet = new Set<string>(
+        [
+          currentUser?.uid,
+          (loginUser as any)?.authUid,
+          ...((Array.isArray((loginUser as any)?.authUids) ? (loginUser as any).authUids : []) as string[]),
+        ].filter(Boolean)
+      );
+      const dmUids = Array.isArray((dmMeta as any)?.participantUids) ? ((dmMeta as any).participantUids as string[]) : [];
+      const hasPeerUid = dmUids.some((u) => u && !myUidSet.has(u));
+      if (!hasPeerUid) {
+        showToast('⚠️ 相手のアカウント認証情報が取得できないためDMを送信できませんでした（相手が一度ログインし直すと改善することがあります）');
+        return;
+      }
+    }
     const requiresE2ee = isE2eeRequiredRoom(room);
 
     // E2EE必須ルーム（DM / 鍵設定済みプライベートルーム）は fail-closed で暗号化できなければ送信中止
