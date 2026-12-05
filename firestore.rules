@@ -40,6 +40,15 @@ service cloud.firestore {
              exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/admins/$(request.auth.uid));
     }
 
+    // Ban check: bans/{customId} with banned == true blocks content creation.
+    // Previously bans were only reflected in client-side UI, so a banned user
+    // could still write by calling Firestore directly.
+    function isBannedUser(appId, customId) {
+      return isValidId(customId) &&
+             exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/bans/$(customId)) &&
+             get(/databases/$(database)/documents/artifacts/$(appId)/public/data/bans/$(customId)).data.get('banned', false) == true;
+    }
+
     // Helper to verify that the user owns the custom ID 'u'
     function ownsCustomId(appId, customId) {
       return isSignedIn() &&
@@ -862,6 +871,7 @@ service cloud.firestore {
                          isValidMessage(incoming()) &&
                          incoming().id == msgId &&
                          ownsCustomId(appId, incoming().u) &&
+                         !isBannedUser(appId, incoming().u) &&
                          (!incoming().roomId.matches('^dm_.*') || (
                            'participants' in incoming() &&
                            incoming().participants is list &&
@@ -932,7 +942,7 @@ service cloud.firestore {
         // Legacy visibility defaults apply only to individual document reads.
         allow list: if isSignedIn() && (resource.data.visibility == 'public' ||
                      ownsCustomId(appId, resource.data.u) || isAdmin(appId));
-        allow create: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && ownsCustomId(appId, incoming().u);
+        allow create: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && ownsCustomId(appId, incoming().u) && !isBannedUser(appId, incoming().u);
         allow update: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && (
           (incoming().diff(existing()).affectedKeys().hasOnly(['likes']) &&
            incoming().id == existing().id &&
@@ -986,6 +996,7 @@ service cloud.firestore {
                          isValidReply(incoming()) &&
                          incoming().id == replyId &&
                          ownsCustomId(appId, incoming().u) &&
+                         !isBannedUser(appId, incoming().u) &&
                          exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/timeline/$(incoming().tweetId)) &&
                          isReadableTweet(appId, get(/databases/$(database)/documents/artifacts/$(appId)/public/data/timeline/$(incoming().tweetId)).data) &&
                          'tweetAuthor' in incoming() &&
@@ -1040,6 +1051,7 @@ service cloud.firestore {
                          isValidRoom(incoming()) &&
                          ('creator' in incoming()) &&
                          ownsCustomId(appId, incoming().creator) &&
+                         !isBannedUser(appId, incoming().creator) &&
                          (!('isPrivate' in incoming()) || incoming().isPrivate != true || (
                            'memberUids' in incoming() &&
                            incoming().memberUids is list &&
@@ -1156,6 +1168,7 @@ service cloud.firestore {
                          incoming().isRestricted == true &&
                          incoming().roomId.matches('^(dm|pri)_.*') &&
                          (!incoming().roomId.matches('^pri_.*') || isPrivateRoomMember(appId, incoming().roomId)) &&
+                         !isBannedUser(appId, incoming().creator) &&
                          ownsCustomId(appId, incoming().creator);
         allow update: if isSignedIn() &&
                          isValidId(pollId) &&
@@ -1277,13 +1290,13 @@ service cloud.firestore {
       match /stories/{storyId} {
         allow get: if isSignedIn() && isValidId(storyId);
         allow list: if isSignedIn();
-        allow create: if isSignedIn() && isValidId(storyId) && isValidStory(incoming()) && ownsCustomId(appId, incoming().u);
+        allow create: if isSignedIn() && isValidId(storyId) && isValidStory(incoming()) && ownsCustomId(appId, incoming().u) && !isBannedUser(appId, incoming().u);
         allow delete: if isSignedIn() && isValidId(storyId) && (ownsCustomId(appId, existing().u) || isAdmin(appId));
       }
       match /blogs/{blogId} {
         allow get: if isSignedIn() && isValidId(blogId);
         allow list: if isSignedIn();
-        allow create: if isSignedIn() && isValidId(blogId) && isValidBlog(incoming()) && ownsCustomId(appId, incoming().u);
+        allow create: if isSignedIn() && isValidId(blogId) && isValidBlog(incoming()) && ownsCustomId(appId, incoming().u) && !isBannedUser(appId, incoming().u);
         allow update: if isSignedIn() && isValidId(blogId) && isValidBlog(incoming()) && incoming().u == existing().u && incoming().time == existing().time && (
           ownsCustomId(appId, existing().u) ||
           isAdmin(appId) ||
