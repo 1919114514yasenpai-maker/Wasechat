@@ -137,6 +137,7 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
   const postLoadVerifyDoneKeyRef = useRef<string>('');
   const lastPostLoadVerifyAttemptRef = useRef<number>(0);
   const hubPreviewFetchedAtRef = useRef<number>(0);
+  const dmSubErrorToastAtRef = useRef<number>(0);
   const myPrivateUserRef = useRef<Record<string, any> | null>(null);
   const privateMigrationDoneKeyRef = useRef<string>('');
 
@@ -1562,6 +1563,27 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     if (!uid) return;
     const dmLimit = p.room.startsWith('dm_') ? (p.lowDataMode ? 30 : 60) : p.lowDataMode ? 10 : 25;
 
+    let unsubPart: (() => void) | undefined;
+    let unsubFallback: (() => void) | undefined;
+    const applySnap = (snap: any) => {
+      const list: any[] = [];
+      snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() }));
+      if (list.length === 0) return;
+      p.setAllMessages((prev) => {
+        const merged = [...prev, ...list];
+        const unique = Array.from(new Map(merged.map((item) => [item.id, item])).values());
+        persistMessagesLight(unique, safeStorage);
+        return unique;
+      });
+    };
+    const notifyDmSubError = (err: any) => {
+      console.warn('DM participantUids sub error:', err);
+      const now = Date.now();
+      if (now - dmSubErrorToastAtRef.current > 60000) {
+        dmSubErrorToastAtRef.current = now;
+        p.showToast('⚠️ DMの読み込みでエラーが発生しました。復旧を試みています');
+      }
+    };
     try {
       const dmPartQ = fb.query(
         getColRef('messages'),
@@ -1569,24 +1591,27 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
         fb.orderBy(fb.documentId()),
         fb.limitToLast(dmLimit)
       );
-      const unsubPart = fb.onSnap(
-        dmPartQ,
-        (snap: any) => {
-          const list: any[] = [];
-          snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() }));
-          if (list.length === 0) return;
-          p.setAllMessages((prev) => {
-            const merged = [...prev, ...list];
-            const unique = Array.from(new Map(merged.map((item) => [item.id, item])).values());
-            persistMessagesLight(unique, safeStorage);
-            return unique;
+      unsubPart = fb.onSnap(dmPartQ, applySnap, (err: any) => {
+        notifyDmSubError(err);
+        // フォールバック: orderBy(documentId()) を外した単純なクエリで購読し直す。
+        // array-contains + limit のみなら複合インデックス不要で、ルールの証明も単純になる。
+        // （polls 購読と同じ形。並び順は表示側で time 順にソートされる）
+        if (unsubFallback) return;
+        try {
+          const fallbackQ = fb.query(
+            getColRef('messages'),
+            fb.where('participantUids', 'array-contains', uid),
+            fb.limit(400)
+          );
+          unsubFallback = fb.onSnap(fallbackQ, applySnap, (fallbackErr: any) => {
+            console.warn('DM participantUids fallback sub error:', fallbackErr);
           });
-        },
-        (err: any) => {
-          console.warn('DM participantUids sub error:', err);
-        }
-      );
-      return () => unsubPart();
+        } catch {}
+      });
+      return () => {
+        unsubPart?.();
+        unsubFallback?.();
+      };
     } catch {
       return undefined;
     }
