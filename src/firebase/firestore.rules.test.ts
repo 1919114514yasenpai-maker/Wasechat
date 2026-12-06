@@ -1438,4 +1438,118 @@ describe('Wasechat Security Fortress Rules', () => {
       createdAt: 3001,
     }));
   });
+  // Refs #20: shop salesCount must be backed by a same-batch purchase
+  // (newly unlocked + exactly `price` coins deducted by lastBuyerId).
+  it('Payload [35] - Should deny unbacked salesCount increments and allow a backed theme purchase once', async () => {
+    const themeConfig = {
+      primary: '#8b5cf6', bgLight: '#f8fafc', textLight: '#1e293b',
+      headerLight: '#ffffff', bgDark: '#0f172a', textDark: '#f8fafc', headerDark: '#1e293b',
+    };
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/buyer_1`).set({
+        id: 'buyer_1', authUid: 'buyer_uid', coins: 200, time: 1, unlockedThemes: {},
+      });
+      await db.doc(`${rootPath}/users/attacker_1`).set({
+        id: 'attacker_1', authUid: 'attacker_uid', coins: 200, time: 1, unlockedThemes: {},
+      });
+      await db.doc(`${rootPath}/shop_themes/theme_paid`).set({
+        id: 'theme_paid', name: 'Paid Theme', price: 50, creator: 'creator_1',
+        themeConfig, time: 1,
+      });
+    });
+
+    const buyerDb = testEnv.authenticatedContext('buyer_uid').firestore();
+    const buyerRef = buyerDb.doc(`${rootPath}/users/buyer_1`);
+    const themeRef = buyerDb.doc(`${rootPath}/shop_themes/theme_paid`);
+
+    // Legacy unbacked increment (no purchase at all) is denied.
+    await assertFails(themeRef.update({ salesCount: 1 }));
+    await assertFails(themeRef.update({ salesCount: 1, lastBuyerId: 'buyer_1' }));
+
+    // Naming another buyer while paying/unlocking on your own document
+    // does not satisfy the correspondence check.
+    const attackerDb = testEnv.authenticatedContext('attacker_uid').firestore();
+    const spoofBatch = attackerDb.batch();
+    spoofBatch.update(attackerDb.doc(`${rootPath}/users/attacker_1`), {
+      unlockedThemes: { theme_paid: true }, coins: 150,
+    });
+    spoofBatch.update(attackerDb.doc(`${rootPath}/shop_themes/theme_paid`), {
+      salesCount: 1, lastBuyerId: 'buyer_1',
+    });
+    await assertFails(spoofBatch.commit());
+
+    // Unlocking with the wrong coin deduction is denied as a whole batch.
+    const wrongPriceBatch = buyerDb.batch();
+    wrongPriceBatch.update(buyerRef, {
+      unlockedThemes: { theme_paid: true }, coins: 190,
+    });
+    wrongPriceBatch.update(themeRef, { salesCount: 1, lastBuyerId: 'buyer_1' });
+    await assertFails(wrongPriceBatch.commit());
+
+    // The backed purchase succeeds (salesCount field absent -> 1).
+    const purchaseBatch = buyerDb.batch();
+    purchaseBatch.update(buyerRef, {
+      unlockedThemes: { theme_paid: true }, coins: 150,
+    });
+    purchaseBatch.update(themeRef, { salesCount: 1, lastBuyerId: 'buyer_1' });
+    await assertSucceeds(purchaseBatch.commit());
+
+    // Replaying the same purchase is denied: the item is no longer
+    // newly unlocked, even though the coin deduction matches again.
+    const replayBatch = buyerDb.batch();
+    replayBatch.update(buyerRef, {
+      unlockedThemes: { theme_paid: true }, coins: 100,
+    });
+    replayBatch.update(themeRef, { salesCount: 2, lastBuyerId: 'buyer_1' });
+    await assertFails(replayBatch.commit());
+  });
+
+  it('Payload [36] - Should allow backed free-sticker and paid-frame purchases', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/buyer_1`).set({
+        id: 'buyer_1', authUid: 'buyer_uid', coins: 200, time: 1,
+        unlockedStickers: {}, unlockedFrames: {},
+      });
+      await db.doc(`${rootPath}/shop_stickers/pack_free`).set({
+        id: 'pack_free', name: 'Free Pack', price: 0, creator: 'creator_1',
+        items: ['x'], time: 1, salesCount: 3,
+      });
+      await db.doc(`${rootPath}/shop_frames/frame_paid`).set({
+        id: 'frame_paid', name: 'Paid Frame', price: 30, creator: 'creator_1',
+        frameConfig: {
+          accent: '#7c3aed', bgLight: '#ffffff', bgDark: '#000000',
+          borderLight: '#cccccc', borderDark: '#333333',
+        },
+        time: 1, salesCount: 2,
+      });
+    });
+
+    const buyerDb = testEnv.authenticatedContext('buyer_uid').firestore();
+    const buyerRef = buyerDb.doc(`${rootPath}/users/buyer_1`);
+
+    // price = 0: zero coin deduction plus a newly unlocked item succeeds.
+    const freeBatch = buyerDb.batch();
+    freeBatch.update(buyerRef, {
+      unlockedStickers: { pack_free: true }, coins: 200,
+    });
+    freeBatch.update(buyerDb.doc(`${rootPath}/shop_stickers/pack_free`), {
+      salesCount: 4, lastBuyerId: 'buyer_1',
+    });
+    await assertSucceeds(freeBatch.commit());
+
+    // Paid frame purchase, including the applied-frame field the client
+    // writes in the same users update.
+    const frameBatch = buyerDb.batch();
+    frameBatch.update(buyerRef, {
+      unlockedFrames: { frame_paid: true }, coins: 170,
+      appliedTweetFrameId: 'frame_paid',
+    });
+    frameBatch.update(buyerDb.doc(`${rootPath}/shop_frames/frame_paid`), {
+      salesCount: 3, lastBuyerId: 'buyer_1',
+    });
+    await assertSucceeds(frameBatch.commit());
+  });
+
 });
