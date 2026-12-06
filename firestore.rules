@@ -661,6 +661,24 @@ service cloud.firestore {
              (!('salesCount' in data) || (data.salesCount is number && data.salesCount >= 0));
     }
 
+    // my_stickers_<auth uid> documents are written only by WaseStickerMaker
+    // (handleSaveSticker). The client compresses imageUrl to at most 180000
+    // chars for stickers (32000 for emoji); 300000 leaves headroom for the
+    // compression fallback while capping the per-document size. Restricting
+    // keys to the known shape prevents bypassing the cap via a huge
+    // unknown field. Reads/deletes of existing documents are unaffected.
+    function isValidMySticker(data) {
+      return data.keys().hasOnly(['id', 'imageUrl', 'createdAt', 'time', 'bg', 'itemsCount', 'isCustomEmoji', 'emojiName']) &&
+             (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 300000)) &&
+             (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+             (!('time' in data) || data.time is number) &&
+             (!('bg' in data) || (data.bg is string && data.bg.size() <= 64)) &&
+             (!('itemsCount' in data) || (data.itemsCount is number && data.itemsCount >= 0 && data.itemsCount <= 1000)) &&
+             (!('isCustomEmoji' in data) || data.isCustomEmoji is bool) &&
+             (!('emojiName' in data) || (data.emojiName is string && data.emojiName.size() <= 64));
+    }
+
     // -------------------------------------------------------------------------
     // 3. APP DATA MATCH BLOCKS
     // -------------------------------------------------------------------------
@@ -1607,8 +1625,17 @@ service cloud.firestore {
       }
 
       // -- DYNAMIC COLLECTIONS --
+      // Only the owner's own my_stickers_<auth uid> collection is reachable.
+      // Create/update additionally enforce the document size cap above;
+      // get/delete keep the previous owner-only condition so existing
+      // (possibly legacy-shaped) documents remain readable and deletable.
+      // List is split out without isValidId(docId): docId is unbound for
+      // list operations, so the previous combined read rule made the
+      // client's collection subscription fail with a null value error.
       match /{collectionName}/{docId} {
-        allow read, write: if isSignedIn() && isValidId(docId) && collectionName.matches('^my_stickers_' + request.auth.uid + '$');
+        allow get, delete: if isSignedIn() && isValidId(docId) && collectionName.matches('^my_stickers_' + request.auth.uid + '$');
+        allow list: if isSignedIn() && collectionName.matches('^my_stickers_' + request.auth.uid + '$');
+        allow create, update: if isSignedIn() && isValidId(docId) && collectionName.matches('^my_stickers_' + request.auth.uid + '$') && isValidMySticker(incoming());
       }
     }
   }
