@@ -1,6 +1,6 @@
-const ASSETS_CACHE = 'wasechat-assets-v7';
-const SHELL_CACHE = 'wasechat-shell-v7';
-const SHELL_PRECACHE_URLS = ['/', '/beta.html', '/manifest.json'];
+const ASSETS_CACHE = 'wasechat-assets-v8';
+const SHELL_CACHE = 'wasechat-shell-v8';
+const SHELL_PRECACHE_URLS = ['/', '/beta.html', '/manifest.json', '/boot.js'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -115,6 +115,7 @@ self.addEventListener('fetch', (event) => {
 
   // 3. Lightweight static shell files (manifest, icon, terms, privacy): Stale-While-Revalidate
   if (
+    url.pathname === '/boot.js' ||
     url.pathname === '/manifest.json' ||
     url.pathname === '/pwa_icon_512.jpg' ||
     url.pathname === '/terms' ||
