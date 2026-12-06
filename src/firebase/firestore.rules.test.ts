@@ -1438,4 +1438,22 @@ describe('Wasechat Security Fortress Rules', () => {
       createdAt: 3001,
     }));
   });
+
+  it('revokes admin when active is explicitly false, keeps legacy admins without the field', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/admins/admin_active`).set({ role: 'admin', userId: 'admin_active', active: true, time: 0 });
+      await db.doc(`${rootPath}/admins/admin_revoked`).set({ role: 'admin', userId: 'admin_revoked', active: false, time: 0 });
+      await db.doc(`${rootPath}/admins/admin_legacy`).set({ role: 'admin', userId: 'admin_legacy', time: 0 });
+    });
+
+    // active: true and missing-field (legacy) admins keep admin access
+    await assertSucceeds(testEnv.authenticatedContext('admin_active').firestore().collection(`${rootPath}/admins`).get());
+    await assertSucceeds(testEnv.authenticatedContext('admin_legacy').firestore().collection(`${rootPath}/admins`).get());
+
+    // Explicit active: false revokes admin: no list, no writes to /admins
+    const revoked = testEnv.authenticatedContext('admin_revoked').firestore();
+    await assertFails(revoked.collection(`${rootPath}/admins`).get());
+    await assertFails(revoked.doc(`${rootPath}/admins/someone_new`).set({ role: 'admin', userId: 'someone_new', active: true, time: 0 }));
+  });
 });
