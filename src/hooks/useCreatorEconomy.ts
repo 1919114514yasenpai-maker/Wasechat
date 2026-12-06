@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { fb } from '../firebase/firebase';
 import { getDocRef } from '../lib/firebase/refs';
 import { safeStorage } from '../lib/storage/storage';
@@ -60,6 +60,21 @@ export function useCreatorEconomy({
   showToast,
 }: UseCreatorEconomyParams) {
   const [isEconomyBusy, setIsEconomyBusy] = useState(false);
+  // Refs #16 (partial): purchase busy guard. The ref blocks a second buy
+  // handler synchronously, before the isEconomyBusy state re-render that
+  // a plain state check would have to wait for. Transactional balance
+  // handling itself is intentionally not part of this change.
+  const buyBusyRef = useRef(false);
+  const beginBuy = () => {
+    if (buyBusyRef.current || isEconomyBusy) return false;
+    buyBusyRef.current = true;
+    setIsEconomyBusy(true);
+    return true;
+  };
+  const endBuy = () => {
+    buyBusyRef.current = false;
+    setIsEconomyBusy(false);
+  };
 
   const handleBuySticker = async (packId: string, price: number) => {
     if (!loginUser) return;
@@ -67,12 +82,15 @@ export function useCreatorEconomy({
     if (cur[packId]) return showToast('購入済みです');
     const coins = loginUser.coins || 0;
     if (price > 0 && coins < price) return showToast('コインが足りません');
+    if (!beginBuy()) return;
     try {
       const upd = { unlockedStickers: { ...cur, [packId]: true }, coins: coins - price };
       await fb.upd(getDocRef('users', loginUser.id), upd);
       setLoginUser({ ...loginUser, ...upd });
       showToast('獲得しました！');
-      fb.upd(getDocRef('shop_stickers', packId), { salesCount: fb.increment(1) }).catch(() => {});
+      fb.upd(getDocRef('shop_stickers', packId), { salesCount: fb.increment(1) }).catch((e) =>
+        console.warn('Sticker salesCount update failed:', e)
+      );
 
       const pack = shopStickerPacks.find((p) => p.id === packId);
       if (pack && pack.creator && pack.price > 0 && pack.creator !== loginUser.id) {
@@ -80,11 +98,15 @@ export function useCreatorEconomy({
         if (creatorUser) {
           const royalty = Math.floor(pack.price * 0.5);
           if (royalty > 0)
-            fb.upd(getDocRef('users', pack.creator), { coins: (creatorUser.coins || 0) + royalty }).catch(() => {});
+            fb.upd(getDocRef('users', pack.creator), { coins: (creatorUser.coins || 0) + royalty }).catch((e) =>
+              console.warn('Sticker royalty payment failed:', e)
+            );
         }
       }
     } catch {
       showToast('エラーが発生しました');
+    } finally {
+      endBuy();
     }
   };
 
@@ -98,6 +120,7 @@ export function useCreatorEconomy({
     }
     const coins = loginUser.coins || 0;
     if (price > 0 && coins < price) return showToast('コインが足りません');
+    if (!beginBuy()) return;
     try {
       const upd = { unlockedThemes: { ...cur, [themeId]: true }, coins: coins - price };
       await fb.upd(getDocRef('users', loginUser.id), upd);
@@ -105,18 +128,24 @@ export function useCreatorEconomy({
       setActiveCustomTheme(themeObj);
       safeStorage.setItem('wasechat_custom_theme', JSON.stringify(themeObj));
       showToast('獲得＆適用！');
-      fb.upd(getDocRef('shop_themes', themeId), { salesCount: fb.increment(1) }).catch(() => {});
+      fb.upd(getDocRef('shop_themes', themeId), { salesCount: fb.increment(1) }).catch((e) =>
+        console.warn('Theme salesCount update failed:', e)
+      );
 
       if (themeObj && themeObj.creator && themeObj.price > 0 && themeObj.creator !== loginUser.id) {
         const creatorUser = dbUsers[themeObj.creator];
         if (creatorUser) {
           const royalty = Math.floor(themeObj.price * 0.5);
           if (royalty > 0)
-            fb.upd(getDocRef('users', themeObj.creator), { coins: (creatorUser.coins || 0) + royalty }).catch(() => {});
+            fb.upd(getDocRef('users', themeObj.creator), { coins: (creatorUser.coins || 0) + royalty }).catch((e) =>
+              console.warn('Theme royalty payment failed:', e)
+            );
         }
       }
     } catch {
       showToast('エラーが発生しました');
+    } finally {
+      endBuy();
     }
   };
 
@@ -380,7 +409,9 @@ export function useCreatorEconomy({
 
     const patch = scope === 'tweet' ? { appliedTweetFrameId: frameId } : { appliedBlogFrameId: frameId };
     setLoginUser((prev: any) => (prev ? { ...prev, ...patch } : prev));
-    fb.upd(getDocRef('users', loginUser.id), patch).catch(() => {});
+    fb.upd(getDocRef('users', loginUser.id), patch).catch((e) =>
+      console.warn('Apply frame patch failed:', e)
+    );
     showToast(
       frameId
         ? `${scope === 'tweet' ? 'つぶやき' : 'ブログ'}の既定フレームを設定しました`
@@ -397,7 +428,7 @@ export function useCreatorEconomy({
     }
     const coins = Number(loginUser.coins || 0);
     if (coins < frame.price) return showToast('コインが足りません');
-    setIsEconomyBusy(true);
+    if (!beginBuy()) return;
     try {
       const nextUnlocked = { ...cur, [frame.id]: true };
       const nextCoins = coins - frame.price;
@@ -412,14 +443,16 @@ export function useCreatorEconomy({
       setActiveTweetFrameId(frame.id);
       safeStorage.setItem('wase_tweet_frame', frame.id);
       showToast(`${frame.icon} 「${frame.name}」を獲得＆投稿既定に設定しました！`);
-      fb.upd(getDocRef('shop_frames', frame.id), { salesCount: fb.increment(1) }).catch(() => {});
+      fb.upd(getDocRef('shop_frames', frame.id), { salesCount: fb.increment(1) }).catch((e) =>
+        console.warn('Frame salesCount update failed:', e)
+      );
       if (frame.creator && frame.price > 0 && frame.creator !== loginUser.id) {
         const creatorUser = dbUsers?.[frame.creator];
         if (creatorUser) {
           const royalty = Math.floor(frame.price * 0.5);
           if (royalty > 0)
             fb.upd(getDocRef('users', frame.creator), { coins: Number(creatorUser.coins || 0) + royalty }).catch(
-              () => {}
+              (e) => console.warn('Frame royalty payment failed:', e)
             );
         }
       }
@@ -427,7 +460,7 @@ export function useCreatorEconomy({
       console.warn('Buy frame error:', e);
       showToast('フレームの獲得に失敗しました');
     } finally {
-      setIsEconomyBusy(false);
+      endBuy();
     }
   };
 
@@ -450,7 +483,9 @@ export function useCreatorEconomy({
       };
       await fb.setDoc(getDocRef('shop_frames', frameId), docData);
       const nextUnlocked = { ...(loginUser.unlockedFrames || {}), [frameId]: true };
-      await fb.upd(getDocRef('users', loginUser.id), { unlockedFrames: nextUnlocked }).catch(() => {});
+      await fb.upd(getDocRef('users', loginUser.id), { unlockedFrames: nextUnlocked }).catch((e) =>
+        console.warn('Create frame unlock update failed:', e)
+      );
       setLoginUser((prev: any) => (prev ? { ...prev, unlockedFrames: nextUnlocked } : prev));
       setShopFrames((prev) => [docData, ...prev]);
       showToast(`✨ フレーム「${docData.name}」をショップに出品しました！`);
