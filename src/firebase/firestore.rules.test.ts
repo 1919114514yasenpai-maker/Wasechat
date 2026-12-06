@@ -5,7 +5,7 @@
  * To run these tests:
  * 1. Install dependencies: npm install --save-dev @firebase/rules-unit-testing
  * 2. Start Firestore Emulator: firebase emulators:start --only firestore
- * 3. Run tests: npx jest src/firestore.rules.test.ts
+ * 3. Run tests: npx jest src/firebase/firestore.rules.test.ts
  */
 
 import { assertFails, assertSucceeds, initializeTestEnvironment, RulesTestEnvironment } from '@firebase/rules-unit-testing';

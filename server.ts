@@ -431,7 +431,8 @@ async function proxyToCloudflarePasskey(endpointPath: string, method: string, bo
   const resp = await fetch(`${cfUrl}${endpointPath}`, {
     method,
     headers,
-    body: body ? JSON.stringify(body) : undefined
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(10000)
   });
   const data = await resp.json().catch(() => ({}));
   return { status: resp.status, data };
@@ -871,7 +872,7 @@ async function authorizeVideoAccess(params: {
   const adminDoc = sa
     ? await fetchFirestorePublicDoc(sa, "admins", decodedToken.uid).catch(() => null)
     : await fetchFirestorePublicDocWithToken("wasechat-c6d1f", idToken, "admins", decodedToken.uid, appCheckHeader).catch(() => null);
-  if (adminDoc?.role === "admin") {
+  if (adminDoc?.role === "admin" && adminDoc?.active !== false) {
     return { ok: true };
   }
 
@@ -1182,8 +1183,8 @@ app.post(
       ? safeRoomId
       : `tl_${decodedToken.uid.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64) || "user"}`;
     const fileKey = isPrivate
-      ? `private_videos/${privateScopeId}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${safeName}`
-      : `videos/${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${safeName}`;
+      ? `private_videos/${privateScopeId}/${Date.now()}_${randomBase64Url(9)}_${safeName}`
+      : `videos/${Date.now()}_${randomBase64Url(9)}_${safeName}`;
 
     const participantCsv = Array.from(participantUidSet).slice(0, 20).join(",").slice(0, 512);
 

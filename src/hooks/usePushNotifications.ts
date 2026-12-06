@@ -301,7 +301,8 @@ export function usePushNotifications({
     let cancelled = false;
     const timer = setTimeout(() => {
       if (cancelled) return;
-      pushAutoSyncedUidRef.current = syncKey;
+      // 同期キーは書き込み成功後にだけ記録する。開始直後に記録すると、
+      // 途中で失敗しても「同期済み」扱いになり再試行されなくなる（#5-中16）。
       (async () => {
         try {
           let reg = await navigator.serviceWorker.getRegistration('/sw.js');
@@ -358,6 +359,7 @@ export function usePushNotifications({
                 s.keys.auth === cleanSub.keys.auth &&
                 s.deviceId === cleanSub.deviceId
             );
+          let syncWriteOk = alreadySynced;
           if (!alreadySynced) {
             const mergedPushSub = mergeDevicePushSubscription(existingData, cleanSub);
             delete (mergedPushSub as any).e2eePubKey;
@@ -373,7 +375,13 @@ export function usePushNotifications({
                 },
                 { merge: true }
               )
+              .then(() => {
+                syncWriteOk = true;
+              })
               .catch(() => {});
+          }
+          if (syncWriteOk && !cancelled) {
+            pushAutoSyncedUidRef.current = syncKey;
           }
         } catch {}
       })();
