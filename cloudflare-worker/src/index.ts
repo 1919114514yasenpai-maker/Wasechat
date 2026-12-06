@@ -624,7 +624,6 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '');
     const secret = getEffectiveSecret(env);
-    const secretConfigured = secret !== null;
 
     const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
     if (!checkRateLimit(clientIp)) {
@@ -637,20 +636,9 @@ export default {
 
     try {
       if (request.method === 'GET' && (path === '' || path === '/health' || path === '/api/passkey/health')) {
-        return jsonResponse(
-          {
-            ok: true,
-            provider: 'cloudflare-workers-pqc-hybrid',
-            edgeColo: (request as any).cf?.colo || 'EDGE',
-            kvEnabled: Boolean(env.PASSKEY_KV),
-            secretConfigured,
-            customTokenEnabled: Boolean(parseFirebaseServiceAccount(env)),
-            strictSignatureVerification: true,
-            pqcAlgorithms: ['ML-DSA-65', 'ML-KEM-768+X25519', 'HMAC-SHA-512', 'SHA3-512', 'AES-256-GCM']
-          },
-          200,
-          headers
-        );
+        // Minimal unauthenticated health response: do not expose which
+        // backends/secrets are configured.
+        return jsonResponse({ ok: true }, 200, headers);
       }
 
       if (!secret) {
