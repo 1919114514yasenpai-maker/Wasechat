@@ -8,7 +8,7 @@
 1. **Cloudflare ダッシュボード → Workers & Pages → アプリを作成 → Git リポジトリを接続**
 2. 以下のように設定：
    - **プロジェクト名**: `wasechat-passkey-worker`（`wrangler.toml` の `name` と一致させる）
-   - **ビルド コマンド**: 空欄（削除）
+   - **ビルド コマンド**: `npm run build`（または空欄）
    - **デプロイ コマンド**: `npx wrangler deploy`
    - **詳細設定 → ルートディレクトリ（パス）**: `cloudflare-worker`
 3. デプロイ後、作成した Worker の **「設定」→「変数とシークレット」** に `PASSKEY_HMAC_SECRET`（暗号化シークレット）を追加

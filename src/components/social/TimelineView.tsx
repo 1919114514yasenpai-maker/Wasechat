@@ -13,8 +13,9 @@ import {
 } from '../../lib/social/timelinePrivacyHelpers';
 import type { BookmarkItem, BookmarkListItem } from '../../lib/social/bookmarkHelpers';
 import { isUserBlocked, type BlockedUsersMap } from '../../lib/social/blockHelpers';
+import { lazyWithRetry } from '../../lib/network/lazyWithRetry';
 
-const ReelsView = React.lazy(() => import('./ReelsView'));
+const ReelsView = lazyWithRetry(() => import('./ReelsView'));
 
 export interface TimelineViewProps {
   theme: string;

@@ -31,10 +31,17 @@ jobs:
           fi
 
       - name: Set up Node.js
-        if: steps.check_token.outputs.has_token == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: 'npm'
+          cache-dependency-path: cloudflare-worker-video/package-lock.json
+
+      - name: Install dependencies & Build wasechat-video Worker
+        working-directory: cloudflare-worker-video
+        run: |
+          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          npm run build
 
       - name: Deploy wasechat-video Worker
         if: steps.check_token.outputs.has_token == 'true'
@@ -46,7 +53,7 @@ jobs:
           if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
             unset CLOUDFLARE_ACCOUNT_ID
           fi
-          npx --yes wrangler@3 deploy
+          npx wrangler deploy
 
       - name: Sync Worker Secrets (if configured in GitHub Secrets)
         if: steps.check_token.outputs.has_token == 'true'

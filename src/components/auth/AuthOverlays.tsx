@@ -1,14 +1,15 @@
 import React, { Suspense } from 'react';
 import { safeStorage } from '../../lib/storage/storage';
 import type { AppThemeStyles } from '../../lib/constants/themeStyles';
+import { lazyWithRetry } from '../../lib/network/lazyWithRetry';
 
-const PolicyModal = React.lazy(() => import('./AuthModals').then((m) => ({ default: m.PolicyModal })));
-const ResetPassModal = React.lazy(() => import('./AuthModals').then((m) => ({ default: m.ResetPassModal })));
-const LinkAccountModal = React.lazy(() => import('./AuthModals').then((m) => ({ default: m.LinkAccountModal })));
-const EnforcedLegacyLinkModal = React.lazy(() =>
+const PolicyModal = lazyWithRetry(() => import('./AuthModals').then((m) => ({ default: m.PolicyModal })));
+const ResetPassModal = lazyWithRetry(() => import('./AuthModals').then((m) => ({ default: m.ResetPassModal })));
+const LinkAccountModal = lazyWithRetry(() => import('./AuthModals').then((m) => ({ default: m.LinkAccountModal })));
+const EnforcedLegacyLinkModal = lazyWithRetry(() =>
   import('./AuthModals').then((m) => ({ default: m.EnforcedLegacyLinkModal }))
 );
-const CookieModal = React.lazy(() => import('./AuthModals').then((m) => ({ default: m.CookieModal })));
+const CookieModal = lazyWithRetry(() => import('./AuthModals').then((m) => ({ default: m.CookieModal })));
 
 export interface AuthOverlaysProps {
   appId: string;

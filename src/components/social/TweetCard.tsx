@@ -25,8 +25,9 @@ import {
 } from '../../lib/chat/mentionHelpers';
 import type { BookmarkItem } from '../../lib/social/bookmarkHelpers';
 import type { PublicCheerTarget } from './modals/EcosystemModals';
+import { lazyWithRetry } from '../../lib/network/lazyWithRetry';
 
-const MentionSuggestOverlay = React.lazy(() =>
+const MentionSuggestOverlay = lazyWithRetry(() =>
   import('../chat/modals/MentionsInboxModals').then((m) => ({ default: m.MentionSuggestOverlay }))
 );
 

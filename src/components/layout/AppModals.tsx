@@ -22,108 +22,109 @@ import ConfirmDeleteModal from '../common/ConfirmDeleteModal';
 import PolicyViolationModal from '../common/PolicyViolationModal';
 import type { AppThemeStyles } from '../../lib/constants/themeStyles';
 import { submitGithubBugIssue } from '../../lib/network/githubIssue';
+import { lazyWithRetry } from '../../lib/network/lazyWithRetry';
 
-const ImageLightboxModal = React.lazy(() =>
+const ImageLightboxModal = lazyWithRetry(() =>
   import('../common/ImageLightboxModal').then((m) => ({ default: m.ImageLightboxModal }))
 );
-const AppSettingsModal = React.lazy(() => import('../settings/AppSettingsModal'));
-const ScheduledPostsModal = React.lazy(() => import('../social/modals/ScheduledPostsModal'));
-const RoomPickerModal = React.lazy(() =>
+const AppSettingsModal = lazyWithRetry(() => import('../settings/AppSettingsModal'));
+const ScheduledPostsModal = lazyWithRetry(() => import('../social/modals/ScheduledPostsModal'));
+const RoomPickerModal = lazyWithRetry(() =>
   import('../chat/modals/RoomModals').then((m) => ({ default: m.RoomPickerModal }))
 );
-const BroadcastModal = React.lazy(() =>
+const BroadcastModal = lazyWithRetry(() =>
   import('../chat/modals/RoomModals').then((m) => ({ default: m.BroadcastModal }))
 );
-const InviteFriendModal = React.lazy(() =>
+const InviteFriendModal = lazyWithRetry(() =>
   import('../chat/modals/RoomModals').then((m) => ({ default: m.InviteFriendModal }))
 );
-const BugReportModal = React.lazy(() =>
+const BugReportModal = lazyWithRetry(() =>
   import('../chat/modals/RoomModals').then((m) => ({ default: m.BugReportModal }))
 );
-const ReportModal = React.lazy(() =>
+const ReportModal = lazyWithRetry(() =>
   import('../chat/modals/RoomModals').then((m) => ({ default: m.ReportModal }))
 );
-const MandatoryE2eeModal = React.lazy(() =>
+const MandatoryE2eeModal = lazyWithRetry(() =>
   import('../chat/modals/RoomModals').then((m) => ({ default: m.MandatoryE2eeModal }))
 );
-const StoryViewModal = React.lazy(() =>
+const StoryViewModal = lazyWithRetry(() =>
   import('../social/modals/SecondaryModals').then((m) => ({ default: m.StoryViewModal }))
 );
-const StoryFormModal = React.lazy(() =>
+const StoryFormModal = lazyWithRetry(() =>
   import('../social/modals/SecondaryModals').then((m) => ({ default: m.StoryFormModal }))
 );
-const ProfileModal = React.lazy(() =>
+const ProfileModal = lazyWithRetry(() =>
   import('../social/modals/SecondaryModals').then((m) => ({ default: m.ProfileModal }))
 );
-const SelectedReelTweetModal = React.lazy(() =>
+const SelectedReelTweetModal = lazyWithRetry(() =>
   import('../social/modals/SecondaryModals').then((m) => ({ default: m.SelectedReelTweetModal }))
 );
-const LineContextMenuModal = React.lazy(() =>
+const LineContextMenuModal = lazyWithRetry(() =>
   import('../social/modals/SecondaryModals').then((m) => ({ default: m.LineContextMenuModal }))
 );
-const EditPostModal = React.lazy(() =>
+const EditPostModal = lazyWithRetry(() =>
   import('../social/modals/SecondaryModals').then((m) => ({ default: m.EditPostModal }))
 );
-const TweetComposerModal = React.lazy(() => import('../social/modals/TweetComposerModal'));
-const ChatActionSheetModal = React.lazy(() =>
+const TweetComposerModal = lazyWithRetry(() => import('../social/modals/TweetComposerModal'));
+const ChatActionSheetModal = lazyWithRetry(() =>
   import('../chat/modals/ChatExtraModals').then((m) => ({ default: m.ChatActionSheetModal }))
 );
-const ChatDeleteConfirmModal = React.lazy(() =>
+const ChatDeleteConfirmModal = lazyWithRetry(() =>
   import('../chat/modals/ChatExtraModals').then((m) => ({ default: m.ChatDeleteConfirmModal }))
 );
-const PrivateRoomDeleteConfirmModal = React.lazy(() =>
+const PrivateRoomDeleteConfirmModal = lazyWithRetry(() =>
   import('../chat/modals/ChatExtraModals').then((m) => ({ default: m.PrivateRoomDeleteConfirmModal }))
 );
-const ManageRolesModal = React.lazy(() =>
+const ManageRolesModal = lazyWithRetry(() =>
   import('../chat/modals/ChatExtraModals').then((m) => ({ default: m.ManageRolesModal }))
 );
-const AvatarResetModal = React.lazy(() =>
+const AvatarResetModal = lazyWithRetry(() =>
   import('../chat/modals/ChatExtraModals').then((m) => ({ default: m.AvatarResetModal }))
 );
-const PrivateRoomsLegacyModal = React.lazy(() =>
+const PrivateRoomsLegacyModal = lazyWithRetry(() =>
   import('../chat/modals/ChatExtraModals').then((m) => ({ default: m.PrivateRoomsLegacyModal }))
 );
-const FriendQrModal = React.lazy(() => import('../social/modals/FriendQrModal'));
-const RoomSettingsModal = React.lazy(() => import('../chat/modals/RoomSettingsModal'));
-const RoomMembersModal = React.lazy(() => import('../chat/modals/RoomMembersModal'));
-const PollComposerModal = React.lazy(() =>
+const FriendQrModal = lazyWithRetry(() => import('../social/modals/FriendQrModal'));
+const RoomSettingsModal = lazyWithRetry(() => import('../chat/modals/RoomSettingsModal'));
+const RoomMembersModal = lazyWithRetry(() => import('../chat/modals/RoomMembersModal'));
+const PollComposerModal = lazyWithRetry(() =>
   import('../chat/modals/PollsGiftsModals').then((m) => ({ default: m.PollComposerModal }))
 );
-const CoinGiftModal = React.lazy(() =>
+const CoinGiftModal = lazyWithRetry(() =>
   import('../chat/modals/PollsGiftsModals').then((m) => ({ default: m.CoinGiftModal }))
 );
-const BookmarkPickerModal = React.lazy(() =>
+const BookmarkPickerModal = lazyWithRetry(() =>
   import('../social/modals/BookmarkModals').then((m) => ({ default: m.BookmarkPickerModal }))
 );
-const BookmarkListEditModal = React.lazy(() =>
+const BookmarkListEditModal = lazyWithRetry(() =>
   import('../social/modals/BookmarkModals').then((m) => ({ default: m.BookmarkListEditModal }))
 );
-const RoomBookmarksDrawer = React.lazy(() =>
+const RoomBookmarksDrawer = lazyWithRetry(() =>
   import('../social/modals/BookmarkModals').then((m) => ({ default: m.RoomBookmarksDrawer }))
 );
-const ShareBookmarkListModal = React.lazy(() =>
+const ShareBookmarkListModal = lazyWithRetry(() =>
   import('../social/modals/BookmarkModals').then((m) => ({ default: m.ShareBookmarkListModal }))
 );
-const NotificationInboxModal = React.lazy(() =>
+const NotificationInboxModal = lazyWithRetry(() =>
   import('../chat/modals/MentionsInboxModals').then((m) => ({ default: m.NotificationInboxModal }))
 );
-const TimelinePrivacyModal = React.lazy(() => import('../social/modals/TimelinePrivacyModal'));
-const StickerReactionSheet = React.lazy(() =>
+const TimelinePrivacyModal = lazyWithRetry(() => import('../social/modals/TimelinePrivacyModal'));
+const StickerReactionSheet = lazyWithRetry(() =>
   import('../social/modals/EcosystemModals').then((m) => ({ default: m.StickerReactionSheet }))
 );
-const PublicCheerSheet = React.lazy(() =>
+const PublicCheerSheet = lazyWithRetry(() =>
   import('../social/modals/EcosystemModals').then((m) => ({ default: m.PublicCheerSheet }))
 );
-const ShopItemPreviewSheet = React.lazy(() =>
+const ShopItemPreviewSheet = lazyWithRetry(() =>
   import('../social/modals/EcosystemModals').then((m) => ({ default: m.ShopItemPreviewSheet }))
 );
-const CreatorShowcaseModal = React.lazy(() =>
+const CreatorShowcaseModal = lazyWithRetry(() =>
   import('../social/modals/EcosystemModals').then((m) => ({ default: m.CreatorShowcaseModal }))
 );
-const MissionsModal = React.lazy(() =>
+const MissionsModal = lazyWithRetry(() =>
   import('../social/modals/EcosystemModals').then((m) => ({ default: m.MissionsModal }))
 );
-const FrameCreatorModal = React.lazy(() =>
+const FrameCreatorModal = lazyWithRetry(() =>
   import('../social/modals/EcosystemModals').then((m) => ({ default: m.FrameCreatorModal }))
 );
 

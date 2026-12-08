@@ -2,6 +2,7 @@ import "dotenv/config";
 import { onRequest } from "firebase-functions/v2/https";
 import compression from "compression";
 import express from "express";
+import fs from "fs";
 import path from "path";
 import webpush from "web-push";
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
@@ -2071,7 +2072,36 @@ if (!isFirebaseFunction) {
       app.use("/api", (req, res, next) => {
         next();
       });
+      app.use((req, res, next) => {
+        if (req.path.startsWith("/assets/")) {
+          const publicDir = path.resolve(process.cwd(), "public");
+          const candidate = path.resolve(publicDir, "." + req.path);
+          if (!candidate.startsWith(publicDir + path.sep) || !fs.existsSync(candidate)) {
+            res.setHeader("Cache-Control", "no-store");
+            return res.status(404).type("text/plain").send("Asset not found");
+          }
+        } else if (req.path.startsWith("/src/")) {
+          const srcDir = path.resolve(process.cwd(), "src");
+          const candidate = path.resolve(process.cwd(), "." + req.path);
+          if (!candidate.startsWith(srcDir + path.sep) || !fs.existsSync(candidate)) {
+            res.setHeader("Cache-Control", "no-store");
+            return res.status(404).type("text/plain").send("Module not found");
+          }
+        }
+        next();
+      });
       app.use(vite.middlewares);
+      app.use((req, res, next) => {
+        if (
+          req.path.startsWith("/assets/") ||
+          req.path.startsWith("/src/") ||
+          /\.(?:mjs|js|jsx|ts|tsx|css|map)$/i.test(req.path)
+        ) {
+          res.setHeader("Cache-Control", "no-store");
+          return res.status(404).type("text/plain").send("Module not found");
+        }
+        next();
+      });
     } else {
       const distPath = path.join(process.cwd(), "dist");
       app.use(
@@ -2090,6 +2120,17 @@ if (!isFirebaseFunction) {
       app.get(["/beta", "/beta.html"], (req, res) => {
         res.setHeader("Cache-Control", "no-cache");
         res.sendFile(path.join(distPath, "beta.html"));
+      });
+      app.use((req, res, next) => {
+        if (
+          req.path.startsWith("/assets/") ||
+          req.path.startsWith("/src/") ||
+          /\.(?:mjs|js|jsx|ts|tsx|css|map)$/i.test(req.path)
+        ) {
+          res.setHeader("Cache-Control", "no-store");
+          return res.status(404).type("text/plain").send("Asset not found");
+        }
+        next();
       });
       app.get("*", (req, res) => {
         res.setHeader("Cache-Control", "no-cache");

@@ -25,27 +25,28 @@ import {
   type QaQuestionRow,
   type QaWorkspaceConfig,
 } from './lib/workspace/googleWorkspaceQa';
-const AppSettingsModal = React.lazy(() => import('./components/settings/AppSettingsModal'));
-const AdminControlPanel = React.lazy(() => import('./components/admin/AdminControlPanel'));
-const ShopView = React.lazy(() => import('./components/social/ShopView'));
-const BlogWriteView = React.lazy(() =>
+import { lazyWithRetry } from './lib/network/lazyWithRetry';
+const AppSettingsModal = lazyWithRetry(() => import('./components/settings/AppSettingsModal'));
+const AdminControlPanel = lazyWithRetry(() => import('./components/admin/AdminControlPanel'));
+const ShopView = lazyWithRetry(() => import('./components/social/ShopView'));
+const BlogWriteView = lazyWithRetry(() =>
   import('./components/social/BlogAndNewsViews').then((m) => ({ default: m.BlogWriteView }))
 );
-const BlogView = React.lazy(() =>
+const BlogView = lazyWithRetry(() =>
   import('./components/social/BlogAndNewsViews').then((m) => ({ default: m.BlogView }))
 );
-const NewsView = React.lazy(() =>
+const NewsView = lazyWithRetry(() =>
   import('./components/social/BlogAndNewsViews').then((m) => ({ default: m.NewsView }))
 );
-const NotificationTestView = React.lazy(() => import('./components/settings/NotificationTestView'));
-const ReelsView = React.lazy(() => import('./components/social/ReelsView'));
-const TalksHubView = React.lazy(() => import('./components/chat/TalksHubView'));
-const WaseStickerMaker = React.lazy(() => import('./components/studio/WaseStickerMaker'));
-const LoginView = React.lazy(() => import('./components/auth/LoginView'));
-const AuthOverlays = React.lazy(() => import('./components/auth/AuthOverlays'));
-const AppModals = React.lazy(() => import('./components/layout/AppModals'));
-const TimelineView = React.lazy(() => import('./components/social/TimelineView'));
-const ChatRoomView = React.lazy(() => import('./components/chat/ChatRoomView'));
+const NotificationTestView = lazyWithRetry(() => import('./components/settings/NotificationTestView'));
+const ReelsView = lazyWithRetry(() => import('./components/social/ReelsView'));
+const TalksHubView = lazyWithRetry(() => import('./components/chat/TalksHubView'));
+const WaseStickerMaker = lazyWithRetry(() => import('./components/studio/WaseStickerMaker'));
+const LoginView = lazyWithRetry(() => import('./components/auth/LoginView'));
+const AuthOverlays = lazyWithRetry(() => import('./components/auth/AuthOverlays'));
+const AppModals = lazyWithRetry(() => import('./components/layout/AppModals'));
+const TimelineView = lazyWithRetry(() => import('./components/social/TimelineView'));
+const ChatRoomView = lazyWithRetry(() => import('./components/chat/ChatRoomView'));
 import {
   hashNewInput,
 } from './lib/security/passwordHash';

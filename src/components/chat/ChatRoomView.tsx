@@ -24,10 +24,11 @@ import {
   type MentionCandidate,
 } from '../../lib/chat/mentionHelpers';
 import type { PollItem, CoinGiftItem } from './modals/PollsGiftsModals';
+import { lazyWithRetry } from '../../lib/network/lazyWithRetry';
 
-const PollEmbedCard = React.lazy(() => import('./modals/PollsGiftsModals').then((m) => ({ default: m.PollEmbedCard })));
-const GiftEmbedCard = React.lazy(() => import('./modals/PollsGiftsModals').then((m) => ({ default: m.GiftEmbedCard })));
-const MentionSuggestOverlay = React.lazy(() => import('./modals/MentionsInboxModals').then((m) => ({ default: m.MentionSuggestOverlay })));
+const PollEmbedCard = lazyWithRetry(() => import('./modals/PollsGiftsModals').then((m) => ({ default: m.PollEmbedCard })));
+const GiftEmbedCard = lazyWithRetry(() => import('./modals/PollsGiftsModals').then((m) => ({ default: m.GiftEmbedCard })));
+const MentionSuggestOverlay = lazyWithRetry(() => import('./modals/MentionsInboxModals').then((m) => ({ default: m.MentionSuggestOverlay })));
 
 export interface ChatRoomViewProps {
   room: string;

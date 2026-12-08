@@ -2,25 +2,38 @@ import React, { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import {
+  isChunkOrMimeLoadError,
+  purgePwaCaches,
+  triggerSingleChunkRecoveryReload,
+} from './lib/network/lazyWithRetry';
 
 interface ErrorBoundaryState {
   hasError: boolean;
   errorMessage: string;
+  isChunkError: boolean;
 }
 
 class ErrorBoundary extends React.Component<{ children: React.ReactNode }, ErrorBoundaryState> {
   constructor(props: { children: React.ReactNode }) {
     super(props);
-    this.state = { hasError: false, errorMessage: '' };
+    this.state = { hasError: false, errorMessage: '', isChunkError: false };
   }
 
   static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
     const msg = error instanceof Error ? error.message : String(error || 'Unknown error');
-    return { hasError: true, errorMessage: msg.slice(0, 240) };
+    return {
+      hasError: true,
+      errorMessage: msg.slice(0, 240),
+      isChunkError: isChunkOrMimeLoadError(error),
+    };
   }
 
   componentDidCatch(error: unknown, errorInfo: React.ErrorInfo) {
     console.error('[Wasechat] Uncaught UI error:', error, errorInfo?.componentStack);
+    if (isChunkOrMimeLoadError(error)) {
+      void triggerSingleChunkRecoveryReload();
+    }
   }
 
   handleReload = () => {
@@ -38,12 +51,7 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, Error
       }
       keysToRemove.forEach((k) => window.localStorage.removeItem(k));
     } catch {}
-    try {
-      if ('caches' in window) {
-        const cacheKeys = await window.caches.keys();
-        await Promise.all(cacheKeys.map((k) => window.caches.delete(k)));
-      }
-    } catch {}
+    await purgePwaCaches();
     window.location.reload();
   };
 
@@ -52,10 +60,16 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, Error
       return (
         <div className="min-h-screen w-full bg-slate-950 text-slate-100 flex items-center justify-center p-6">
           <div className="max-w-md w-full rounded-2xl bg-slate-900 border border-slate-800 p-6 shadow-xl space-y-4 text-center">
-            <div className="text-3xl">🛠️</div>
-            <h2 className="text-lg font-bold text-white">画面の表示中に問題が発生しました</h2>
+            <div className="text-3xl">{this.state.isChunkError ? '🔄' : '🛠️'}</div>
+            <h2 className="text-lg font-bold text-white">
+              {this.state.isChunkError
+                ? '新しいバージョンへの更新または読み込み中断を検知しました'
+                : '画面の表示中に問題が発生しました'}
+            </h2>
             <p className="text-xs text-slate-300 leading-relaxed">
-              一時的な読み込みエラーの可能性があります。再読み込みをお試しください。改善しない場合はローカルキャッシュの初期化を行ってください。
+              {this.state.isChunkError
+                ? '最新の画面モジュールを再取得するため、再読み込みまたはキャッシュのリセットをお試しください。'
+                : '一時的な読み込みエラーの可能性があります。再読み込みをお試しください。改善しない場合はローカルキャッシュの初期化を行ってください。'}
             </p>
             {this.state.errorMessage && (
               <div className="text-[11px] text-slate-400 bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2 break-words">

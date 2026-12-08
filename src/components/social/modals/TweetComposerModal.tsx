@@ -24,8 +24,9 @@ import {
   insertMentionToken,
   type MentionCandidate,
 } from '../../../lib/chat/mentionHelpers';
+import { lazyWithRetry } from '../../../lib/network/lazyWithRetry';
 
-const MentionSuggestOverlay = React.lazy(() =>
+const MentionSuggestOverlay = lazyWithRetry(() =>
   import('../../chat/modals/MentionsInboxModals').then((m) => ({ default: m.MentionSuggestOverlay }))
 );
 

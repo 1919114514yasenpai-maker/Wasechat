@@ -63,24 +63,24 @@ function getEffectiveSecret(env: Env): string | null {
 
 function pruneCaches(now: number) {
   if (consumedNonces.size > 2000) {
-    for (const [k, exp] of consumedNonces.entries()) {
+    for (const [k, exp] of Array.from(consumedNonces.entries())) {
       if (now > exp) consumedNonces.delete(k);
     }
     if (consumedNonces.size > 5000) {
       let toDrop = consumedNonces.size - 5000;
-      for (const k of consumedNonces.keys()) {
+      for (const k of Array.from(consumedNonces.keys())) {
         if (toDrop-- <= 0) break;
         consumedNonces.delete(k);
       }
     }
   }
   if (ipRateLimits.size > 2000) {
-    for (const [k, v] of ipRateLimits.entries()) {
+    for (const [k, v] of Array.from(ipRateLimits.entries())) {
       if (now > v.resetAt) ipRateLimits.delete(k);
     }
     if (ipRateLimits.size > 5000) {
       let toDrop = ipRateLimits.size - 5000;
-      for (const k of ipRateLimits.keys()) {
+      for (const k of Array.from(ipRateLimits.keys())) {
         if (toDrop-- <= 0) break;
         ipRateLimits.delete(k);
       }
