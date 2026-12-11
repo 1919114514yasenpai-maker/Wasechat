@@ -1219,7 +1219,7 @@ export default function App() {
     const unsubAdminDoc = fb.onSnap(
       getDocRef('admins', currentFbUid),
       (snap: any) => {
-        setHasAdminUidDoc(Boolean(snap && snap.exists() && snap.data()?.role === 'admin'));
+        setHasAdminUidDoc(Boolean(snap && snap.exists() && snap.data()?.role === 'admin' && snap.data()?.active !== false));
       },
       () => {
         setHasAdminUidDoc(false);
@@ -1317,10 +1317,12 @@ export default function App() {
       const latestMap = dbUsersRef.current?.[loginUser.id]?.lastReadTimes || loginUser.lastReadTimes || {};
       const currentLast = typeof latestMap?.[room] === 'number' ? latestMap[room] : 0;
       if (force || now - currentLast > 18 * 1000) {
-        const updatedTimes = { ...latestMap, [room]: now };
+        // フィールドパス指定で当該ルーム分だけ更新する。マップ全体の書き戻しは
+        // 別端末・別ルームの既読更新を巻き戻す競合の原因になる（#5-中15）。
+        // ※ルームIDは英数字・_・- のみ（ドットを含まない）前提。
         fb.upd(getDocRef('users', loginUser.id), {
           lastActive: now,
-          lastReadTimes: updatedTimes
+          [`lastReadTimes.${room}`]: now
         }).catch(() => {});
       }
     };

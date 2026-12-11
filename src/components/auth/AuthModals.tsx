@@ -199,6 +199,7 @@ export const ResetPassModal: React.FC<ResetPassModalProps> = ({
                         : 'マスターキーが無効です');
                     } else {
                       authFailureRef.current = { count: 0, lockedUntil: 0 };
+                      let legacyCleanupFailed = false;
                       try {
                         if (hasSecrets) {
                           await fb.upd(getDocRef('users_secrets', resetPassId.trim()), { pass: hashNewInput(resetPassNewPass), masterKey: fb.delField() });
@@ -206,9 +207,9 @@ export const ResetPassModal: React.FC<ResetPassModalProps> = ({
                           const legacyAns = uData.secretAnswer || '';
                           const hashedAns = (legacyAns && !isSHA256(legacyAns)) ? hashNewInput(legacyAns) : legacyAns;
                           await fb.setDoc(getDocRef('users_secrets', resetPassId.trim()), { pass: hashNewInput(resetPassNewPass), masterKey: '', secretQuestion: uData.secretQuestion || '', secretAnswer: hashedAns }, { merge: true });
-                          await fb.upd(getDocRef('users', resetPassId.trim()), { pass: fb.delField(), masterKey: fb.delField(), secretQuestion: fb.delField(), secretAnswer: fb.delField() }).catch(() => {});
+                          await fb.upd(getDocRef('users', resetPassId.trim()), { pass: fb.delField(), masterKey: fb.delField(), secretQuestion: fb.delField(), secretAnswer: fb.delField() }).catch(() => { legacyCleanupFailed = true; });
                         }
-                        showToast('パスワードを再設定しました');
+                        showToast(legacyCleanupFailed ? 'パスワードを再設定しました（旧シークレット情報の削除に失敗しました。管理者にご連絡ください）' : 'パスワードを再設定しました');
                         setResetPassId(''); setResetMasterKey(''); setResetPassNewPass(''); setUiError(''); setIsMasterKeyMode(false);
                         onClose();
                       } catch {
@@ -319,15 +320,16 @@ export const ResetPassModal: React.FC<ResetPassModalProps> = ({
                             : '秘密の回答が間違っています');
                         } else {
                           authFailureRef.current = { count: 0, lockedUntil: 0 };
+                          let legacyCleanupFailed = false;
                           try {
                             if (hasSecrets) {
                               await fb.upd(getDocRef('users_secrets', resetPassId.trim()), { pass: hashNewInput(resetPassNewPass) });
                             } else {
                               const hashedAns = (ans && !isSHA256(ans)) ? hashNewInput(ans) : ans;
                               await fb.setDoc(getDocRef('users_secrets', resetPassId.trim()), { pass: hashNewInput(resetPassNewPass), secretQuestion: snap.data().secretQuestion || '', secretAnswer: hashedAns }, { merge: true });
-                              await fb.upd(getDocRef('users', resetPassId.trim()), { pass: fb.delField(), secretQuestion: fb.delField(), secretAnswer: fb.delField() }).catch(() => {});
+                              await fb.upd(getDocRef('users', resetPassId.trim()), { pass: fb.delField(), secretQuestion: fb.delField(), secretAnswer: fb.delField() }).catch(() => { legacyCleanupFailed = true; });
                             }
-                            showToast('パスワードを再設定しました');
+                            showToast(legacyCleanupFailed ? 'パスワードを再設定しました（旧シークレット情報の削除に失敗しました。管理者にご連絡ください）' : 'パスワードを再設定しました');
                             setResetPassId('');
                             setResetPassAnswer('');
                             setResetPassNewPass('');

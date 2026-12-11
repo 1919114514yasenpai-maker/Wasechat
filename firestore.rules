@@ -34,10 +34,15 @@ service cloud.firestore {
              ('authUids' in userData && request.auth.uid in userData.authUids);
     }
 
-    // Admin check: strictly relies on explicit UID-based /admins/{uid} records
+    // Admin check: strictly relies on explicit UID-based /admins/{uid} records.
+    // An explicit active: false revokes admin. A missing active field is treated
+    // as active for backward compatibility: several grant paths (AdminControlPanel
+    // UID form, /api/admin/sync-uid) create records without the field, so
+    // requiring active == true would lock out legitimate admins.
     function isAdmin(appId) {
       return isSignedIn() &&
-             exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/admins/$(request.auth.uid));
+             exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/admins/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/artifacts/$(appId)/public/data/admins/$(request.auth.uid)).data.get('active', true) == true;
     }
 
     // Ban check: bans/{customId} with banned == true blocks content creation.
