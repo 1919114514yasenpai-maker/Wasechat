@@ -641,12 +641,7 @@ export default {
           {
             ok: true,
             provider: 'cloudflare-workers-pqc-hybrid',
-            edgeColo: (request as any).cf?.colo || 'EDGE',
-            kvEnabled: Boolean(env.PASSKEY_KV),
-            secretConfigured,
-            customTokenEnabled: Boolean(parseFirebaseServiceAccount(env)),
-            strictSignatureVerification: true,
-            pqcAlgorithms: ['ML-DSA-65', 'ML-KEM-768+X25519', 'HMAC-SHA-512', 'SHA3-512', 'AES-256-GCM']
+            strictSignatureVerification: true
           },
           200,
           headers
@@ -1020,7 +1015,8 @@ export default {
 
       return jsonResponse({ error: 'Not found' }, 404, headers);
     } catch (err: any) {
-      return jsonResponse({ error: err?.message || 'Cloudflare Worker error' }, 400, headers);
+      console.warn('[PASSKEY WORKER] Request failed:', err?.message);
+      return jsonResponse({ error: 'パスキー処理に失敗しました' }, 400, headers);
     }
   }
 };

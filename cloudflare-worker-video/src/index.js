@@ -515,7 +515,7 @@ async function authorizeWorkerVideoAccess({
     appKey,
     payloadHash: emptyHash,
   });
-  const headRes = await fetch(targetUrl, { method: "HEAD", headers: fetchHeaders });
+  const headRes = await fetchWithTimeout(targetUrl, { method: "HEAD", headers: fetchHeaders }, 8000);
   if (headRes.status === 404) {
     return { ok: false, status: 404, error: "動画が見つかりません" };
   }
@@ -712,9 +712,10 @@ export default {
       const privateScopeId = isConfidentialRoom
         ? safeRoomId
         : `tl_${String(decodedPayload.sub || "user").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64)}`;
+      const fileSuffix = crypto.randomUUID().replace(/-/g, "").slice(0, 8);
       const fileKey = isPrivate
-        ? `private_videos/${privateScopeId}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${safeName}`
-        : `videos/${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${safeName}`;
+        ? `private_videos/${privateScopeId}/${Date.now()}_${fileSuffix}_${safeName}`
+        : `videos/${Date.now()}_${fileSuffix}_${safeName}`;
       const participantCsv = Array.from(participantUidSet).slice(0, 20).join(",").slice(0, 512);
 
       const payloadHash = await sha256Hex(bodyBuffer);
@@ -737,15 +738,20 @@ export default {
         },
       });
 
-      const b2Res = await fetch(targetUrl, {
-        method: "PUT",
-        headers: fetchHeaders,
-        body: bodyBuffer,
-      });
+      const b2Res = await fetchWithTimeout(
+        targetUrl,
+        {
+          method: "PUT",
+          headers: fetchHeaders,
+          body: bodyBuffer,
+        },
+        30000
+      );
       if (!b2Res.ok) {
         const errText = await b2Res.text().catch(() => "");
+        console.error("[VIDEO WORKER] B2 upload failed:", b2Res.status, errText.slice(0, 200));
         return jsonResponse(
-          { error: `Backblaze B2 保存エラー (${b2Res.status}): ${errText.slice(0, 140)}` },
+          { error: `Backblaze B2 保存エラー (${b2Res.status})` },
           502,
           corsHeaders
         );
@@ -874,7 +880,8 @@ export default {
         try {
           await verifyVideoTicket(rawTicket, fileKey, ticketSecret);
         } catch (err) {
-          return jsonResponse({ error: err?.message || "動画再生チケットが無効または期限切れです" }, 401, corsHeaders);
+          console.warn("[VIDEO WORKER] Ticket verification failed:", err?.message);
+          return jsonResponse({ error: "動画再生チケットが無効または期限切れです" }, 401, corsHeaders);
         }
       } else {
         const authHeader = String(request.headers.get("Authorization") || "").trim();
@@ -931,10 +938,14 @@ export default {
         extraHeaders: validRange ? { range: validRange } : {},
       });
 
-      const b2Res = await fetch(targetUrl, {
-        method: request.method,
-        headers: fetchHeaders,
-      });
+      const b2Res = await fetchWithTimeout(
+        targetUrl,
+        {
+          method: request.method,
+          headers: fetchHeaders,
+        },
+        15000
+      );
 
       if (!b2Res.ok && b2Res.status !== 206) {
         return jsonResponse({ error: "動画が見つかりません" }, b2Res.status === 416 ? 416 : 404, corsHeaders);
@@ -1098,11 +1109,15 @@ export default {
         if (includeLabels) {
           payload.labels = ["bug"];
         }
-        const resp = await fetch(ghEndpoint, {
-          method: "POST",
-          headers: ghHeaders,
-          body: JSON.stringify(payload),
-        });
+        const resp = await fetchWithTimeout(
+          ghEndpoint,
+          {
+            method: "POST",
+            headers: ghHeaders,
+            body: JSON.stringify(payload),
+          },
+          10000
+        );
         const data = await resp.json().catch(() => ({}));
         return { resp, data };
       };

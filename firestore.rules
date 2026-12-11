@@ -34,10 +34,11 @@ service cloud.firestore {
              ('authUids' in userData && request.auth.uid in userData.authUids);
     }
 
-    // Admin check: strictly relies on explicit UID-based /admins/{uid} records
+    // Admin check: strictly relies on explicit active UID-based /admins/{uid} records
     function isAdmin(appId) {
       return isSignedIn() &&
-             exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/admins/$(request.auth.uid));
+             exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/admins/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/artifacts/$(appId)/public/data/admins/$(request.auth.uid)).data.get('active', true) == true;
     }
 
     // Ban check: bans/{customId} with banned == true blocks content creation.
@@ -519,7 +520,7 @@ service cloud.firestore {
 
     function isValidShopTheme(data) {
       return data.keys().hasAll(['id', 'name', 'price', 'themeConfig']) &&
-             data.keys().hasOnly(['id', 'name', 'price', 'icon', 'creator', 'themeConfig', 'imageUrl', 'time', 'salesCount']) &&
+             data.keys().hasOnly(['id', 'name', 'price', 'icon', 'creator', 'themeConfig', 'imageUrl', 'time', 'salesCount', 'lastBuyerId']) &&
              data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 64 &&
              data.price is number && data.price >= 0 && data.price <= 100000 &&
@@ -528,12 +529,13 @@ service cloud.firestore {
              (!('creator' in data) || (data.creator is string && data.creator.size() <= 48 && data.creator.matches('^[a-zA-Z0-9_\\-]+$'))) &&
              (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 600000)) &&
              (!('time' in data) || (data.time is number && data.time > 0)) &&
-             (!('salesCount' in data) || (data.salesCount is number && data.salesCount >= 0));
+             (!('salesCount' in data) || (data.salesCount is number && data.salesCount >= 0)) &&
+             (!('lastBuyerId' in data) || (data.lastBuyerId is string && data.lastBuyerId.size() >= 1 && data.lastBuyerId.size() <= 48 && data.lastBuyerId.matches('^[a-zA-Z0-9_\\-]+$')));
     }
 
     function isValidShopSticker(data) {
       return data.keys().hasAll(['id', 'name', 'price', 'items']) &&
-             data.keys().hasOnly(['id', 'name', 'price', 'icon', 'creator', 'items', 'imageUrl', 'time', 'salesCount']) &&
+             data.keys().hasOnly(['id', 'name', 'price', 'icon', 'creator', 'items', 'imageUrl', 'time', 'salesCount', 'lastBuyerId']) &&
              data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 64 &&
              data.price is number && data.price >= 0 && data.price <= 100000 &&
@@ -543,7 +545,8 @@ service cloud.firestore {
              (!('creator' in data) || (data.creator is string && data.creator.size() <= 48 && data.creator.matches('^[a-zA-Z0-9_\\-]+$'))) &&
              (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 600000)) &&
              (!('time' in data) || (data.time is number && data.time > 0)) &&
-             (!('salesCount' in data) || (data.salesCount is number && data.salesCount >= 0));
+             (!('salesCount' in data) || (data.salesCount is number && data.salesCount >= 0)) &&
+             (!('lastBuyerId' in data) || (data.lastBuyerId is string && data.lastBuyerId.size() >= 1 && data.lastBuyerId.size() <= 48 && data.lastBuyerId.matches('^[a-zA-Z0-9_\\-]+$')));
     }
 
     function isValidBookmarkList(data) {
@@ -650,7 +653,7 @@ service cloud.firestore {
 
     function isValidShopFrame(data) {
       return data.keys().hasAll(['id', 'name', 'price', 'frameConfig']) &&
-             data.keys().hasOnly(['id', 'name', 'price', 'icon', 'creator', 'frameConfig', 'time', 'salesCount']) &&
+             data.keys().hasOnly(['id', 'name', 'price', 'icon', 'creator', 'frameConfig', 'time', 'salesCount', 'lastBuyerId']) &&
              data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 64 &&
              data.price is number && data.price >= 0 && data.price <= 100000 &&
@@ -658,7 +661,40 @@ service cloud.firestore {
              (!('icon' in data) || (data.icon is string && data.icon.size() <= 32)) &&
              (!('creator' in data) || (data.creator is string && data.creator.size() <= 48 && data.creator.matches('^[a-zA-Z0-9_\\-]+$'))) &&
              (!('time' in data) || (data.time is number && data.time > 0)) &&
-             (!('salesCount' in data) || (data.salesCount is number && data.salesCount >= 0));
+             (!('salesCount' in data) || (data.salesCount is number && data.salesCount >= 0)) &&
+             (!('lastBuyerId' in data) || (data.lastBuyerId is string && data.lastBuyerId.size() >= 1 && data.lastBuyerId.size() <= 48 && data.lastBuyerId.matches('^[a-zA-Z0-9_\\-]+$')));
+    }
+
+    function isBackedSalesCountPurchase(appId, itemId, unlockedField) {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['salesCount', 'lastBuyerId']) &&
+             incoming().salesCount is number &&
+             (!('salesCount' in existing()) ? incoming().salesCount == 1 : incoming().salesCount == existing().salesCount + 1) &&
+             'lastBuyerId' in incoming() &&
+             ownsCustomId(appId, incoming().lastBuyerId) &&
+             existsAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)) &&
+             (!(unlockedField in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data) ||
+              !(itemId in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data[unlockedField]) ||
+              get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data[unlockedField][itemId] != true) &&
+             unlockedField in getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data &&
+             getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data[unlockedField] is map &&
+             getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data[unlockedField].get(itemId, false) == true &&
+             (!('coins' in getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data)
+               ? (!('coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data) && existing().price == 0)
+               : getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data.coins ==
+                 (!('coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data) ? 0 : get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data.coins) - existing().price);
+    }
+
+    function isValidMySticker(data, docId) {
+      return data.keys().hasAll(['id', 'imageUrl', 'time']) &&
+             data.keys().hasOnly(['id', 'imageUrl', 'createdAt', 'time', 'bg', 'itemsCount', 'isCustomEmoji', 'emojiName']) &&
+             data.id == docId &&
+             data.imageUrl is string && data.imageUrl.size() >= 1 && data.imageUrl.size() <= 450000 &&
+             data.time is number && data.time >= 0 &&
+             (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+             (!('bg' in data) || (data.bg is string && data.bg.size() <= 64)) &&
+             (!('itemsCount' in data) || (data.itemsCount is int && data.itemsCount >= 0 && data.itemsCount <= 100)) &&
+             (!('isCustomEmoji' in data) || data.isCustomEmoji is bool) &&
+             (!('emojiName' in data) || (data.emojiName is string && data.emojiName.size() <= 48));
     }
 
     // -------------------------------------------------------------------------
@@ -841,6 +877,7 @@ service cloud.firestore {
       // -- MESSAGES --
       match /messages/{msgId} {
         allow get: if isSignedIn() && isValidId(msgId) && (
+          resource == null ||
           (!existing().roomId.matches('^dm_.*') && !existing().roomId.matches('^pri_.*')) ||
           (existing().roomId.matches('^dm_.*') && (
             ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids) ||
@@ -853,17 +890,15 @@ service cloud.firestore {
           )) ||
           isAdmin(appId)
         );
+        // Queries must statically prove either participantUids membership, public roomId,
+        // or access to the referenced /rooms/{roomId} document.
         allow list: if isSignedIn() && (
-          (!resource.data.roomId.matches('^dm_.*') && !resource.data.roomId.matches('^pri_.*')) ||
-          (resource.data.roomId.matches('^dm_.*') && (
-            'participantUids' in resource.data &&
-            resource.data.participantUids is list &&
-            request.auth.uid in resource.data.participantUids
-          )) ||
-          (resource.data.roomId.matches('^pri_.*') && (
-            ('participantUids' in resource.data && resource.data.participantUids is list && request.auth.uid in resource.data.participantUids) ||
-            isPrivateRoomMember(appId, resource.data.roomId)
-          )) ||
+          request.auth.uid in resource.data.participantUids ||
+          resource.data.roomId == 'public' ||
+          resource.data.roomId == 'public_24h' ||
+          (isValidId(resource.data.roomId) &&
+           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(resource.data.roomId)) &&
+           isReadableRoom(appId, get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(resource.data.roomId)).data)) ||
           isAdmin(appId)
         );
         allow create: if isSignedIn() &&
@@ -1274,7 +1309,8 @@ service cloud.firestore {
       // -- ADMIN & SYSTEM COLLECTIONS --
       match /news/{docId} { allow read: if isSignedIn(); allow write: if isAdmin(appId) && isValidId(docId); }
       match /bans/{targetId} {
-        allow read: if isSignedIn();
+        allow get: if isSignedIn() && isValidId(targetId) && (ownsCustomId(appId, targetId) || isAdmin(appId));
+        allow list: if isAdmin(appId);
         allow create, update: if isAdmin(appId) && isValidId(targetId) && isValidBan(incoming());
         allow delete: if isAdmin(appId) && isValidId(targetId);
       }
@@ -1398,9 +1434,7 @@ service cloud.firestore {
         allow create: if isAdmin(appId) && isValidId(themeId) && isValidShopTheme(incoming()) && incoming().id == themeId;
         allow update: if isSignedIn() && isValidId(themeId) && isValidShopTheme(incoming()) && (!('id' in existing()) || incoming().id == existing().id) && (
           isAdmin(appId) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['salesCount']) &&
-           incoming().salesCount is number &&
-           (!('salesCount' in existing()) ? incoming().salesCount == 1 : incoming().salesCount == existing().salesCount + 1))
+          isBackedSalesCountPurchase(appId, themeId, 'unlockedThemes')
         );
         allow delete: if isSignedIn() && isValidId(themeId) && (
           isAdmin(appId) ||
@@ -1413,9 +1447,7 @@ service cloud.firestore {
         allow create: if isAdmin(appId) && isValidId(stickerId) && isValidShopSticker(incoming()) && incoming().id == stickerId;
         allow update: if isSignedIn() && isValidId(stickerId) && isValidShopSticker(incoming()) && (!('id' in existing()) || incoming().id == existing().id) && (
           isAdmin(appId) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['salesCount']) &&
-           incoming().salesCount is number &&
-           (!('salesCount' in existing()) ? incoming().salesCount == 1 : incoming().salesCount == existing().salesCount + 1))
+          isBackedSalesCountPurchase(appId, stickerId, 'unlockedStickers')
         );
         allow delete: if isSignedIn() && isValidId(stickerId) && (
           isAdmin(appId) ||
@@ -1437,9 +1469,7 @@ service cloud.firestore {
         );
         allow update: if isSignedIn() && isValidId(frameId) && isValidShopFrame(incoming()) && (!('id' in existing()) || incoming().id == existing().id) && (
           isAdmin(appId) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['salesCount']) &&
-           incoming().salesCount is number &&
-           (!('salesCount' in existing()) ? incoming().salesCount == 1 : incoming().salesCount == existing().salesCount + 1))
+          isBackedSalesCountPurchase(appId, frameId, 'unlockedFrames')
         );
         allow delete: if isSignedIn() && isValidId(frameId) && (
           isAdmin(appId) ||
@@ -1583,7 +1613,22 @@ service cloud.firestore {
                          incoming().id == notifId &&
                          incoming().senderUid == request.auth.uid &&
                          incoming().isRead == false &&
-                         (incoming().type != 'qa_reply' || isAdmin(appId)) &&
+                         (incoming().type != 'qa_reply' || (isAdmin(appId) && exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/bugs/$(incoming().sourceId)))) &&
+                         (incoming().type != 'like_tweet' || (
+                           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/timeline/$(incoming().sourceId)) &&
+                           'likes' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/timeline/$(incoming().sourceId)).data &&
+                           incoming().senderId in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/timeline/$(incoming().sourceId)).data.likes
+                         )) &&
+                         (!(incoming().type in ['reply_tweet', 'mention_reply']) || (
+                           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/replies/$(incoming().sourceId)) &&
+                           get(/databases/$(database)/documents/artifacts/$(appId)/public/data/replies/$(incoming().sourceId)).data.u == incoming().senderId
+                         )) &&
+                         (incoming().type != 'cheer_tweet' || exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/timeline/$(incoming().sourceId))) &&
+                         (incoming().type != 'cheer_blog' || exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/blogs/$(incoming().sourceId))) &&
+                         (incoming().type != 'sticker_react' || (
+                           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/timeline/$(incoming().sourceId)) ||
+                           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/blogs/$(incoming().sourceId))
+                         )) &&
                          (incoming().senderId != incoming().recipientId || incoming().type == 'qa_reply') &&
                          ownsCustomId(appId, incoming().senderId) &&
                          exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().recipientId)) &&
@@ -1608,7 +1653,8 @@ service cloud.firestore {
 
       // -- DYNAMIC COLLECTIONS --
       match /{collectionName}/{docId} {
-        allow read, write: if isSignedIn() && isValidId(docId) && collectionName.matches('^my_stickers_' + request.auth.uid + '$');
+        allow read, delete: if isSignedIn() && isValidId(docId) && collectionName.matches('^my_stickers_' + request.auth.uid + '$');
+        allow create, update: if isSignedIn() && isValidId(docId) && collectionName.matches('^my_stickers_' + request.auth.uid + '$') && isValidMySticker(incoming(), docId);
       }
     }
   }

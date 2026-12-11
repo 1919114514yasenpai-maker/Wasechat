@@ -9,10 +9,27 @@ function getDb(): Promise<IDBDatabase | null> {
   if (typeof window === 'undefined' || !window.indexedDB) return Promise.resolve(null);
   if (!dbPromise) {
     dbPromise = new Promise((resolve) => {
+      let settled = false;
+      const finish = (db: IDBDatabase | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (!db) dbPromise = null;
+        resolve(db);
+      };
+      const timer = setTimeout(() => finish(null), 4500);
       try {
         const request = indexedDB.open(DB_NAME, DB_VERSION);
-        request.onerror = () => resolve(null);
-        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => finish(null);
+        request.onblocked = () => finish(null);
+        request.onsuccess = () => {
+          const db = request.result;
+          db.onversionchange = () => {
+            try { db.close(); } catch {}
+            dbPromise = null;
+          };
+          finish(db);
+        };
         request.onupgradeneeded = (event) => {
           const db = (event.target as IDBOpenDBRequest).result;
           if (!db.objectStoreNames.contains(STORE_NAME)) {
@@ -20,7 +37,7 @@ function getDb(): Promise<IDBDatabase | null> {
           }
         };
       } catch {
-        resolve(null);
+        finish(null);
       }
     });
   }

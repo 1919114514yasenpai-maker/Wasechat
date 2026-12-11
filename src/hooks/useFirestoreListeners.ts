@@ -719,43 +719,66 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
       }
     };
 
-    const subRepliesQuery = (q: any, assign: (items: any[]) => void, label: string) =>
-      fb.onSnap(
-        q,
-        (snap: any) => {
-          const localDeleted = readDeletedIds();
-          const list: any[] = [];
-          snap.forEach((doc: any) => {
-            if (!localDeleted.includes(doc.id)) list.push({ id: doc.id, ...doc.data() });
+    const subRepliesQuery = (q: any, fallbackQ: any, assign: (items: any[]) => void, label: string) => {
+      let active = true;
+      let unsubFallback: (() => void) | undefined;
+      const onData = (snap: any) => {
+        const localDeleted = readDeletedIds();
+        const list: any[] = [];
+        snap.forEach((doc: any) => {
+          if (!localDeleted.includes(doc.id)) list.push({ id: doc.id, ...doc.data() });
+        });
+        assign(list);
+        void mergeAndApplyReplies();
+      };
+      const unsubPrimary = fb.onSnap(q, onData, (err: any) => {
+        console.warn('Replies sub warning:', label, err);
+        if (!active || unsubFallback || !fallbackQ) return;
+        try {
+          unsubFallback = fb.onSnap(fallbackQ, onData, (fbErr: any) => {
+            console.warn('Replies fallback warning:', label, fbErr);
           });
-          assign(list);
-          void mergeAndApplyReplies();
-        },
-        (err: any) => {
-          console.warn('Replies sub warning:', label, err);
-        }
-      );
+        } catch {}
+      });
+      return () => {
+        active = false;
+        unsubPrimary();
+        unsubFallback?.();
+      };
+    };
 
+    const rPublicLimit = p.lowDataMode ? 12 : 30;
     const rPublicQ = fb.query(
       getColRef('replies'),
       fb.where('tweetVisibility', '==', 'public'),
       fb.orderBy(fb.documentId()),
-      fb.limitToLast(p.lowDataMode ? 12 : 30)
+      fb.limitToLast(rPublicLimit)
+    );
+    const rPublicFallbackQ = fb.query(
+      getColRef('replies'),
+      fb.where('tweetVisibility', '==', 'public'),
+      fb.limit(rPublicLimit * 3)
     );
     const unsubs: Array<() => void> = [
-      subRepliesQuery(rPublicQ, (items) => {
+      subRepliesQuery(rPublicQ, rPublicFallbackQ, (items) => {
         publicReplies = items;
       }, 'public'),
     ];
 
     if (p.loginUser?.id && p.hasActiveFirebaseOwnership) {
+      const ownReplyLimit = p.lowDataMode ? 8 : 20;
       unsubs.push(
         subRepliesQuery(
           fb.query(
             getColRef('replies'),
             fb.where('u', '==', p.loginUser.id),
             fb.orderBy(fb.documentId()),
-            fb.limitToLast(p.lowDataMode ? 8 : 20)
+            fb.limitToLast(ownReplyLimit)
+          ),
+          fb.query(
+            getColRef('replies'),
+            fb.where('u', '==', p.loginUser.id),
+            fb.limit(ownReplyLimit * 3)
           ),
           (items) => {
             ownReplies = items;
@@ -769,7 +792,12 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
             getColRef('replies'),
             fb.where('tweetAuthor', '==', p.loginUser.id),
             fb.orderBy(fb.documentId()),
-            fb.limitToLast(p.lowDataMode ? 8 : 20)
+            fb.limitToLast(ownReplyLimit)
+          ),
+          fb.query(
+            getColRef('replies'),
+            fb.where('tweetAuthor', '==', p.loginUser.id),
+            fb.limit(ownReplyLimit * 3)
           ),
           (items) => {
             parentAuthorReplies = items;
@@ -851,6 +879,18 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
       }
     };
 
+    let timelineActive = true;
+    let unsubPublicFallback: (() => void) | undefined;
+    const handlePublicSnap = (snap: any) => {
+      handleBootMetrics(snap);
+      const localDeleted = readDeletedIds();
+      const list: any[] = [];
+      snap.forEach((doc: any) => {
+        if (!localDeleted.includes(doc.id)) list.push({ id: doc.id, ...doc.data() });
+      });
+      publicItems = list;
+      void mergeAndApplyTimeline();
+    };
     const tPublicQ = fb.query(
       getColRef('timeline'),
       fb.where('visibility', '==', 'public'),
@@ -859,51 +899,73 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     );
     const unsubPublic = fb.onSnap(
       tPublicQ,
-      (snap: any) => {
-        handleBootMetrics(snap);
-        const localDeleted = readDeletedIds();
-        const list: any[] = [];
-        snap.forEach((doc: any) => {
-          if (!localDeleted.includes(doc.id)) list.push({ id: doc.id, ...doc.data() });
-        });
-        publicItems = list;
-        void mergeAndApplyTimeline();
-      },
+      handlePublicSnap,
       (err: any) => {
         console.warn('Timeline public sub warning:', err);
+        if (timelineActive && !unsubPublicFallback) {
+          try {
+            const fallbackPublicQ = fb.query(
+              getColRef('timeline'),
+              fb.where('visibility', '==', 'public'),
+              fb.limit(Math.max(limitCount * 3, 60))
+            );
+            unsubPublicFallback = fb.onSnap(fallbackPublicQ, handlePublicSnap, (fbErr: any) => {
+              console.warn('Timeline public fallback warning:', fbErr);
+              p.setInitialLoadSettled(true);
+            });
+            return;
+          } catch {}
+        }
         p.setInitialLoadSettled(true);
       }
     );
 
     let unsubMine: () => void = () => {};
+    let unsubMineFallback: (() => void) | undefined;
     if (p.loginUser?.id) {
+      const mineLimit = p.lowDataMode ? 10 : 20;
+      const handleMineSnap = (snap: any) => {
+        const localDeleted = readDeletedIds();
+        const list: any[] = [];
+        snap.forEach((doc: any) => {
+          if (!localDeleted.includes(doc.id)) list.push({ id: doc.id, ...doc.data() });
+        });
+        mineItems = list;
+        void mergeAndApplyTimeline();
+      };
       const tMineQ = fb.query(
         getColRef('timeline'),
         fb.where('u', '==', p.loginUser.id),
         fb.orderBy(fb.documentId()),
-        fb.limitToLast(p.lowDataMode ? 10 : 20)
+        fb.limitToLast(mineLimit)
       );
       unsubMine = fb.onSnap(
         tMineQ,
-        (snap: any) => {
-          const localDeleted = readDeletedIds();
-          const list: any[] = [];
-          snap.forEach((doc: any) => {
-            if (!localDeleted.includes(doc.id)) list.push({ id: doc.id, ...doc.data() });
-          });
-          mineItems = list;
-          void mergeAndApplyTimeline();
-        },
+        handleMineSnap,
         (err: any) => {
           console.warn('Timeline own sub warning:', err);
+          if (!timelineActive || unsubMineFallback) return;
+          try {
+            const fallbackMineQ = fb.query(
+              getColRef('timeline'),
+              fb.where('u', '==', p.loginUser.id),
+              fb.limit(mineLimit * 3)
+            );
+            unsubMineFallback = fb.onSnap(fallbackMineQ, handleMineSnap, (fbErr: any) => {
+              console.warn('Timeline own fallback warning:', fbErr);
+            });
+          } catch {}
         }
       );
     }
 
     return () => {
+      timelineActive = false;
       timelineCancelled = true;
       unsubPublic();
+      unsubPublicFallback?.();
       unsubMine();
+      unsubMineFallback?.();
     };
   }, [p.isDbReady, p.currentUser, p.loginUser?.id, p.lowDataMode, p.timelineLimitBoost]);
 
@@ -1094,7 +1156,34 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
   useEffect(() => {
     if (!p.isDbReady || !p.currentUser) return;
     if (p.room !== 'public' && (p.lowDataMode || p.room !== 'messages')) return;
-    const countLimit = p.room === 'public' ? (p.lowDataMode ? 25 : 50) : 3;
+    const isFullPublicSync = p.room === 'public';
+    const countLimit = isFullPublicSync ? (p.lowDataMode ? 25 : 50) : 3;
+    let active = true;
+    let unsubFallback: (() => void) | undefined;
+
+    const applyPublicSnap = (snap: any, replaceRoomSlice: boolean) => {
+      const list: any[] = [];
+      let localDeleted: string[] = [];
+      try {
+        const s = safeStorage.getItem('wase_deleted_docs');
+        if (s) {
+          const parsed = JSON.parse(s);
+          if (Array.isArray(parsed)) localDeleted = parsed;
+        }
+      } catch {}
+      snap.forEach((doc: any) => {
+        if (!localDeleted.includes(doc.id)) list.push({ id: doc.id, ...doc.data() });
+      });
+      p.setAllMessages((prev) => {
+        const merged = replaceRoomSlice
+          ? [...list, ...prev.filter((m) => m.roomId !== 'public')]
+          : [...prev, ...list];
+        const unique = Array.from(new Map(merged.map((item) => [item.id, item])).values());
+        persistMessagesLight(unique, safeStorage);
+        return unique;
+      });
+    };
+
     const mQ = fb.query(
       getColRef('messages'),
       fb.where('roomId', '==', 'public'),
@@ -1103,31 +1192,31 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     );
     const uPublic = fb.onSnap(
       mQ,
-      (snap: any) => {
-        const list: any[] = [];
-        let localDeleted: string[] = [];
-        try {
-          const s = safeStorage.getItem('wase_deleted_docs');
-          if (s) {
-            const parsed = JSON.parse(s);
-            if (Array.isArray(parsed)) localDeleted = parsed;
-          }
-        } catch {}
-        snap.forEach((doc: any) => {
-          if (!localDeleted.includes(doc.id)) list.push({ id: doc.id, ...doc.data() });
-        });
-        p.setAllMessages((prev) => {
-          const merged = [...list, ...prev.filter((m) => m.roomId !== 'public')];
-          const unique = Array.from(new Map(merged.map((item) => [item.id, item])).values());
-          persistMessagesLight(unique, safeStorage);
-          return unique;
-        });
-      },
+      (snap: any) => applyPublicSnap(snap, isFullPublicSync),
       (err: any) => {
         console.warn('Public messages sub warning:', err);
+        if (!active || unsubFallback) return;
+        try {
+          const fallbackQ = fb.query(
+            getColRef('messages'),
+            fb.where('roomId', '==', 'public'),
+            fb.limit(200)
+          );
+          unsubFallback = fb.onSnap(
+            fallbackQ,
+            (snap: any) => applyPublicSnap(snap, false),
+            (fbErr: any) => {
+              console.warn('Public messages fallback sub error:', fbErr);
+            }
+          );
+        } catch {}
       }
     );
-    return () => uPublic();
+    return () => {
+      active = false;
+      uPublic();
+      unsubFallback?.();
+    };
   }, [p.isDbReady, p.currentUser, p.room, p.lowDataMode]);
 
   // 友達購読
@@ -1529,31 +1618,61 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
       return;
     if (p.room.startsWith('dm_')) return;
 
+    let active = true;
+    let unsubFallback: (() => void) | undefined;
+    const targetRoom = p.room;
+
+    const applyRoomSnap = (snap: any, replaceSlice: boolean) => {
+      const list: any[] = [];
+      snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() }));
+      p.setAllMessages((prev) => {
+        const merged = replaceSlice ? [...list, ...prev.filter((m) => m.roomId !== targetRoom)] : [...prev, ...list];
+        const unique = Array.from(new Map(merged.map((item) => [item.id, item])).values());
+        persistMessagesLight(unique, safeStorage);
+        return unique;
+      });
+    };
+
     const q = fb.query(
       getColRef('messages'),
-      fb.where('roomId', '==', p.room),
+      fb.where('roomId', '==', targetRoom),
       fb.orderBy(fb.documentId()),
       fb.limitToLast(p.lowDataMode ? 25 : 65)
     );
 
     const unsub = fb.onSnap(
       q,
-      (snap: any) => {
-        const list: any[] = [];
-        snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() }));
-        p.setAllMessages((prev) => {
-          const merged = [...list, ...prev.filter((m) => m.roomId !== p.room)];
-          const unique = Array.from(new Map(merged.map((item) => [item.id, item])).values());
-          persistMessagesLight(unique, safeStorage);
-          return unique;
-        });
-      },
+      (snap: any) => applyRoomSnap(snap, true),
       (err: any) => {
-        console.warn('Room messages sub error:', p.room, err);
+        console.warn('Room messages sub error:', targetRoom, err);
+        if (!active || unsubFallback) return;
+        try {
+          const fallbackQ = fb.query(
+            getColRef('messages'),
+            fb.where('roomId', '==', targetRoom),
+            fb.limit(200)
+          );
+          unsubFallback = fb.onSnap(
+            fallbackQ,
+            (snap: any) => applyRoomSnap(snap, false),
+            (fbErr: any) => {
+              console.warn('Room messages fallback sub error:', targetRoom, fbErr);
+              const now = Date.now();
+              if (now - dmSubErrorToastAtRef.current > 60000) {
+                dmSubErrorToastAtRef.current = now;
+                p.showToast('⚠️ ルームのメッセージ読み込みに失敗しました');
+              }
+            }
+          );
+        } catch {}
       }
     );
 
-    return () => unsub();
+    return () => {
+      active = false;
+      unsub();
+      unsubFallback?.();
+    };
   }, [p.isDbReady, p.currentUser, p.loginUser?.id, p.room, p.lowDataMode]);
 
   // DM購読
@@ -1563,15 +1682,32 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     if (!uid) return;
     const dmLimit = p.room.startsWith('dm_') ? (p.lowDataMode ? 30 : 60) : p.lowDataMode ? 10 : 25;
 
+    let active = true;
     let unsubPart: (() => void) | undefined;
     let unsubFallback: (() => void) | undefined;
+    const seenDmIds = new Set<string>();
     const applySnap = (snap: any) => {
       const list: any[] = [];
-      snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() }));
-      if (list.length === 0) return;
+      const nextIds = new Set<string>();
+      snap.forEach((doc: any) => {
+        const item = { id: doc.id, ...doc.data() };
+        list.push(item);
+        nextIds.add(doc.id);
+      });
+      if (list.length === 0 && seenDmIds.size === 0) return;
+      const vanishedIds = new Set<string>();
+      if (list.length < dmLimit) {
+        seenDmIds.forEach((id) => {
+          if (!nextIds.has(id)) vanishedIds.add(id);
+        });
+      }
+      seenDmIds.clear();
+      nextIds.forEach((id) => seenDmIds.add(id));
       p.setAllMessages((prev) => {
-        const merged = [...prev, ...list];
-        const unique = Array.from(new Map(merged.map((item) => [item.id, item])).values());
+        const retained = vanishedIds.size > 0 ? prev.filter((item) => !vanishedIds.has(item.id)) : prev;
+        const map = new Map(retained.map((item) => [item.id, item]));
+        list.forEach((item) => map.set(item.id, item));
+        const unique = Array.from(map.values());
         persistMessagesLight(unique, safeStorage);
         return unique;
       });
@@ -1581,7 +1717,7 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
       const now = Date.now();
       if (now - dmSubErrorToastAtRef.current > 60000) {
         dmSubErrorToastAtRef.current = now;
-        p.showToast('⚠️ DMの読み込みでエラーが発生しました。復旧を試みています');
+        p.showToast('⚠️ DMの読み込みに失敗しました。権限またはネットワークを確認してください');
       }
     };
     try {
@@ -1592,11 +1728,8 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
         fb.limitToLast(dmLimit)
       );
       unsubPart = fb.onSnap(dmPartQ, applySnap, (err: any) => {
-        notifyDmSubError(err);
-        // フォールバック: orderBy(documentId()) を外した単純なクエリで購読し直す。
-        // array-contains + limit のみなら複合インデックス不要で、ルールの証明も単純になる。
-        // （polls 購読と同じ形。並び順は表示側で time 順にソートされる）
-        if (unsubFallback) return;
+        console.warn('DM participantUids primary sub error:', err);
+        if (!active || unsubFallback) return;
         try {
           const fallbackQ = fb.query(
             getColRef('messages'),
@@ -1604,11 +1737,14 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
             fb.limit(400)
           );
           unsubFallback = fb.onSnap(fallbackQ, applySnap, (fallbackErr: any) => {
-            console.warn('DM participantUids fallback sub error:', fallbackErr);
+            notifyDmSubError(fallbackErr);
           });
-        } catch {}
+        } catch {
+          notifyDmSubError(err);
+        }
       });
       return () => {
+        active = false;
         unsubPart?.();
         unsubFallback?.();
       };
@@ -1639,7 +1775,11 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
         targetRoomIds.map((rId) =>
           fb
             .getDocs(fb.query(getColRef('messages'), fb.where('roomId', '==', rId), fb.orderBy(fb.documentId()), fb.limitToLast(1)))
-            .catch(() => null)
+            .catch(() =>
+              fb
+                .getDocs(fb.query(getColRef('messages'), fb.where('roomId', '==', rId), fb.limit(20)))
+                .catch(() => null)
+            )
         )
       );
       if (cancelled) return;

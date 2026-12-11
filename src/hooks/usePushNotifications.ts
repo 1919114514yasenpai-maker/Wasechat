@@ -301,7 +301,6 @@ export function usePushNotifications({
     let cancelled = false;
     const timer = setTimeout(() => {
       if (cancelled) return;
-      pushAutoSyncedUidRef.current = syncKey;
       (async () => {
         try {
           let reg = await navigator.serviceWorker.getRegistration('/sw.js');
@@ -363,19 +362,22 @@ export function usePushNotifications({
             delete (mergedPushSub as any).e2eePubKey;
             delete (mergedPushSub as any).e2eePubHistory;
             delete (mergedPushSub as any).e2eeUpdatedAt;
-            await fb
-              .setDoc(
-                privDocRef,
-                {
-                  id: loginUser.id,
-                  pushSubscription: mergedPushSub,
-                  updatedAt: Date.now(),
-                },
-                { merge: true }
-              )
-              .catch(() => {});
+            await fb.setDoc(
+              privDocRef,
+              {
+                id: loginUser.id,
+                pushSubscription: mergedPushSub,
+                updatedAt: Date.now(),
+              },
+              { merge: true }
+            );
           }
-        } catch {}
+          if (!cancelled) {
+            pushAutoSyncedUidRef.current = syncKey;
+          }
+        } catch (err) {
+          console.warn('[PushAutoSync] deferred retry needed:', err);
+        }
       })();
     }, 1200);
 

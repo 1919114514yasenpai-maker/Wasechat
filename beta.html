@@ -1,52 +1,11 @@
 <!doctype html>
 <html lang="ja" class="dark">
   <head>
-    <script>
-      (function() {
-        var errRegex = /script error|resizeobserver|extension|cross-origin|unhandled rejection/i;
-
-        function shouldIgnore(msg, filename) {
-          var sMsg = String(msg || "");
-          var sFilename = String(filename || "");
-          if (errRegex.test(sMsg)) return true;
-          if (sMsg === "[object Event]") return true;
-          if (sMsg === "Script error.") return true;
-          if (sFilename.indexOf("chrome-extension") !== -1 || sFilename.indexOf("moz-extension") !== -1) return true;
-          return false;
-        }
-
-        window.addEventListener('error', function(e) {
-          var msg = e.message || "";
-          var filename = e.filename || "";
-          if (shouldIgnore(msg, filename)) {
-            e.stopImmediatePropagation();
-            e.preventDefault();
-            return true;
-          }
-        }, true);
-
-        window.addEventListener('unhandledrejection', function(e) {
-          var reason = e.reason && (e.reason.message || e.reason) || "";
-          var sReason = String(reason);
-          if (shouldIgnore(sReason)) {
-            e.stopImmediatePropagation();
-            e.preventDefault();
-            return true;
-          }
-        }, true);
-
-        window.onerror = function(msg, src) {
-          if (shouldIgnore(msg, src)) {
-            return true;
-          }
-          return false;
-        };
-      })();
-    </script>
+    <script src="/boot-head.js"></script>
     <meta charset="UTF-8" />
     <meta http-equiv="X-Content-Type-Options" content="nosniff" />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <link rel="dns-prefetch" href="https://firestore.googleapis.com" />
     <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
     <link rel="dns-prefetch" href="https://identitytoolkit.googleapis.com" />
@@ -60,34 +19,8 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Wasechat Beta" />
     <link rel="apple-touch-icon" href="/pwa_icon_512.jpg" />
-    <script>
-      (function() {
-        try {
-          var isStandalone = window.navigator.standalone === true ||
-            (window.matchMedia && (
-              window.matchMedia('(display-mode: standalone)').matches ||
-              window.matchMedia('(display-mode: fullscreen)').matches
-            ));
-          if (isStandalone) {
-            document.documentElement.classList.add('is-pwa-standalone');
-          }
-        } catch (e) {}
-      })();
-    </script>
 
     <title>Wasechat Beta - 暗号化ペアチャット・タイムライン・スタンプSNS</title>
-
-    <script>
-      if ('serviceWorker' in navigator) {
-        window.addEventListener('load', () => {
-          navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
-            .then((registration) => {
-              try { registration.update(); } catch (e) {}
-            })
-            .catch(() => {});
-        });
-      }
-    </script>
 
     <meta name="description" content="Wasechat Beta（ワセチャット ベータ版）は、最新機能を先行体験できるプレビュー版です。" />
     <meta name="robots" content="noindex, nofollow" />
@@ -189,58 +122,7 @@
         </div>
       </div>
     </div>
-    <script>
-      (function() {
-        var recoveredKey = 'wasechat_boot_recovered';
-        async function repairAndReload(forceUi) {
-          try {
-            if ('caches' in window) {
-              var keys = await window.caches.keys();
-              await Promise.all(keys.map(function(k) { return window.caches.delete(k); }));
-            }
-          } catch (e) {}
-          try {
-            if ('serviceWorker' in navigator) {
-              var regs = await navigator.serviceWorker.getRegistrations();
-              await Promise.all(regs.map(function(r) { return r.update().catch(function() {}); }));
-            }
-          } catch (e) {}
-          if (!forceUi) {
-            try {
-              if (!sessionStorage.getItem(recoveredKey)) {
-                sessionStorage.setItem(recoveredKey, '1');
-                window.location.reload();
-                return;
-              }
-            } catch (e) {}
-          }
-          var box = document.getElementById('boot-recover-box');
-          if (box) box.style.display = 'block';
-        }
-        window.addEventListener('error', function(ev) {
-          var t = ev && ev.target;
-          if (t && (t.tagName === 'SCRIPT' || t.tagName === 'LINK')) {
-            var src = t.src || t.href || '';
-            if (src.indexOf('/assets/') !== -1 || src.indexOf('/src/') !== -1) {
-              repairAndReload(false);
-            }
-          }
-        }, true);
-        setTimeout(function() {
-          if (document.querySelector('#root .boot-splash')) {
-            repairAndReload(false);
-          } else {
-            try { sessionStorage.removeItem(recoveredKey); } catch (e) {}
-          }
-        }, 7000);
-        document.addEventListener('click', function(ev) {
-          if (ev.target && ev.target.id === 'boot-recover-btn') {
-            try { sessionStorage.removeItem(recoveredKey); } catch (e) {}
-            repairAndReload(true).then(function() { window.location.reload(); });
-          }
-        });
-      })();
-    </script>
+    <script src="/boot-recover.js" defer></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

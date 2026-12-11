@@ -1305,6 +1305,7 @@ export default function App() {
   }, [loginUser?.id, hasActiveFirebaseOwnership]);
 
   const dbUsersRef = useRef<any>(dbUsers);
+  const lastReadSyncMapRef = useRef<Record<string, number>>({});
   useEffect(() => {
     dbUsersRef.current = dbUsers;
   }, [dbUsers]);
@@ -1314,13 +1315,26 @@ export default function App() {
     const updateLastRead = async (force = false) => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const now = Date.now();
-      const latestMap = dbUsersRef.current?.[loginUser.id]?.lastReadTimes || loginUser.lastReadTimes || {};
+      const latestMap = {
+        ...(dbUsersRef.current?.[loginUser.id]?.lastReadTimes || {}),
+        ...(loginUser.lastReadTimes || {}),
+        ...lastReadSyncMapRef.current,
+      };
       const currentLast = typeof latestMap?.[room] === 'number' ? latestMap[room] : 0;
       if (force || now - currentLast > 18 * 1000) {
         const updatedTimes = { ...latestMap, [room]: now };
+        lastReadSyncMapRef.current[room] = now;
+        fb.setDoc(
+          getDocRef('users_private', loginUser.id),
+          {
+            id: loginUser.id,
+            lastReadTimes: updatedTimes,
+            updatedAt: now,
+          },
+          { merge: true }
+        ).catch((err) => console.warn('[lastReadTimes] private sync failed:', err));
         fb.upd(getDocRef('users', loginUser.id), {
           lastActive: now,
-          lastReadTimes: updatedTimes
         }).catch(() => {});
       }
     };
@@ -1960,6 +1974,9 @@ export default function App() {
 
     newlyArrived.forEach((m) => {
       seenMessageIdsRef.current!.add(m.id);
+      if (seenMessageIdsRef.current!.size > 1500) {
+        seenMessageIdsRef.current = new Set(Array.from(seenMessageIdsRef.current!).slice(-1000));
+      }
       if (m.u === loginUser.id) return;
       if (notifiedMessageIdsRef.current.has(m.id)) return;
       const isFreshMessage = typeof m.time === 'number' && m.time > appStartTimeRef.current - 5000;
@@ -2970,7 +2987,17 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [activeStoryUser, currentStoryIndex, stories, deletedDocIdSet]);
 
-  useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [allMessages, room]);
+  const prevScrollRoomRef = useRef<string>(room);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const roomChanged = prevScrollRoomRef.current !== room;
+    prevScrollRoomRef.current = room;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (roomChanged || distanceFromBottom < 160) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [allMessages, room]);
   useEffect(() => { setSelectedHashTag(''); setReplyingToMsg(null); }, [room]);
 
   // 24時間経過したスレッドメッセージとストーリーの自動削除（初回は起動3秒後に遅延実行）
@@ -3035,8 +3062,11 @@ export default function App() {
         } catch(e){}
 
         if (hasActiveFirebaseOwnership) {
-          fb.upd(getDocRef('users', loginUser.id), { coins: nextCoins })
-            .catch(() => {});
+          fb.upd(getDocRef('users', loginUser.id), {
+            coins: fb.increment(10),
+            lastNewsBonusTime: today,
+            lastNewsBonusAt: fb.serverTimestamp(),
+          }).catch((err) => console.warn('[NewsBonus] sync failed:', err));
         }
 
         showToast("ニュース閲覧ボーナス！ 🪙 10コインを獲得しました🎉");
@@ -3259,12 +3289,11 @@ export default function App() {
       try {
         snap = await fb.getDocs(q);
       } catch (primaryErr) {
-        if (!isDmRoom) throw primaryErr;
-        // DMは orderBy(documentId()) 付きクエリがインデックス不足等で失敗することがあるため、
-        // array-contains + limit のみの単純クエリで再試行する（roomId はメモリ内で絞る）
-        console.warn('Load older DM messages primary query failed, retrying without orderBy:', primaryErr);
+        console.warn('Load older room messages primary query failed, retrying without orderBy:', primaryErr);
         snap = await fb.getDocs(
-          fb.query(getColRef('messages'), fb.where('participantUids', 'array-contains', currentUser.uid), fb.limit(400))
+          isDmRoom
+            ? fb.query(getColRef('messages'), fb.where('participantUids', 'array-contains', currentUser.uid), fb.limit(400))
+            : fb.query(getColRef('messages'), fb.where('roomId', '==', room), fb.limit(250))
         );
       }
       const list: any[] = [];
@@ -7247,7 +7276,7 @@ export default function App() {
       }
       const reporterId = loginUser?.id || 'anon';
       const nowTs = Date.now();
-      const qaDocId = `${QA_QUESTION_DOC_PREFIX}${nowTs}_${Math.random().toString(36).slice(2, 6)}`;
+      const qaDocId = `${QA_QUESTION_DOC_PREFIX}${generateSecureId('q').replace(/^q_/, '')}`;
       try {
         await fb.setDoc(getDocRef('bugs', qaDocId), {
           u: reporterId,

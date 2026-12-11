@@ -408,11 +408,6 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
         throw new Error('パスキーに紐づくユーザーが見つかりませんでした。別の方法でログインしてください。');
       }
 
-      const isBanned = await checkBanStatus(targetUserId).catch(() => false);
-      if (isBanned) {
-        throw new Error('このアカウントは現在利用制限されています。');
-      }
-
       let userDoc: any = null;
       try {
         const snap = await fb.getDoc(getDocRef('users', targetUserId));
@@ -443,6 +438,14 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
           }
         } catch (ctErr) {
           console.warn('Firebase Custom Token sign-in warning:', ctErr);
+        }
+      }
+
+      if (customTokenSignedIn) {
+        const isBanned = await checkBanStatus(targetUserId).catch(() => false);
+        if (isBanned) {
+          await fb.signOutUser().catch(() => {});
+          throw new Error('このアカウントは現在利用制限されています。');
         }
       }
 

@@ -1207,7 +1207,13 @@ export const AppModals: React.FC<any> = (p) => {
                 const nowTs = Date.now();
                 const rId = 'bug_' + nowTs;
                 const reporterId = loginUser?.id || 'anon';
-                const cleanText = bugReportText.trim();
+                const cleanText = bugReportText.trim().slice(0, 2000);
+                const validBugImage =
+                  typeof bugReportImage === 'string' &&
+                  bugReportImage.length <= 300000 &&
+                  /^data:image\/(webp|jpeg|png|gif);base64,/.test(bugReportImage)
+                    ? bugReportImage
+                    : null;
 
                 let createdIssueUrl = '';
                 let createdIssueNumber: number | undefined;
@@ -1220,7 +1226,7 @@ export const AppModals: React.FC<any> = (p) => {
                         bugId: rId,
                         reporter: reporterId,
                         description: cleanText,
-                        hasImage: Boolean(bugReportImage),
+                        hasImage: Boolean(validBugImage),
                         createdAt: nowTs,
                       },
                       10000
@@ -1240,7 +1246,7 @@ export const AppModals: React.FC<any> = (p) => {
                 await fb.setDoc(getDocRef('bugs', rId), {
                   u: reporterId,
                   t: cleanText,
-                  ...(bugReportImage ? { img: bugReportImage } : {}),
+                  ...(validBugImage ? { img: validBugImage } : {}),
                   status: 'Open',
                   ...(createdIssueUrl ? { issueUrl: createdIssueUrl } : {}),
                   ...(typeof createdIssueNumber === 'number' ? { issueNumber: createdIssueNumber } : {}),

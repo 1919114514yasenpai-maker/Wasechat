@@ -2,6 +2,7 @@ import React from 'react';
 import Icon from '../common/Icon';
 import OfficialBadge, { isOfficialUserVerified } from '../common/OfficialBadge';
 import { fb } from '../../firebase/firebase';
+import { getColRef, getDocRef } from '../../lib/firebase/refs';
 import { randomBytes, sanitizeImageSrc } from '../../lib/security/quantumCrypto';
 import { DEFAULT_THEMES, DEFAULT_STICKERS } from '../../lib/constants/appDefaults';
 import { submitGithubBugIssue } from '../../lib/network/githubIssue';
@@ -117,8 +118,6 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
   showToast,
   safeStorage,
 }) => {
-  const getColRef = (colName: string) => fb.col(fb.db, 'artifacts', appId, 'public', 'data', colName);
-  const getDocRef = (colName: string, docId: string) => fb.doc(fb.db, 'artifacts', appId, 'public', 'data', colName, docId);
   const [bugStatusFilter, setBugStatusFilter] = React.useState<string>('All');
   const [creatingIssueId, setCreatingIssueId] = React.useState<string | null>(null);
   const [newAdminUidInput, setNewAdminUidInput] = React.useState<string>('');
@@ -126,6 +125,10 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
   const [scanSeverityFilter, setScanSeverityFilter] = React.useState<'all' | 'block' | 'warning'>('all');
   const [dismissedScanIds, setDismissedScanIds] = React.useState<Record<string, boolean>>({});
   const [adminChangeSignal, setAdminChangeSignal] = React.useState(0);
+
+  const banSet = React.useMemo(() => new Set(banList), [banList]);
+  const adminUidSet = React.useMemo(() => new Set(adminRecords.map((a) => a.id).filter(Boolean)), [adminRecords]);
+  const adminUserIdSet = React.useMemo(() => new Set(adminRecords.map((a) => a.userId).filter(Boolean)), [adminRecords]);
 
   const policyScanFindings = React.useMemo(() => {
     const items = [
@@ -854,9 +857,9 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                 </thead>
                 <tbody>
                   {Object.values(dbUsers).map((u: any) => {
-                    const isUserBanned = banList.includes(u.id);
+                    const isUserBanned = banSet.has(u.id);
                     const targetUids = Array.from(new Set([u.authUid, ...(Array.isArray(u.authUids) ? u.authUids : [])].filter(Boolean)));
-                    const isUidAdmin = adminRecords.some((a) => targetUids.includes(a.id) || a.userId === u.id);
+                    const isUidAdmin = adminUserIdSet.has(u.id) || targetUids.some((uid) => adminUidSet.has(uid));
                     const isDynAdmin = u.role === 'admin' || !!u.isAdmin || isUidAdmin;
                     const isOfficial = !!u.isOfficial;
 

@@ -31,9 +31,30 @@ export interface RestoredImageResult {
 const DB_NAME = 'wasechat_hd_cache_v1';
 const STORE_NAME = 'hd_images';
 const MAX_CACHED_ITEMS = 50;
+const MAX_MEMORY_CACHE_ITEMS = 24;
 
-// In-memory cache of restored Blob URLs keyed by `${fingerprint}:${level}`
+// In-memory cache of restored Blob URLs keyed by `${fingerprint}:${level}` (bounded LRU)
 const restoredMemoryCache = new Map<string, RestoredImageResult>();
+
+function setRestoredMemoryCache(key: string, value: RestoredImageResult): void {
+  if (restoredMemoryCache.has(key)) {
+    const prev = restoredMemoryCache.get(key);
+    restoredMemoryCache.delete(key);
+    if (prev && prev.url !== value.url && prev.url.startsWith('blob:')) {
+      try { URL.revokeObjectURL(prev.url); } catch {}
+    }
+  }
+  restoredMemoryCache.set(key, value);
+  while (restoredMemoryCache.size > MAX_MEMORY_CACHE_ITEMS) {
+    const oldest = restoredMemoryCache.entries().next().value;
+    if (!oldest) break;
+    const [oldKey, oldVal] = oldest;
+    restoredMemoryCache.delete(oldKey);
+    if (oldVal?.url && oldVal.url.startsWith('blob:')) {
+      try { URL.revokeObjectURL(oldVal.url); } catch {}
+    }
+  }
+}
 
 /** Fast deterministic FNV-1a-based fingerprint for any data URL or URL string */
 export function computeImageFingerprint(src: string): string {
@@ -59,6 +80,14 @@ export function computeImageFingerprint(src: string): string {
 function openHdCacheDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (db: IDBDatabase | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(db);
+    };
+    const timer = setTimeout(() => finish(null), 4500);
     try {
       const req = indexedDB.open(DB_NAME, 1);
       req.onupgradeneeded = () => {
@@ -68,10 +97,11 @@ function openHdCacheDb(): Promise<IDBDatabase | null> {
           store.createIndex('savedAt', 'savedAt', { unique: false });
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => finish(req.result);
+      req.onerror = () => finish(null);
+      req.onblocked = () => finish(null);
     } catch {
-      resolve(null);
+      finish(null);
     }
   });
 }
@@ -212,7 +242,12 @@ export async function restoreImageOnDevice(
   const fp = computeImageFingerprint(src);
   const cacheKey = `${fp}:${level}`;
   const cached = restoredMemoryCache.get(cacheKey);
-  if (cached) return cached;
+  if (cached) {
+    // Refresh recency in LRU map
+    restoredMemoryCache.delete(cacheKey);
+    restoredMemoryCache.set(cacheKey, cached);
+    return cached;
+  }
 
   const img = await loadHtmlImage(src);
   const origW = img.naturalWidth || img.width || 1;
@@ -231,7 +266,7 @@ export async function restoreImageOnDevice(
       level,
       elapsedMs: Math.max(1, Math.round(performance.now() - start)),
     };
-    restoredMemoryCache.set(cacheKey, result);
+    setRestoredMemoryCache(cacheKey, result);
     return result;
   }
 
@@ -444,6 +479,6 @@ export async function restoreImageOnDevice(
     elapsedMs: Math.max(1, Math.round(performance.now() - start)),
   };
 
-  restoredMemoryCache.set(cacheKey, result);
+  setRestoredMemoryCache(cacheKey, result);
   return result;
 }

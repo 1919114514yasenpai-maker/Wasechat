@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { fb } from '../firebase/firebase';
 import { getDocRef } from '../lib/firebase/refs';
 import { safeStorage } from '../lib/storage/storage';
@@ -41,7 +41,7 @@ export function useCreatorEconomy({
   loginUser,
   setLoginUser,
   currentUser,
-  dbUsers,
+  dbUsers: _dbUsers,
   shopStickerPacks,
   setShopFrames,
   setActiveCustomTheme,
@@ -60,63 +60,145 @@ export function useCreatorEconomy({
   showToast,
 }: UseCreatorEconomyParams) {
   const [isEconomyBusy, setIsEconomyBusy] = useState(false);
+  const economyBusyRef = useRef(false);
+
+  const tryBeginEconomyOp = (): boolean => {
+    if (economyBusyRef.current) return false;
+    economyBusyRef.current = true;
+    setIsEconomyBusy(true);
+    return true;
+  };
+
+  const endEconomyOp = () => {
+    economyBusyRef.current = false;
+    setIsEconomyBusy(false);
+  };
 
   const handleBuySticker = async (packId: string, price: number) => {
-    if (!loginUser) return;
+    if (!loginUser?.id) return;
     const cur = loginUser.unlockedStickers || {};
     if (cur[packId]) return showToast('購入済みです');
-    const coins = loginUser.coins || 0;
-    if (price > 0 && coins < price) return showToast('コインが足りません');
-    try {
-      const upd = { unlockedStickers: { ...cur, [packId]: true }, coins: coins - price };
-      await fb.upd(getDocRef('users', loginUser.id), upd);
-      setLoginUser({ ...loginUser, ...upd });
-      showToast('獲得しました！');
-      fb.upd(getDocRef('shop_stickers', packId), { salesCount: fb.increment(1) }).catch(() => {});
+    if (price > 0 && (loginUser.coins || 0) < price) return showToast('コインが足りません');
+    if (!tryBeginEconomyOp()) return;
 
-      const pack = shopStickerPacks.find((p) => p.id === packId);
-      if (pack && pack.creator && pack.price > 0 && pack.creator !== loginUser.id) {
-        const creatorUser = dbUsers[pack.creator];
-        if (creatorUser) {
-          const royalty = Math.floor(pack.price * 0.5);
-          if (royalty > 0)
-            fb.upd(getDocRef('users', pack.creator), { coins: (creatorUser.coins || 0) + royalty }).catch(() => {});
+    try {
+      const userRef = getDocRef('users', loginUser.id);
+      const shopRef = getDocRef('shop_stickers', packId);
+      const outcome = await fb.runTransaction(async (tx) => {
+        const [userSnap, shopSnap] = await Promise.all([tx.get(userRef), tx.get(shopRef)]);
+        if (!userSnap.exists()) throw new Error('ユーザー情報が見つかりません');
+        const userData: any = userSnap.data() || {};
+        const liveCur = userData.unlockedStickers || {};
+        if (liveCur[packId]) return { status: 'already_owned' as const, unlockedStickers: liveCur, coins: Number(userData.coins || 0) };
+
+        const hasShopDoc = shopSnap.exists();
+        const shopData: any = hasShopDoc ? shopSnap.data() || {} : null;
+        const authPrice = hasShopDoc && typeof shopData?.price === 'number' ? shopData.price : price;
+        if (hasShopDoc && authPrice !== price) {
+          return { status: 'price_changed' as const, authPrice };
         }
+        const liveCoins = Number(userData.coins || 0);
+        if (authPrice > 0 && liveCoins < authPrice) {
+          return { status: 'insufficient' as const, liveCoins };
+        }
+
+        const nextUnlocked = { ...liveCur, [packId]: true };
+        const nextCoins = liveCoins - authPrice;
+        tx.update(userRef, { unlockedStickers: nextUnlocked, coins: nextCoins });
+        if (hasShopDoc) {
+          tx.update(shopRef, { salesCount: fb.increment(1), lastBuyerId: loginUser.id });
+        }
+        return { status: 'purchased' as const, unlockedStickers: nextUnlocked, coins: nextCoins };
+      });
+
+      if (outcome.status === 'already_owned') {
+        setLoginUser((prev: any) => (prev ? { ...prev, unlockedStickers: outcome.unlockedStickers, coins: outcome.coins } : prev));
+        return showToast('購入済みです');
       }
-    } catch {
+      if (outcome.status === 'price_changed') {
+        return showToast('商品価格が更新されました。画面を更新して再度お試しください');
+      }
+      if (outcome.status === 'insufficient') {
+        return showToast(`コインが足りません（残高 ${outcome.liveCoins}コイン）`);
+      }
+
+      setLoginUser((prev: any) =>
+        prev ? { ...prev, unlockedStickers: outcome.unlockedStickers, coins: outcome.coins } : prev
+      );
+      showToast('獲得しました！');
+    } catch (e: any) {
+      console.warn('Buy sticker error:', e);
       showToast('エラーが発生しました');
+    } finally {
+      endEconomyOp();
     }
   };
 
   const handleBuyTheme = async (themeId: string, price: number, themeObj: any) => {
-    if (!loginUser) return;
+    if (!loginUser?.id) return;
     const cur = loginUser.unlockedThemes || {};
     if (cur[themeId]) {
       setActiveCustomTheme(themeObj);
       safeStorage.setItem('wasechat_custom_theme', JSON.stringify(themeObj));
       return showToast('テーマ適用！');
     }
-    const coins = loginUser.coins || 0;
-    if (price > 0 && coins < price) return showToast('コインが足りません');
+    if (price > 0 && (loginUser.coins || 0) < price) return showToast('コインが足りません');
+    if (!tryBeginEconomyOp()) return;
+
     try {
-      const upd = { unlockedThemes: { ...cur, [themeId]: true }, coins: coins - price };
-      await fb.upd(getDocRef('users', loginUser.id), upd);
-      setLoginUser({ ...loginUser, ...upd });
+      const userRef = getDocRef('users', loginUser.id);
+      const shopRef = getDocRef('shop_themes', themeId);
+      const outcome = await fb.runTransaction(async (tx) => {
+        const [userSnap, shopSnap] = await Promise.all([tx.get(userRef), tx.get(shopRef)]);
+        if (!userSnap.exists()) throw new Error('ユーザー情報が見つかりません');
+        const userData: any = userSnap.data() || {};
+        const liveCur = userData.unlockedThemes || {};
+        if (liveCur[themeId]) return { status: 'already_owned' as const, unlockedThemes: liveCur, coins: Number(userData.coins || 0) };
+
+        const hasShopDoc = shopSnap.exists();
+        const shopData: any = hasShopDoc ? shopSnap.data() || {} : null;
+        const authPrice = hasShopDoc && typeof shopData?.price === 'number' ? shopData.price : price;
+        if (hasShopDoc && authPrice !== price) {
+          return { status: 'price_changed' as const, authPrice };
+        }
+        const liveCoins = Number(userData.coins || 0);
+        if (authPrice > 0 && liveCoins < authPrice) {
+          return { status: 'insufficient' as const, liveCoins };
+        }
+
+        const nextUnlocked = { ...liveCur, [themeId]: true };
+        const nextCoins = liveCoins - authPrice;
+        tx.update(userRef, { unlockedThemes: nextUnlocked, coins: nextCoins });
+        if (hasShopDoc) {
+          tx.update(shopRef, { salesCount: fb.increment(1), lastBuyerId: loginUser.id });
+        }
+        return { status: 'purchased' as const, unlockedThemes: nextUnlocked, coins: nextCoins };
+      });
+
+      if (outcome.status === 'already_owned') {
+        setLoginUser((prev: any) => (prev ? { ...prev, unlockedThemes: outcome.unlockedThemes, coins: outcome.coins } : prev));
+        setActiveCustomTheme(themeObj);
+        safeStorage.setItem('wasechat_custom_theme', JSON.stringify(themeObj));
+        return showToast('テーマ適用！');
+      }
+      if (outcome.status === 'price_changed') {
+        return showToast('テーマ価格が更新されました。画面を更新して再度お試しください');
+      }
+      if (outcome.status === 'insufficient') {
+        return showToast(`コインが足りません（残高 ${outcome.liveCoins}コイン）`);
+      }
+
+      setLoginUser((prev: any) =>
+        prev ? { ...prev, unlockedThemes: outcome.unlockedThemes, coins: outcome.coins } : prev
+      );
       setActiveCustomTheme(themeObj);
       safeStorage.setItem('wasechat_custom_theme', JSON.stringify(themeObj));
       showToast('獲得＆適用！');
-      fb.upd(getDocRef('shop_themes', themeId), { salesCount: fb.increment(1) }).catch(() => {});
-
-      if (themeObj && themeObj.creator && themeObj.price > 0 && themeObj.creator !== loginUser.id) {
-        const creatorUser = dbUsers[themeObj.creator];
-        if (creatorUser) {
-          const royalty = Math.floor(themeObj.price * 0.5);
-          if (royalty > 0)
-            fb.upd(getDocRef('users', themeObj.creator), { coins: (creatorUser.coins || 0) + royalty }).catch(() => {});
-        }
-      }
-    } catch {
+    } catch (e: any) {
+      console.warn('Buy theme error:', e);
       showToast('エラーが発生しました');
+    } finally {
+      endEconomyOp();
     }
   };
 
@@ -126,40 +208,46 @@ export function useCreatorEconomy({
     const colName = targetType === 'tweet' ? 'timeline' : 'blogs';
     try {
       const ref = getDocRef(colName, targetDoc.id);
-      const snap = await fb.getDoc(ref);
-      if (!snap.exists()) return showToast('投稿が見つかりませんでした');
-      const live: any = snap.data();
-      const prevMap = live.stickerReactions && typeof live.stickerReactions === 'object' ? live.stickerReactions : {};
-      const nextMap: Record<string, Record<string, number>> = { ...prevMap };
-      const prevKeyUsers =
-        nextMap[reactionKey] && typeof nextMap[reactionKey] === 'object' ? { ...nextMap[reactionKey] } : {};
-      const wasReacted = Boolean(prevKeyUsers[loginUser.id]);
-      if (wasReacted) {
-        delete prevKeyUsers[loginUser.id];
-        if (Object.keys(prevKeyUsers).length === 0) {
-          delete nextMap[reactionKey];
+      const outcome = await fb.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists()) return { missing: true as const };
+        const live: any = snap.data();
+        const prevMap = live.stickerReactions && typeof live.stickerReactions === 'object' ? live.stickerReactions : {};
+        const nextMap: Record<string, Record<string, number>> = { ...prevMap };
+        const prevKeyUsers =
+          nextMap[reactionKey] && typeof nextMap[reactionKey] === 'object' ? { ...nextMap[reactionKey] } : {};
+        const wasReacted = Boolean(prevKeyUsers[loginUser.id]);
+        if (wasReacted) {
+          delete prevKeyUsers[loginUser.id];
+          if (Object.keys(prevKeyUsers).length === 0) {
+            delete nextMap[reactionKey];
+          } else {
+            nextMap[reactionKey] = prevKeyUsers;
+          }
         } else {
+          if (!nextMap[reactionKey] && Object.keys(nextMap).length >= 30) {
+            return { limitExceeded: true as const };
+          }
+          prevKeyUsers[loginUser.id] = Date.now();
           nextMap[reactionKey] = prevKeyUsers;
         }
-      } else {
-        if (!nextMap[reactionKey] && Object.keys(nextMap).length >= 30) {
-          return showToast('スタンプリアクションは1投稿あたり30種類までです');
-        }
-        prevKeyUsers[loginUser.id] = Date.now();
-        nextMap[reactionKey] = prevKeyUsers;
-      }
+        tx.update(ref, { stickerReactions: nextMap });
+        return { missing: false as const, limitExceeded: false as const, nextMap, wasReacted };
+      });
 
-      await fb.upd(ref, { stickerReactions: nextMap });
+      if (outcome.missing) return showToast('投稿が見つかりませんでした');
+      if (outcome.limitExceeded) return showToast('スタンプリアクションは1投稿あたり30種類までです');
+
       if (targetType === 'tweet') {
-        setTweets((prev) => prev.map((it) => (it.id === targetDoc.id ? { ...it, stickerReactions: nextMap } : it)));
+        setTweets((prev) => prev.map((it) => (it.id === targetDoc.id ? { ...it, stickerReactions: outcome.nextMap } : it)));
       } else {
-        setBlogs((prev) => prev.map((it) => (it.id === targetDoc.id ? { ...it, stickerReactions: nextMap } : it)));
+        setBlogs((prev) => prev.map((it) => (it.id === targetDoc.id ? { ...it, stickerReactions: outcome.nextMap } : it)));
         if (selectedBlog?.id === targetDoc.id) {
-          setSelectedBlog((prev: any) => (prev ? { ...prev, stickerReactions: nextMap } : prev));
+          setSelectedBlog((prev: any) => (prev ? { ...prev, stickerReactions: outcome.nextMap } : prev));
         }
       }
 
-      if (!wasReacted) {
+      if (!outcome.wasReacted) {
         setSessionMissionProgress((p) => ({ ...p, reacted: true }));
         if (targetDoc.u && targetDoc.u !== loginUser.id) {
           const disp = resolveStickerReactionDisplay(reactionKey, shopStickerPacks);
@@ -190,21 +278,12 @@ export function useCreatorEconomy({
     if (target.authorId === loginUser.id) {
       return showToast('自分の投稿にはエールを送れません');
     }
-    setIsEconomyBusy(true);
+    if (!tryBeginEconomyOp()) return;
+
     try {
       const userRef = getDocRef('users', loginUser.id);
-      const userSnap = await fb.getDoc(userRef);
-      const freshCoins = Number((userSnap.exists() ? userSnap.data()?.coins : loginUser.coins) || 0);
-      if (freshCoins < intAmount) {
-        return showToast(`コインが不足しています（残高 ${freshCoins}コイン）`);
-      }
-
       const targetCol = target.targetType === 'blog' ? 'blogs' : 'timeline';
       const targetRef = getDocRef(targetCol, target.targetId);
-      const targetSnap = await fb.getDoc(targetRef);
-      if (!targetSnap.exists()) return showToast('対象の投稿が見つかりませんでした');
-      const prevCheerTotal = Number(targetSnap.data()?.cheerTotal || 0);
-
       const cheerId = generateSecureId('cheer');
       const cleanMsg = sanitizeMessageText(message || '').trim().slice(0, 140);
       const now = Date.now();
@@ -221,24 +300,40 @@ export function useCreatorEconomy({
         createdAt: now,
       };
 
-      const batch = fb.writeBatch();
-      batch.set(getDocRef('public_cheers', cheerId), cheerDoc);
-      batch.update(userRef, { coins: freshCoins - intAmount });
-      batch.update(targetRef, { cheerTotal: prevCheerTotal + intAmount, lastCheerTxId: cheerId });
-      await batch.commit();
+      const outcome = await fb.runTransaction(async (tx) => {
+        const [userSnap, targetSnap] = await Promise.all([tx.get(userRef), tx.get(targetRef)]);
+        if (!targetSnap.exists()) return { status: 'missing_target' as const };
+        const freshCoins = Number((userSnap.exists() ? userSnap.data()?.coins : loginUser.coins) || 0);
+        if (freshCoins < intAmount) {
+          return { status: 'insufficient' as const, freshCoins };
+        }
+        const prevCheerTotal = Number(targetSnap.data()?.cheerTotal || 0);
+        const nextCoins = freshCoins - intAmount;
+        const nextCheerTotal = prevCheerTotal + intAmount;
 
-      setLoginUser((prev: any) => (prev ? { ...prev, coins: freshCoins - intAmount } : prev));
+        tx.set(getDocRef('public_cheers', cheerId), cheerDoc);
+        tx.update(userRef, { coins: nextCoins });
+        tx.update(targetRef, { cheerTotal: nextCheerTotal, lastCheerTxId: cheerId });
+        return { status: 'ok' as const, nextCoins, nextCheerTotal };
+      });
+
+      if (outcome.status === 'missing_target') return showToast('対象の投稿が見つかりませんでした');
+      if (outcome.status === 'insufficient') {
+        return showToast(`コインが不足しています（残高 ${outcome.freshCoins}コイン）`);
+      }
+
+      setLoginUser((prev: any) => (prev ? { ...prev, coins: outcome.nextCoins } : prev));
       setPublicCheers((prev) => [cheerDoc, ...prev]);
       if (target.targetType === 'tweet') {
         setTweets((prev) =>
-          prev.map((t) => (t.id === target.targetId ? { ...t, cheerTotal: prevCheerTotal + intAmount } : t))
+          prev.map((t) => (t.id === target.targetId ? { ...t, cheerTotal: outcome.nextCheerTotal } : t))
         );
       } else {
         setBlogs((prev) =>
-          prev.map((b) => (b.id === target.targetId ? { ...b, cheerTotal: prevCheerTotal + intAmount } : b))
+          prev.map((b) => (b.id === target.targetId ? { ...b, cheerTotal: outcome.nextCheerTotal } : b))
         );
         if (selectedBlog?.id === target.targetId) {
-          setSelectedBlog((prev: any) => (prev ? { ...prev, cheerTotal: prevCheerTotal + intAmount } : prev));
+          setSelectedBlog((prev: any) => (prev ? { ...prev, cheerTotal: outcome.nextCheerTotal } : prev));
         }
       }
       dispatchInboxNotifications({
@@ -255,73 +350,95 @@ export function useCreatorEconomy({
       console.warn('Public cheer error:', e);
       showToast('コインエールの送信に失敗しました: ' + (e?.message || '権限エラー'));
     } finally {
-      setIsEconomyBusy(false);
+      endEconomyOp();
     }
   };
 
   const handleClaimPublicCheer = async (cheer: any) => {
     if (!loginUser?.id || !currentUser?.uid || !cheer?.id) return;
     if (cheer.toUser !== loginUser.id || cheer.status !== 'pending') return;
-    setIsEconomyBusy(true);
+    if (!tryBeginEconomyOp()) return;
+
     try {
       const userRef = getDocRef('users', loginUser.id);
-      const userSnap = await fb.getDoc(userRef);
-      const freshCoins = Number((userSnap.exists() ? userSnap.data()?.coins : loginUser.coins) || 0);
+      const cheerRef = getDocRef('public_cheers', cheer.id);
       const now = Date.now();
-      const batch = fb.writeBatch();
-      batch.update(getDocRef('public_cheers', cheer.id), {
-        status: 'claimed',
-        claimedAt: now,
-        claimedByUid: currentUser.uid,
+      const outcome = await fb.runTransaction(async (tx) => {
+        const [userSnap, cheerSnap] = await Promise.all([tx.get(userRef), tx.get(cheerRef)]);
+        if (!cheerSnap.exists() || cheerSnap.data()?.status !== 'pending') {
+          return { status: 'not_pending' as const };
+        }
+        const liveCheer: any = cheerSnap.data();
+        const reward = Number(liveCheer.amount || cheer.amount || 0);
+        const freshCoins = Number((userSnap.exists() ? userSnap.data()?.coins : loginUser.coins) || 0);
+        const nextCoins = freshCoins + reward;
+        tx.update(cheerRef, {
+          status: 'claimed',
+          claimedAt: now,
+          claimedByUid: currentUser.uid,
+        });
+        tx.update(userRef, {
+          coins: nextCoins,
+          lastCheerTxId: cheer.id,
+        });
+        return { status: 'ok' as const, nextCoins, reward };
       });
-      batch.update(userRef, {
-        coins: freshCoins + Number(cheer.amount || 0),
-        lastCheerTxId: cheer.id,
-      });
-      await batch.commit();
 
-      setLoginUser((prev: any) => (prev ? { ...prev, coins: freshCoins + Number(cheer.amount || 0) } : prev));
+      if (outcome.status === 'not_pending') return showToast('このエールは既に処理済みです');
+
+      setLoginUser((prev: any) => (prev ? { ...prev, coins: outcome.nextCoins } : prev));
       setPublicCheers((prev) => prev.map((c) => (c.id === cheer.id ? { ...c, status: 'claimed', claimedAt: now } : c)));
-      showToast(`🎉 ${cheer.amount}コインのエールを受け取りました！`);
+      showToast(`🎉 ${outcome.reward}コインのエールを受け取りました！`);
     } catch (e: any) {
       console.warn('Claim cheer error:', e);
       showToast('受け取りに失敗しました: ' + (e?.message || '権限エラー'));
     } finally {
-      setIsEconomyBusy(false);
+      endEconomyOp();
     }
   };
 
   const handleCancelPublicCheer = async (cheer: any) => {
     if (!loginUser?.id || !currentUser?.uid || !cheer?.id) return;
     if (cheer.fromUser !== loginUser.id || cheer.status !== 'pending') return;
-    setIsEconomyBusy(true);
+    if (!tryBeginEconomyOp()) return;
+
     try {
       const userRef = getDocRef('users', loginUser.id);
-      const userSnap = await fb.getDoc(userRef);
-      const freshCoins = Number((userSnap.exists() ? userSnap.data()?.coins : loginUser.coins) || 0);
+      const cheerRef = getDocRef('public_cheers', cheer.id);
       const now = Date.now();
-      const batch = fb.writeBatch();
-      batch.update(getDocRef('public_cheers', cheer.id), {
-        status: 'cancelled',
-        claimedAt: now,
-        claimedByUid: currentUser.uid,
+      const outcome = await fb.runTransaction(async (tx) => {
+        const [userSnap, cheerSnap] = await Promise.all([tx.get(userRef), tx.get(cheerRef)]);
+        if (!cheerSnap.exists() || cheerSnap.data()?.status !== 'pending') {
+          return { status: 'not_pending' as const };
+        }
+        const liveCheer: any = cheerSnap.data();
+        const refund = Number(liveCheer.amount || cheer.amount || 0);
+        const freshCoins = Number((userSnap.exists() ? userSnap.data()?.coins : loginUser.coins) || 0);
+        const nextCoins = freshCoins + refund;
+        tx.update(cheerRef, {
+          status: 'cancelled',
+          claimedAt: now,
+          claimedByUid: currentUser.uid,
+        });
+        tx.update(userRef, {
+          coins: nextCoins,
+          lastCheerTxId: cheer.id,
+        });
+        return { status: 'ok' as const, nextCoins, refund };
       });
-      batch.update(userRef, {
-        coins: freshCoins + Number(cheer.amount || 0),
-        lastCheerTxId: cheer.id,
-      });
-      await batch.commit();
 
-      setLoginUser((prev: any) => (prev ? { ...prev, coins: freshCoins + Number(cheer.amount || 0) } : prev));
+      if (outcome.status === 'not_pending') return showToast('このエールは既に処理済みです');
+
+      setLoginUser((prev: any) => (prev ? { ...prev, coins: outcome.nextCoins } : prev));
       setPublicCheers((prev) =>
         prev.map((c) => (c.id === cheer.id ? { ...c, status: 'cancelled', claimedAt: now } : c))
       );
-      showToast(`↩️ ${cheer.amount}コインを取り消し返金しました`);
+      showToast(`↩️ ${outcome.refund}コインを取り消し返金しました`);
     } catch (e: any) {
       console.warn('Cancel cheer error:', e);
       showToast('取消返金に失敗しました');
     } finally {
-      setIsEconomyBusy(false);
+      endEconomyOp();
     }
   };
 
@@ -329,15 +446,10 @@ export function useCreatorEconomy({
     if (!loginUser?.id || !currentUser?.uid) return showToast('ログインが必要です');
     if (checkNeedsLinkGuard()) return;
     const tier = SPOTLIGHT_TIERS.find((t) => t.id === tierId) || SPOTLIGHT_TIERS[0];
-    setIsEconomyBusy(true);
+    if (!tryBeginEconomyOp()) return;
+
     try {
       const userRef = getDocRef('users', loginUser.id);
-      const userSnap = await fb.getDoc(userRef);
-      const freshCoins = Number((userSnap.exists() ? userSnap.data()?.coins : loginUser.coins) || 0);
-      if (freshCoins < tier.cost) {
-        return showToast(`コインが不足しています（必要 ${tier.cost}コイン）`);
-      }
-
       const spotId = generateSecureId('spot');
       const now = Date.now();
       const spotDoc = {
@@ -352,12 +464,23 @@ export function useCreatorEconomy({
         expiresAt: now + tier.hours * 3600000,
       };
 
-      const batch = fb.writeBatch();
-      batch.set(getDocRef('spotlight_boosts', spotId), spotDoc);
-      batch.update(userRef, { coins: freshCoins - tier.cost });
-      await batch.commit();
+      const outcome = await fb.runTransaction(async (tx) => {
+        const userSnap = await tx.get(userRef);
+        const freshCoins = Number((userSnap.exists() ? userSnap.data()?.coins : loginUser.coins) || 0);
+        if (freshCoins < tier.cost) {
+          return { status: 'insufficient' as const, freshCoins };
+        }
+        const nextCoins = freshCoins - tier.cost;
+        tx.set(getDocRef('spotlight_boosts', spotId), spotDoc);
+        tx.update(userRef, { coins: nextCoins });
+        return { status: 'ok' as const, nextCoins };
+      });
 
-      setLoginUser((prev: any) => (prev ? { ...prev, coins: freshCoins - tier.cost } : prev));
+      if (outcome.status === 'insufficient') {
+        return showToast(`コインが不足しています（必要 ${tier.cost}コイン）`);
+      }
+
+      setLoginUser((prev: any) => (prev ? { ...prev, coins: outcome.nextCoins } : prev));
       setSpotlightBoosts((prev) => [spotDoc, ...prev]);
       showToast(`✨ ${tier.label}のスポットライト掲載を開始しました！`);
       setCheerSheetTarget(null);
@@ -365,7 +488,7 @@ export function useCreatorEconomy({
       console.warn('Spotlight boost error:', e);
       showToast('スポットライト掲載に失敗しました: ' + (e?.message || '権限エラー'));
     } finally {
-      setIsEconomyBusy(false);
+      endEconomyOp();
     }
   };
 
@@ -380,7 +503,9 @@ export function useCreatorEconomy({
 
     const patch = scope === 'tweet' ? { appliedTweetFrameId: frameId } : { appliedBlogFrameId: frameId };
     setLoginUser((prev: any) => (prev ? { ...prev, ...patch } : prev));
-    fb.upd(getDocRef('users', loginUser.id), patch).catch(() => {});
+    fb.upd(getDocRef('users', loginUser.id), patch).catch((err) => {
+      console.warn('Frame apply sync warning:', err);
+    });
     showToast(
       frameId
         ? `${scope === 'tweet' ? 'つぶやき' : 'ブログ'}の既定フレームを設定しました`
@@ -395,46 +520,89 @@ export function useCreatorEconomy({
       await handleApplyFrame('tweet', frame.id);
       return;
     }
-    const coins = Number(loginUser.coins || 0);
-    if (coins < frame.price) return showToast('コインが足りません');
-    setIsEconomyBusy(true);
+    if (Number(loginUser.coins || 0) < frame.price) return showToast('コインが足りません');
+    if (!tryBeginEconomyOp()) return;
+
     try {
-      const nextUnlocked = { ...cur, [frame.id]: true };
-      const nextCoins = coins - frame.price;
-      await fb.upd(getDocRef('users', loginUser.id), {
-        unlockedFrames: nextUnlocked,
-        coins: nextCoins,
-        appliedTweetFrameId: frame.id,
+      const userRef = getDocRef('users', loginUser.id);
+      const shopRef = getDocRef('shop_frames', frame.id);
+      const outcome = await fb.runTransaction(async (tx) => {
+        const [userSnap, shopSnap] = await Promise.all([tx.get(userRef), tx.get(shopRef)]);
+        if (!userSnap.exists()) throw new Error('ユーザー情報が見つかりません');
+        const userData: any = userSnap.data() || {};
+        const liveCur = userData.unlockedFrames || {};
+        if (liveCur[frame.id]) {
+          return {
+            status: 'already_owned' as const,
+            unlockedFrames: liveCur,
+            coins: Number(userData.coins || 0),
+          };
+        }
+
+        const hasShopDoc = shopSnap.exists();
+        const shopData: any = hasShopDoc ? shopSnap.data() || {} : null;
+        const authPrice = hasShopDoc && typeof shopData?.price === 'number' ? shopData.price : frame.price;
+        if (hasShopDoc && authPrice !== frame.price) {
+          return { status: 'price_changed' as const, authPrice };
+        }
+        const liveCoins = Number(userData.coins || 0);
+        if (authPrice > 0 && liveCoins < authPrice) {
+          return { status: 'insufficient' as const, liveCoins };
+        }
+
+        const nextUnlocked = { ...liveCur, [frame.id]: true };
+        const nextCoins = liveCoins - authPrice;
+        tx.update(userRef, {
+          unlockedFrames: nextUnlocked,
+          coins: nextCoins,
+          appliedTweetFrameId: frame.id,
+        });
+        if (hasShopDoc) {
+          tx.update(shopRef, { salesCount: fb.increment(1), lastBuyerId: loginUser.id });
+        }
+        return { status: 'purchased' as const, unlockedFrames: nextUnlocked, coins: nextCoins };
       });
+
+      if (outcome.status === 'already_owned') {
+        setLoginUser((prev: any) =>
+          prev ? { ...prev, unlockedFrames: outcome.unlockedFrames, coins: outcome.coins } : prev
+        );
+        await handleApplyFrame('tweet', frame.id);
+        return;
+      }
+      if (outcome.status === 'price_changed') {
+        return showToast('フレーム価格が更新されました。画面を更新して再度お試しください');
+      }
+      if (outcome.status === 'insufficient') {
+        return showToast(`コインが足りません（残高 ${outcome.liveCoins}コイン）`);
+      }
+
       setLoginUser((prev: any) =>
-        prev ? { ...prev, unlockedFrames: nextUnlocked, coins: nextCoins, appliedTweetFrameId: frame.id } : prev
+        prev
+          ? {
+              ...prev,
+              unlockedFrames: outcome.unlockedFrames,
+              coins: outcome.coins,
+              appliedTweetFrameId: frame.id,
+            }
+          : prev
       );
       setActiveTweetFrameId(frame.id);
       safeStorage.setItem('wase_tweet_frame', frame.id);
       showToast(`${frame.icon} 「${frame.name}」を獲得＆投稿既定に設定しました！`);
-      fb.upd(getDocRef('shop_frames', frame.id), { salesCount: fb.increment(1) }).catch(() => {});
-      if (frame.creator && frame.price > 0 && frame.creator !== loginUser.id) {
-        const creatorUser = dbUsers?.[frame.creator];
-        if (creatorUser) {
-          const royalty = Math.floor(frame.price * 0.5);
-          if (royalty > 0)
-            fb.upd(getDocRef('users', frame.creator), { coins: Number(creatorUser.coins || 0) + royalty }).catch(
-              () => {}
-            );
-        }
-      }
     } catch (e) {
       console.warn('Buy frame error:', e);
       showToast('フレームの獲得に失敗しました');
     } finally {
-      setIsEconomyBusy(false);
+      endEconomyOp();
     }
   };
 
   const handleCreateFrame = async (frameInput: Omit<ShopFrameItem, 'id' | 'time' | 'salesCount'>) => {
     if (!loginUser?.id) return;
     if (checkNeedsLinkGuard()) return;
-    setIsEconomyBusy(true);
+    if (!tryBeginEconomyOp()) return;
+
     try {
       const frameId = generateSecureId('frame');
       const now = Date.now();
@@ -450,7 +618,9 @@ export function useCreatorEconomy({
       };
       await fb.setDoc(getDocRef('shop_frames', frameId), docData);
       const nextUnlocked = { ...(loginUser.unlockedFrames || {}), [frameId]: true };
-      await fb.upd(getDocRef('users', loginUser.id), { unlockedFrames: nextUnlocked }).catch(() => {});
+      await fb.upd(getDocRef('users', loginUser.id), { unlockedFrames: nextUnlocked }).catch((err) => {
+        console.warn('Creator frame unlock sync warning:', err);
+      });
       setLoginUser((prev: any) => (prev ? { ...prev, unlockedFrames: nextUnlocked } : prev));
       setShopFrames((prev) => [docData, ...prev]);
       showToast(`✨ フレーム「${docData.name}」をショップに出品しました！`);
@@ -458,7 +628,7 @@ export function useCreatorEconomy({
       console.warn('Create frame error:', e);
       showToast('フレームの出品に失敗しました: ' + (e?.message || '権限エラー'));
     } finally {
-      setIsEconomyBusy(false);
+      endEconomyOp();
     }
   };
 
@@ -467,27 +637,41 @@ export function useCreatorEconomy({
     if (getMissionCooldownRemainingMs(loginUser, mission.timestampField) > 0) {
       return showToast('このミッションはクールダウン中です');
     }
-    setIsEconomyBusy(true);
+    if (!tryBeginEconomyOp()) return;
+
     try {
       const userRef = getDocRef('users', loginUser.id);
-      const snap = await fb.getDoc(userRef);
-      const freshCoins = Number((snap.exists() ? snap.data()?.coins : loginUser.coins) || 0);
-      const nextCoins = freshCoins + mission.reward;
-      await fb.upd(userRef, {
-        coins: nextCoins,
-        lastMissionKey: mission.key,
-        [mission.timestampField]: fb.serverTimestamp(),
+      const outcome = await fb.runTransaction(async (tx) => {
+        const snap = await tx.get(userRef);
+        if (!snap.exists()) throw new Error('ユーザー情報が見つかりません');
+        const userData: any = snap.data() || {};
+        if (getMissionCooldownRemainingMs(userData, mission.timestampField) > 0) {
+          return { status: 'cooldown' as const };
+        }
+        const freshCoins = Number(userData.coins || 0);
+        const nextCoins = freshCoins + mission.reward;
+        tx.update(userRef, {
+          coins: nextCoins,
+          lastMissionKey: mission.key,
+          [mission.timestampField]: fb.serverTimestamp(),
+        });
+        return { status: 'ok' as const, nextCoins };
       });
+
+      if (outcome.status === 'cooldown') {
+        return showToast('このミッションはクールダウン中です');
+      }
+
       const approxTs = { toMillis: () => Date.now() };
       setLoginUser((prev: any) =>
-        prev ? { ...prev, coins: nextCoins, lastMissionKey: mission.key, [mission.timestampField]: approxTs } : prev
+        prev ? { ...prev, coins: outcome.nextCoins, lastMissionKey: mission.key, [mission.timestampField]: approxTs } : prev
       );
       showToast(`🪙 ミッション達成！ +${mission.reward}コインを獲得しました`);
     } catch (e: any) {
       console.warn('Mission claim error:', e);
       showToast('ミッション報酬の受け取りに失敗しました: ' + (e?.message || 'クールダウン確認中'));
     } finally {
-      setIsEconomyBusy(false);
+      endEconomyOp();
     }
   };
 
@@ -506,3 +690,4 @@ export function useCreatorEconomy({
     handleClaimMissionReward,
   };
 }
+

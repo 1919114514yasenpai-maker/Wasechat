@@ -27,7 +27,13 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
+
+      - name: Lint and typecheck
+        run: npm run lint
+
+      - name: Run unit tests
+        run: npm test
 
       - name: Build project
         run: npm run build
@@ -50,6 +56,9 @@ jobs:
           echo "$FIREBASE_SECRET" > "$RUNNER_TEMP/gcp-key.json"
           export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/gcp-key.json"
           npx --yes firebase-tools deploy --only hosting,firestore:rules,firestore:indexes --project wasechat-c6d1f --non-interactive
-          rm -f "$RUNNER_TEMP/gcp-key.json"
         env:
           FIREBASE_SECRET: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_WASECHAT_C6D1F || secrets.FIREBASE_SERVICE_ACCOUNT }}
+
+      - name: Clean up Firebase credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/gcp-key.json"

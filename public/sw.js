@@ -1,6 +1,7 @@
-const ASSETS_CACHE = 'wasechat-assets-v7';
-const SHELL_CACHE = 'wasechat-shell-v7';
-const SHELL_PRECACHE_URLS = ['/', '/beta.html', '/manifest.json'];
+const ASSETS_CACHE = 'wasechat-assets-v8';
+const SHELL_CACHE = 'wasechat-shell-v8';
+const MAX_ASSETS_ENTRIES = 80;
+const SHELL_PRECACHE_URLS = ['/', '/beta.html', '/manifest.json', '/boot-head.js', '/boot-recover.js'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -72,7 +73,15 @@ self.addEventListener('fetch', (event) => {
           return Response.error();
         }
         if (resp && resp.status === 200 && resp.type === 'basic') {
-          cache.put(req, resp.clone()).catch(() => {});
+          cache.put(req, resp.clone()).then(async () => {
+            try {
+              const keys = await cache.keys();
+              if (keys.length > MAX_ASSETS_ENTRIES) {
+                const excess = keys.length - MAX_ASSETS_ENTRIES;
+                await Promise.all(keys.slice(0, excess).map((k) => cache.delete(k)));
+              }
+            } catch {}
+          }).catch(() => {});
         }
         return resp;
       })
@@ -296,6 +305,14 @@ self.addEventListener('notificationclick', (event) => {
 
 // Handle custom scheduled notification from the app
 self.addEventListener('message', (event) => {
+  if (event.origin && event.origin !== self.location.origin) return;
+  if (event.source && 'url' in event.source && event.source.url) {
+    try {
+      if (new URL(event.source.url).origin !== self.location.origin) return;
+    } catch {
+      return;
+    }
+  }
   if (event.data && event.data.action === 'schedule-notification') {
     const rawDelay = Number(event.data.delay);
     const delay = Number.isFinite(rawDelay) ? Math.min(Math.max(0, rawDelay), 60000) : 5000;

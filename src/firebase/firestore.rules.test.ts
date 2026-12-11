@@ -5,10 +5,11 @@
  * To run these tests:
  * 1. Install dependencies: npm install --save-dev @firebase/rules-unit-testing
  * 2. Start Firestore Emulator: firebase emulators:start --only firestore
- * 3. Run tests: npx jest src/firestore.rules.test.ts
+ * 3. Run tests: npm run test:rules
  */
 
 import { assertFails, assertSucceeds, initializeTestEnvironment, RulesTestEnvironment } from '@firebase/rules-unit-testing';
+import { increment, serverTimestamp } from 'firebase/firestore';
 import { readFileSync } from 'fs';
 
 const PROJECT_ID = 'wasechat-security-test';
@@ -341,8 +342,12 @@ describe('Wasechat Security Fortress Rules', () => {
     const userCtx = testEnv.authenticatedContext('coin_uid');
     // Attacker tries to inflate coins to 99999
     await assertFails(userCtx.firestore().doc(`${rootPath}/users/coin_user`).update({ coins: 99999 }));
-    // Normal share bonus (+100) is allowed
-    await assertSucceeds(userCtx.firestore().doc(`${rootPath}/users/coin_user`).update({ coins: 150 }));
+    // Normal share bonus (+100) with required serverTimestamp is allowed
+    await assertSucceeds(userCtx.firestore().doc(`${rootPath}/users/coin_user`).update({
+      coins: 150,
+      lastShareBonusTime: '2026-12-08',
+      lastShareBonusAt: serverTimestamp(),
+    }));
   });
 
   // [15] users_secrets Confidentiality & Overwrite Blocking
@@ -1438,4 +1443,262 @@ describe('Wasechat Security Fortress Rules', () => {
       createdAt: 3001,
     }));
   });
+
+  // [35] Static-Evaluable Message List Queries Across Public, Thread, Custom, Private, and DM Rooms
+  it('Payload [35] - Should allow static-evaluable message list queries for authorized users and block outsider/blanket queries', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', time: 0 });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', time: 0 });
+      await db.doc(`${rootPath}/users/eve`).set({ id: 'eve', authUid: 'eve_uid', time: 0 });
+      await db.doc(`${rootPath}/rooms/room_general_1`).set({
+        id: 'room_general_1',
+        name: 'General Talk',
+        isPrivate: false,
+        creator: 'alice',
+        time: 1000,
+      });
+      await db.doc(`${rootPath}/rooms/pri_team_1`).set({
+        id: 'pri_team_1',
+        name: 'Secret Team',
+        isPrivate: true,
+        creator: 'alice',
+        members: ['alice', 'bob'],
+        memberUids: ['alice_uid', 'bob_uid'],
+        time: 1000,
+      });
+      await db.doc(`${rootPath}/messages/msg_pub_1`).set({
+        id: 'msg_pub_1',
+        roomId: 'public',
+        u: 'alice',
+        t: 'Hello public',
+        time: 1001,
+      });
+      await db.doc(`${rootPath}/messages/msg_thr_1`).set({
+        id: 'msg_thr_1',
+        roomId: 'public_24h',
+        u: 'alice',
+        t: 'Hello thread',
+        time: 1002,
+      });
+      await db.doc(`${rootPath}/messages/msg_custom_1`).set({
+        id: 'msg_custom_1',
+        roomId: 'room_general_1',
+        u: 'alice',
+        t: 'Hello custom room',
+        time: 1003,
+      });
+      await db.doc(`${rootPath}/messages/msg_pri_1`).set({
+        id: 'msg_pri_1',
+        roomId: 'pri_team_1',
+        u: 'alice',
+        t: 'Secret room msg',
+        participantUids: ['alice_uid', 'bob_uid'],
+        time: 1004,
+      });
+      await db.doc(`${rootPath}/messages/msg_dm_1`).set({
+        id: 'msg_dm_1',
+        roomId: 'dm_alice_bob',
+        u: 'alice',
+        t: 'Private DM',
+        participants: ['alice', 'bob'],
+        participantUids: ['alice_uid', 'bob_uid'],
+        time: 1005,
+      });
+    });
+
+    const bobCtx = testEnv.authenticatedContext('bob_uid');
+    const eveCtx = testEnv.authenticatedContext('eve_uid');
+
+    // Public, public_24h, and custom public rooms can be listed by signed-in users
+    const pubSnap = await assertSucceeds(
+      eveCtx.firestore().collection(`${rootPath}/messages`).where('roomId', '==', 'public').get()
+    );
+    expect(pubSnap.docs.map((d) => d.id)).toEqual(['msg_pub_1']);
+
+    const thrSnap = await assertSucceeds(
+      eveCtx.firestore().collection(`${rootPath}/messages`).where('roomId', '==', 'public_24h').get()
+    );
+    expect(thrSnap.docs.map((d) => d.id)).toEqual(['msg_thr_1']);
+
+    const customSnap = await assertSucceeds(
+      eveCtx.firestore().collection(`${rootPath}/messages`).where('roomId', '==', 'room_general_1').get()
+    );
+    expect(customSnap.docs.map((d) => d.id)).toEqual(['msg_custom_1']);
+
+    // Member Bob can list private room messages and DM messages; outsider Eve cannot
+    const priSnap = await assertSucceeds(
+      bobCtx.firestore().collection(`${rootPath}/messages`).where('roomId', '==', 'pri_team_1').get()
+    );
+    expect(priSnap.docs.map((d) => d.id)).toEqual(['msg_pri_1']);
+
+    const dmSnap = await assertSucceeds(
+      bobCtx.firestore().collection(`${rootPath}/messages`).where('participantUids', 'array-contains', 'bob_uid').get()
+    );
+    expect(dmSnap.docs.map((d) => d.id).sort()).toEqual(['msg_dm_1', 'msg_pri_1']);
+
+    await assertFails(
+      eveCtx.firestore().collection(`${rootPath}/messages`).where('roomId', '==', 'pri_team_1').get()
+    );
+    await assertFails(
+      eveCtx.firestore().collection(`${rootPath}/messages`).where('roomId', '==', 'dm_alice_bob').get()
+    );
+    await assertFails(
+      eveCtx.firestore().collection(`${rootPath}/messages`).where('participantUids', 'array-contains', 'alice_uid').get()
+    );
+    await assertFails(eveCtx.firestore().collection(`${rootPath}/messages`).get());
+  });
+
+  // [36] Admin Active Status & Bans Read Isolation (#4, #19)
+  it('Payload [36] - Should block revoked admins (active: false) and restrict bans read access to owner/admin', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/admins/active_admin_uid`).set({ role: 'admin', active: true, userId: 'active_admin', time: 0 });
+      await db.doc(`${rootPath}/admins/revoked_admin_uid`).set({ role: 'admin', active: false, userId: 'revoked_admin', time: 0 });
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', time: 0 });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', time: 0 });
+      await db.doc(`${rootPath}/bans/alice`).set({ banned: true, adminId: 'active_admin', reason: 'spam', time: 1000 });
+    });
+
+    const activeAdminDb = testEnv.authenticatedContext('active_admin_uid').firestore();
+    const revokedAdminDb = testEnv.authenticatedContext('revoked_admin_uid').firestore();
+    const aliceDb = testEnv.authenticatedContext('alice_uid').firestore();
+    const bobDb = testEnv.authenticatedContext('bob_uid').firestore();
+
+    // Revoked admin cannot write admin-protected docs or list bans
+    await assertFails(revokedAdminDb.doc(`${rootPath}/news/n1`).set({ id: 'n1', title: 'hi', time: 1 }));
+    await assertFails(revokedAdminDb.collection(`${rootPath}/bans`).get());
+
+    // Alice can read her own ban doc; Bob cannot read Alice's ban doc or list bans
+    await assertSucceeds(aliceDb.doc(`${rootPath}/bans/alice`).get());
+    await assertFails(bobDb.doc(`${rootPath}/bans/alice`).get());
+    await assertFails(bobDb.collection(`${rootPath}/bans`).get());
+
+    // Active admin can list bans and read any ban doc
+    await assertSucceeds(activeAdminDb.collection(`${rootPath}/bans`).get());
+    await assertSucceeds(activeAdminDb.doc(`${rootPath}/bans/alice`).get());
+  });
+
+  // [37] Shop SalesCount Purchase Coupling (#20)
+  it('Payload [37] - Should block unbacked salesCount inflation and allow atomic purchase batches', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/buyer`).set({ id: 'buyer', authUid: 'buyer_uid', coins: 200, time: 0 });
+      await db.doc(`${rootPath}/users/other`).set({ id: 'other', authUid: 'other_uid', coins: 200, time: 0 });
+      await db.doc(`${rootPath}/shop_themes/theme_paid`).set({
+        id: 'theme_paid',
+        name: 'Paid Theme',
+        price: 80,
+        creator: 'other',
+        themeConfig: {
+          primary: '#7c3aed',
+          bgLight: '#ffffff',
+          textLight: '#000000',
+          headerLight: '#ffffff',
+          bgDark: '#000000',
+          textDark: '#ffffff',
+          headerDark: '#111111',
+        },
+        salesCount: 0,
+        time: 1000,
+      });
+    });
+
+    const buyerDb = testEnv.authenticatedContext('buyer_uid').firestore();
+
+    // Standalone salesCount increment without purchase commit fails
+    await assertFails(buyerDb.doc(`${rootPath}/shop_themes/theme_paid`).update({ salesCount: increment(1) }));
+
+    // Spoofing another user's ID in lastBuyerId fails
+    const spoofBatch = buyerDb.batch();
+    spoofBatch.update(buyerDb.doc(`${rootPath}/shop_themes/theme_paid`), {
+      salesCount: increment(1),
+      lastBuyerId: 'other',
+    });
+    await assertFails(spoofBatch.commit());
+
+    // Valid atomic purchase batch succeeds
+    const validBatch = buyerDb.batch();
+    validBatch.update(buyerDb.doc(`${rootPath}/users/buyer`), {
+      coins: 120,
+      unlockedThemes: { theme_paid: true },
+    });
+    validBatch.update(buyerDb.doc(`${rootPath}/shop_themes/theme_paid`), {
+      salesCount: increment(1),
+      lastBuyerId: 'buyer',
+    });
+    await assertSucceeds(validBatch.commit());
+
+    // Replay of already-unlocked item fails
+    const replayBatch = buyerDb.batch();
+    replayBatch.update(buyerDb.doc(`${rootPath}/users/buyer`), {
+      coins: 40,
+      unlockedThemes: { theme_paid: true },
+    });
+    replayBatch.update(buyerDb.doc(`${rootPath}/shop_themes/theme_paid`), {
+      salesCount: increment(1),
+      lastBuyerId: 'buyer',
+    });
+    await assertFails(replayBatch.commit());
+  });
+
+  // [38] Inbox Notification Source Event Verification (#21) & my_stickers Validation (#23)
+  it('Payload [38] - Should require backing source events for like/reply/cheer notifications and validate my_stickers schema', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', time: 0 });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', time: 0 });
+      await db.doc(`${rootPath}/timeline/tweet_real`).set({
+        id: 'tweet_real',
+        u: 'bob',
+        t: 'Hello',
+        likes: { alice: 12345 },
+        time: 1000,
+      });
+    });
+
+    const aliceDb = testEnv.authenticatedContext('alice_uid').firestore();
+
+    // Fake like notification for non-existent tweet fails
+    await assertFails(aliceDb.doc(`${rootPath}/inbox_notifications/notif_fake_like`).set({
+      id: 'notif_fake_like',
+      recipientId: 'bob',
+      recipientUid: 'bob_uid',
+      senderId: 'alice',
+      senderUid: 'alice_uid',
+      type: 'like_tweet',
+      sourceId: 'tweet_nonexistent',
+      excerpt: 'liked',
+      isRead: false,
+      createdAt: 2000,
+    }));
+
+    // Valid like notification backed by timeline.likes[alice] succeeds
+    await assertSucceeds(aliceDb.doc(`${rootPath}/inbox_notifications/notif_real_like`).set({
+      id: 'notif_real_like',
+      recipientId: 'bob',
+      recipientUid: 'bob_uid',
+      senderId: 'alice',
+      senderUid: 'alice_uid',
+      type: 'like_tweet',
+      sourceId: 'tweet_real',
+      excerpt: 'liked',
+      isRead: false,
+      createdAt: 2001,
+    }));
+
+    // my_stickers_{uid} rejects mismatched ID or oversized imageUrl, accepts valid sticker
+    await assertFails(aliceDb.doc(`${rootPath}/my_stickers_alice_uid/sticker_1`).set({
+      id: 'wrong_id',
+      imageUrl: 'data:image/png;base64,AA==',
+      time: 1000,
+    }));
+    await assertSucceeds(aliceDb.doc(`${rootPath}/my_stickers_alice_uid/sticker_1`).set({
+      id: 'sticker_1',
+      imageUrl: 'data:image/png;base64,AA==',
+      time: 1000,
+      isCustomEmoji: false,
+    }));
+  });
 });
+

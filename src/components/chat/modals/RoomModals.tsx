@@ -307,6 +307,7 @@ export const BugReportModal: React.FC<BugReportModalProps> = ({
           <button onClick={onClose} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"><Icon name="X" /></button>
         </div>
         <textarea
+          maxLength={2000}
           className={`w-full p-3 rounded-xl min-h-[100px] text-xs font-bold outline-none border focus:border-rose-500 ${styles.bgInput}`}
           placeholder="・〇〇の画面でエラーが出る&#10;・〇〇のボタンが押せない&#10;・〇〇するとアプリが落ちる など"
           value={bugReportText}
