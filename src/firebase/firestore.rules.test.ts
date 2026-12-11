@@ -1438,4 +1438,49 @@ describe('Wasechat Security Fortress Rules', () => {
       createdAt: 3001,
     }));
   });
+
+  // my_stickers_<auth uid>: owner-only dynamic collection with a size cap
+  // (Refs #23 item 6). Legit documents come from WaseStickerMaker, which
+  // compresses imageUrl to <= 180000 chars (stickers) / 32000 (emoji).
+  it('caps my_stickers document size while keeping owner read/delete and cross-user isolation', async () => {
+    const alice = testEnv.authenticatedContext('alice_uid').firestore();
+    const bob = testEnv.authenticatedContext('bob_uid').firestore();
+    const ownCol = `${rootPath}/my_stickers_alice_uid`;
+
+    const legitSticker = {
+      id: 'sticker_1700000000000',
+      imageUrl: 'data:image/webp;base64,' + 'A'.repeat(180000),
+      createdAt: '2026/12/6',
+      time: 1700000000000,
+      bg: 'transparent',
+      itemsCount: 3,
+      isCustomEmoji: false,
+    };
+    await assertSucceeds(alice.doc(`${ownCol}/sticker_1700000000000`).set(legitSticker));
+    await assertSucceeds(alice.doc(`${ownCol}/sticker_1700000000000`).get());
+    await assertSucceeds(alice.collection(ownCol).get());
+
+    // Oversized imageUrl is rejected even in the owner's own collection
+    await assertFails(alice.doc(`${ownCol}/sticker_oversized`).set({
+      ...legitSticker,
+      id: 'sticker_oversized',
+      imageUrl: 'A'.repeat(300001),
+    }));
+
+    // The cap cannot be bypassed through an unknown huge field
+    await assertFails(alice.doc(`${ownCol}/sticker_unknown_field`).set({
+      ...legitSticker,
+      id: 'sticker_unknown_field',
+      payload: 'A'.repeat(300001),
+    }));
+
+    // Another user cannot read, list, write, or delete Alice's stickers
+    await assertFails(bob.doc(`${ownCol}/sticker_1700000000000`).get());
+    await assertFails(bob.collection(ownCol).get());
+    await assertFails(bob.doc(`${ownCol}/sticker_bob`).set({ ...legitSticker, id: 'sticker_bob' }));
+    await assertFails(bob.doc(`${ownCol}/sticker_1700000000000`).delete());
+
+    // Owner can still delete an existing document
+    await assertSucceeds(alice.doc(`${ownCol}/sticker_1700000000000`).delete());
+  });
 });
