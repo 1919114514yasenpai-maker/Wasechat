@@ -61,18 +61,90 @@ export function useCreatorEconomy({
 }: UseCreatorEconomyParams) {
   const [isEconomyBusy, setIsEconomyBusy] = useState(false);
 
+  // Refs #20: when a shop item is backed by a Firestore document, its
+  // salesCount increment must commit in the same writeBatch as the buyer's
+  // unlock + coin deduction, so firestore.rules can verify the purchase
+  // with getAfter() (newly unlocked and exactly `price` coins deducted).
+  // Default catalog items may have no shop document (DEFAULT_CARD_FRAMES
+  // are never seeded, and DEFAULT_THEMES / DEFAULT_STICKERS only exist in
+  // Firestore after the admin seed action), so those keep the legacy
+  // users-only update instead of failing the whole purchase on a missing
+  // document. Balance/unlock state is re-read fresh so the coin delta the
+  // rules check is computed from the stored document, not a stale snapshot.
+  type ShopCollection = 'shop_stickers' | 'shop_themes' | 'shop_frames';
+  type UnlockedField = 'unlockedStickers' | 'unlockedThemes' | 'unlockedFrames';
+
+  const prepareShopPurchase = async (
+    shopCollection: ShopCollection,
+    itemId: string,
+    expectedPrice: number,
+    unlockedField: UnlockedField
+  ) => {
+    if (!Number.isFinite(expectedPrice) || expectedPrice < 0) {
+      return { status: 'error' as const };
+    }
+    const [userSnap, shopSnap] = await Promise.all([
+      fb.getDoc(getDocRef('users', loginUser.id)),
+      fb.getDoc(getDocRef(shopCollection, itemId)),
+    ]);
+    if (!userSnap.exists()) return { status: 'error' as const };
+    const freshUser = userSnap.data();
+    const unlocked =
+      freshUser[unlockedField] && typeof freshUser[unlockedField] === 'object'
+        ? freshUser[unlockedField]
+        : {};
+    if (unlocked[itemId]) return { status: 'already-unlocked' as const, unlocked };
+    const shopDocExists = shopSnap.exists();
+    if (shopDocExists && Number(shopSnap.data()?.price) !== expectedPrice) {
+      return { status: 'price-changed' as const, unlocked };
+    }
+    const coins = Number(freshUser.coins || 0);
+    if (expectedPrice > 0 && coins < expectedPrice) {
+      return { status: 'insufficient' as const, unlocked };
+    }
+    return { status: 'ready' as const, unlocked, coins, shopDocExists };
+  };
+
+  const commitShopPurchase = async (
+    shopCollection: ShopCollection,
+    itemId: string,
+    userUpdate: Record<string, any>,
+    shopDocExists: boolean
+  ) => {
+    if (!shopDocExists) {
+      await fb.upd(getDocRef('users', loginUser.id), userUpdate);
+      return;
+    }
+    const batch = fb.writeBatch();
+    batch.update(getDocRef('users', loginUser.id), userUpdate);
+    // lastBuyerId names the buyer for the rules check: security rules
+    // cannot reverse-lookup a custom ID from request.auth.uid, and
+    // ownsCustomId() binds this value to the caller.
+    batch.update(getDocRef(shopCollection, itemId), {
+      salesCount: fb.increment(1),
+      lastBuyerId: loginUser.id,
+    });
+    await batch.commit();
+  };
+
   const handleBuySticker = async (packId: string, price: number) => {
-    if (!loginUser) return;
+    if (!loginUser?.id) return;
     const cur = loginUser.unlockedStickers || {};
     if (cur[packId]) return showToast('購入済みです');
-    const coins = loginUser.coins || 0;
-    if (price > 0 && coins < price) return showToast('コインが足りません');
     try {
-      const upd = { unlockedStickers: { ...cur, [packId]: true }, coins: coins - price };
-      await fb.upd(getDocRef('users', loginUser.id), upd);
-      setLoginUser({ ...loginUser, ...upd });
+      const prepared = await prepareShopPurchase('shop_stickers', packId, price, 'unlockedStickers');
+      if (prepared.status === 'already-unlocked') return showToast('購入済みです');
+      if (prepared.status === 'price-changed')
+        return showToast('価格が更新されました。画面を再読み込みしてからお試しください');
+      if (prepared.status === 'insufficient') return showToast('コインが足りません');
+      if (prepared.status !== 'ready') return showToast('エラーが発生しました');
+      const upd = {
+        unlockedStickers: { ...prepared.unlocked, [packId]: true },
+        coins: prepared.coins - price,
+      };
+      await commitShopPurchase('shop_stickers', packId, upd, prepared.shopDocExists);
+      setLoginUser((prev: any) => (prev ? { ...prev, ...upd } : prev));
       showToast('獲得しました！');
-      fb.upd(getDocRef('shop_stickers', packId), { salesCount: fb.increment(1) }).catch(() => {});
 
       const pack = shopStickerPacks.find((p) => p.id === packId);
       if (pack && pack.creator && pack.price > 0 && pack.creator !== loginUser.id) {
@@ -89,23 +161,33 @@ export function useCreatorEconomy({
   };
 
   const handleBuyTheme = async (themeId: string, price: number, themeObj: any) => {
-    if (!loginUser) return;
+    if (!loginUser?.id) return;
     const cur = loginUser.unlockedThemes || {};
     if (cur[themeId]) {
       setActiveCustomTheme(themeObj);
       safeStorage.setItem('wasechat_custom_theme', JSON.stringify(themeObj));
       return showToast('テーマ適用！');
     }
-    const coins = loginUser.coins || 0;
-    if (price > 0 && coins < price) return showToast('コインが足りません');
     try {
-      const upd = { unlockedThemes: { ...cur, [themeId]: true }, coins: coins - price };
-      await fb.upd(getDocRef('users', loginUser.id), upd);
-      setLoginUser({ ...loginUser, ...upd });
+      const prepared = await prepareShopPurchase('shop_themes', themeId, price, 'unlockedThemes');
+      if (prepared.status === 'already-unlocked') {
+        setActiveCustomTheme(themeObj);
+        safeStorage.setItem('wasechat_custom_theme', JSON.stringify(themeObj));
+        return showToast('テーマ適用！');
+      }
+      if (prepared.status === 'price-changed')
+        return showToast('価格が更新されました。画面を再読み込みしてからお試しください');
+      if (prepared.status === 'insufficient') return showToast('コインが足りません');
+      if (prepared.status !== 'ready') return showToast('エラーが発生しました');
+      const upd = {
+        unlockedThemes: { ...prepared.unlocked, [themeId]: true },
+        coins: prepared.coins - price,
+      };
+      await commitShopPurchase('shop_themes', themeId, upd, prepared.shopDocExists);
+      setLoginUser((prev: any) => (prev ? { ...prev, ...upd } : prev));
       setActiveCustomTheme(themeObj);
       safeStorage.setItem('wasechat_custom_theme', JSON.stringify(themeObj));
       showToast('獲得＆適用！');
-      fb.upd(getDocRef('shop_themes', themeId), { salesCount: fb.increment(1) }).catch(() => {});
 
       if (themeObj && themeObj.creator && themeObj.price > 0 && themeObj.creator !== loginUser.id) {
         const creatorUser = dbUsers[themeObj.creator];
@@ -395,24 +477,35 @@ export function useCreatorEconomy({
       await handleApplyFrame('tweet', frame.id);
       return;
     }
-    const coins = Number(loginUser.coins || 0);
-    if (coins < frame.price) return showToast('コインが足りません');
     setIsEconomyBusy(true);
     try {
-      const nextUnlocked = { ...cur, [frame.id]: true };
-      const nextCoins = coins - frame.price;
-      await fb.upd(getDocRef('users', loginUser.id), {
-        unlockedFrames: nextUnlocked,
-        coins: nextCoins,
-        appliedTweetFrameId: frame.id,
-      });
+      const prepared = await prepareShopPurchase('shop_frames', frame.id, frame.price, 'unlockedFrames');
+      if (prepared.status === 'already-unlocked') {
+        await handleApplyFrame('tweet', frame.id);
+        return;
+      }
+      if (prepared.status === 'price-changed')
+        return showToast('価格が更新されました。画面を再読み込みしてからお試しください');
+      if (prepared.status === 'insufficient') return showToast('コインが足りません');
+      if (prepared.status !== 'ready') return showToast('フレームの獲得に失敗しました');
+      const nextUnlocked = { ...prepared.unlocked, [frame.id]: true };
+      const nextCoins = prepared.coins - frame.price;
+      await commitShopPurchase(
+        'shop_frames',
+        frame.id,
+        {
+          unlockedFrames: nextUnlocked,
+          coins: nextCoins,
+          appliedTweetFrameId: frame.id,
+        },
+        prepared.shopDocExists
+      );
       setLoginUser((prev: any) =>
         prev ? { ...prev, unlockedFrames: nextUnlocked, coins: nextCoins, appliedTweetFrameId: frame.id } : prev
       );
       setActiveTweetFrameId(frame.id);
       safeStorage.setItem('wase_tweet_frame', frame.id);
       showToast(`${frame.icon} 「${frame.name}」を獲得＆投稿既定に設定しました！`);
-      fb.upd(getDocRef('shop_frames', frame.id), { salesCount: fb.increment(1) }).catch(() => {});
       if (frame.creator && frame.price > 0 && frame.creator !== loginUser.id) {
         const creatorUser = dbUsers?.[frame.creator];
         if (creatorUser) {
