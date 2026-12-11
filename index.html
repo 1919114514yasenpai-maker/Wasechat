@@ -33,18 +33,43 @@
 
     <!-- Open Graph (OGP) / Facebook -->
     <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Wasechat" />
+    <meta property="og:locale" content="ja_JP" />
     <meta property="og:url" content="https://wasechat-c6d1f.web.app/" />
     <meta property="og:title" content="Wasechat - 暗号化ペアチャット・タイムライン・スタンプSNS" />
     <meta property="og:description" content="暗号化ペアチャット、タイムライン、スタンプ、カスタム着せ替えが楽しめる安心設計のコミュニケーションSNS「Wasechat」！" />
+    <meta property="og:image" content="https://wasechat-c6d1f.web.app/pwa_icon_512.jpg" />
 
     <!-- Twitter -->
-    <meta property="twitter:card" content="summary_large_image" />
-    <meta property="twitter:url" content="https://wasechat-c6d1f.web.app/" />
-    <meta property="twitter:title" content="Wasechat - 暗号化ペアチャット・タイムライン・スタンプSNS" />
-    <meta property="twitter:description" content="暗号化ペアチャット、タイムライン、スタンプ、カスタム着せ替えが楽しめる安心設計のコミュニケーションSNS「Wasechat」！" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:url" content="https://wasechat-c6d1f.web.app/" />
+    <meta name="twitter:title" content="Wasechat - 暗号化ペアチャット・タイムライン・スタンプSNS" />
+    <meta name="twitter:description" content="暗号化ペアチャット、タイムライン、スタンプ、カスタム着せ替えが楽しめる安心設計のコミュニケーションSNS「Wasechat」！" />
+    <meta name="twitter:image" content="https://wasechat-c6d1f.web.app/pwa_icon_512.jpg" />
 
     <!-- Canonical Link -->
     <link rel="canonical" href="https://wasechat-c6d1f.web.app/" />
+
+    <!-- Structured Data -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Wasechat",
+        "alternateName": ["ワセチャット", "わせちゃっと"],
+        "url": "https://wasechat-c6d1f.web.app/",
+        "applicationCategory": "SocialNetworkingApplication",
+        "operatingSystem": "All",
+        "inLanguage": "ja",
+        "description": "Wasechat（ワセチャット）は、暗号化ペアチャット、公開タイムライン、スタンプショップや高度な着せ替え機能を備えた、安心・安全に繋がれる次世代コミュニケーションSNSです。",
+        "image": "https://wasechat-c6d1f.web.app/pwa_icon_512.jpg",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "JPY"
+        }
+      }
+    </script>
     <style>
       html, body {
         height: 100%;
@@ -144,6 +169,17 @@
         </div>
       </div>
     </div>
+    <noscript>
+      <main style="max-width:640px;margin:24px auto;padding:24px;font-family:system-ui,-apple-system,sans-serif;line-height:1.7;">
+        <h1>Wasechat - 暗号化ペアチャット・タイムライン・スタンプSNS</h1>
+        <p>Wasechat（ワセチャット）は、エンドツーエンド暗号化（E2EE）対応のペアチャット・グループトーク、公開タイムライン、オリジナルスタンプ作成＆着せ替えショップ、パスキー認証を備えた次世代コミュニケーションSNSです。</p>
+        <p>ご利用にはブラウザのJavaScriptを有効にしてください。</p>
+        <nav>
+          <a href="/terms.html">利用規約</a> |
+          <a href="/privacy.html">プライバシーポリシー</a>
+        </nav>
+      </main>
+    </noscript>
     <script src="/boot-recover.js" defer></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>

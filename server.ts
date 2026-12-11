@@ -2123,6 +2123,14 @@ if (!isFirebaseFunction) {
           },
         })
       );
+      app.get(["/terms", "/terms.html"], (req, res) => {
+        res.setHeader("Cache-Control", "no-cache");
+        res.sendFile(path.join(distPath, "terms.html"));
+      });
+      app.get(["/privacy", "/privacy.html"], (req, res) => {
+        res.setHeader("Cache-Control", "no-cache");
+        res.sendFile(path.join(distPath, "privacy.html"));
+      });
       app.get(["/beta", "/beta.html"], (req, res) => {
         res.setHeader("Cache-Control", "no-cache");
         res.sendFile(path.join(distPath, "beta.html"));

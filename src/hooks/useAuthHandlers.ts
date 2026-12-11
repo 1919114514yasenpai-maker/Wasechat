@@ -174,6 +174,10 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
         );
       } else if (err.code === 'auth/popup-closed-by-user' || msg.includes('closed-by-user')) {
         p.setUiError('ログインがキャンセルされました。');
+      } else if (err.code === 'auth/firebase-app-check-token-is-invalid' || msg.includes('app-check-token-is-invalid')) {
+        p.setUiError(
+          'セキュリティ検証（App Check / reCAPTCHA）に失敗しました。ブラウザの再読み込み、広告ブロッカーの一時停止、またはFirebase App Check設定をご確認ください。'
+        );
       } else {
         p.setUiError('Googleログインエラー: ' + msg);
       }
@@ -266,6 +270,8 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
         msg = 'メールアドレスまたはパスワードが正しくありません。';
       if (err.code === 'auth/email-already-in-use')
         msg = 'このメールアドレスは既に登録されています。ログインをお試しください。';
+      if (err.code === 'auth/firebase-app-check-token-is-invalid' || String(err.message || '').includes('app-check-token-is-invalid'))
+        msg = 'セキュリティ検証（App Check / reCAPTCHA）に失敗しました。ブラウザの再読み込み、広告ブロッカーの一時停止、またはFirebase App Check設定をご確認ください。';
       p.setUiError(msg);
     } finally {
       p.setIsPending(false);

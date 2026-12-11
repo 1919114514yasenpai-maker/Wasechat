@@ -81,11 +81,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
           theme === 'dark' ? 'bg-[#101622] text-white border-none' : 'bg-white border text-slate-800'
         } p-6 rounded-3xl shadow-2xl my-auto`}
       >
-        <div className="flex items-center gap-2 mb-3">
-          <span className="p-1.5 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-lg text-white shadow">
+        <div className="flex items-center gap-2.5 mb-3">
+          <span className="p-1.5 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-lg text-white shadow shrink-0">
             <Icon name="Zap" size={16} />
           </span>
-          <span className="font-black text-lg">Wasechat</span>
+          <div>
+            <h1 className="font-black text-lg leading-tight m-0">Wasechat</h1>
+            <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 m-0">
+              暗号化ペアチャット・タイムライン・スタンプSNS
+            </p>
+          </div>
         </div>
 
         <div className="flex bg-slate-100 dark:bg-slate-800/90 p-1 rounded-2xl mb-4 border border-slate-200 dark:border-slate-700/60">
@@ -319,6 +324,25 @@ export const LoginView: React.FC<LoginViewProps> = ({
           に同意したとみなされます。
         </div>
       </div>
+
+      <section
+        aria-label="Wasechatの特徴"
+        className={`w-full max-w-[420px] mt-3 px-4 py-3 rounded-2xl text-[11px] leading-relaxed ${
+          theme === 'dark' ? 'bg-[#101622]/75 text-slate-300' : 'bg-white/85 text-slate-600 border border-slate-200/80'
+        }`}
+      >
+        <h2 className="text-xs font-extrabold mb-1.5 text-slate-800 dark:text-slate-100">
+          Wasechat（ワセチャット）について
+        </h2>
+        <p className="m-0 mb-1.5">
+          エンドツーエンド暗号化（E2EE）対応のペアチャット・グループ会話、公開タイムライン＆ストーリー、スタンプショップや着せ替えを楽しめる次世代SNSです。
+        </p>
+        <ul className="m-0 pl-4 space-y-0.5 text-[10.5px] text-slate-500 dark:text-slate-400">
+          <li>暗号化チャット＆DM・リアクション・投票・ギフト機能</li>
+          <li>FIDO2 パスキー＆耐量子署名（ML-DSA-65）による安全なログイン</li>
+          <li>オリジナルスタンプ制作・公開タイムライン・カスタム着せ替え</li>
+        </ul>
+      </section>
 
       {/* ログイン画面右下のバージョン表記 */}
       <div className="fixed bottom-3 right-4 text-[10px] font-mono font-semibold text-slate-400 dark:text-slate-500 select-none opacity-80 z-50 pointer-events-none">

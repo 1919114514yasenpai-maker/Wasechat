@@ -409,9 +409,17 @@ export default function App() {
         normalizedReason.includes("resizeobserver") ||
         normalizedReason.includes("extension") ||
         normalizedReason.includes("cross-origin") ||
-        normalizedReason.includes("unhandled rejection")
+        normalizedReason.includes("unhandled rejection") ||
+        normalizedReason.includes("aborterror") ||
+        normalizedReason.includes("the user aborted a request") ||
+        normalizedReason.includes("websocket") ||
+        normalizedReason.includes("appcheck/") ||
+        normalizedReason.includes("firebase-app-check-token-is-invalid")
       ) {
-        // Silently suppress benign promise rejections to avoid UI warning notifications
+        // Silently suppress transient/background/external rejections so UI stays responsive
+        if (normalizedReason.includes("appcheck") || normalizedReason.includes("app-check")) {
+          console.warn("Suppressed background App Check rejection:", sReason);
+        }
         e.stopImmediatePropagation();
         e.preventDefault();
         return;
@@ -2162,7 +2170,13 @@ export default function App() {
             }
           } 
           else { 
-            await fb.signAnon(fb.auth);
+            setCurrentUser(null);
+            try {
+              await fb.signAnon(fb.auth);
+            } catch (anonErr: any) {
+              console.warn("Anonymous auth skipped/failed:", anonErr?.code || anonErr?.message || anonErr);
+              setFirebaseStatus("ready");
+            }
           }
         });
       } catch (e:any) { setFirebaseStatus("error"); setFirebaseError(e.message); }
