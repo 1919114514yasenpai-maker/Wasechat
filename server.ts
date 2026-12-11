@@ -201,7 +201,7 @@ app.post("/api/send-push", async (req: any, res: any) => {
   try {
     decodedToken = await verifyFirebaseIdToken(idToken, "wasechat-c6d1f");
   } catch (authErr: any) {
-    return res.status(401).json({ error: authErr?.message || "認証トークンが無効です" });
+    return res.status(401).json({ error: "認証トークンが無効です" });
   }
   if (!webPushConfigured) {
     return res.status(503).json({ error: "Web Pushサーバーキー(VAPID_PRIVATE_KEY)が未設定です" });
@@ -241,7 +241,8 @@ app.post("/api/send-push", async (req: any, res: any) => {
   try {
     targetPublicDoc = await readPublicDoc("users", cleanTargetId);
   } catch (err: any) {
-    return res.status(403).json({ error: err?.message || "宛先ユーザー情報の検証に失敗しました" });
+    console.warn("[PUSH] target user verification failed:", err?.message || err);
+    return res.status(403).json({ error: "宛先ユーザー情報の検証に失敗しました" });
   }
   if (!targetPublicDoc) {
     return res.status(404).json({ error: "宛先ユーザーが見つかりません" });
@@ -323,7 +324,9 @@ app.post("/api/send-push", async (req: any, res: any) => {
   const safeTitle = stripControlChars(title || "Wasechat", 100) || "Wasechat";
   const safeBody = stripControlChars(body || "新着メッセージがあります", 500) || "新着メッセージがあります";
   const safeTag = typeof tag === "string" ? stripControlChars(tag, 120) : "";
-  const boundedDelay = typeof delay === "number" && Number.isFinite(delay) && delay > 0 ? Math.min(delay, 15000) : 0;
+  // Cap client-requested delay at 5s (the only in-repo caller, the notification
+  // test view, uses delay: 5000) so a request cannot occupy the instance longer.
+  const boundedDelay = typeof delay === "number" && Number.isFinite(delay) && delay > 0 ? Math.min(delay, 5000) : 0;
 
   const payload = JSON.stringify({
     title: safeTitle,
@@ -442,18 +445,13 @@ app.get("/api/passkey/health", async (_req, res) => {
   res.set("Cache-Control", "no-store");
   try {
     const proxied = await proxyToCloudflarePasskey("/health", "GET");
-    if (proxied) return res.status(proxied.status).json(proxied.data);
+    // Do not forward the upstream body: configuration details (which auth
+    // backends/secrets are enabled) must not be exposed unauthenticated.
+    if (proxied) return res.status(proxied.status).json({ ok: proxied.status >= 200 && proxied.status < 300 });
   } catch (e: any) {
     console.warn("[PASSKEY] Cloudflare health proxy error:", e?.message);
   }
-  return res.json({
-    ok: true,
-    provider: "wasechat-server-webauthn-hardened",
-    cloudflareConfigured: Boolean(process.env.CLOUDFLARE_PASSKEY_URL),
-    secretConfigured: PASSKEY_SECRET_CONFIGURED,
-    customTokenEnabled: Boolean(parseFirebaseServiceAccount(process.env as any)),
-    strictSignatureVerification: true
-  });
+  return res.json({ ok: true });
 });
 
 app.post("/api/passkey/register/options", async (req: any, res: any) => {
@@ -1211,7 +1209,7 @@ app.post(
       return res.json({ success: true, url: videoUrl, fileKey, isPrivate, bytes: buffer.length });
     } catch (err: any) {
       console.error("B2 upload error:", err);
-      return res.status(500).json({ error: err?.message || "動画のアップロードに失敗しました" });
+      return res.status(500).json({ error: "動画のアップロードに失敗しました" });
     }
   }
 );
@@ -1299,7 +1297,7 @@ app.get(["/api/private-video-proxy", "/api/video-proxy"], async (req: any, res: 
       await verifyVideoTicket(rawTicket, fileKey, VIDEO_TICKET_SECRET);
       return streamVideoFromB2(req, res, fileKey);
     } catch (err: any) {
-      return res.status(401).json({ error: err?.message || "動画再生チケットが無効または期限切れです" });
+      return res.status(401).json({ error: "動画再生チケットが無効または期限切れです" });
     }
   }
 
@@ -1374,7 +1372,7 @@ app.post("/api/github-bug-issue", async (req: any, res: any) => {
   try {
     decodedToken = await verifyFirebaseIdToken(idToken, "wasechat-c6d1f");
   } catch (authErr: any) {
-    return res.status(401).json({ error: authErr?.message || "認証トークンが無効です" });
+    return res.status(401).json({ error: "認証トークンが無効です" });
   }
 
   if (!checkGithubIssueUidLimit(decodedToken.uid)) {
@@ -1531,7 +1529,7 @@ app.post("/api/admin/sync-uid", async (req: any, res: any) => {
   try {
     decodedToken = await verifyFirebaseIdToken(authHeader.slice(7).trim(), "wasechat-c6d1f");
   } catch (authErr: any) {
-    return res.status(401).json({ error: authErr?.message || "認証トークンが無効です" });
+    return res.status(401).json({ error: "認証トークンが無効です" });
   }
   if (!decodedToken.uid || decodedToken.signInProvider === "anonymous") {
     return res.json({ synced: false, isAdmin: false });
@@ -1605,7 +1603,7 @@ app.post("/api/account/link-sync", async (req: any, res: any) => {
   try {
     decodedToken = await verifyFirebaseIdToken(authHeader.slice(7).trim(), "wasechat-c6d1f");
   } catch (authErr: any) {
-    return res.status(401).json({ error: authErr?.message || "認証トークンが無効です" });
+    return res.status(401).json({ error: "認証トークンが無効です" });
   }
   if (!decodedToken.uid || decodedToken.signInProvider === "anonymous") {
     return res.status(403).json({ error: "匿名セッションからのアカウント連携はできません。Googleまたはメールで認証してください。" });
@@ -1857,7 +1855,7 @@ app.post("/api/account/migrate-private", async (req: any, res: any) => {
   try {
     decodedToken = await verifyFirebaseIdToken(authHeader.slice(7).trim(), "wasechat-c6d1f");
   } catch (authErr: any) {
-    return res.status(401).json({ error: authErr?.message || "認証トークンが無効です" });
+    return res.status(401).json({ error: "認証トークンが無効です" });
   }
   if (!decodedToken.uid || decodedToken.signInProvider === "anonymous") {
     return res.status(403).json({ error: "匿名セッションからはデータ移行を実行できません" });
