@@ -17,14 +17,14 @@
     "deploy:rules": "firebase deploy --only firestore:rules",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit && eslint ."
+    "lint": "tsc --noEmit && eslint .",
+    "test": "firebase emulators:exec --only firestore --project demo-wasechat-security-test \"jest src/firebase/firestore.rules.test.ts --runInBand\"",
+    "test:jest": "jest src/firebase/firestore.rules.test.ts --runInBand"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1179.0",
     "@noble/post-quantum": "^0.7.1",
     "@tailwindcss/vite": "^4.1.14",
-    "@types/compression": "^1.8.1",
-    "@types/qrcode": "^1.5.6",
     "@vitejs/plugin-react": "^5.0.4",
     "compression": "^1.8.2",
     "dotenv": "^17.2.3",
@@ -42,9 +42,11 @@
   "devDependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@firebase/rules-unit-testing": "^5.0.2",
+    "@types/compression": "^1.8.1",
     "@types/express": "^4.17.21",
     "@types/jest": "^30.0.0",
     "@types/node": "^22.14.0",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@types/web-push": "^3.6.4",
