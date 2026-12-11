@@ -15,6 +15,19 @@ const GoogleIcon = ({ size = 18 }: { size?: number }) => (
   </svg>
 );
 
+// Refs #25: first a11y step for the auth modals below. Escape closes the
+// dialog the same way its existing close button does; focus trapping and
+// a shared Modal component are intentionally left for a later step.
+const useEscapeToClose = (onClose: () => void) => {
+  React.useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+};
+
 const renderPolicyText = (text: string) => {
   return text.split('\n').map((line, idx) => {
     if (line.startsWith('【') || line.startsWith('第')) {
@@ -143,13 +156,14 @@ export const ResetPassModal: React.FC<ResetPassModalProps> = ({
   onClose,
 }) => {
   const getDocRef = (colName: string, docId: string) => fb.doc(fb.db, 'artifacts', appId, 'public', 'data', colName, docId);
+  useEscapeToClose(onClose);
 
   return (
     <div className="fixed inset-0 bg-black/90 backdrop-blur-sm flex items-center justify-center z-[500] p-4 animate-fadeIn">
-      <div className={`p-6 rounded-3xl w-full max-w-md shadow-2xl space-y-4 border ${styles.bgCard} ${styles.borderMain}`} style={customCardStyle}>
+      <div role="dialog" aria-modal="true" aria-label="パスワードの再設定" className={`p-6 rounded-3xl w-full max-w-md shadow-2xl space-y-4 border ${styles.bgCard} ${styles.borderMain}`} style={customCardStyle}>
         <div className={`flex justify-between items-center border-b pb-2 ${styles.borderMain}`}>
           <h3 className="font-black text-sm flex items-center gap-1.5"><Icon name="Key" /> パスワードの再設定</h3>
-          <button onClick={onClose} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"><Icon name="X" /></button>
+          <button type="button" aria-label="閉じる" onClick={onClose} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"><Icon name="X" /></button>
         </div>
 
         {uiError && <div className="p-3 bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400 rounded-xl text-[11px] font-bold">{uiError}</div>}
@@ -157,16 +171,16 @@ export const ResetPassModal: React.FC<ResetPassModalProps> = ({
         {isMasterKeyMode ? (
           <div className="space-y-3 animate-fadeIn">
             <div>
-              <label className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">復旧したいID</label>
-              <input className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`} value={resetPassId} onChange={(e) => setResetPassId(e.target.value)} placeholder="アカウントID" />
+              <label htmlFor="reset-pass-id" className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">復旧したいID</label>
+              <input id="reset-pass-id" className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`} value={resetPassId} onChange={(e) => setResetPassId(e.target.value)} placeholder="アカウントID" />
             </div>
             <div>
-              <label className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">マスターキー</label>
-              <input className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`} type="password" value={resetMasterKey} onChange={(e) => setResetMasterKey(e.target.value)} placeholder="管理者から発行されたキー" />
+              <label htmlFor="reset-pass-master-key" className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">マスターキー</label>
+              <input id="reset-pass-master-key" className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`} type="password" value={resetMasterKey} onChange={(e) => setResetMasterKey(e.target.value)} placeholder="管理者から発行されたキー" />
             </div>
             <div>
-              <label className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">新しいパスワード</label>
-              <input className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`} type="password" value={resetPassNewPass} onChange={(e) => setResetPassNewPass(e.target.value)} placeholder="新しいパスワード" />
+              <label htmlFor="reset-pass-new-password" className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">新しいパスワード</label>
+              <input id="reset-pass-new-password" className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`} type="password" value={resetPassNewPass} onChange={(e) => setResetPassNewPass(e.target.value)} placeholder="新しいパスワード" />
             </div>
             <button
               onClick={async () => {
@@ -228,7 +242,7 @@ export const ResetPassModal: React.FC<ResetPassModalProps> = ({
         ) : (
           <div className="space-y-3 animate-fadeIn">
             <div className="flex gap-2 items-end">
-              <div className="flex-1"><label className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">復旧したいID</label><input className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`} value={resetPassId} onChange={(e) => { setResetPassId(e.target.value); setSecretQuestionInput(''); }} placeholder="アカウントID" /></div>
+              <div className="flex-1"><label htmlFor="reset-pass-id" className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">復旧したいID</label><input id="reset-pass-id" className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`} value={resetPassId} onChange={(e) => { setResetPassId(e.target.value); setSecretQuestionInput(''); }} placeholder="アカウントID" /></div>
               <button onClick={async () => {
                 if (!resetPassId.trim()) return;
                 setIsPending(true); setUiError('');
@@ -258,13 +272,14 @@ export const ResetPassModal: React.FC<ResetPassModalProps> = ({
             {secretQuestionInput && (
               <div className="p-3 bg-purple-500/10 border border-purple-500/20 rounded-xl space-y-3 animate-fadeIn">
                 <div>
-                  <label className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">秘密の質問</label>
+                  <div className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">秘密の質問</div>
                   <div className="text-sm font-black text-purple-600 dark:text-purple-400 mb-2">{secretQuestionInput}</div>
                 </div>
                 <div>
-                  <label className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">秘密の回答</label>
+                  <label htmlFor="reset-pass-secret-answer" className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">秘密の回答</label>
                   <div className="relative flex items-center">
                     <input
+                      id="reset-pass-secret-answer"
                       className={`w-full p-2.5 pr-9 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`}
                       type={showResetPassAnswer ? 'text' : 'password'}
                       autoComplete="off"
@@ -283,8 +298,8 @@ export const ResetPassModal: React.FC<ResetPassModalProps> = ({
                   </div>
                 </div>
                 <div>
-                  <label className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">新しいパスワード</label>
-                  <input className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`} type="password" value={resetPassNewPass} onChange={(e) => setResetPassNewPass(e.target.value)} placeholder="新しいパスワード" />
+                  <label htmlFor="reset-pass-new-password" className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">新しいパスワード</label>
+                  <input id="reset-pass-new-password" className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`} type="password" value={resetPassNewPass} onChange={(e) => setResetPassNewPass(e.target.value)} placeholder="新しいパスワード" />
                 </div>
                 <button
                   onClick={async () => {
@@ -402,16 +417,19 @@ export const LinkAccountModal: React.FC<LinkAccountModalProps> = ({
 }) => {
   const authType = pendingAuthUser.providerData?.[0]?.providerId === 'google.com' ? 'Google' : 'メールアドレス';
   const identifier = pendingAuthUser.email || '認証済みアカウント';
+  useEscapeToClose(onClose);
 
   return (
     <div className="fixed inset-0 bg-black/90 backdrop-blur-sm flex items-center justify-center z-[500] p-4 animate-fadeIn">
-      <div className={`p-6 rounded-3xl w-full max-w-md shadow-2xl space-y-4 border ${styles.bgCard} ${styles.borderMain}`} style={customCardStyle}>
+      <div role="dialog" aria-modal="true" aria-label={`${authType}認証が完了しました`} className={`p-6 rounded-3xl w-full max-w-md shadow-2xl space-y-4 border ${styles.bgCard} ${styles.borderMain}`} style={customCardStyle}>
         <div className={`flex justify-between items-center border-b pb-3 ${styles.borderMain}`}>
           <h3 className="font-black text-sm flex items-center gap-2">
             <Icon name="ShieldCheck" className="text-emerald-500" />
             {authType}認証が完了しました
           </h3>
           <button
+            type="button"
+            aria-label="閉じる"
             onClick={onClose}
             className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"
           >
@@ -448,8 +466,9 @@ export const LinkAccountModal: React.FC<LinkAccountModalProps> = ({
         {transferMode === 'link' ? (
           <div className="space-y-3 pt-1">
             <div>
-              <label className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">これまでのWasechat ID</label>
+              <label htmlFor="link-account-transfer-id" className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">これまでのWasechat ID</label>
               <input
+                id="link-account-transfer-id"
                 className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`}
                 value={transferIdInput}
                 onChange={(e) => setTransferIdInput(e.target.value)}
@@ -470,8 +489,9 @@ export const LinkAccountModal: React.FC<LinkAccountModalProps> = ({
         ) : (
           <div className="space-y-3 pt-1">
             <div>
-              <label className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">新しいWasechat ID</label>
+              <label htmlFor="link-account-new-id" className="block text-[10px] font-black text-slate-600 dark:text-slate-400 mb-1.5 uppercase">新しいWasechat ID</label>
               <input
+                id="link-account-new-id"
                 className={`w-full p-2.5 ${styles.bgInput} rounded-xl outline-none text-xs font-bold`}
                 value={newWaseIdInput}
                 onChange={(e) => setNewWaseIdInput(e.target.value)}
