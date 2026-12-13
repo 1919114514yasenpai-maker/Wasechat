@@ -1,5 +1,5 @@
-const ASSETS_CACHE = 'wasechat-assets-v8';
-const SHELL_CACHE = 'wasechat-shell-v8';
+const ASSETS_CACHE = 'wasechat-assets-v9';
+const SHELL_CACHE = 'wasechat-shell-v9';
 const MAX_ASSETS_ENTRIES = 80;
 const SHELL_PRECACHE_URLS = ['/', '/beta.html', '/manifest.json', '/boot-head.js', '/boot-recover.js'];
 
@@ -113,7 +113,7 @@ self.addEventListener('fetch', (event) => {
           return (await networkPromise) || Response.error();
         }
 
-        const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(null), 2500));
+        const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(null), 5000));
         const winner = await Promise.race([networkPromise, timeoutPromise]);
         if (winner) return winner;
         return cached;

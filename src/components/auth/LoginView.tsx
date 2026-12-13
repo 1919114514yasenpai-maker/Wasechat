@@ -64,7 +64,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   modals,
 }) => {
   return (
-    <div className={`w-full h-full ${styles.bgMain} flex flex-col items-center justify-center p-3 overflow-y-auto animate-fadeIn relative`}>
+    <div className={`w-full h-full ${styles.bgMain} flex flex-col items-center p-3 overflow-y-auto animate-fadeIn relative`}>
       <button
         onClick={toggleTheme}
         className={`absolute pwa-top-offset right-3 p-2 rounded-full border transition z-50 ${
@@ -79,7 +79,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       <div
         className={`w-full max-w-[420px] ${
           theme === 'dark' ? 'bg-[#101622] text-white border-none' : 'bg-white border text-slate-800'
-        } p-6 rounded-3xl shadow-2xl my-auto`}
+        } p-6 rounded-3xl shadow-2xl mt-auto shrink-0`}
       >
         <div className="flex items-center gap-2.5 mb-3">
           <span className="p-1.5 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-lg text-white shadow shrink-0">
@@ -327,7 +327,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
       <section
         aria-label="Wasechatの特徴"
-        className={`w-full max-w-[420px] mt-3 px-4 py-3 rounded-2xl text-[11px] leading-relaxed ${
+        className={`w-full max-w-[420px] mt-3 mb-auto shrink-0 px-4 py-3 rounded-2xl text-[11px] leading-relaxed ${
           theme === 'dark' ? 'bg-[#101622]/75 text-slate-300' : 'bg-white/85 text-slate-600 border border-slate-200/80'
         }`}
       >

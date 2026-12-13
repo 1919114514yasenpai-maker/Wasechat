@@ -1,6 +1,9 @@
 (function () {
   var recoveredKey = 'wasechat_boot_recovered';
-  async function repairAndReload(forceUi) {
+  var repairing = false;
+  async function repairAndReload(forceUi, unregisterSw) {
+    if (repairing && !forceUi) return;
+    repairing = true;
     try {
       if ('caches' in window) {
         var keys = await window.caches.keys();
@@ -16,7 +19,7 @@
         var regs = await navigator.serviceWorker.getRegistrations();
         await Promise.all(
           regs.map(function (r) {
-            return r.update().catch(function () {});
+            return (unregisterSw ? r.unregister() : r.update()).catch(function () {});
           })
         );
       }
@@ -32,6 +35,7 @@
     }
     var box = document.getElementById('boot-recover-box');
     if (box) box.style.display = 'block';
+    repairing = false;
   }
 
   window.addEventListener(
@@ -41,7 +45,7 @@
       if (t && (t.tagName === 'SCRIPT' || t.tagName === 'LINK')) {
         var src = t.src || t.href || '';
         if (src.indexOf('/assets/') !== -1 || src.indexOf('/src/') !== -1) {
-          repairAndReload(false);
+          repairAndReload(false, true);
         }
       }
     },
@@ -50,20 +54,21 @@
 
   setTimeout(function () {
     if (document.querySelector('#root .boot-splash')) {
-      repairAndReload(false);
+      var box = document.getElementById('boot-recover-box');
+      if (box) box.style.display = 'block';
     } else {
       try {
         sessionStorage.removeItem(recoveredKey);
       } catch (e) {}
     }
-  }, 7000);
+  }, 12000);
 
   document.addEventListener('click', function (ev) {
     if (ev.target && ev.target.id === 'boot-recover-btn') {
       try {
         sessionStorage.removeItem(recoveredKey);
       } catch (e) {}
-      repairAndReload(true).then(function () {
+      repairAndReload(true, true).then(function () {
         window.location.reload();
       });
     }

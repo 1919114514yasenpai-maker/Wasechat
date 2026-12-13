@@ -376,7 +376,12 @@ export default function App() {
       setGlobalError(sMsg);
     };
 
-    const errorListener = (e: ErrorEvent) => {
+    const errorListener = (e: Event) => {
+      // Resource load failures (<img onerror>, blocked <script> like reCAPTCHA/AdGuard, <link>, <video>)
+      // dispatch plain Events in capture phase with target !== window and must not crash the entire app.
+      if (!(e instanceof ErrorEvent) || (e.target && e.target !== window)) {
+        return;
+      }
       const msg = e.message || "";
       const filename = e.filename || "";
       const sMsg = String(msg);
@@ -2171,11 +2176,21 @@ export default function App() {
           } 
           else { 
             setCurrentUser(null);
+            setFirebaseStatus("ready");
+            // Avoid calling signInAnonymously automatically for logged-out visitors / crawlers
+            // (prevents unnecessary 401/403 App Check rejections on initial load and Googlebot).
+            // Only attempt anonymous bridge when a cached legacy loginUser session needs it.
+            let hasCachedSession = false;
             try {
-              await fb.signAnon(fb.auth);
-            } catch (anonErr: any) {
-              console.warn("Anonymous auth skipped/failed:", anonErr?.code || anonErr?.message || anonErr);
-              setFirebaseStatus("ready");
+              const rawCached = safeStorage.getItem('wase_login_user');
+              hasCachedSession = Boolean(rawCached && unsealLocalJson(rawCached).valid);
+            } catch {}
+            if (hasCachedSession) {
+              try {
+                await fb.signAnon(fb.auth);
+              } catch (anonErr: any) {
+                console.warn("Anonymous auth skipped/failed:", anonErr?.code || anonErr?.message || anonErr);
+              }
             }
           }
         });

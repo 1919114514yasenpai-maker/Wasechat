@@ -904,9 +904,6 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
     p.setMentionContext(null);
     p.prevInboxIdsRef.current = null;
     p.showToast('ログアウトしました');
-    try {
-      await fb.signAnon(fb.auth);
-    } catch {}
   };
 
   return {
