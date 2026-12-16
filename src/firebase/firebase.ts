@@ -17,23 +17,34 @@ import {
 } from "firebase/auth";
 import { initializeAppCheck, ReCaptchaEnterpriseProvider, getToken, type AppCheck } from "firebase/app-check";
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, addDoc, getDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, limit, limitToLast, documentId, getDocFromServer, increment, where, getDocs, deleteField, arrayUnion, runTransaction, serverTimestamp, writeBatch } from "firebase/firestore";
+import appletConfig from "../../firebase-applet-config.json";
+
+const env = (typeof import.meta !== "undefined" ? (import.meta as any).env : undefined) || {};
+
+const isWasechatFirebaseHost =
+  typeof window !== "undefined" &&
+  /^(wasechat-c6d1f\.web\.app|wasechat-c6d1f\.firebaseapp\.com)$/i.test(window.location.hostname);
 
 const firebaseConfig = {
-  apiKey: (import.meta as any).env?.VITE_FIREBASE_API_KEY || "AIzaSyCK8yqjpDPz1J-yRusOWTNOy9Ve9NFj8uI",
-  authDomain: (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN || "wasechat-c6d1f.firebaseapp.com",
-  databaseURL: (import.meta as any).env?.VITE_FIREBASE_DATABASE_URL || "https://wasechat-c6d1f-default-rtdb.asia-southeast1.firebasedatabase.app",
-  projectId: (import.meta as any).env?.VITE_FIREBASE_PROJECT_ID || "wasechat-c6d1f",
-  storageBucket: (import.meta as any).env?.VITE_FIREBASE_STORAGE_BUCKET || "wasechat-c6d1f.firebasestorage.app",
-  messagingSenderId: (import.meta as any).env?.VITE_FIREBASE_MESSAGING_SENDER_ID || "492649860873",
-  appId: (import.meta as any).env?.VITE_FIREBASE_APP_ID || "1:492649860873:web:9ff9ff0b50d6f5365e8dd8",
-  measurementId: (import.meta as any).env?.VITE_FIREBASE_MEASUREMENT_ID || "G-DFN78CVS74",
+  apiKey: env.VITE_FIREBASE_API_KEY || appletConfig.apiKey,
+  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || appletConfig.authDomain,
+  databaseURL: env.VITE_FIREBASE_DATABASE_URL || "https://wasechat-c6d1f-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: env.VITE_FIREBASE_PROJECT_ID || appletConfig.projectId,
+  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || appletConfig.storageBucket,
+  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || appletConfig.messagingSenderId,
+  appId: env.VITE_FIREBASE_APP_ID || appletConfig.appId,
+  measurementId: env.VITE_FIREBASE_MEASUREMENT_ID || appletConfig.measurementId || "G-DFN78CVS74",
 };
+
+const rawDbId = env.VITE_FIREBASE_DATABASE_ID || appletConfig.firestoreDatabaseId;
+const targetDatabaseId = !rawDbId || rawDbId === "default" || rawDbId === "(default)" ? "(default)" : rawDbId;
 
 export const app = initializeApp(firebaseConfig);
 
 const APP_CHECK_SITE_KEY =
-  (typeof import.meta !== "undefined" && (import.meta as any).env?.VITE_FIREBASE_APP_CHECK_SITE_KEY) ||
-  "6LekozQuAAAAAOz7z7fPltG3gqu_alxURko_-E1d";
+  env.VITE_FIREBASE_APP_CHECK_SITE_KEY ||
+  appletConfig.recaptchaSiteKey ||
+  (isWasechatFirebaseHost ? "6LekozQuAAAAAOz7z7fPltG3gqu_alxURko_-E1d" : "");
 
 export const appCheck: AppCheck | null = (() => {
   if (typeof window === "undefined" || !APP_CHECK_SITE_KEY) return null;
@@ -69,14 +80,22 @@ export const auth = getAuth(app);
 
 export const db = (() => {
   try {
-    return initializeFirestore(app, {
-      experimentalForceLongPolling: true,
-      localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
-    });
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+      },
+      targetDatabaseId
+    );
   } catch {
-    return initializeFirestore(app, {
-      experimentalForceLongPolling: true,
-    });
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+      },
+      targetDatabaseId
+    );
   }
 })();
 
@@ -88,7 +107,14 @@ export async function testConnection(): Promise<{ ok: boolean; latencyMs: number
     const ended = typeof performance !== 'undefined' ? performance.now() : Date.now();
     return { ok: true, latencyMs: Math.max(1, Math.round(ended - started)) };
   } catch (error) {
-    const isOffline = error instanceof Error && error.message.includes('the client is offline');
+    const errCode = typeof error === 'object' && error !== null && 'code' in error ? String((error as any).code) : '';
+    const errMsg = error instanceof Error ? error.message : String(error);
+    const isOffline = errMsg.includes('the client is offline') || errCode === 'unavailable';
+    if (!isOffline && errCode === 'permission-denied') {
+      // Server responded cleanly (reachability verified even on older (default) rule sets)
+      const ended = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      return { ok: true, latencyMs: Math.max(1, Math.round(ended - started)) };
+    }
     if (isOffline) {
       console.warn("Firestore client is currently operating in offline-cached mode.");
     }

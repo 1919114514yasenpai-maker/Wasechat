@@ -700,6 +700,11 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     // 3. APP DATA MATCH BLOCKS
     // -------------------------------------------------------------------------
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow write: if false;
+    }
+
     match /artifacts/{appId}/public/data {
 
       // -- USERS --

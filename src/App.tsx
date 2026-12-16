@@ -2213,6 +2213,25 @@ export default function App() {
     };
   }, []);
 
+  // Passkey や既存ログインセッションがあるにもかかわらず Firebase Auth が未接続のままになると
+  // isDbReady が false のまま停止しチャットが読み込まれないため、匿名セッションで自動接続する
+  useEffect(() => {
+    if (!loginUser?.id || currentUser || fb.auth.currentUser) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      if (cancelled || fb.auth.currentUser) return;
+      try {
+        await fb.signAnon(fb.auth);
+      } catch (anonErr: any) {
+        console.warn("Session Firebase auth bridge failed:", anonErr?.code || anonErr?.message || anonErr);
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [loginUser?.id, currentUser]);
+
   useEffect(() => {
     if (isSettingsOpen) {
       setSettingsLinkError('');
@@ -3301,30 +3320,70 @@ export default function App() {
     setIsSearchingOlderMessages(true);
     try {
       const isDmRoom = room.startsWith('dm_');
-      const q = isDmRoom
-        ? fb.query(
-            getColRef('messages'),
-            fb.where('participantUids', 'array-contains', currentUser.uid),
-            fb.orderBy(fb.documentId()),
-            fb.limitToLast(400)
-          )
-        : fb.query(
-            getColRef('messages'),
-            fb.where('roomId', '==', room),
-            fb.orderBy(fb.documentId()),
-            fb.limitToLast(250)
+      const runDmQuery = async () => {
+        try {
+          return await fb.getDocs(
+            fb.query(
+              getColRef('messages'),
+              fb.where('roomId', '==', room),
+              fb.where('participantUids', 'array-contains', currentUser.uid),
+              fb.orderBy('time', 'desc'),
+              fb.limit(400)
+            )
           );
-      let snap: any;
-      try {
-        snap = await fb.getDocs(q);
-      } catch (primaryErr) {
-        console.warn('Load older room messages primary query failed, retrying without orderBy:', primaryErr);
-        snap = await fb.getDocs(
-          isDmRoom
-            ? fb.query(getColRef('messages'), fb.where('participantUids', 'array-contains', currentUser.uid), fb.limit(400))
-            : fb.query(getColRef('messages'), fb.where('roomId', '==', room), fb.limit(250))
-        );
-      }
+        } catch (err1) {
+          console.warn('Load older DM primary query failed, retrying documentId order:', err1);
+          try {
+            return await fb.getDocs(
+              fb.query(
+                getColRef('messages'),
+                fb.where('participantUids', 'array-contains', currentUser.uid),
+                fb.orderBy(fb.documentId()),
+                fb.limitToLast(400)
+              )
+            );
+          } catch (err2) {
+            console.warn('Load older DM documentId query failed, retrying unordered fallback:', err2);
+            return await fb.getDocs(
+              fb.query(
+                getColRef('messages'),
+                fb.where('participantUids', 'array-contains', currentUser.uid),
+                fb.limit(400)
+              )
+            );
+          }
+        }
+      };
+      const runRoomQuery = async () => {
+        try {
+          return await fb.getDocs(
+            fb.query(
+              getColRef('messages'),
+              fb.where('roomId', '==', room),
+              fb.orderBy('time', 'desc'),
+              fb.limit(250)
+            )
+          );
+        } catch (err1) {
+          console.warn('Load older room time query failed, retrying documentId order:', err1);
+          try {
+            return await fb.getDocs(
+              fb.query(
+                getColRef('messages'),
+                fb.where('roomId', '==', room),
+                fb.orderBy(fb.documentId()),
+                fb.limitToLast(250)
+              )
+            );
+          } catch (err2) {
+            console.warn('Load older room documentId query failed, retrying unordered fallback:', err2);
+            return await fb.getDocs(
+              fb.query(getColRef('messages'), fb.where('roomId', '==', room), fb.limit(250))
+            );
+          }
+        }
+      };
+      const snap = isDmRoom ? await runDmQuery() : await runRoomQuery();
       const list: any[] = [];
       snap.forEach((d: any) => {
         const data = d.data();
@@ -7934,7 +7993,36 @@ export default function App() {
                 setAdminTermsInput={setAdminTermsInput}
                 adminPrivacyInput={adminPrivacyInput}
                 setAdminPrivacyInput={setAdminPrivacyInput}
-                onOpenAdminChat={() => {
+                onOpenAdminChat={async () => {
+                  try {
+                    const readyUid = ensureUidOwnershipForWrite('運営内部チャット');
+                    if (readyUid && loginUser?.id) {
+                      const roomRef = getDocRef('rooms', 'pri_admin_chat');
+                      const roomSnap = await fb.getDoc(roomRef).catch(() => null);
+                      if (!roomSnap || !roomSnap.exists()) {
+                        await fb.setDoc(roomRef, {
+                          id: 'pri_admin_chat',
+                          name: '運営内部チャット',
+                          isPrivate: true,
+                          creator: loginUser.id,
+                          members: [loginUser.id],
+                          memberUids: [readyUid],
+                          time: Date.now(),
+                        });
+                      } else {
+                        const existingMembers: string[] = Array.isArray(roomSnap.data()?.members) ? roomSnap.data().members : [];
+                        const existingUids: string[] = Array.isArray(roomSnap.data()?.memberUids) ? roomSnap.data().memberUids : [];
+                        if (!existingMembers.includes(loginUser.id) || !existingUids.includes(readyUid)) {
+                          await fb.upd(roomRef, {
+                            members: fb.arrayUnion(loginUser.id),
+                            memberUids: fb.arrayUnion(readyUid),
+                          });
+                        }
+                      }
+                    }
+                  } catch (adminChatErr) {
+                    console.warn('Admin chat room init warning:', adminChatErr);
+                  }
                   setRoom('pri_admin_chat');
                   showToast("内部チャット（#pri_admin_chat）に入室しました！");
                 }}

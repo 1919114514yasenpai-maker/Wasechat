@@ -1159,7 +1159,8 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     const isFullPublicSync = p.room === 'public';
     const countLimit = isFullPublicSync ? (p.lowDataMode ? 25 : 50) : 3;
     let active = true;
-    let unsubFallback: (() => void) | undefined;
+    let unsubFallback1: (() => void) | undefined;
+    let unsubFallback2: (() => void) | undefined;
 
     const applyPublicSnap = (snap: any, replaceRoomSlice: boolean) => {
       const list: any[] = [];
@@ -1174,8 +1175,10 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
       snap.forEach((doc: any) => {
         if (!localDeleted.includes(doc.id)) list.push({ id: doc.id, ...doc.data() });
       });
+      const isEmptyCache = Boolean(snap.metadata?.fromCache && list.length === 0);
+      const shouldReplace = replaceRoomSlice && !isEmptyCache;
       p.setAllMessages((prev) => {
-        const merged = replaceRoomSlice
+        const merged = shouldReplace
           ? [...list, ...prev.filter((m) => m.roomId !== 'public')]
           : [...prev, ...list];
         const unique = Array.from(new Map(merged.map((item) => [item.id, item])).values());
@@ -1187,26 +1190,42 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     const mQ = fb.query(
       getColRef('messages'),
       fb.where('roomId', '==', 'public'),
-      fb.orderBy(fb.documentId()),
-      fb.limitToLast(countLimit)
+      fb.orderBy('time', 'desc'),
+      fb.limit(countLimit)
     );
     const uPublic = fb.onSnap(
       mQ,
       (snap: any) => applyPublicSnap(snap, isFullPublicSync),
       (err: any) => {
-        console.warn('Public messages sub warning:', err);
-        if (!active || unsubFallback) return;
+        console.warn('Public messages time sub warning, trying documentId fallback:', err);
+        if (!active || unsubFallback1) return;
         try {
-          const fallbackQ = fb.query(
+          const fallbackQ1 = fb.query(
             getColRef('messages'),
             fb.where('roomId', '==', 'public'),
-            fb.limit(200)
+            fb.orderBy(fb.documentId()),
+            fb.limitToLast(countLimit)
           );
-          unsubFallback = fb.onSnap(
-            fallbackQ,
-            (snap: any) => applyPublicSnap(snap, false),
-            (fbErr: any) => {
-              console.warn('Public messages fallback sub error:', fbErr);
+          unsubFallback1 = fb.onSnap(
+            fallbackQ1,
+            (snap: any) => applyPublicSnap(snap, isFullPublicSync),
+            (fbErr1: any) => {
+              console.warn('Public messages documentId fallback warning, trying unordered fallback:', fbErr1);
+              if (!active || unsubFallback2) return;
+              try {
+                const fallbackQ2 = fb.query(
+                  getColRef('messages'),
+                  fb.where('roomId', '==', 'public'),
+                  fb.limit(500)
+                );
+                unsubFallback2 = fb.onSnap(
+                  fallbackQ2,
+                  (snap: any) => applyPublicSnap(snap, false),
+                  (fbErr2: any) => {
+                    console.warn('Public messages fallback sub error:', fbErr2);
+                  }
+                );
+              } catch {}
             }
           );
         } catch {}
@@ -1215,7 +1234,8 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     return () => {
       active = false;
       uPublic();
-      unsubFallback?.();
+      unsubFallback1?.();
+      unsubFallback2?.();
     };
   }, [p.isDbReady, p.currentUser, p.room, p.lowDataMode]);
 
@@ -1619,14 +1639,18 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     if (p.room.startsWith('dm_')) return;
 
     let active = true;
-    let unsubFallback: (() => void) | undefined;
+    let unsubFallback1: (() => void) | undefined;
+    let unsubFallback2: (() => void) | undefined;
     const targetRoom = p.room;
+    const roomLimit = p.lowDataMode ? 25 : 65;
 
     const applyRoomSnap = (snap: any, replaceSlice: boolean) => {
       const list: any[] = [];
       snap.forEach((doc: any) => list.push({ id: doc.id, ...doc.data() }));
+      const isEmptyCache = Boolean(snap.metadata?.fromCache && list.length === 0);
+      const shouldReplace = replaceSlice && !isEmptyCache;
       p.setAllMessages((prev) => {
-        const merged = replaceSlice ? [...list, ...prev.filter((m) => m.roomId !== targetRoom)] : [...prev, ...list];
+        const merged = shouldReplace ? [...list, ...prev.filter((m) => m.roomId !== targetRoom)] : [...prev, ...list];
         const unique = Array.from(new Map(merged.map((item) => [item.id, item])).values());
         persistMessagesLight(unique, safeStorage);
         return unique;
@@ -1636,32 +1660,48 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     const q = fb.query(
       getColRef('messages'),
       fb.where('roomId', '==', targetRoom),
-      fb.orderBy(fb.documentId()),
-      fb.limitToLast(p.lowDataMode ? 25 : 65)
+      fb.orderBy('time', 'desc'),
+      fb.limit(roomLimit)
     );
 
     const unsub = fb.onSnap(
       q,
       (snap: any) => applyRoomSnap(snap, true),
       (err: any) => {
-        console.warn('Room messages sub error:', targetRoom, err);
-        if (!active || unsubFallback) return;
+        console.warn('Room messages time sub warning, trying documentId fallback:', targetRoom, err);
+        if (!active || unsubFallback1) return;
         try {
-          const fallbackQ = fb.query(
+          const fallbackQ1 = fb.query(
             getColRef('messages'),
             fb.where('roomId', '==', targetRoom),
-            fb.limit(200)
+            fb.orderBy(fb.documentId()),
+            fb.limitToLast(roomLimit)
           );
-          unsubFallback = fb.onSnap(
-            fallbackQ,
-            (snap: any) => applyRoomSnap(snap, false),
-            (fbErr: any) => {
-              console.warn('Room messages fallback sub error:', targetRoom, fbErr);
-              const now = Date.now();
-              if (now - dmSubErrorToastAtRef.current > 60000) {
-                dmSubErrorToastAtRef.current = now;
-                p.showToast('⚠️ ルームのメッセージ読み込みに失敗しました');
-              }
+          unsubFallback1 = fb.onSnap(
+            fallbackQ1,
+            (snap: any) => applyRoomSnap(snap, true),
+            (fbErr1: any) => {
+              console.warn('Room messages documentId fallback warning, trying unordered fallback:', targetRoom, fbErr1);
+              if (!active || unsubFallback2) return;
+              try {
+                const fallbackQ2 = fb.query(
+                  getColRef('messages'),
+                  fb.where('roomId', '==', targetRoom),
+                  fb.limit(500)
+                );
+                unsubFallback2 = fb.onSnap(
+                  fallbackQ2,
+                  (snap: any) => applyRoomSnap(snap, false),
+                  (fbErr2: any) => {
+                    console.warn('Room messages fallback sub error:', targetRoom, fbErr2);
+                    const now = Date.now();
+                    if (now - dmSubErrorToastAtRef.current > 60000) {
+                      dmSubErrorToastAtRef.current = now;
+                      p.showToast('⚠️ ルームのメッセージ読み込みに失敗しました');
+                    }
+                  }
+                );
+              } catch {}
             }
           );
         } catch {}
@@ -1671,20 +1711,114 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     return () => {
       active = false;
       unsub();
-      unsubFallback?.();
+      unsubFallback1?.();
+      unsubFallback2?.();
     };
   }, [p.isDbReady, p.currentUser, p.loginUser?.id, p.room, p.lowDataMode]);
 
-  // DM購読
+  // アクティブDMルーム専用のメッセージ購読（他DM・プライベートルームの件数による押し出しを防止）
+  useEffect(() => {
+    if (!p.isDbReady || !p.currentUser || !p.loginUser || !p.room.startsWith('dm_')) return;
+    const uid = fb.auth.currentUser?.uid || p.currentUser?.uid || '';
+    if (!uid) return;
+
+    const targetDmRoom = p.room;
+    const dmRoomLimit = p.lowDataMode ? 40 : 80;
+    let active = true;
+    let unsubFallback1: (() => void) | undefined;
+    let unsubFallback2: (() => void) | undefined;
+
+    const applyActiveDmSnap = (snap: any, replaceSlice: boolean) => {
+      const list: any[] = [];
+      snap.forEach((doc: any) => {
+        const data = doc.data();
+        if (data?.roomId === targetDmRoom) {
+          list.push({ id: doc.id, ...data });
+        }
+      });
+      const isEmptyCache = Boolean(snap.metadata?.fromCache && list.length === 0);
+      const shouldReplace = replaceSlice && !isEmptyCache;
+      p.setAllMessages((prev) => {
+        const merged = shouldReplace
+          ? [...list, ...prev.filter((m) => m.roomId !== targetDmRoom)]
+          : [...prev, ...list];
+        const unique = Array.from(new Map(merged.map((item) => [item.id, item])).values());
+        persistMessagesLight(unique, safeStorage);
+        return unique;
+      });
+    };
+
+    const primaryQ = fb.query(
+      getColRef('messages'),
+      fb.where('roomId', '==', targetDmRoom),
+      fb.where('participantUids', 'array-contains', uid),
+      fb.orderBy('time', 'desc'),
+      fb.limit(dmRoomLimit)
+    );
+
+    const unsub = fb.onSnap(
+      primaryQ,
+      (snap: any) => applyActiveDmSnap(snap, true),
+      (err: any) => {
+        console.warn('Active DM time sub warning, trying documentId fallback:', targetDmRoom, err);
+        if (!active || unsubFallback1) return;
+        try {
+          const fallbackQ1 = fb.query(
+            getColRef('messages'),
+            fb.where('participantUids', 'array-contains', uid),
+            fb.orderBy(fb.documentId()),
+            fb.limitToLast(250)
+          );
+          unsubFallback1 = fb.onSnap(
+            fallbackQ1,
+            (snap: any) => applyActiveDmSnap(snap, false),
+            (fbErr1: any) => {
+              console.warn('Active DM documentId fallback warning, trying unordered fallback:', targetDmRoom, fbErr1);
+              if (!active || unsubFallback2) return;
+              try {
+                const fallbackQ2 = fb.query(
+                  getColRef('messages'),
+                  fb.where('participantUids', 'array-contains', uid),
+                  fb.limit(500)
+                );
+                unsubFallback2 = fb.onSnap(
+                  fallbackQ2,
+                  (snap: any) => applyActiveDmSnap(snap, false),
+                  (fbErr2: any) => {
+                    console.warn('Active DM fallback sub error:', targetDmRoom, fbErr2);
+                    const now = Date.now();
+                    if (now - dmSubErrorToastAtRef.current > 60000) {
+                      dmSubErrorToastAtRef.current = now;
+                      p.showToast('⚠️ DMの読み込みに失敗しました。権限またはネットワークを確認してください');
+                    }
+                  }
+                );
+              } catch {}
+            }
+          );
+        } catch {}
+      }
+    );
+
+    return () => {
+      active = false;
+      unsub();
+      unsubFallback1?.();
+      unsubFallback2?.();
+    };
+  }, [p.isDbReady, p.currentUser?.uid, p.loginUser?.id, p.room, p.lowDataMode]);
+
+  // DM購読（未読バッジ・トークハブプレビュー用の横断購読）
   useEffect(() => {
     if (!p.isDbReady || !p.currentUser || !p.loginUser || (!p.bootTier2Ready && !p.room.startsWith('dm_'))) return;
     const uid = fb.auth.currentUser?.uid || p.currentUser?.uid || '';
     if (!uid) return;
-    const dmLimit = p.room.startsWith('dm_') ? (p.lowDataMode ? 30 : 60) : p.lowDataMode ? 10 : 25;
+    const dmLimit = p.room.startsWith('dm_') ? (p.lowDataMode ? 30 : 60) : p.lowDataMode ? 15 : 40;
 
     let active = true;
     let unsubPart: (() => void) | undefined;
-    let unsubFallback: (() => void) | undefined;
+    let unsubFallback1: (() => void) | undefined;
+    let unsubFallback2: (() => void) | undefined;
     const seenDmIds = new Set<string>();
     const applySnap = (snap: any) => {
       const list: any[] = [];
@@ -1704,7 +1838,10 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
       seenDmIds.clear();
       nextIds.forEach((id) => seenDmIds.add(id));
       p.setAllMessages((prev) => {
-        const retained = vanishedIds.size > 0 ? prev.filter((item) => !vanishedIds.has(item.id)) : prev;
+        const retained =
+          vanishedIds.size > 0
+            ? prev.filter((item) => !vanishedIds.has(item.id) || (p.room.startsWith('dm_') && item.roomId === p.room))
+            : prev;
         const map = new Map(retained.map((item) => [item.id, item]));
         list.forEach((item) => map.set(item.id, item));
         const unique = Array.from(map.values());
@@ -1724,20 +1861,34 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
       const dmPartQ = fb.query(
         getColRef('messages'),
         fb.where('participantUids', 'array-contains', uid),
-        fb.orderBy(fb.documentId()),
-        fb.limitToLast(dmLimit)
+        fb.orderBy('time', 'desc'),
+        fb.limit(dmLimit)
       );
       unsubPart = fb.onSnap(dmPartQ, applySnap, (err: any) => {
-        console.warn('DM participantUids primary sub error:', err);
-        if (!active || unsubFallback) return;
+        console.warn('DM participantUids time sub warning, trying documentId fallback:', err);
+        if (!active || unsubFallback1) return;
         try {
-          const fallbackQ = fb.query(
+          const fallbackQ1 = fb.query(
             getColRef('messages'),
             fb.where('participantUids', 'array-contains', uid),
-            fb.limit(400)
+            fb.orderBy(fb.documentId()),
+            fb.limitToLast(dmLimit)
           );
-          unsubFallback = fb.onSnap(fallbackQ, applySnap, (fallbackErr: any) => {
-            notifyDmSubError(fallbackErr);
+          unsubFallback1 = fb.onSnap(fallbackQ1, applySnap, (fallbackErr1: any) => {
+            console.warn('DM participantUids documentId fallback warning, trying unordered fallback:', fallbackErr1);
+            if (!active || unsubFallback2) return;
+            try {
+              const fallbackQ2 = fb.query(
+                getColRef('messages'),
+                fb.where('participantUids', 'array-contains', uid),
+                fb.limit(500)
+              );
+              unsubFallback2 = fb.onSnap(fallbackQ2, applySnap, (fallbackErr2: any) => {
+                notifyDmSubError(fallbackErr2);
+              });
+            } catch {
+              notifyDmSubError(fallbackErr1);
+            }
           });
         } catch {
           notifyDmSubError(err);
@@ -1746,7 +1897,8 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
       return () => {
         active = false;
         unsubPart?.();
-        unsubFallback?.();
+        unsubFallback1?.();
+        unsubFallback2?.();
       };
     } catch {
       return undefined;
@@ -1774,11 +1926,15 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
       const snaps = await Promise.all(
         targetRoomIds.map((rId) =>
           fb
-            .getDocs(fb.query(getColRef('messages'), fb.where('roomId', '==', rId), fb.orderBy(fb.documentId()), fb.limitToLast(1)))
+            .getDocs(fb.query(getColRef('messages'), fb.where('roomId', '==', rId), fb.orderBy('time', 'desc'), fb.limit(1)))
             .catch(() =>
               fb
-                .getDocs(fb.query(getColRef('messages'), fb.where('roomId', '==', rId), fb.limit(20)))
-                .catch(() => null)
+                .getDocs(fb.query(getColRef('messages'), fb.where('roomId', '==', rId), fb.orderBy(fb.documentId()), fb.limitToLast(1)))
+                .catch(() =>
+                  fb
+                    .getDocs(fb.query(getColRef('messages'), fb.where('roomId', '==', rId), fb.limit(20)))
+                    .catch(() => null)
+                )
             )
         )
       );
