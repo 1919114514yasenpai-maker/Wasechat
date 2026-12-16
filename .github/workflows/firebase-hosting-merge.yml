@@ -40,6 +40,7 @@ jobs:
         env:
           VITE_CLOUDFLARE_PASSKEY_URL: ${{ vars.VITE_CLOUDFLARE_PASSKEY_URL || secrets.VITE_CLOUDFLARE_PASSKEY_URL || '' }}
           VITE_CLOUDFLARE_VIDEO_URL: ${{ vars.VITE_CLOUDFLARE_VIDEO_URL || secrets.VITE_CLOUDFLARE_VIDEO_URL || '' }}
+          VITE_FIREBASE_DATABASE_ID: ${{ vars.VITE_FIREBASE_DATABASE_ID || '(default)' }}
 
       - name: Verify Firebase Credentials
         run: |

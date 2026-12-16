@@ -1,11 +1,23 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  let appletConfig: Record<string, unknown> = {};
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      appletConfig = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+    }
+  } catch {}
+
   return {
     plugins: [react(), tailwindcss()],
+    define: {
+      __FIREBASE_APPLET_CONFIG__: JSON.stringify(appletConfig),
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

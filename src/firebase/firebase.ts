@@ -17,7 +17,13 @@ import {
 } from "firebase/auth";
 import { initializeAppCheck, ReCaptchaEnterpriseProvider, getToken, type AppCheck } from "firebase/app-check";
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, addDoc, getDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, limit, limitToLast, documentId, getDocFromServer, increment, where, getDocs, deleteField, arrayUnion, runTransaction, serverTimestamp, writeBatch } from "firebase/firestore";
-import appletConfig from "../../firebase-applet-config.json";
+
+declare const __FIREBASE_APPLET_CONFIG__: Record<string, string> | undefined;
+
+const appletConfig: Record<string, string> =
+  typeof __FIREBASE_APPLET_CONFIG__ !== "undefined" && __FIREBASE_APPLET_CONFIG__
+    ? __FIREBASE_APPLET_CONFIG__
+    : {};
 
 const env = (typeof import.meta !== "undefined" ? (import.meta as any).env : undefined) || {};
 
@@ -26,13 +32,13 @@ const isWasechatFirebaseHost =
   /^(wasechat-c6d1f\.web\.app|wasechat-c6d1f\.firebaseapp\.com)$/i.test(window.location.hostname);
 
 const firebaseConfig = {
-  apiKey: env.VITE_FIREBASE_API_KEY || appletConfig.apiKey,
-  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || appletConfig.authDomain,
+  apiKey: env.VITE_FIREBASE_API_KEY || appletConfig.apiKey || "AIzaSyCK8yqjpDPz1J-yRusOWTNOy9Ve9NFj8uI",
+  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || appletConfig.authDomain || "wasechat-c6d1f.firebaseapp.com",
   databaseURL: env.VITE_FIREBASE_DATABASE_URL || "https://wasechat-c6d1f-default-rtdb.asia-southeast1.firebasedatabase.app",
-  projectId: env.VITE_FIREBASE_PROJECT_ID || appletConfig.projectId,
-  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || appletConfig.storageBucket,
-  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || appletConfig.messagingSenderId,
-  appId: env.VITE_FIREBASE_APP_ID || appletConfig.appId,
+  projectId: env.VITE_FIREBASE_PROJECT_ID || appletConfig.projectId || "wasechat-c6d1f",
+  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || appletConfig.storageBucket || "wasechat-c6d1f.firebasestorage.app",
+  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || appletConfig.messagingSenderId || "492649860873",
+  appId: env.VITE_FIREBASE_APP_ID || appletConfig.appId || "1:492649860873:web:9ff9ff0b50d6f5365e8dd8",
   measurementId: env.VITE_FIREBASE_MEASUREMENT_ID || appletConfig.measurementId || "G-DFN78CVS74",
 };
 
