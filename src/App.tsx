@@ -17,6 +17,7 @@ import { useE2eeSync } from './hooks/useE2eeSync';
 import { usePushNotifications } from './hooks/usePushNotifications';
 import { useAuthHandlers } from './hooks/useAuthHandlers';
 import { useCreatorEconomy } from './hooks/useCreatorEconomy';
+import { useGlobalErrorHandlers } from './hooks/useGlobalErrorHandlers';
 import {
   QA_QUESTION_DOC_PREFIX,
   formatQaBugPayload,
@@ -349,97 +350,7 @@ export default function App() {
     }
   }, [loginUser, activeCustomTheme]);
 
-  const [globalError, setGlobalError] = useState("");
-  useEffect(() => {
-    const handleGlobalError = (msg: any) => {
-      const sMsg = String(msg);
-      // Storage quota limit is normal, just warning is fine
-      if (sMsg.includes("QuotaExceededError") || sMsg.includes("NS_ERROR_DOM_QUOTA_REACHED")) {
-        console.warn("Storage quota exceeded (handled globally):", sMsg);
-        return;
-      }
-      
-      const normalizedMsg = sMsg.toLowerCase();
-      // Ignore Script Error or various external frame script/CORS/extension side-effects
-      if (
-        normalizedMsg.includes("script error") ||
-        normalizedMsg.includes("resizeobserver") ||
-        normalizedMsg.includes("extension") ||
-        normalizedMsg.includes("cross-origin") ||
-        normalizedMsg.includes("unhandled rejection") ||
-        sMsg === "[object Event]"
-      ) {
-        // Silently ignore benign/external errors to avoid UI warning notifications
-        return;
-      }
-      
-      setGlobalError(sMsg);
-    };
-
-    const errorListener = (e: Event) => {
-      // Resource load failures (<img onerror>, blocked <script> like reCAPTCHA/AdGuard, <link>, <video>)
-      // dispatch plain Events in capture phase with target !== window and must not crash the entire app.
-      if (!(e instanceof ErrorEvent) || (e.target && e.target !== window)) {
-        return;
-      }
-      const msg = e.message || "";
-      const filename = e.filename || "";
-      const sMsg = String(msg);
-      const normalizedMsg = sMsg.toLowerCase();
-      
-      if (
-        normalizedMsg.includes("script error") ||
-        normalizedMsg.includes("resizeobserver") ||
-        normalizedMsg.includes("extension") ||
-        normalizedMsg.includes("cross-origin") ||
-        filename.includes("chrome-extension") ||
-        filename.includes("moz-extension") ||
-        sMsg === "[object Event]"
-      ) {
-        // Silently suppress cross-origin/benign errors to avoid UI warning notifications
-        e.stopImmediatePropagation();
-        e.preventDefault();
-        return;
-      }
-      handleGlobalError(e.message || e.error || "Unknown Error");
-    };
-
-    const rejectionListener = (e: PromiseRejectionEvent) => {
-      const reason = e.reason?.message || e.reason || "Unknown Promise Error";
-      const sReason = String(reason);
-      const normalizedReason = sReason.toLowerCase();
-      
-      if (
-        normalizedReason.includes("script error") ||
-        normalizedReason.includes("resizeobserver") ||
-        normalizedReason.includes("extension") ||
-        normalizedReason.includes("cross-origin") ||
-        normalizedReason.includes("unhandled rejection") ||
-        normalizedReason.includes("aborterror") ||
-        normalizedReason.includes("the user aborted a request") ||
-        normalizedReason.includes("websocket") ||
-        normalizedReason.includes("appcheck/") ||
-        normalizedReason.includes("firebase-app-check-token-is-invalid")
-      ) {
-        // Silently suppress transient/background/external rejections so UI stays responsive
-        if (normalizedReason.includes("appcheck") || normalizedReason.includes("app-check")) {
-          console.warn("Suppressed background App Check rejection:", sReason);
-        }
-        e.stopImmediatePropagation();
-        e.preventDefault();
-        return;
-      }
-      handleGlobalError(reason);
-    };
-
-    window.addEventListener("error", errorListener, true);
-    window.addEventListener("unhandledrejection", rejectionListener, true);
-
-    return () => {
-      window.removeEventListener("error", errorListener, true);
-      window.removeEventListener("unhandledrejection", rejectionListener, true);
-    };
-  }, []);
+  const { globalError, setGlobalError } = useGlobalErrorHandlers();
 
   const [allMessages, setAllMessages] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_all_messages'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
   const [lowDataMode, setLowDataMode] = useState<boolean>(() => detectInitialLowDataMode());

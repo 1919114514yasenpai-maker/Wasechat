@@ -1003,7 +1003,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                     value={chatScheduleInput}
                     min={formatDateTimeLocalInput(Date.now() + 60000)}
                     onChange={(e) => setChatScheduleInput(e.target.value)}
-                    className={`flex-1 min-w-0 px-2.5 py-1.5 rounded-xl text-xs font-bold border outline-none ${styles.bgInput} focus:border-sky-500`}
+                    className={`flex-1 min-w-0 px-2.5 py-1.5 rounded-xl text-[16px] sm:text-xs font-bold border outline-none ${styles.bgInput} focus:border-sky-500`}
                   />
                   <button
                     type="button"

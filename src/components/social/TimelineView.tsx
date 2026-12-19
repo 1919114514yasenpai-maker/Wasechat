@@ -248,7 +248,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                       ? '保存した投稿・トーク・メモを検索...'
                       : 'キーワード、タグ、または @ユーザーID で検索...'
                   }
-                  className={`w-full pl-9 pr-8 py-2 text-xs font-bold rounded-xl outline-none border transition-all ${styles.bgInput} focus:border-purple-500`}
+                  className={`w-full pl-9 pr-8 py-2 text-[16px] sm:text-xs font-bold rounded-xl outline-none border transition-all ${styles.bgInput} focus:border-purple-500`}
                 />
                 {timelineSearchQuery && (
                   <button

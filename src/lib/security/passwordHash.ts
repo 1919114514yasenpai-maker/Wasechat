@@ -101,8 +101,43 @@ export function hashSHA256(ascii: string): string {
   return hex(h0) + hex(h1) + hex(h2) + hex(h3) + hex(h4) + hex(h5) + hex(h6) + hex(h7);
 }
 
+export const PBKDF2_V1_ITERATIONS = 600000;
+const PBKDF2_V1_PREFIX = 'pbkdf2:v1:';
+const PBKDF2_V1_RE = /^pbkdf2:v1:(\d{5,7}):([0-9a-f]{32}):([0-9a-f]{64})$/i;
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function hexToBytes(hex: string): Uint8Array | null {
+  if (!/^[0-9a-f]+$/i.test(hex) || hex.length % 2 !== 0) return null;
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < hex.length; i += 2) {
+    out[i / 2] = parseInt(hex.slice(i, i + 2), 16);
+  }
+  return out;
+}
+
+function getWebCrypto(): Crypto {
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.subtle) {
+    return globalThis.crypto;
+  }
+  throw new Error('Web Crypto API is not available in this environment');
+}
+
+export const isPbkdf2Hash = (str: string): boolean => {
+  return typeof str === 'string' && PBKDF2_V1_RE.test(str);
+};
+
+export const needsPasswordRehash = (storedAnswer: string): boolean => {
+  if (!storedAnswer) return false;
+  const match = PBKDF2_V1_RE.exec(String(storedAnswer));
+  if (!match) return true;
+  return parseInt(match[1], 10) < PBKDF2_V1_ITERATIONS;
+};
+
 export const isSHA256 = (str: string): boolean => {
-  return isSecureHashFormat(str);
+  return isPbkdf2Hash(str) || isSecureHashFormat(str);
 };
 
 export const hashNewInput = (str: string): string => {
@@ -110,10 +145,67 @@ export const hashNewInput = (str: string): string => {
   return pqSaltedHashSecret(str);
 };
 
+async function derivePbkdf2Hex(
+  secret: string,
+  salt: Uint8Array,
+  iterations: number
+): Promise<string> {
+  const cryptoObj = getWebCrypto();
+  const keyMaterial = await cryptoObj.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const saltBuffer = salt.buffer.slice(salt.byteOffset, salt.byteOffset + salt.byteLength) as ArrayBuffer;
+  const bits = await cryptoObj.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: saltBuffer,
+      iterations,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  return bytesToHex(new Uint8Array(bits));
+}
+
+export const hashPasswordPbkdf2Async = async (
+  str: string,
+  iterations: number = PBKDF2_V1_ITERATIONS
+): Promise<string> => {
+  const trimmed = str.trim();
+  if (!trimmed) return '';
+  const safeIterations = Math.max(100000, Math.min(2000000, Math.floor(iterations)));
+  const salt = new Uint8Array(16);
+  getWebCrypto().getRandomValues(salt);
+  const derivedHex = await derivePbkdf2Hex(trimmed, salt, safeIterations);
+  return `${PBKDF2_V1_PREFIX}${safeIterations}:${bytesToHex(salt)}:${derivedHex}`;
+};
+
+export const verifyPasswordPbkdf2Async = async (
+  inputAnswer: string,
+  storedAnswer: string
+): Promise<boolean> => {
+  if (!inputAnswer || !storedAnswer) return false;
+  const match = PBKDF2_V1_RE.exec(String(storedAnswer));
+  if (!match) return false;
+  const iterations = parseInt(match[1], 10);
+  if (!Number.isFinite(iterations) || iterations < 100000 || iterations > 2000000) return false;
+  const salt = hexToBytes(match[2]);
+  if (!salt) return false;
+  const expectedHex = match[3].toLowerCase();
+  const actualHex = await derivePbkdf2Hex(inputAnswer.trim(), salt, iterations);
+  return constantTimeStringEqual(expectedHex, actualHex);
+};
+
 export const checkAnswer = (inputAnswer: string, storedAnswer: string): boolean => {
   if (!storedAnswer || !inputAnswer) return false;
   const trimmedInput = inputAnswer.trim();
   const stored = String(storedAnswer);
+  if (isPbkdf2Hash(stored)) return false;
   if (stored.startsWith('v4:')) {
     return verifyPqSaltedSecret(trimmedInput, stored);
   }
@@ -123,4 +215,15 @@ export const checkAnswer = (inputAnswer: string, storedAnswer: string): boolean 
   if (constantTimeStringEqual(storedLower, hashSHA256('wasechat_salt_v2_' + trimmedInput))) return true;
   if (constantTimeStringEqual(storedLower, hashSHA256(trimmedInput))) return true;
   return false;
+};
+
+export const checkAnswerAsync = async (
+  inputAnswer: string,
+  storedAnswer: string
+): Promise<boolean> => {
+  if (!storedAnswer || !inputAnswer) return false;
+  if (isPbkdf2Hash(storedAnswer)) {
+    return verifyPasswordPbkdf2Async(inputAnswer, storedAnswer);
+  }
+  return checkAnswer(inputAnswer, storedAnswer);
 };

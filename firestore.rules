@@ -510,6 +510,8 @@ service cloud.firestore {
                          isValidId(msgId) &&
                          isValidMessage(incoming()) &&
                          incoming().id == msgId &&
+                         incoming().time > 0 &&
+                         incoming().time <= request.time.toMillis() + 300000 &&
                          ownsCustomId(appId, incoming().u) &&
                          !isBannedUser(appId, incoming().u) &&
                          (!incoming().roomId.matches('^dm_.*') || (
@@ -605,7 +607,7 @@ service cloud.firestore {
         // Legacy visibility defaults apply only to individual document reads.
         allow list: if isSignedIn() && (resource.data.visibility == 'public' ||
                      ownsCustomId(appId, resource.data.u) || isAdmin(appId));
-        allow create: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && ownsCustomId(appId, incoming().u) && !isBannedUser(appId, incoming().u);
+        allow create: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && incoming().time > 0 && incoming().time <= request.time.toMillis() + 300000 && ownsCustomId(appId, incoming().u) && !isBannedUser(appId, incoming().u);
         allow update: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && (
           (incoming().diff(existing()).affectedKeys().hasOnly(['likes']) &&
            incoming().id == existing().id &&
@@ -672,6 +674,8 @@ service cloud.firestore {
                          isValidId(replyId) &&
                          isValidReply(incoming()) &&
                          incoming().id == replyId &&
+                         incoming().time > 0 &&
+                         incoming().time <= request.time.toMillis() + 300000 &&
                          ownsCustomId(appId, incoming().u) &&
                          !isBannedUser(appId, incoming().u) &&
                          exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/timeline/$(incoming().tweetId)) &&
@@ -1124,7 +1128,7 @@ service cloud.firestore {
         }
         allow get: if isSignedIn() && isValidId(blogId);
         allow list: if isSignedIn();
-        allow create: if isSignedIn() && isValidId(blogId) && isValidBlog(incoming()) && ownsCustomId(appId, incoming().u) && !isBannedUser(appId, incoming().u);
+        allow create: if isSignedIn() && isValidId(blogId) && isValidBlog(incoming()) && incoming().time > 0 && incoming().time <= request.time.toMillis() + 300000 && ownsCustomId(appId, incoming().u) && !isBannedUser(appId, incoming().u);
         allow update: if isSignedIn() && isValidId(blogId) && isValidBlog(incoming()) && incoming().u == existing().u && incoming().time == existing().time && (
           ownsCustomId(appId, existing().u) ||
           isAdmin(appId) ||

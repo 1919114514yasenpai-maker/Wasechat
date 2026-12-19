@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "strictNullChecks": true,
+    "noImplicitAny": true
+  },
+  "include": [
+    "src/hooks/useGlobalErrorHandlers.ts",
+    "src/lib/security/passwordHash.ts",
+    "src/lib/security/passwordHash.test.ts",
+    "src/lib/social/creatorEconomy.ts"
+  ]
+}
