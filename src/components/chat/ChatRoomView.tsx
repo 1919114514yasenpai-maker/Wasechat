@@ -24,11 +24,16 @@ import {
   type MentionCandidate,
 } from '../../lib/chat/mentionHelpers';
 import type { PollItem, CoinGiftItem } from './modals/PollsGiftsModals';
+import {
+  getMessageReadEntries,
+  type ReadReceiptEntry,
+} from '../../lib/chat/readReceiptHelpers';
 import { lazyWithRetry } from '../../lib/network/lazyWithRetry';
 
 const PollEmbedCard = lazyWithRetry(() => import('./modals/PollsGiftsModals').then((m) => ({ default: m.PollEmbedCard })));
 const GiftEmbedCard = lazyWithRetry(() => import('./modals/PollsGiftsModals').then((m) => ({ default: m.GiftEmbedCard })));
 const MentionSuggestOverlay = lazyWithRetry(() => import('./modals/MentionsInboxModals').then((m) => ({ default: m.MentionSuggestOverlay })));
+const ReadReceiptModal = lazyWithRetry(() => import('./modals/ReadReceiptModal'));
 
 export interface ChatRoomViewProps {
   room: string;
@@ -87,6 +92,8 @@ export interface ChatRoomViewProps {
   setRevealedImageIds: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
   getRoomGroupRoles: (roomId: string) => GroupRolesMap | undefined;
   getReadCount: (m: any) => number;
+  getReadUsers?: (m: any) => ReadReceiptEntry[];
+  dbUsers?: Record<string, any>;
   isPollGiftRoom: boolean;
   polls: PollItem[];
   coinGifts: CoinGiftItem[];
@@ -190,6 +197,8 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   setRevealedImageIds,
   getRoomGroupRoles,
   getReadCount,
+  getReadUsers,
+  dbUsers = {},
   isPollGiftRoom,
   polls,
   coinGifts,
@@ -245,6 +254,19 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   canInviteMembers = true,
   canPinMessages = true,
 }) => {
+  const [readReceiptModalMsg, setReadReceiptModalMsg] = React.useState<any | null>(null);
+  const liveReadReceiptMsg = readReceiptModalMsg
+    ? visibleRoomMsgs.find((item) => item?.id === readReceiptModalMsg.id) || readReceiptModalMsg
+    : null;
+  const resolveReadEntries = React.useCallback(
+    (msg: any): ReadReceiptEntry[] => {
+      if (!msg) return [];
+      if (getReadUsers) return getReadUsers(msg);
+      return getMessageReadEntries(msg, { excludeUserId: msg.u, dbUsers });
+    },
+    [getReadUsers, dbUsers]
+  );
+
   return (
     <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn w-full relative min-h-0">
       {room.startsWith('pri_') && (
@@ -861,15 +883,22 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                       >
                         {(() => {
                           if (!isMe) return null;
-                          const dbReadByCount = (m.readBy || []).filter((uId: string) => uId !== loginUser.id).length;
-                          const currentReadCount = getReadCount(m);
-                          const finalReadCount = Math.max(dbReadByCount, currentReadCount);
+                          const readEntries = resolveReadEntries(m);
+                          const finalReadCount = Math.max(readEntries.length, getReadCount(m));
 
                           if (finalReadCount > 0) {
                             return (
-                              <span className="text-[#85E249] dark:text-[#a0e75a] font-extrabold text-[9px] mb-0.5 tracking-wider">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setReadReceiptModalMsg(m);
+                                }}
+                                aria-label={`既読したユーザーを表示（${finalReadCount}人）`}
+                                className="text-[#85E249] dark:text-[#a0e75a] hover:underline active:opacity-75 font-extrabold text-[9px] mb-0.5 tracking-wider bg-transparent border-0 p-0 cursor-pointer"
+                              >
                                 既読{room.startsWith('dm_') ? '' : ` ${finalReadCount}`}
-                              </span>
+                              </button>
                             );
                           }
                           return null;
@@ -1464,6 +1493,19 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
           </button>
         </div>
       </div>
+      )}
+      {liveReadReceiptMsg && (
+        <Suspense fallback={null}>
+          <ReadReceiptModal
+            isOpen={Boolean(liveReadReceiptMsg)}
+            entries={resolveReadEntries(liveReadReceiptMsg)}
+            dbUsers={dbUsers}
+            styles={styles}
+            renderAvatarBox={renderAvatarBox}
+            onSelectUser={(uidTarget) => setProfileTarget(uidTarget)}
+            onClose={() => setReadReceiptModalMsg(null)}
+          />
+        </Suspense>
       )}
     </div>
   );

@@ -2,7 +2,7 @@
 
 **Wasechat** は、暗号化ペアチャット、公開タイムライン、スタンプショップや着せ替え機能を備えたコミュニケーションSNSです。
 
-![Version](https://img.shields.io/badge/version-1.0.1-7c3aed)
+![Version](https://img.shields.io/badge/version-1.0.2-7c3aed)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 ![Node](https://img.shields.io/badge/node-%3E%3D20-339933)
 

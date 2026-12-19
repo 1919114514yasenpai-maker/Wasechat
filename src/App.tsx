@@ -134,6 +134,10 @@ import {
   type CustomRolesMap,
 } from './lib/chat/roomHelpers';
 import {
+  getMessageReadEntries,
+  getMessagesNeedingReadReceipt,
+} from './lib/chat/readReceiptHelpers';
+import {
   extractDmPeerFromRoomId,
   isUserBlocked,
   loadBlockedUsersLocal,
@@ -1022,20 +1026,21 @@ export default function App() {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  const getReadCount = (m: any) => {
-    if (!loginUser || m.u !== loginUser.id) return 0;
-    const rId = m.roomId;
-    let count = 0;
-    Object.keys(dbUsers).forEach(uId => {
-      if (uId === loginUser.id) return;
-      const userTimes = dbUsers[uId]?.lastReadTimes || {};
-      const lastRead = userTimes[rId] || 0;
-      if (lastRead >= m.time) {
-        count++;
-      }
-    });
-    return count;
-  };
+  const getReadUsers = useCallback(
+    (m: any) => {
+      if (!m) return [];
+      return getMessageReadEntries(m, { excludeUserId: m.u, dbUsers });
+    },
+    [dbUsers]
+  );
+
+  const getReadCount = useCallback(
+    (m: any) => {
+      if (!loginUser || !m || m.u !== loginUser.id) return 0;
+      return getMessageReadEntries(m, { excludeUserId: loginUser.id, dbUsers }).length;
+    },
+    [loginUser, dbUsers]
+  );
 
   const handleShareApp = async () => {
     const handleSuccess = async () => {
@@ -1230,6 +1235,7 @@ export default function App() {
 
   const dbUsersRef = useRef<any>(dbUsers);
   const lastReadSyncMapRef = useRef<Record<string, number>>({});
+  const readReceiptMarkedIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     dbUsersRef.current = dbUsers;
   }, [dbUsers]);
@@ -1274,6 +1280,34 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisChange);
     };
   }, [room, loginUser?.id, hasActiveFirebaseOwnership]);
+
+  // 各メッセージドキュメントの readBy マップへ既読ユーザーと時刻を記録
+  useEffect(() => {
+    if (
+      !loginUser?.id ||
+      !hasActiveFirebaseOwnership ||
+      !room ||
+      ['timeline', 'reels', 'news', 'shop', 'admin_settings', 'messages', 'public_rooms', 'thread_rooms', 'private_rooms', 'blog_view', 'sticker_maker', 'notification_test'].includes(room)
+    ) {
+      return;
+    }
+    const uid = loginUser.id;
+    const timer = setTimeout(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const pending = getMessagesNeedingReadReceipt(allMessages, room, uid, readReceiptMarkedIdsRef.current, 20);
+      if (pending.length === 0) return;
+      const now = Date.now();
+      for (const msg of pending) {
+        readReceiptMarkedIdsRef.current.add(msg.id);
+        fb.upd(getDocRef('messages', msg.id), {
+          [`readBy.${uid}`]: now,
+        }).catch(() => {
+          readReceiptMarkedIdsRef.current.delete(msg.id);
+        });
+      }
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [room, allMessages, loginUser?.id, hasActiveFirebaseOwnership]);
 
   useEffect(() => {
     if (!loginUser?.id) return;
@@ -7541,6 +7575,8 @@ export default function App() {
               setRevealedImageIds={setRevealedImageIds}
               getRoomGroupRoles={getRoomGroupRoles}
               getReadCount={getReadCount}
+              getReadUsers={getReadUsers}
+              dbUsers={dbUsers}
               isPollGiftRoom={isPollGiftRoom}
               polls={polls}
               coinGifts={coinGifts}

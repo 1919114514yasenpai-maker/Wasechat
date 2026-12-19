@@ -464,7 +464,7 @@ service cloud.firestore {
 
         function isValidMessage(data) {
           return data.keys().hasAll(['id', 'u', 't', 'time', 'roomId']) &&
-                 data.keys().hasOnly(['id', 'u', 't', 'time', 'roomId', 'img', 'isSticker', 'isAnonymous', 'reactions', 'participants', 'participantUids', 'pollId', 'giftId', 'isPinned', 'editedAt']) &&
+                 data.keys().hasOnly(['id', 'u', 't', 'time', 'roomId', 'img', 'isSticker', 'isAnonymous', 'reactions', 'readBy', 'participants', 'participantUids', 'pollId', 'giftId', 'isPinned', 'editedAt']) &&
                  data.id is string && data.id.size() <= 128 && data.id.matches('^msg_[a-zA-Z0-9_\\-]+$') &&
                  data.u is string && data.u.size() >= 1 && data.u.size() <= 48 && data.u.matches('^[a-zA-Z0-9_\\-]+$') &&
                  data.t is string && data.t.size() <= 1000 &&
@@ -475,6 +475,7 @@ service cloud.firestore {
                  (!('isAnonymous' in data) || data.isAnonymous is bool) &&
                  (!('isPinned' in data) || data.isPinned is bool) &&
                  (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 30)) &&
+                 (!('readBy' in data) || (data.readBy is map && data.readBy.size() <= 200)) &&
                  (!('participants' in data) || (data.participants is list && data.participants.size() >= 1 && data.participants.size() <= 200 && data.participants[0] is string)) &&
                  (!('participantUids' in data) || (data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 200 && data.participantUids[0] is string)) &&
                  (!('pollId' in data) || (data.pollId is string && data.pollId.size() <= 128 && data.pollId.matches('^poll_[a-zA-Z0-9_\\-]+$'))) &&
@@ -559,6 +560,17 @@ service cloud.firestore {
            (!('reactions' in existing()) || existing().reactions == null
              ? incoming().reactions.size() <= 1
              : incoming().reactions.diff(existing().reactions).affectedKeys().size() <= 1) &&
+           (!existing().roomId.matches('^dm_.*') || ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids)) &&
+           (!existing().roomId.matches('^pri_.*') || isPrivateRoomMember(appId, existing().roomId) || ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids))) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['readBy']) &&
+           incoming().id == existing().id &&
+           incoming().u == existing().u &&
+           incoming().roomId == existing().roomId &&
+           incoming().time == existing().time &&
+           (!('readBy' in existing()) || existing().readBy == null
+             ? incoming().readBy.size() <= 1
+             : (incoming().readBy.diff(existing().readBy).removedKeys().size() == 0 &&
+                incoming().readBy.diff(existing().readBy).addedKeys().size() + incoming().readBy.diff(existing().readBy).changedKeys().size() <= 1)) &&
            (!existing().roomId.matches('^dm_.*') || ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids)) &&
            (!existing().roomId.matches('^pri_.*') || isPrivateRoomMember(appId, existing().roomId) || ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids)))
         );
