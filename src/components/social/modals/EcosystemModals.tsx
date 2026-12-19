@@ -11,6 +11,8 @@ import {
   isFrameUnlocked,
   MISSION_DEFINITIONS,
   resolveCardFrame,
+  sanitizeFrameBackground,
+  sanitizeFrameColor,
   SPOTLIGHT_TIERS,
   type MissionDefinition,
   type ShopFrameItem,
@@ -676,11 +678,11 @@ export const ShopItemPreviewSheet: React.FC<ShopItemPreviewSheetProps> = ({
             <div
               className="p-4 rounded-2xl border space-y-1.5"
               style={{
-                backgroundImage: theme === 'dark' ? item.frameConfig.bgDark : item.frameConfig.bgLight,
-                borderColor: theme === 'dark' ? item.frameConfig.borderDark : item.frameConfig.borderLight,
+                backgroundImage: sanitizeFrameBackground(theme === 'dark' ? item.frameConfig?.bgDark : item.frameConfig?.bgLight),
+                borderColor: sanitizeFrameColor(theme === 'dark' ? item.frameConfig?.borderDark : item.frameConfig?.borderLight),
               }}
             >
-              <div className="text-xs font-black" style={{ color: item.frameConfig.accent }}>
+              <div className="text-xs font-black" style={{ color: sanitizeFrameColor(item.frameConfig?.accent) }}>
                 {item.icon} {item.name} · プレビュー
               </div>
               <p className="text-xs leading-relaxed">
@@ -691,9 +693,9 @@ export const ShopItemPreviewSheet: React.FC<ShopItemPreviewSheetProps> = ({
 
           {kind === 'theme' && (
             <div className="flex items-center gap-2 p-4 rounded-2xl border border-slate-200/50 dark:border-slate-800">
-              <div className="w-7 h-7 rounded-full border border-slate-300" style={{ backgroundColor: item.themeConfig?.primary }} />
-              <div className="w-7 h-7 rounded-full border border-slate-300" style={{ backgroundColor: item.themeConfig?.bgDark }} />
-              <div className="w-7 h-7 rounded-full border border-slate-300" style={{ backgroundColor: item.themeConfig?.bgLight }} />
+              <div className="w-7 h-7 rounded-full border border-slate-300" style={{ backgroundColor: sanitizeFrameColor(item.themeConfig?.primary) }} />
+              <div className="w-7 h-7 rounded-full border border-slate-300" style={{ backgroundColor: sanitizeFrameColor(item.themeConfig?.bgDark) }} />
+              <div className="w-7 h-7 rounded-full border border-slate-300" style={{ backgroundColor: sanitizeFrameColor(item.themeConfig?.bgLight) }} />
               <span className={`text-xs ${styles.textMuted} ml-2`}>アプリ全体の配色きせかえ</span>
             </div>
           )}

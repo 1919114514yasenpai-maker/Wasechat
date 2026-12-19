@@ -768,7 +768,23 @@ service cloud.firestore {
            (!('creator' in existing()) || !('members' in incoming()) || existing().creator in incoming().members)) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['members', 'memberUids', 'roomBans', 'groupRoles', 'permUids', 'readOnlyUids']) &&
            hasRoomPermInData(appId, existing(), 'kickOrBanMembers') &&
-           (!('creator' in existing()) || !('members' in incoming()) || existing().creator in incoming().members)) ||
+           (!('creator' in existing()) || !('members' in incoming()) || existing().creator in incoming().members) &&
+           (!incoming().diff(existing()).affectedKeys().hasAny(['permUids']) || !('permUids' in incoming()) || (
+             (!('manageRoles' in incoming().permUids) ||
+               (incoming().permUids.manageRoles is list && (
+                 incoming().permUids.manageRoles.size() == 0 ||
+                 ('permUids' in existing() && 'manageRoles' in existing().permUids &&
+                  existing().permUids.manageRoles is list &&
+                  existing().permUids.manageRoles.hasAll(incoming().permUids.manageRoles))
+               ))) &&
+             (!('editRoomSettings' in incoming().permUids) ||
+               (incoming().permUids.editRoomSettings is list && (
+                 incoming().permUids.editRoomSettings.size() == 0 ||
+                 ('permUids' in existing() && 'editRoomSettings' in existing().permUids &&
+                  existing().permUids.editRoomSettings is list &&
+                  existing().permUids.editRoomSettings.hasAll(incoming().permUids.editRoomSettings))
+               )))
+           ))) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['name', 'passHash']) &&
            hasRoomPermInData(appId, existing(), 'editRoomSettings')) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['members', 'memberUids']) &&
@@ -1330,15 +1346,26 @@ service cloud.firestore {
       // -- SHOP CSS CARD FRAMES (LIGHTWEIGHT ZERO-IMAGE FRAMES) --
       match /shop_frames/{frameId} {
 
+        function isSafeCssColor(val) {
+          return val is string && val.size() <= 48 &&
+                 val.matches('^(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla)\\([0-9.,%\\s/+-]+\\))$');
+        }
+
+        function isSafeCssGradient(val) {
+          return val is string && val.size() <= 160 &&
+                 !val.matches('(?i).*(url|expression|var|image-set|javascript).*') &&
+                 val.matches('^(repeating-)?(linear|radial|conic)-gradient\\([#a-zA-Z0-9.,%\\s()/+-]+\\)$');
+        }
+
         function isValidFrameConfig(cfg) {
           return cfg is map &&
                  cfg.keys().hasAll(['accent', 'bgLight', 'bgDark', 'borderLight', 'borderDark']) &&
                  cfg.keys().hasOnly(['accent', 'bgLight', 'bgDark', 'borderLight', 'borderDark', 'badgeLabel', 'pattern']) &&
-                 cfg.accent is string && cfg.accent.size() <= 48 &&
-                 cfg.bgLight is string && cfg.bgLight.size() <= 96 &&
-                 cfg.bgDark is string && cfg.bgDark.size() <= 96 &&
-                 cfg.borderLight is string && cfg.borderLight.size() <= 48 &&
-                 cfg.borderDark is string && cfg.borderDark.size() <= 48 &&
+                 isSafeCssColor(cfg.accent) &&
+                 isSafeCssGradient(cfg.bgLight) &&
+                 isSafeCssGradient(cfg.bgDark) &&
+                 isSafeCssColor(cfg.borderLight) &&
+                 isSafeCssColor(cfg.borderDark) &&
                  (!('badgeLabel' in cfg) || (cfg.badgeLabel is string && cfg.badgeLabel.size() <= 24)) &&
                  (!('pattern' in cfg) || (cfg.pattern is string && cfg.pattern.size() <= 24));
         }
@@ -1654,8 +1681,8 @@ service cloud.firestore {
                  (!('isCustomEmoji' in data) || data.isCustomEmoji is bool) &&
                  (!('emojiName' in data) || (data.emojiName is string && data.emojiName.size() <= 48));
         }
-        allow read, delete: if isSignedIn() && isValidId(docId) && collectionName.matches('^my_stickers_' + request.auth.uid + '$');
-        allow create, update: if isSignedIn() && isValidId(docId) && collectionName.matches('^my_stickers_' + request.auth.uid + '$') && isValidMySticker(incoming(), docId);
+        allow read, delete: if isSignedIn() && isValidId(docId) && collectionName == 'my_stickers_' + request.auth.uid;
+        allow create, update: if isSignedIn() && isValidId(docId) && collectionName == 'my_stickers_' + request.auth.uid && isValidMySticker(incoming(), docId);
       }
     }
   }

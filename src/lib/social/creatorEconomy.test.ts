@@ -4,6 +4,7 @@ import {
   encodeEmojiReactionKey,
   encodePackStickerReactionKey,
   formatRemainingDuration,
+  getCardFrameInlineStyle,
   getMissionCooldownRemainingMs,
   getReactionEntries,
   isFrameUnlocked,
@@ -11,6 +12,8 @@ import {
   MISSION_COOLDOWN_MS,
   resolveCardFrame,
   resolveStickerReactionDisplay,
+  sanitizeFrameBackground,
+  sanitizeFrameColor,
 } from './creatorEconomy';
 
 describe('creatorEconomy helpers', () => {
@@ -73,5 +76,36 @@ describe('creatorEconomy helpers', () => {
     );
     expect(summary.itemCount).toBe(3);
     expect(summary.totalSales).toBe(9);
+  });
+
+  test('sanitizes frame colors and gradients against CSS injection and url() tracking', () => {
+    expect(sanitizeFrameColor('#7c3aed')).toBe('#7c3aed');
+    expect(sanitizeFrameColor('rgba(124, 58, 237, 0.35)')).toBe('rgba(124, 58, 237, 0.35)');
+    expect(sanitizeFrameColor('red; background: url(https://evil.example)')).toBeUndefined();
+    expect(sanitizeFrameColor('var(--secret)')).toBeUndefined();
+
+    const validGrad = DEFAULT_CARD_FRAMES[0].frameConfig.bgLight;
+    expect(sanitizeFrameBackground(validGrad)).toBe(validGrad);
+    expect(sanitizeFrameBackground('url(https://evil.example/pixel.png)')).toBeUndefined();
+    expect(sanitizeFrameBackground('linear-gradient(135deg, url(https://evil.example), #fff)')).toBeUndefined();
+    expect(sanitizeFrameBackground('expression(alert(1))')).toBeUndefined();
+
+    expect(
+      getCardFrameInlineStyle('malicious_frame', [
+        {
+          id: 'malicious_frame',
+          name: 'Bad',
+          price: 10,
+          icon: '⚠️',
+          frameConfig: {
+            accent: 'red;position:fixed',
+            bgLight: 'url(https://evil.example/track.png)',
+            bgDark: 'url(https://evil.example/track.png)',
+            borderLight: 'expression(1)',
+            borderDark: 'var(--x)',
+          },
+        },
+      ])
+    ).toBeUndefined();
   });
 });

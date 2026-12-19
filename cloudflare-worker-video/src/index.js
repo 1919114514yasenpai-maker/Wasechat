@@ -311,7 +311,7 @@ const PUBLIC_VIDEO_KEY_REGEX = /^videos\/[a-zA-Z0-9_.\-]{1,200}$/;
 const PRIVATE_VIDEO_KEY_REGEX = /^private_videos\/[a-zA-Z0-9_\-]{1,128}\/[a-zA-Z0-9_.-]{1,200}$/;
 const SAFE_VIDEO_ROOM_ID_REGEX = /^[a-zA-Z0-9_\-]{1,128}$/;
 const SAFE_WASE_ID_REGEX = /^[a-zA-Z0-9_\-]{1,48}$/;
-const FIREBASE_APP_ID = "wasechat-c6d1f";
+const FIREBASE_APP_ID = "c_68da442d1d346823_migration_html-842";
 const VIDEO_TICKET_TTL_MS = 5 * 60 * 1000;
 const videoProxyIpLimits = new Map();
 const videoTicketIpLimits = new Map();
@@ -551,8 +551,21 @@ async function authorizeWorkerVideoAccess({
       return { ok: false, status: 403, error: "このメッセージの動画へのアクセス権限がありません" };
     }
     if (!msgDoc) return { ok: false, status: 404, error: "対象メッセージが見つかりません" };
-    if (effectiveRoomId && msgDoc.roomId !== effectiveRoomId) {
+    if (isPrivate && (!effectiveRoomId || msgDoc.roomId !== effectiveRoomId)) {
       return { ok: false, status: 403, error: "動画のルーム参照が一致しません" };
+    }
+    if (!isPrivate && effectiveRoomId && msgDoc.roomId !== effectiveRoomId) {
+      return { ok: false, status: 403, error: "動画のルーム参照が一致しません" };
+    }
+    if (isPrivate) {
+      const isDmMember =
+        effectiveRoomId.startsWith("dm_") &&
+        (metaParticipants.includes(uid) ||
+          (Array.isArray(msgDoc.participantUids) && msgDoc.participantUids.includes(uid)));
+      const isPriMember = effectiveRoomId.startsWith("pri_");
+      if (!isDmMember && !isPriMember && !metaParticipants.includes(uid)) {
+        return { ok: false, status: 403, error: "非公開動画へのアクセス権限がありません" };
+      }
     }
     if (!docAllowsVideoKeyOrEncrypted(msgDoc, fileKey)) {
       return { ok: false, status: 403, error: "指定されたメッセージにこの動画は含まれていません" };
@@ -561,6 +574,9 @@ async function authorizeWorkerVideoAccess({
   }
 
   if (requestedTweetId) {
+    if (isPrivate && !metaParticipants.includes(uid)) {
+      return { ok: false, status: 403, error: "非公開動画へのアクセス権限がありません" };
+    }
     let tweetDoc = null;
     try {
       tweetDoc = await fetchFirestorePublicDocWithToken(projectId, idToken, "timeline", requestedTweetId, appCheckHeader);
@@ -999,7 +1015,9 @@ export default {
         return jsonResponse({ error: "認証トークンが無効です" }, 401, corsHeaders);
       }
 
-      if (!checkSlidingLimit(issueUidLimits, decodedPayload.sub, 10, 5 * 60_000)) {
+      const issueSignInProvider = String(decodedPayload?.firebase?.sign_in_provider || "");
+      const maxIssuesPerWindow = issueSignInProvider === "anonymous" ? 2 : 10;
+      if (!checkSlidingLimit(issueUidLimits, decodedPayload.sub, maxIssuesPerWindow, 5 * 60_000)) {
         return jsonResponse(
           { error: "短時間に多くのIssueは作成できません。数分後に再試行してください。" },
           429,
@@ -1155,7 +1173,8 @@ export default {
           );
         }
 
-        const issueUrl = typeof ghData?.html_url === "string" ? ghData.html_url : "";
+        const rawIssueUrl = typeof ghData?.html_url === "string" ? ghData.html_url : "";
+        const issueUrl = rawIssueUrl.startsWith("https://github.com/") ? rawIssueUrl : "";
         const issueNumber = typeof ghData?.number === "number" ? ghData.number : undefined;
         return jsonResponse({ created: true, issueNumber, issueUrl }, 200, corsHeaders);
       } catch {

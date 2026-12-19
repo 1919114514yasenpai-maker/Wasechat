@@ -12,6 +12,7 @@ import {
   getCardFrameInlineStyle,
   resolveStickerReactionDisplay,
   getReactionEntries,
+  sanitizeFrameColor,
 } from '../../lib/social/creatorEconomy';
 import {
   TimelineLockBadge,
@@ -308,7 +309,7 @@ export const TweetCard: React.FC<TweetCardProps> = ({
               </button>
             )}
             {cardFrame && (
-              <span style={{ color: cardFrame.frameConfig?.accent }} className="font-black">
+              <span style={{ color: sanitizeFrameColor(cardFrame.frameConfig?.accent) }} className="font-black">
                 {cardFrame.icon} {cardFrame.name}
               </span>
             )}

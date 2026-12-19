@@ -700,7 +700,11 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
 
     const sa = parseFirebaseServiceAccount(process.env as any);
     let customTokenTargetUid = "";
-    if (sa && trimmedUserId) {
+    if (sa) {
+      if (!trimmedUserId) {
+        recordFailure();
+        return res.status(401).json({ error: "パスキーの本人検証にはユーザーIDが必要です" });
+      }
       const authz = await verifyPasskeyAgainstFirestoreAndMintToken({
         sa,
         userId: trimmedUserId,
@@ -909,8 +913,21 @@ async function authorizeVideoAccess(params: {
     if (!msgDoc) {
       return { ok: false, status: 404, error: "対象メッセージが見つかりません" };
     }
-    if (effectiveRoomId && msgDoc.roomId !== effectiveRoomId) {
+    if (isPrivate && (!effectiveRoomId || msgDoc.roomId !== effectiveRoomId)) {
       return { ok: false, status: 403, error: "動画のルーム参照が一致しません" };
+    }
+    if (!isPrivate && effectiveRoomId && msgDoc.roomId !== effectiveRoomId) {
+      return { ok: false, status: 403, error: "動画のルーム参照が一致しません" };
+    }
+    if (isPrivate) {
+      const isDmMember =
+        effectiveRoomId.startsWith("dm_") &&
+        (metaParticipants.includes(decodedToken.uid) ||
+          (Array.isArray(msgDoc.participantUids) && msgDoc.participantUids.includes(decodedToken.uid)));
+      const isPriMember = effectiveRoomId.startsWith("pri_");
+      if (!isDmMember && !isPriMember && !metaParticipants.includes(decodedToken.uid)) {
+        return { ok: false, status: 403, error: "非公開動画へのアクセス権限がありません" };
+      }
     }
     if (!docAllowsVideoKeyOrEncrypted(msgDoc, fileKey)) {
       return { ok: false, status: 403, error: "指定されたメッセージにこの動画は含まれていません" };
@@ -919,6 +936,11 @@ async function authorizeVideoAccess(params: {
   }
 
   if (requestedTweetId) {
+    if (isPrivate) {
+      if (!metaParticipants.includes(decodedToken.uid)) {
+        return { ok: false, status: 403, error: "非公開動画へのアクセス権限がありません" };
+      }
+    }
     let tweetDoc: Record<string, any> | null = null;
     try {
       tweetDoc = await fetchFirestorePublicDocWithToken(
@@ -1348,7 +1370,7 @@ app.get(["/api/private-video-proxy", "/api/video-proxy"], async (req: any, res: 
 
 // Authenticated GitHub Bug Report -> Auto-Issue endpoint (token stays strictly on server)
 const githubIssueUidLimits = new Map<string, { count: number; resetAt: number }>();
-function checkGithubIssueUidLimit(uid: string): boolean {
+function checkGithubIssueUidLimit(uid: string, maxReq = 10): boolean {
   const now = Date.now();
   if (githubIssueUidLimits.size > 2000) {
     for (const [k, v] of githubIssueUidLimits.entries()) {
@@ -1360,7 +1382,7 @@ function checkGithubIssueUidLimit(uid: string): boolean {
     githubIssueUidLimits.set(uid, { count: 1, resetAt: now + 5 * 60_000 });
     return true;
   }
-  if (cur.count >= 10) return false;
+  if (cur.count >= maxReq) return false;
   cur.count += 1;
   return true;
 }
@@ -1376,14 +1398,15 @@ app.post("/api/github-bug-issue", async (req: any, res: any) => {
     return res.status(401).json({ error: "認証トークンが必要です" });
   }
   const idToken = authHeader.slice(7).trim();
-  let decodedToken: { uid: string; email?: string };
+  let decodedToken: { uid: string; email?: string; signInProvider?: string };
   try {
     decodedToken = await verifyFirebaseIdToken(idToken, "wasechat-c6d1f");
   } catch (authErr: any) {
     return res.status(401).json({ error: authErr?.message || "認証トークンが無効です" });
   }
 
-  if (!checkGithubIssueUidLimit(decodedToken.uid)) {
+  const maxIssuesPerWindow = decodedToken.signInProvider === "anonymous" ? 2 : 10;
+  if (!checkGithubIssueUidLimit(decodedToken.uid, maxIssuesPerWindow)) {
     return res.status(429).json({ error: "短時間に多くのIssueは作成できません。数分後に再試行してください。" });
   }
 
@@ -1514,7 +1537,8 @@ app.post("/api/github-bug-issue", async (req: any, res: any) => {
       });
     }
 
-    const issueUrl = typeof ghData?.html_url === "string" ? ghData.html_url : "";
+    const rawIssueUrl = typeof ghData?.html_url === "string" ? ghData.html_url : "";
+    const issueUrl = rawIssueUrl.startsWith("https://github.com/") ? rawIssueUrl : "";
     const issueNumber = typeof ghData?.number === "number" ? ghData.number : undefined;
     return res.json({ created: true, issueNumber, issueUrl });
   } catch (err: any) {

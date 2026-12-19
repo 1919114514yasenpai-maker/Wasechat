@@ -903,12 +903,21 @@ export default {
 
         const sa = parseFirebaseServiceAccount(env);
         let customTokenTargetUid = '';
-        if (sa && typeof userId === 'string' && userId.trim()) {
+        if (sa) {
+          if (typeof userId !== 'string' || !userId.trim()) {
+            return jsonResponse({ error: 'パスキーの本人検証にはユーザーIDが必要です' }, 401, headers);
+          }
           const authz = await lookupAuthoritativePasskeyInFirestore(sa, userId.trim(), credential.id);
           publicKey = authz.authoritativePasskey.publicKey;
           algorithm = authz.authoritativePasskey.algorithm ?? algorithm;
           pqPublicKey = authz.authoritativePasskey.pqPublicKey || undefined;
           customTokenTargetUid = authz.targetUid;
+        } else if (!storedCred) {
+          return jsonResponse(
+            { error: '登録済みパスキーを検証できないためログインを中止しました。' },
+            401,
+            headers
+          );
         }
 
         if (!publicKey || typeof publicKey !== 'string') {

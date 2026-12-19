@@ -6,6 +6,7 @@ import {
   DEFAULT_CARD_FRAMES,
   getCardFrameInlineStyle,
   isFrameUnlocked,
+  sanitizeFrameColor,
   type ShopFrameItem,
 } from '../../lib/social/creatorEconomy';
 
@@ -228,7 +229,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
             className="p-3 rounded-xl border mb-3 space-y-1 transition-all"
             style={previewStyle}
           >
-            <div className="flex items-center justify-between text-[11px] font-black" style={{ color: frame.frameConfig.accent }}>
+            <div className="flex items-center justify-between text-[11px] font-black" style={{ color: sanitizeFrameColor(frame.frameConfig?.accent) }}>
               <span>{frame.icon} {frame.frameConfig.badgeLabel || 'Frame'}</span>
               <span className="opacity-75">0KB CSS</span>
             </div>

@@ -754,7 +754,7 @@ export default function App() {
     setIsPending(true);
     const tweetId = generateSecureId('tweet');
     const resolvedVisibility: TimelineVisibility = isAnonymousPost ? 'public' : tweetPostVisibility;
-    const isImgSticker = typeof sticker === 'string' && (sticker.startsWith('data:image/') || sticker.startsWith('http://') || sticker.startsWith('https://'));
+    const isImgSticker = typeof sticker === 'string' && (sticker.startsWith('data:image/') || sticker.startsWith('https://'));
     let newTweet: any;
     if (isImgSticker) {
       const compactSticker = sticker.startsWith('data:image/')
@@ -3808,7 +3808,7 @@ export default function App() {
 
     const isImageData =
       typeof sticker === 'string' &&
-      (sticker.startsWith('data:image/') || sticker.startsWith('http://') || sticker.startsWith('https://'));
+      (sticker.startsWith('data:image/') || sticker.startsWith('https://'));
     let msgDoc: any;
     let decryptedEntry: { t?: string; img?: string; failed: boolean } | null = null;
 

@@ -127,6 +127,24 @@ export function resolveCardFrame(
   );
 }
 
+const UNSAFE_CSS_VALUE_RE = /(?:url\s*\(|expression\s*\(|var\s*\(|image-set\s*\(|javascript:|;|[{}<>\\])/i;
+const SAFE_COLOR_RE = /^(?:#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla)\(\s*[0-9.%\s,/+-]+(?:deg|rad|turn|grad)?[0-9.%\s,/+-]*\)|transparent|currentColor|inherit|white|black)$/i;
+const SAFE_GRADIENT_RE = /^(?:repeating-)?(?:linear|radial|conic)-gradient\([#a-zA-Z0-9.,%\s()/+-]+\)$/i;
+
+export function sanitizeFrameColor(value: string | null | undefined, fallback?: string): string | undefined {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 48 || UNSAFE_CSS_VALUE_RE.test(trimmed)) return fallback;
+  return SAFE_COLOR_RE.test(trimmed) ? trimmed : fallback;
+}
+
+export function sanitizeFrameBackground(value: string | null | undefined, fallback?: string): string | undefined {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 200 || UNSAFE_CSS_VALUE_RE.test(trimmed)) return fallback;
+  return SAFE_GRADIENT_RE.test(trimmed) ? trimmed : fallback;
+}
+
 export function getCardFrameInlineStyle(
   frameId: string | null | undefined,
   shopFrames: ShopFrameItem[] = [],
@@ -135,9 +153,16 @@ export function getCardFrameInlineStyle(
   const frame = resolveCardFrame(frameId, shopFrames);
   if (!frame) return undefined;
   const isDark = theme === 'dark';
+  const backgroundImage = sanitizeFrameBackground(
+    isDark ? frame.frameConfig?.bgDark : frame.frameConfig?.bgLight
+  );
+  const borderColor = sanitizeFrameColor(
+    isDark ? frame.frameConfig?.borderDark : frame.frameConfig?.borderLight
+  );
+  if (!backgroundImage && !borderColor) return undefined;
   return {
-    backgroundImage: isDark ? frame.frameConfig.bgDark : frame.frameConfig.bgLight,
-    borderColor: isDark ? frame.frameConfig.borderDark : frame.frameConfig.borderLight,
+    ...(backgroundImage ? { backgroundImage } : {}),
+    ...(borderColor ? { borderColor } : {}),
   };
 }
 
