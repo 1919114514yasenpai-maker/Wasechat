@@ -1222,6 +1222,12 @@ export default function App() {
 
   useEffect(() => {
     if (loginUser && hasActiveFirebaseOwnership) {
+      // Backfill auth_uid_index for accounts created before the index existed.
+      // If it already exists this is an update and is denied by rules; ignore.
+      const backfillUid = fb.auth.currentUser?.uid;
+      if (backfillUid) {
+        fb.setDoc(getDocRef('auth_uid_index', backfillUid), { userId: loginUser.id, time: Date.now() }).catch(() => {});
+      }
       const updatePresence = () => fb.upd(getDocRef('users', loginUser.id), { lastActive: Date.now() }).catch(()=>{});
       // 起動直後の書き込みRPCとsnapshotエコーを避けるため初回更新を3.5秒遅延
       const bootTimer = setTimeout(updatePresence, 3500);

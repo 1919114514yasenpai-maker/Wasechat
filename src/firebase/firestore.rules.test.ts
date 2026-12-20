@@ -9,7 +9,7 @@
  */
 
 import { assertFails, assertSucceeds, initializeTestEnvironment, RulesTestEnvironment } from '@firebase/rules-unit-testing';
-import { increment, serverTimestamp } from 'firebase/firestore';
+import { deleteField, increment, serverTimestamp } from 'firebase/firestore';
 import { readFileSync } from 'fs';
 
 const PROJECT_ID = 'wasechat-security-test';
@@ -52,7 +52,11 @@ describe('Wasechat Security Fortress Rules', () => {
       const admin = testEnv.authenticatedContext(adminUid).firestore().doc(path);
 
       await assertFails(owner.set({ ...profile, [field]: 'synthetic-value' }));
-      await assertSucceeds(owner.set(profile));
+      const ownerDb = testEnv.authenticatedContext(uid).firestore();
+      const registerBatch = ownerDb.batch();
+      registerBatch.set(ownerDb.doc(path), profile);
+      registerBatch.set(ownerDb.doc(`${rootPath}/auth_uid_index/${uid}`), { userId: profile.id, time: 1 });
+      await assertSucceeds(registerBatch.commit());
       await assertFails(owner.update({ [field]: 'synthetic-value' }));
       await assertFails(admin.update({ [field]: 'synthetic-value' }));
     },
@@ -1622,6 +1626,7 @@ describe('Wasechat Security Fortress Rules', () => {
     validBatch.update(buyerDb.doc(`${rootPath}/users/buyer`), {
       coins: 120,
       unlockedThemes: { theme_paid: true },
+      lastUnlockItemId: 'theme_paid',
     });
     validBatch.update(buyerDb.doc(`${rootPath}/shop_themes/theme_paid`), {
       salesCount: increment(1),
@@ -1634,6 +1639,7 @@ describe('Wasechat Security Fortress Rules', () => {
     replayBatch.update(buyerDb.doc(`${rootPath}/users/buyer`), {
       coins: 40,
       unlockedThemes: { theme_paid: true },
+      lastUnlockItemId: 'theme_paid',
     });
     replayBatch.update(buyerDb.doc(`${rootPath}/shop_themes/theme_paid`), {
       salesCount: increment(1),
@@ -1699,6 +1705,182 @@ describe('Wasechat Security Fortress Rules', () => {
       time: 1000,
       isCustomEmoji: false,
     }));
+  });
+  // [39] Bonus Cooldown Reset Blocking (#34 C1)
+  it('Payload [39] - Should block bonus timestamp deletion/backdating while allowing legit claims', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/bonus_user`).set({
+        id: 'bonus_user', authUid: 'bonus_uid', coins: 50, time: 0,
+        lastShareBonusTime: '2026-12-18',
+        lastShareBonusAt: new Date(Date.now() - 21 * 60 * 60 * 1000),
+      });
+      await db.doc(`${rootPath}/users/fresh_user`).set({ id: 'fresh_user', authUid: 'fresh_uid', coins: 50, time: 0 });
+    });
+    const bonusDb = testEnv.authenticatedContext('bonus_uid').firestore();
+    const bonusRef = bonusDb.doc(`${rootPath}/users/bonus_user`);
+
+    // Legit claim after cooldown succeeds
+    await assertSucceeds(bonusRef.update({
+      coins: 150, lastShareBonusTime: '2026-12-20', lastShareBonusAt: serverTimestamp(),
+    }));
+    // Deleting / backdating / nulling the timestamp to reset cooldown fails
+    await assertFails(bonusRef.update({ lastShareBonusAt: deleteField() }));
+    await assertFails(bonusRef.update({ lastShareBonusAt: new Date(0) }));
+    await assertFails(bonusRef.update({ lastShareBonusAt: null }));
+    // Immediate second claim fails (cooldown)
+    await assertFails(bonusRef.update({
+      coins: 250, lastShareBonusTime: '2026-12-20', lastShareBonusAt: serverTimestamp(),
+    }));
+
+    // Pre-setting a past timestamp on a fresh account fails; first legit claim succeeds
+    const freshRef = testEnv.authenticatedContext('fresh_uid').firestore().doc(`${rootPath}/users/fresh_user`);
+    await assertFails(freshRef.update({ lastShareBonusAt: new Date(0) }));
+    await assertSucceeds(freshRef.update({
+      coins: 150, lastShareBonusTime: '2026-12-20', lastShareBonusAt: serverTimestamp(),
+    }));
+
+    // Registering with a pre-set bonus timestamp fails
+    const presetDb = testEnv.authenticatedContext('preset_uid').firestore();
+    const presetBatch = presetDb.batch();
+    presetBatch.set(presetDb.doc(`${rootPath}/users/preset_user`), {
+      id: 'preset_user', authUid: 'preset_uid', coins: 50, time: 0, lastShareBonusAt: new Date(0),
+    });
+    presetBatch.set(presetDb.doc(`${rootPath}/auth_uid_index/preset_uid`), { userId: 'preset_user', time: 0 });
+    await assertFails(presetBatch.commit());
+  });
+
+  // [40] One CustomId Per Auth Uid (#34 C2)
+  it('Payload [40] - Should enforce auth_uid_index registration and block second customIds', async () => {
+    const aliceDb = testEnv.authenticatedContext('uid_a').firestore();
+    const register = aliceDb.batch();
+    register.set(aliceDb.doc(`${rootPath}/users/alice2`), {
+      id: 'alice2', authUid: 'uid_a', coins: 50, time: 0, unlockedStickers: { basic_emoji: true }, unlockedThemes: {},
+    });
+    register.set(aliceDb.doc(`${rootPath}/auth_uid_index/uid_a`), { userId: 'alice2', time: 0 });
+    await assertSucceeds(register.commit());
+
+    // Users doc without an index entry fails
+    const bobDb = testEnv.authenticatedContext('uid_b').firestore();
+    await assertFails(bobDb.doc(`${rootPath}/users/bob2`).set({ id: 'bob2', authUid: 'uid_b', coins: 50, time: 0 }));
+
+    // Second customId for the same uid fails, with or without index overwrite
+    await assertFails(aliceDb.doc(`${rootPath}/users/alice3`).set({ id: 'alice3', authUid: 'uid_a', coins: 50, time: 0 }));
+    const second = aliceDb.batch();
+    second.set(aliceDb.doc(`${rootPath}/users/alice3`), { id: 'alice3', authUid: 'uid_a', coins: 50, time: 0 });
+    second.set(aliceDb.doc(`${rootPath}/auth_uid_index/uid_a`), { userId: 'alice3', time: 0 });
+    await assertFails(second.commit());
+
+    // Index is readable only by its owner (or admin); list is denied
+    await assertSucceeds(aliceDb.doc(`${rootPath}/auth_uid_index/uid_a`).get());
+    await assertFails(bobDb.doc(`${rootPath}/auth_uid_index/uid_a`).get());
+    await assertFails(aliceDb.collection(`${rootPath}/auth_uid_index`).get());
+
+    // Backfill for a pre-index account succeeds once, then blocks a second id
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/legacy2`).set({ id: 'legacy2', authUid: 'uid_l', coins: 50, time: 0 });
+      await db.doc(`${rootPath}/users/legacy3`).set({ id: 'legacy3', authUid: 'uid_m', coins: 50, time: 0 });
+      await db.doc(`${rootPath}/admins/index_admin_uid`).set({ active: true });
+    });
+    const legacyDb = testEnv.authenticatedContext('uid_l').firestore();
+    await assertSucceeds(legacyDb.doc(`${rootPath}/auth_uid_index/uid_l`).set({ userId: 'legacy2', time: 0 }));
+    await assertFails(legacyDb.doc(`${rootPath}/users/legacy2b`).set({ id: 'legacy2b', authUid: 'uid_l', coins: 50, time: 0 }));
+
+    // Admin can backfill another account's index
+    const adminDb = testEnv.authenticatedContext('index_admin_uid').firestore();
+    await assertSucceeds(adminDb.doc(`${rootPath}/auth_uid_index/uid_m`).set({ userId: 'legacy3', time: 0 }));
+  });
+
+  // [41] Shop Unlock Backing (#34 C3)
+  it('Payload [41] - Should block free unlocks and allow backed purchases, templates, and creator frames', async () => {
+    const frameConfig = {
+      accent: '#7c3aed',
+      bgLight: 'linear-gradient(135deg, rgba(124,58,237,0.06) 0%, rgba(255,255,255,0.96) 55%)',
+      bgDark: 'linear-gradient(135deg, rgba(124,58,237,0.16) 0%, rgba(15,23,42,0.92) 60%)',
+      borderLight: 'rgba(124,58,237,0.32)',
+      borderDark: 'rgba(167,139,250,0.42)',
+    };
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/buyer2`).set({
+        id: 'buyer2', authUid: 'buyer2_uid', coins: 200, time: 0, unlockedStickers: { basic_emoji: true },
+      });
+      await db.doc(`${rootPath}/shop_themes/theme_x`).set({
+        id: 'theme_x', name: 'Theme X', price: 80, creator: 'other', salesCount: 0, time: 1000,
+        themeConfig: {
+          primary: '#7c3aed', bgLight: '#ffffff', textLight: '#000000', headerLight: '#ffffff',
+          bgDark: '#000000', textDark: '#ffffff', headerDark: '#111111',
+        },
+      });
+      await db.doc(`${rootPath}/shop_frames/frame_other`).set({
+        id: 'frame_other', name: 'Other Frame', price: 60, creator: 'other', salesCount: 0, time: 1000, frameConfig,
+      });
+      await db.doc(`${rootPath}/shop_frames/frame_mine`).set({
+        id: 'frame_mine', name: 'My Frame', price: 60, creator: 'buyer2', salesCount: 0, time: 1000, frameConfig,
+      });
+    });
+    const db = testEnv.authenticatedContext('buyer2_uid').firestore();
+    const userRef = db.doc(`${rootPath}/users/buyer2`);
+
+    // Direct unlock without payment fails
+    await assertFails(userRef.update({ unlockedThemes: { theme_x: true }, lastUnlockItemId: 'theme_x' }));
+
+    // Wrong deduction amount fails even with salesCount increment
+    const wrongBatch = db.batch();
+    wrongBatch.update(userRef, { coins: 150, unlockedThemes: { theme_x: true }, lastUnlockItemId: 'theme_x' });
+    wrongBatch.update(db.doc(`${rootPath}/shop_themes/theme_x`), { salesCount: increment(1), lastBuyerId: 'buyer2' });
+    await assertFails(wrongBatch.commit());
+
+    // Correct purchase batch succeeds; removing the unlock afterwards fails
+    const buyBatch = db.batch();
+    buyBatch.update(userRef, { coins: 120, unlockedThemes: { theme_x: true }, lastUnlockItemId: 'theme_x' });
+    buyBatch.update(db.doc(`${rootPath}/shop_themes/theme_x`), { salesCount: increment(1), lastBuyerId: 'buyer2' });
+    await assertSucceeds(buyBatch.commit());
+    await assertFails(userRef.update({ unlockedThemes: {}, lastUnlockItemId: 'theme_x' }));
+
+    // Template: underpayment fails, exact price succeeds
+    await assertFails(userRef.update({
+      coins: 70, unlockedTemplates: { tpl_frames_1: true }, lastUnlockItemId: 'tpl_frames_1',
+    }));
+    await assertSucceeds(userRef.update({
+      coins: 20, unlockedTemplates: { tpl_frames_1: true }, lastUnlockItemId: 'tpl_frames_1',
+    }));
+
+    // Someone else's frame cannot be unlocked for free; own frame can
+    await assertFails(userRef.update({ unlockedFrames: { frame_other: true }, lastUnlockItemId: 'frame_other' }));
+    await assertSucceeds(userRef.update({ unlockedFrames: { frame_mine: true }, lastUnlockItemId: 'frame_mine' }));
+
+    // Creating a frame and self-unlocking it in one batch succeeds
+    const createBatch = db.batch();
+    createBatch.set(db.doc(`${rootPath}/shop_frames/frame_new`), {
+      id: 'frame_new', name: 'New Frame', price: 10, creator: 'buyer2', salesCount: 0, time: 1000, frameConfig,
+    });
+    createBatch.update(userRef, {
+      unlockedFrames: { frame_mine: true, frame_new: true }, lastUnlockItemId: 'frame_new',
+    });
+    await assertSucceeds(createBatch.commit());
+
+    // Registration with pre-unlocked items or followers fails; basic_emoji only succeeds
+    const carolDb = testEnv.authenticatedContext('uid_c').firestore();
+    const badRegister = carolDb.batch();
+    badRegister.set(carolDb.doc(`${rootPath}/users/carol`), {
+      id: 'carol', authUid: 'uid_c', coins: 50, time: 0, unlockedThemes: { theme_x: true },
+    });
+    badRegister.set(carolDb.doc(`${rootPath}/auth_uid_index/uid_c`), { userId: 'carol', time: 0 });
+    await assertFails(badRegister.commit());
+    const followerRegister = carolDb.batch();
+    followerRegister.set(carolDb.doc(`${rootPath}/users/carol`), {
+      id: 'carol', authUid: 'uid_c', coins: 50, time: 0, followers: { someone: true },
+    });
+    followerRegister.set(carolDb.doc(`${rootPath}/auth_uid_index/uid_c`), { userId: 'carol', time: 0 });
+    await assertFails(followerRegister.commit());
+    const okRegister = carolDb.batch();
+    okRegister.set(carolDb.doc(`${rootPath}/users/carol`), {
+      id: 'carol', authUid: 'uid_c', coins: 50, time: 0, unlockedStickers: { basic_emoji: true }, unlockedThemes: {},
+    });
+    okRegister.set(carolDb.doc(`${rootPath}/auth_uid_index/uid_c`), { userId: 'carol', time: 0 });
+    await assertSucceeds(okRegister.commit());
   });
 });
 
