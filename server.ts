@@ -699,23 +699,24 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
     }
 
     const sa = parseFirebaseServiceAccount(process.env as any);
-    let customTokenTargetUid = "";
-    if (sa) {
-      if (!trimmedUserId) {
-        recordFailure();
-        return res.status(401).json({ error: "パスキーの本人検証にはユーザーIDが必要です" });
-      }
-      const authz = await verifyPasskeyAgainstFirestoreAndMintToken({
-        sa,
-        userId: trimmedUserId,
-        credentialId: credential.id,
-        pqVerified: false
-      });
-      publicKey = authz.authoritativePasskey.publicKey;
-      algorithm = authz.authoritativePasskey.algorithm ?? algorithm;
-      pqPublicKey = authz.authoritativePasskey.pqPublicKey || undefined;
-      customTokenTargetUid = authz.targetUid;
+    if (!sa) {
+      return res.status(503).json({ error: "パスキー検証基盤が未設定のためログインできません。" });
     }
+    let customTokenTargetUid = "";
+    if (!trimmedUserId) {
+      recordFailure();
+      return res.status(401).json({ error: "パスキーの本人検証にはユーザーIDが必要です" });
+    }
+    const authz = await verifyPasskeyAgainstFirestoreAndMintToken({
+      sa,
+      userId: trimmedUserId,
+      credentialId: credential.id,
+      pqVerified: false
+    });
+    publicKey = authz.authoritativePasskey.publicKey;
+    algorithm = authz.authoritativePasskey.algorithm ?? algorithm;
+    pqPublicKey = authz.authoritativePasskey.pqPublicKey || undefined;
+    customTokenTargetUid = authz.targetUid;
 
     if (!publicKey || typeof publicKey !== "string") {
       recordFailure();
@@ -880,7 +881,7 @@ async function authorizeVideoAccess(params: {
   const adminDoc = sa
     ? await fetchFirestorePublicDoc(sa, "admins", decodedToken.uid).catch(() => null)
     : await fetchFirestorePublicDocWithToken("wasechat-c6d1f", idToken, "admins", decodedToken.uid, appCheckHeader).catch(() => null);
-  if (adminDoc?.role === "admin") {
+  if (adminDoc?.role === "admin" && adminDoc?.active === true) {
     return { ok: true };
   }
 
@@ -924,7 +925,21 @@ async function authorizeVideoAccess(params: {
         effectiveRoomId.startsWith("dm_") &&
         (metaParticipants.includes(decodedToken.uid) ||
           (Array.isArray(msgDoc.participantUids) && msgDoc.participantUids.includes(decodedToken.uid)));
-      const isPriMember = effectiveRoomId.startsWith("pri_");
+      let isPriMember = false;
+      if (effectiveRoomId.startsWith("pri_")) {
+        if (Array.isArray(msgDoc.participantUids) && msgDoc.participantUids.includes(decodedToken.uid)) {
+          isPriMember = true;
+        } else {
+          const priRoomDoc = await fetchFirestorePublicDocWithToken(
+            "wasechat-c6d1f",
+            idToken,
+            "rooms",
+            effectiveRoomId,
+            appCheckHeader
+          ).catch(() => null);
+          isPriMember = Array.isArray(priRoomDoc?.memberUids) && priRoomDoc.memberUids.includes(decodedToken.uid);
+        }
+      }
       if (!isDmMember && !isPriMember && !metaParticipants.includes(decodedToken.uid)) {
         return { ok: false, status: 403, error: "非公開動画へのアクセス権限がありません" };
       }
@@ -972,11 +987,13 @@ async function authorizeVideoAccess(params: {
           effectiveRoomId,
           appCheckHeader
         );
-        if (priRoomDoc) return { ok: true };
+        if (Array.isArray(priRoomDoc?.memberUids) && priRoomDoc.memberUids.includes(decodedToken.uid)) {
+          return { ok: true };
+        }
+        return { ok: false, status: 403, error: "このプライベートルームの動画への参加権限がありません" };
       } catch {
         return { ok: false, status: 403, error: "このプライベートルームの動画への参加権限がありません" };
       }
-      return { ok: false, status: 403, error: "プライベートルームが確認できません" };
     }
     if (effectiveRoomId.startsWith("dm_") && metaParticipants.includes(decodedToken.uid)) {
       return { ok: true };

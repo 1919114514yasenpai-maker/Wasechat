@@ -3,6 +3,7 @@ import Icon from '../common/Icon';
 import { fb } from '../../firebase/firebase';
 import {
   QA_WORKSPACE_DOC_ID,
+  QA_WORKSPACE_SECRET_DOC_ID,
   buildQaReplyMailtoUrl,
   buildQaSpreadsheetCsv,
   buildQaSpreadsheetTsv,
@@ -92,11 +93,26 @@ export const WorkspaceQaPanel: React.FC<WorkspaceQaPanelProps> = ({
     setFormUrlInput(qaWorkspaceConfig.formResponderUrl || '');
     setSheetUrlInput(qaWorkspaceConfig.spreadsheetUrl || '');
     setGasUrlInput(qaWorkspaceConfig.gasWebAppUrl || '');
-    if (qaWorkspaceConfig.gasSharedSecret) setGasSecretInput(qaWorkspaceConfig.gasSharedSecret);
     setUserIdEntryInput(qaWorkspaceConfig.userIdEntryId || '');
     setEmailEntryInput(qaWorkspaceConfig.emailEntryId || '');
     setExtraEmailsInput((qaWorkspaceConfig.extraAdminEmails || []).join(', '));
   }, [qaWorkspaceConfig]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fb.getDoc(getDocRef('policy_secrets', QA_WORKSPACE_SECRET_DOC_ID))
+      .then((snap: any) => {
+        if (cancelled) return;
+        const secret = snap?.exists?.() ? snap.data()?.gasSharedSecret : '';
+        if (typeof secret === 'string' && secret.trim()) {
+          setGasSecretInput(secret.trim());
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [getDocRef]);
 
   const refreshAdminContacts = useCallback(async () => {
     setResolvingAdmins(true);
@@ -262,7 +278,6 @@ export const WorkspaceQaPanel: React.FC<WorkspaceQaPanelProps> = ({
       spreadsheetTitle: sheetTitleInput.trim() || 'Wasechat 質問一覧・管理者確認シート',
       ...(cleanSheetUrl ? { spreadsheetUrl: cleanSheetUrl } : {}),
       ...(cleanGasUrl ? { gasWebAppUrl: cleanGasUrl } : {}),
-      gasSharedSecret: gasSecretInput,
       userIdEntryId: userIdEntryInput.trim().replace(/[^\d]/g, ''),
       emailEntryId: emailEntryInput.trim().replace(/[^\d]/g, ''),
       extraAdminEmails: parsedExtraEmails,
@@ -275,6 +290,13 @@ export const WorkspaceQaPanel: React.FC<WorkspaceQaPanelProps> = ({
     setIsPending(true);
     try {
       await fb.setDoc(getDocRef('policy', QA_WORKSPACE_DOC_ID), nextConfig);
+      if (gasSecretInput.trim()) {
+        await fb.setDoc(getDocRef('policy_secrets', QA_WORKSPACE_SECRET_DOC_ID), {
+          gasSharedSecret: gasSecretInput.trim(),
+          updatedAt: Date.now(),
+          updatedBy: loginUser?.id || currentFbUid || 'admin',
+        });
+      }
       onConfigUpdated(nextConfig);
       showToast('質問フォーム＆スプレッドシート連携設定を保存しました！');
     } catch (err: any) {
@@ -294,7 +316,7 @@ export const WorkspaceQaPanel: React.FC<WorkspaceQaPanelProps> = ({
     try {
       const payload: Record<string, unknown> = {
         action: mode,
-        secret: gasSecretInput || qaWorkspaceConfig?.gasSharedSecret || '',
+        secret: gasSecretInput.trim(),
         adminEmails: currentTargetAdminEmails,
       };
       if (mode === 'sync_questions') {
@@ -319,11 +341,11 @@ export const WorkspaceQaPanel: React.FC<WorkspaceQaPanelProps> = ({
       if (nextSheetUrl) setSheetUrlInput(nextSheetUrl);
 
       if (qaWorkspaceConfig) {
+        const { gasSharedSecret: _ignoredSecret, ...safeBaseConfig } = qaWorkspaceConfig;
         const updated: QaWorkspaceConfig = {
-          ...qaWorkspaceConfig,
+          ...safeBaseConfig,
           ...(nextSheetUrl ? { spreadsheetUrl: nextSheetUrl } : {}),
           gasWebAppUrl: cleanGasUrl,
-          gasSharedSecret: gasSecretInput,
           extraAdminEmails: parsedExtraEmails,
           sharedAdminEmails: currentTargetAdminEmails,
           lastSyncedAt: mode === 'sync_questions' ? Date.now() : qaWorkspaceConfig.lastSyncedAt,
@@ -331,6 +353,15 @@ export const WorkspaceQaPanel: React.FC<WorkspaceQaPanelProps> = ({
           updatedAt: Date.now(),
         };
         await fb.setDoc(getDocRef('policy', QA_WORKSPACE_DOC_ID), updated).catch(() => {});
+        if (gasSecretInput.trim()) {
+          await fb
+            .setDoc(getDocRef('policy_secrets', QA_WORKSPACE_SECRET_DOC_ID), {
+              gasSharedSecret: gasSecretInput.trim(),
+              updatedAt: Date.now(),
+              updatedBy: loginUser?.id || currentFbUid || 'admin',
+            })
+            .catch(() => {});
+        }
         onConfigUpdated(updated);
       }
       const addedLen = res.shareResult?.added?.length ?? 0;
@@ -353,6 +384,7 @@ export const WorkspaceQaPanel: React.FC<WorkspaceQaPanelProps> = ({
     setIsPending(true);
     try {
       await fb.del(getDocRef('policy', QA_WORKSPACE_DOC_ID));
+      await fb.del(getDocRef('policy_secrets', QA_WORKSPACE_SECRET_DOC_ID)).catch(() => {});
       onConfigUpdated(null);
       setFormUrlInput('');
       setSheetUrlInput('');

@@ -1,4 +1,5 @@
 export const QA_WORKSPACE_DOC_ID = 'qa_workspace_config';
+export const QA_WORKSPACE_SECRET_DOC_ID = 'qa_workspace_secret';
 export const QA_QUESTION_DOC_PREFIX = 'qa_';
 export const QA_SUBMISSION_MARKER = '[質問フォーム]';
 

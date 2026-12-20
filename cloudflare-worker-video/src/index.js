@@ -524,7 +524,7 @@ async function authorizeWorkerVideoAccess({
   }
 
   const adminDoc = await fetchFirestorePublicDocWithToken(projectId, idToken, "admins", uid, appCheckHeader).catch(() => null);
-  if (adminDoc?.role === "admin") {
+  if (adminDoc?.role === "admin" && adminDoc?.active === true) {
     return { ok: true };
   }
 
@@ -562,7 +562,15 @@ async function authorizeWorkerVideoAccess({
         effectiveRoomId.startsWith("dm_") &&
         (metaParticipants.includes(uid) ||
           (Array.isArray(msgDoc.participantUids) && msgDoc.participantUids.includes(uid)));
-      const isPriMember = effectiveRoomId.startsWith("pri_");
+      let isPriMember = false;
+      if (effectiveRoomId.startsWith("pri_")) {
+        if (Array.isArray(msgDoc.participantUids) && msgDoc.participantUids.includes(uid)) {
+          isPriMember = true;
+        } else {
+          const priRoomDoc = await fetchFirestorePublicDocWithToken(projectId, idToken, "rooms", effectiveRoomId, appCheckHeader).catch(() => null);
+          isPriMember = Array.isArray(priRoomDoc?.memberUids) && priRoomDoc.memberUids.includes(uid);
+        }
+      }
       if (!isDmMember && !isPriMember && !metaParticipants.includes(uid)) {
         return { ok: false, status: 403, error: "非公開動画へのアクセス権限がありません" };
       }
@@ -594,11 +602,13 @@ async function authorizeWorkerVideoAccess({
     if (effectiveRoomId.startsWith("pri_")) {
       try {
         const priRoomDoc = await fetchFirestorePublicDocWithToken(projectId, idToken, "rooms", effectiveRoomId, appCheckHeader);
-        if (priRoomDoc) return { ok: true };
+        if (Array.isArray(priRoomDoc?.memberUids) && priRoomDoc.memberUids.includes(uid)) {
+          return { ok: true };
+        }
+        return { ok: false, status: 403, error: "このプライベートルームの動画への参加権限がありません" };
       } catch {
         return { ok: false, status: 403, error: "このプライベートルームの動画への参加権限がありません" };
       }
-      return { ok: false, status: 403, error: "プライベートルームが確認できません" };
     }
     if (effectiveRoomId.startsWith("dm_") && metaParticipants.includes(uid)) {
       return { ok: true };

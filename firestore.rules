@@ -38,7 +38,7 @@ service cloud.firestore {
     function isAdmin(appId) {
       return isSignedIn() &&
              exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/admins/$(request.auth.uid)) &&
-             get(/databases/$(database)/documents/artifacts/$(appId)/public/data/admins/$(request.auth.uid)).data.get('active', true) == true;
+             get(/databases/$(database)/documents/artifacts/$(appId)/public/data/admins/$(request.auth.uid)).data.get('active', false) == true;
     }
 
     // Ban check: bans/{customId} with banned == true blocks content creation.
@@ -248,7 +248,13 @@ service cloud.firestore {
                  (!('avatarResetBy' in data) || data.avatarResetBy == null || (data.avatarResetBy is string && data.avatarResetBy.size() <= 48)) &&
                  (!('roleName' in data) || data.roleName == null || (data.roleName is string && data.roleName.size() <= 128)) &&
                  (!('roleColor' in data) || data.roleColor == null || (data.roleColor is string && data.roleColor.size() <= 32)) &&
-                 (!('roles' in data) || data.roles == null || (data.roles is list && data.roles.size() <= 20));
+                 (!('roles' in data) || data.roles == null || (data.roles is list && data.roles.size() <= 20)) &&
+                 incoming().diff(existing()).affectedKeys().hasOnly([
+                   'isOfficial', 'isOfficialVerified', 'isAdmin', 'role', 'roleName', 'roleColor', 'roles',
+                   'coins', 'avatar', 'avatarUrl', 'avatarResetReason', 'avatarResetAt', 'avatarResetBy',
+                   'status', 'statusMsg', 'name', 'isMigrated', 'disabledLegacyLogin',
+                   'pass', 'secretQuestion', 'secretAnswer', 'masterKey'
+                 ]);
         }
         allow get: if isSignedIn() && isValidId(userId);
         allow list: if isSignedIn();
@@ -266,7 +272,11 @@ service cloud.firestore {
                          !('roleName' in incoming()) &&
                          !('roleColor' in incoming()) &&
                          (!('role' in incoming()) || incoming().role == 'user') &&
-                         (!('coins' in incoming()) || (incoming().coins is number && incoming().coins >= 0 && incoming().coins <= 50));
+                         (!('coins' in incoming()) || (incoming().coins is number && incoming().coins >= 0 && incoming().coins <= 50)) &&
+                         (!('unlockedStickers' in incoming()) || incoming().unlockedStickers.size() == 0 || (incoming().unlockedStickers.size() == 1 && incoming().unlockedStickers.get('basic_emoji', false) == true)) &&
+                         (!('unlockedThemes' in incoming()) || incoming().unlockedThemes.size() == 0) &&
+                         (!('unlockedTemplates' in incoming()) || incoming().unlockedTemplates.size() == 0) &&
+                         (!('unlockedFrames' in incoming()) || incoming().unlockedFrames.size() == 0);
         allow update: if isSignedIn() &&
                          isValidId(userId) &&
                          doesNotWriteLegacyProfileSecrets() &&
@@ -327,6 +337,11 @@ service cloud.firestore {
                     getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.status == 'cancelled')))
                )
              )) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['lastNewsBonusAt']) || ('lastNewsBonusAt' in incoming() && incoming().lastNewsBonusAt == request.time)) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['lastShareBonusAt']) || ('lastShareBonusAt' in incoming() && incoming().lastShareBonusAt == request.time)) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['lastTweetMissionAt']) || ('lastTweetMissionAt' in incoming() && incoming().lastTweetMissionAt == request.time)) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['lastBlogMissionAt']) || ('lastBlogMissionAt' in incoming() && incoming().lastBlogMissionAt == request.time)) &&
+            (!incoming().diff(existing()).affectedKeys().hasAny(['lastReactMissionAt']) || ('lastReactMissionAt' in incoming() && incoming().lastReactMissionAt == request.time)) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'status', 'statusMsg', 'avatar', 'avatarUrl', 'avatarResetAckAt', 'currentTheme', 'pinnedTweet',
               'pushSubscription', 'lastReadTimes', 'lastActive', 'lastNewsBonusTime', 'lastNewsBonusAt',
@@ -414,10 +429,7 @@ service cloud.firestore {
                  (!('secretAnswer' in data) || (data.secretAnswer is string && data.secretAnswer.size() <= 256)) &&
                  (!('masterKey' in data) || (data.masterKey is string && data.masterKey.size() <= 128));
         }
-        allow get: if isSignedIn() && isValidId(userId) && (
-          ownsCustomId(appId, userId) ||
-          isAdmin(appId)
-        );
+        allow get: if isSignedIn() && isValidId(userId) && ownsCustomId(appId, userId);
         allow create: if isSignedIn() && isValidId(userId) && isValidUserSecret(incoming()) && (ownsCustomId(appId, userId) || isAdmin(appId));
         allow update: if isSignedIn() && isValidId(userId) && isValidUserSecret(incoming()) && (ownsCustomId(appId, userId) || isAdmin(appId));
         allow list, delete: if false;
@@ -1082,7 +1094,13 @@ service cloud.firestore {
         allow create, update: if isAdmin(appId) && isValidId(targetId) && isValidBan(incoming());
         allow delete: if isAdmin(appId) && isValidId(targetId);
       }
-      match /policy/{policyId} { allow read: if isSignedIn(); allow write: if isAdmin(appId) && isValidId(policyId); }
+      match /policy/{policyId} {
+        allow read: if isSignedIn();
+        allow write: if isAdmin(appId) && isValidId(policyId) && !('gasSharedSecret' in incoming());
+      }
+      match /policy_secrets/{secretId} {
+        allow read, write: if isAdmin(appId) && isValidId(secretId);
+      }
       match /admins/{uid} {
 
         function isValidAdminDoc(data) {

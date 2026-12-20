@@ -481,21 +481,30 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
       );
       const hasMatchingFirebaseUid = Boolean(currentFbUid && knownUids.includes(currentFbUid));
 
+      if (!customTokenSignedIn && !hasMatchingFirebaseUid) {
+        throw new Error('Firebase認証セッションを確認できないためパスキーログインを完了できませんでした。メール/Googleでログイン後、パスキーを再登録してください。');
+      }
+      if (!hasMatchingFirebaseUid) {
+        await fb.signOutUser().catch(() => {});
+        throw new Error('認証されたUIDとアカウント情報が一致しないためログインを中止しました。');
+      }
+      if (!customTokenSignedIn) {
+        const isBanned = await checkBanStatus(targetUserId).catch(() => false);
+        if (isBanned) {
+          await fb.signOutUser().catch(() => {});
+          throw new Error('このアカウントは現在利用制限されています。');
+        }
+      }
+
       p.setLoginUser(clean);
       const sealed = sealLocalJson(clean);
       safeStorage.setItem('wase_login_user', sealed);
       safeCookie.setItem('wase_login_user', sealed);
-      if (!hasMatchingFirebaseUid && fb.auth.currentUser?.isAnonymous) {
-        p.showToast(
-          `パスキーでログインしました (@${clean.id})。着せ替え申請や投稿を行う場合は「設定」からメール/Googleで一度認証連携してください。`
-        );
-      } else {
-        p.showToast(
-          res.pqVerified
-            ? `耐量子ハイブリッドパスキー(FIDO2 + ML-DSA-65${customTokenSignedIn ? ' + Firebase認証' : ''})でログインしました！ (@${clean.id}) 🛡️`
-            : `パスキー(FIDO2検証${customTokenSignedIn ? ' + Firebase認証' : ''})でログインしました！ (@${clean.id}) ✨`
-        );
-      }
+      p.showToast(
+        res.pqVerified
+          ? `耐量子ハイブリッドパスキー(FIDO2 + ML-DSA-65 + Firebase認証)でログインしました！ (@${clean.id}) 🛡️`
+          : `パスキー(FIDO2検証 + Firebase認証)でログインしました！ (@${clean.id}) ✨`
+      );
     } catch (err: any) {
       console.warn('Passkey login error:', err);
       const msg = err.message || String(err);

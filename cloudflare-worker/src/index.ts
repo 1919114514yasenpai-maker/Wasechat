@@ -912,6 +912,12 @@ export default {
           algorithm = authz.authoritativePasskey.algorithm ?? algorithm;
           pqPublicKey = authz.authoritativePasskey.pqPublicKey || undefined;
           customTokenTargetUid = authz.targetUid;
+        } else if (!env.PASSKEY_KV) {
+          return jsonResponse(
+            { error: 'パスキー検証基盤が未設定のためログインできません。' },
+            503,
+            headers
+          );
         } else if (!storedCred) {
           return jsonResponse(
             { error: '登録済みパスキーを検証できないためログインを中止しました。' },

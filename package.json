@@ -10,7 +10,7 @@
   },
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
+    "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/server.cjs",
     "start": "node dist/server.cjs",
     "deploy": "npm run build && firebase deploy --only hosting,firestore:rules",
     "deploy:hosting": "npm run build && firebase deploy --only hosting",

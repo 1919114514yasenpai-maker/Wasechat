@@ -656,7 +656,8 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
         (docSnap: any) => {
           if (storiesCancelled) return;
           if (docSnap && docSnap.exists?.()) {
-            const data = docSnap.data() || {};
+            const rawData = docSnap.data() || {};
+            const { gasSharedSecret: _ignoredSecret, ...data } = rawData;
             if (data.formResponderUrl || data.spreadsheetUrl || data.gasWebAppUrl || data.formTitle) {
               p.setQaWorkspaceConfig?.(data as QaWorkspaceConfig);
               return;
