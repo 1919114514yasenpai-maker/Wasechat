@@ -44,10 +44,19 @@ service cloud.firestore {
     // Ban check: bans/{customId} with banned == true blocks content creation.
     // Previously bans were only reflected in client-side UI, so a banned user
     // could still write by calling Firestore directly.
+    function isBannedUid(appId, uid) {
+      return isSignedIn() &&
+             isValidId(uid) &&
+             exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/bans_uid/$(uid)) &&
+             get(/databases/$(database)/documents/artifacts/$(appId)/public/data/bans_uid/$(uid)).data.get('banned', false) == true;
+    }
+
     function isBannedUser(appId, customId) {
-      return isValidId(customId) &&
-             exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/bans/$(customId)) &&
-             get(/databases/$(database)/documents/artifacts/$(appId)/public/data/bans/$(customId)).data.get('banned', false) == true;
+      return isBannedUid(appId, request.auth.uid) || (
+        isValidId(customId) &&
+        exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/bans/$(customId)) &&
+        get(/databases/$(database)/documents/artifacts/$(appId)/public/data/bans/$(customId)).data.get('banned', false) == true
+      );
     }
 
     // Helper to verify that the user owns the custom ID 'u'
@@ -166,7 +175,7 @@ service cloud.firestore {
                    'isOfficial', 'isOfficialVerified', 'avatarResetReason', 'avatarResetAt', 'avatarResetBy', 'avatarResetAckAt',
                    'following', 'followers', 'timelineVisibility', 'mutedRooms',
                    'unlockedFrames', 'appliedTweetFrameId', 'appliedBlogFrameId',
-                   'lastCheerTxId', 'lastMissionKey', 'lastTweetMissionAt',
+                   'lastCheerTxId', 'lastPurchaseItemId', 'lastMissionKey', 'lastTweetMissionAt',
                    'lastBlogMissionAt', 'lastReactMissionAt', 'missionHistory',
                    'e2eePubKey', 'e2eePubHistory', 'e2eeUpdatedAt',
                    'pass', 'secretQuestion', 'secretAnswer', 'masterKey'
@@ -194,6 +203,7 @@ service cloud.firestore {
                  (!('lastShareBonusAt' in data) || data.lastShareBonusAt is timestamp) &&
                  (!('lastGiftTxId' in data) || (data.lastGiftTxId is string && data.lastGiftTxId.size() <= 128)) &&
                  (!('lastCheerTxId' in data) || (data.lastCheerTxId is string && data.lastCheerTxId.size() <= 128)) &&
+                 (!('lastPurchaseItemId' in data) || (data.lastPurchaseItemId is string && data.lastPurchaseItemId.size() <= 128)) &&
                  (!('lastMissionKey' in data) || (data.lastMissionKey is string && data.lastMissionKey.size() <= 64)) &&
                  (!('lastTweetMissionAt' in data) || data.lastTweetMissionAt is timestamp) &&
                  (!('lastBlogMissionAt' in data) || data.lastBlogMissionAt is timestamp) &&
@@ -256,6 +266,60 @@ service cloud.firestore {
                    'pass', 'secretQuestion', 'secretAnswer', 'masterKey'
                  ]);
         }
+
+        function isValidUnlockedMapUpdate(appId, userId, field, shopCol, allowCreatorCreate) {
+          let changed = incoming().diff(existing()).affectedKeys().hasAny([field]);
+          let prev = existing().get(field, {});
+          let next = incoming().get(field, {});
+          let d = next.diff(prev);
+          let itemId = incoming().get('lastPurchaseItemId', '');
+          return !changed || (
+            next is map &&
+            d.removedKeys().size() == 0 && (
+              (d.addedKeys().size() == 0 && d.changedKeys().size() == 0) || (
+                isValidId(itemId) &&
+                d.addedKeys().hasOnly([itemId]) &&
+                d.changedKeys().hasOnly([itemId]) &&
+                next.get(itemId, false) == true && (
+                  (exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/$(shopCol)/$(itemId)) &&
+                   getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/$(shopCol)/$(itemId)).data.lastBuyerId == userId &&
+                   getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/$(shopCol)/$(itemId)).data.salesCount ==
+                     get(/databases/$(database)/documents/artifacts/$(appId)/public/data/$(shopCol)/$(itemId)).data.get('salesCount', 0) + 1 &&
+                   incoming().get('coins', 0) == existing().get('coins', 0) -
+                     get(/databases/$(database)/documents/artifacts/$(appId)/public/data/$(shopCol)/$(itemId)).data.price) ||
+                  (allowCreatorCreate == true &&
+                   !exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/$(shopCol)/$(itemId)) &&
+                   existsAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/$(shopCol)/$(itemId)) &&
+                   getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/$(shopCol)/$(itemId)).data.creator == userId &&
+                   getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/$(shopCol)/$(itemId)).data.get('salesCount', 0) == 0)
+                )
+              )
+            )
+          );
+        }
+
+        function isValidTemplateUnlockUpdate() {
+          let changed = incoming().diff(existing()).affectedKeys().hasAny(['unlockedTemplates']);
+          let prev = existing().get('unlockedTemplates', {});
+          let next = incoming().get('unlockedTemplates', {});
+          let d = next.diff(prev);
+          let itemId = incoming().get('lastPurchaseItemId', '');
+          return !changed || (
+            next is map &&
+            d.removedKeys().size() == 0 && (
+              (d.addedKeys().size() == 0 && d.changedKeys().size() == 0) || (
+                isValidId(itemId) &&
+                d.addedKeys().hasOnly([itemId]) &&
+                d.changedKeys().hasOnly([itemId]) &&
+                next.get(itemId, false) == true && (
+                  (itemId == 'tpl_frames_1' && incoming().get('coins', 0) == existing().get('coins', 0) - 100) ||
+                  (itemId == 'tpl_comic_1' && incoming().get('coins', 0) == existing().get('coins', 0) - 80) ||
+                  (itemId == 'tpl_word_1' && incoming().get('coins', 0) == existing().get('coins', 0) - 50)
+                )
+              )
+            )
+          );
+        }
         allow get: if isSignedIn() && isValidId(userId);
         allow list: if isSignedIn();
         allow create: if isSignedIn() &&
@@ -276,7 +340,11 @@ service cloud.firestore {
                          (!('unlockedStickers' in incoming()) || incoming().unlockedStickers.size() == 0 || (incoming().unlockedStickers.size() == 1 && incoming().unlockedStickers.get('basic_emoji', false) == true)) &&
                          (!('unlockedThemes' in incoming()) || incoming().unlockedThemes.size() == 0) &&
                          (!('unlockedTemplates' in incoming()) || incoming().unlockedTemplates.size() == 0) &&
-                         (!('unlockedFrames' in incoming()) || incoming().unlockedFrames.size() == 0);
+                         (!('unlockedFrames' in incoming()) || incoming().unlockedFrames.size() == 0) &&
+                         !isBannedUid(appId, request.auth.uid) &&
+                         !exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/user_auth_index/$(request.auth.uid)) &&
+                         existsAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/user_auth_index/$(request.auth.uid)) &&
+                         getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/user_auth_index/$(request.auth.uid)).data.userId == userId;
         allow update: if isSignedIn() &&
                          isValidId(userId) &&
                          doesNotWriteLegacyProfileSecrets() &&
@@ -342,10 +410,18 @@ service cloud.firestore {
             (!incoming().diff(existing()).affectedKeys().hasAny(['lastTweetMissionAt']) || ('lastTweetMissionAt' in incoming() && incoming().lastTweetMissionAt == request.time)) &&
             (!incoming().diff(existing()).affectedKeys().hasAny(['lastBlogMissionAt']) || ('lastBlogMissionAt' in incoming() && incoming().lastBlogMissionAt == request.time)) &&
             (!incoming().diff(existing()).affectedKeys().hasAny(['lastReactMissionAt']) || ('lastReactMissionAt' in incoming() && incoming().lastReactMissionAt == request.time)) &&
+            ((incoming().diff(existing()).affectedKeys().hasAny(['unlockedStickers']) ? 1 : 0) +
+             (incoming().diff(existing()).affectedKeys().hasAny(['unlockedThemes']) ? 1 : 0) +
+             (incoming().diff(existing()).affectedKeys().hasAny(['unlockedTemplates']) ? 1 : 0) +
+             (incoming().diff(existing()).affectedKeys().hasAny(['unlockedFrames']) ? 1 : 0)) <= 1 &&
+            isValidUnlockedMapUpdate(appId, userId, 'unlockedStickers', 'shop_stickers', false) &&
+            isValidUnlockedMapUpdate(appId, userId, 'unlockedThemes', 'shop_themes', false) &&
+            isValidUnlockedMapUpdate(appId, userId, 'unlockedFrames', 'shop_frames', true) &&
+            isValidTemplateUnlockUpdate() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'status', 'statusMsg', 'avatar', 'avatarUrl', 'avatarResetAckAt', 'currentTheme', 'pinnedTweet',
               'pushSubscription', 'lastReadTimes', 'lastActive', 'lastNewsBonusTime', 'lastNewsBonusAt',
-              'lastShareBonusTime', 'lastShareBonusAt', 'lastGiftTxId', 'lastCheerTxId',
+              'lastShareBonusTime', 'lastShareBonusAt', 'lastGiftTxId', 'lastCheerTxId', 'lastPurchaseItemId',
               'lastMissionKey', 'lastTweetMissionAt', 'lastBlogMissionAt', 'lastReactMissionAt', 'missionHistory',
               'passkeys', 'subIntro', 'coins', 'unlockedStickers', 'unlockedThemes', 'unlockedTemplates',
               'unlockedFrames', 'appliedTweetFrameId', 'appliedBlogFrameId',
@@ -1093,6 +1169,38 @@ service cloud.firestore {
         allow list: if isAdmin(appId);
         allow create, update: if isAdmin(appId) && isValidId(targetId) && isValidBan(incoming());
         allow delete: if isAdmin(appId) && isValidId(targetId);
+      }
+      match /bans_uid/{uid} {
+
+        function isValidBanUid(data) {
+          return data.keys().hasAll(['banned', 'time']) &&
+                 data.keys().hasOnly(['banned', 'time', 'adminId', 'reason']) &&
+                 data.banned is bool &&
+                 data.time is number &&
+                 (!('adminId' in data) || (data.adminId is string && data.adminId.size() <= 48)) &&
+                 (!('reason' in data) || (data.reason is string && data.reason.size() <= 900));
+        }
+        allow get: if isSignedIn() && isValidId(uid) && (uid == request.auth.uid || isAdmin(appId));
+        allow list: if isAdmin(appId);
+        allow create, update: if isAdmin(appId) && isValidId(uid) && isValidBanUid(incoming());
+        allow delete: if isAdmin(appId) && isValidId(uid);
+      }
+      match /user_auth_index/{uid} {
+        allow get: if isSignedIn() && isValidId(uid) && (uid == request.auth.uid || isAdmin(appId));
+        allow list: if isAdmin(appId);
+        allow create: if isSignedIn() &&
+                         isValidId(uid) &&
+                         uid == request.auth.uid &&
+                         incoming().keys().hasAll(['uid', 'userId', 'time']) &&
+                         incoming().keys().hasOnly(['uid', 'userId', 'time']) &&
+                         incoming().uid == request.auth.uid &&
+                         isValidId(incoming().userId) &&
+                         incoming().time is number &&
+                         !isBannedUid(appId, request.auth.uid) &&
+                         existsAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().userId)) &&
+                         matchesAuthUidInUserData(getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().userId)).data);
+        allow update: if false;
+        allow delete: if isAdmin(appId) && isValidId(uid);
       }
       match /policy/{policyId} {
         allow read: if isSignedIn();

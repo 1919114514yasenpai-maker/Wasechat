@@ -93,8 +93,16 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
     if (!userId) return false;
     if (p.banList.includes(userId)) return true;
     try {
-      const doc = await fb.getDoc(getDocRef('bans', userId));
-      return Boolean(doc && doc.exists() && doc.data()?.banned === true);
+      const uid = fb.auth.currentUser?.uid || '';
+      const checks: Promise<any>[] = [fb.getDoc(getDocRef('bans', userId)).catch(() => null)];
+      if (uid && /^[a-zA-Z0-9_\-]+$/.test(uid)) {
+        checks.push(fb.getDoc(getDocRef('bans_uid', uid)).catch(() => null));
+      }
+      const [userBanDoc, uidBanDoc] = await Promise.all(checks);
+      return Boolean(
+        (userBanDoc && userBanDoc.exists?.() && userBanDoc.data()?.banned === true) ||
+          (uidBanDoc && uidBanDoc.exists?.() && uidBanDoc.data()?.banned === true)
+      );
     } catch {
       return false;
     }
@@ -566,14 +574,38 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
     }
     p.setIsPending(true);
     try {
+      const authUid = p.pendingAuthUser.uid;
       const userDocRef = getDocRef('users', newId);
-      const snap = await fb.getDoc(userDocRef);
+      const authIndexRef = getDocRef('user_auth_index', authUid);
+      const uidBanRef = getDocRef('bans_uid', authUid);
+
+      const [snap, idxSnap, uidBanSnap] = await Promise.all([
+        fb.getDoc(userDocRef),
+        fb.getDoc(authIndexRef).catch(() => null),
+        fb.getDoc(uidBanRef).catch(() => null),
+      ]);
+      if (uidBanSnap?.exists?.() && uidBanSnap.data()?.banned === true) {
+        p.setUiError('この認証アカウントは利用制限されているため新規作成できません。');
+        p.setIsPending(false);
+        return;
+      }
+      if (idxSnap?.exists?.()) {
+        const existingId = idxSnap.data()?.userId;
+        p.setUiError(
+          existingId
+            ? `この認証アカウントには既に @${existingId} が紐づいています。`
+            : 'この認証アカウントには既に別のIDが紐づいています。'
+        );
+        p.setIsPending(false);
+        return;
+      }
       if (snap.exists()) {
         p.setUiError('このIDは既に使用されています。別のIDをお試しください。');
         p.setIsPending(false);
         return;
       }
 
+      const now = Date.now();
       const verifiedEmail = p.pendingAuthUser.emailVerified ? (p.pendingAuthUser.email || '') : '';
       const newUserPublic: any = {
         id: newId,
@@ -581,20 +613,24 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
         coins: 50,
         unlockedStickers: { basic_emoji: true },
         unlockedThemes: {},
-        time: Date.now(),
+        time: now,
         statusMsg: 'よろしくお願いします！',
-        authUid: p.pendingAuthUser.uid,
-        authUids: [p.pendingAuthUser.uid],
+        authUid,
+        authUids: [authUid],
         authProvider: p.pendingAuthUser.providerData?.[0]?.providerId === 'google.com' ? 'google' : 'password',
       };
 
-      await fb.setDoc(userDocRef, newUserPublic);
+      const batch = fb.writeBatch();
+      batch.set(userDocRef, newUserPublic);
+      batch.set(authIndexRef, { uid: authUid, userId: newId, time: now });
+      await batch.commit();
+
       await fb.setDoc(
         getDocRef('users_private', newId),
         {
           id: newId,
           ...(verifiedEmail ? { email: verifiedEmail } : {}),
-          updatedAt: Date.now(),
+          updatedAt: now,
         },
         { merge: true }
       ).catch(() => {});

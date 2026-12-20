@@ -581,17 +581,49 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
 
   const handleBuyTemplate = async (templateId: string, price: number) => {
     if (!loginUser) return;
+    const tpl = PREMIUM_TEMPLATES.find((t) => t.id === templateId);
+    const authPrice = tpl ? tpl.price : price;
     const cur = loginUser.unlockedTemplates || {};
     if (cur[templateId]) return showToast("購入済みです");
     const coins = loginUser.coins || 0;
-    if (coins < price) return showToast("コインが足りません");
+    if (coins < authPrice) return showToast("コインが足りません");
     try {
       setIsPending(true);
-      const upd = { unlockedTemplates: { ...cur, [templateId]: true }, coins: coins - price };
-      await fb.upd(getDocRef('users', loginUser.id), upd);
-      const nextUser = { ...loginUser, ...upd };
+      const userRef = getDocRef('users', loginUser.id);
+      const outcome = await fb.runTransaction(async (tx) => {
+        const userSnap = await tx.get(userRef);
+        if (!userSnap.exists()) throw new Error('ユーザー情報が見つかりません');
+        const userData: any = userSnap.data() || {};
+        const liveCur = userData.unlockedTemplates || {};
+        const liveCoins = Number(userData.coins || 0);
+        if (liveCur[templateId]) {
+          return { status: 'already_owned' as const, unlockedTemplates: liveCur, coins: liveCoins };
+        }
+        if (liveCoins < authPrice) {
+          return { status: 'insufficient' as const, liveCoins };
+        }
+        const nextUnlocked = { ...liveCur, [templateId]: true };
+        const nextCoins = liveCoins - authPrice;
+        tx.update(userRef, {
+          unlockedTemplates: nextUnlocked,
+          coins: nextCoins,
+          lastPurchaseItemId: templateId,
+        });
+        return { status: 'purchased' as const, unlockedTemplates: nextUnlocked, coins: nextCoins };
+      });
+      if (outcome.status === 'already_owned') {
+        setLoginUser({ ...loginUser, unlockedTemplates: outcome.unlockedTemplates, coins: outcome.coins });
+        return showToast("購入済みです");
+      }
+      if (outcome.status === 'insufficient') {
+        return showToast(`コインが足りません（残高 ${outcome.liveCoins}コイン）`);
+      }
+      const nextUser = {
+        ...loginUser,
+        unlockedTemplates: outcome.unlockedTemplates,
+        coins: outcome.coins,
+      };
       setLoginUser(nextUser);
-      // Try to update local safe storage fallback
       try {
         const s = safeStorage.getItem('wase_db_users');
         if (s) {

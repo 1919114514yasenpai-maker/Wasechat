@@ -6528,7 +6528,14 @@ export default function App() {
       if (reason && reason.trim()) {
         payload.reason = reason.trim().slice(0, 300);
       }
-      await fb.setDoc(getDocRef('bans', cleanId), payload);
+      const batch = fb.writeBatch();
+      batch.set(getDocRef('bans', cleanId), payload);
+      targetAuthUids
+        .filter((u): u is string => typeof u === 'string' && u.length > 0 && u.length <= 128 && /^[a-zA-Z0-9_\-]+$/.test(u))
+        .forEach((uid) => {
+          batch.set(getDocRef('bans_uid', uid), payload);
+        });
+      await batch.commit();
       setBanList((prev) => {
         const next = isBan
           ? (prev.includes(cleanId) ? prev : [...prev, cleanId])
