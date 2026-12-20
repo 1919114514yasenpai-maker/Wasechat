@@ -3,6 +3,7 @@ import { fb } from '../../firebase/firebase';
 import Icon from '../common/Icon';
 import { safeStorage } from '../../lib/storage/storage';
 import { sanitizeImageSrc, sanitizeMessageText } from '../../lib/security/quantumCrypto';
+import { callEconomyApi, isEconomyBackendEnabled } from '../../lib/social/economyApi';
 
 const appId = 'c_68da442d1d346823_migration_html-842';
 const STORAGE_KEY = "wase_sticker_maker_my_stickers";
@@ -589,6 +590,20 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
     if (coins < authPrice) return showToast("コインが足りません");
     try {
       setIsPending(true);
+      if (isEconomyBackendEnabled()) {
+        const res = await callEconomyApi('shop/buy', {
+          userId: loginUser.id,
+          type: 'template',
+          itemId: templateId,
+        });
+        const nextUser = {
+          ...loginUser,
+          unlockedTemplates: res.unlocked,
+          coins: res.coins,
+        };
+        setLoginUser(nextUser);
+        return showToast(res.alreadyOwned ? "購入済みです" : "テンプレートを獲得しました！");
+      }
       const userRef = getDocRef('users', loginUser.id);
       const outcome = await fb.runTransaction(async (tx) => {
         const userSnap = await tx.get(userRef);

@@ -2,7 +2,7 @@ import { fb, getAppCheckToken } from '../../firebase/firebase';
 import { safeStorage } from '../storage/storage';
 
 export const VAPID_PUBLIC_KEY =
-  'BOi7de_aQMsZZHYMcE3igrejg7T7xovJsaTb7W22KbaqNxp8gpGkni5EeVVHRfAwCdoeAHGSux8wXjmydAkOo6k';
+  'BOe_W8rVNMFZOptQFxl7oSCXlWbBp6Pa-v-bZJYabeX80bzWVHQIe3Woaz5ObV25PNXen9zjyWKVDAC5Lm6vXlg';
 
 export interface CleanPushSubscription {
   endpoint: string;

@@ -13,6 +13,7 @@ import {
   extractAuthDataFromAttestation,
   fetchFirestorePublicDoc,
   fetchFirestorePublicDocWithToken,
+  getGoogleDatastoreAccessToken,
   isAllowedWebAuthnOrigin,
   isValidBase64Url,
   parseAuthData,
@@ -32,6 +33,7 @@ import {
   verifyPqSignature,
   verifyWebAuthnAssertionSignature
 } from "./src/lib/security/webauthnServer.ts";
+import { handleEconomyAction } from "./cloudflare-worker-economy/src/economy.ts";
 import {
   extractPushSubscriptionObjectsFromUserDoc,
   extractRegisteredEndpointsFromUserDoc,
@@ -777,6 +779,31 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
   } catch (err: any) {
     console.warn("[PASSKEY] login/verify failed:", err?.message);
     return res.status(400).json({ error: "パスキー認証の検証に失敗しました" });
+  }
+});
+
+// Server-authoritative Coin Economy API (shared with Cloudflare Worker)
+app.post("/api/economy/*", express.json({ limit: "32kb" }), async (req: any, res: any) => {
+  try {
+    const sa = parseFirebaseServiceAccount(process.env as any);
+    if (!sa) {
+      return res.status(503).json({ error: "サーバー設定エラー: FIREBASE_SERVICE_ACCOUNT_JSON が未設定です" });
+    }
+    const action = String(req.params[0] || "").replace(/\/+$/, "");
+    const result = await handleEconomyAction(
+      {
+        appId: "c_68da442d1d346823_migration_html-842",
+        sa,
+        getAccessToken: (s) => getGoogleDatastoreAccessToken(s),
+      },
+      action,
+      typeof req.headers.authorization === "string" ? req.headers.authorization : null,
+      req.body && typeof req.body === "object" ? req.body : {}
+    );
+    return res.status(result.status).json(result.body);
+  } catch (err: any) {
+    console.warn("[ECONOMY] Request failed:", err?.message);
+    return res.status(500).json({ error: "コイン処理に失敗しました" });
   }
 });
 

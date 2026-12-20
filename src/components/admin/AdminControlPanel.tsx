@@ -12,6 +12,7 @@ import {
 } from '../../lib/security/policyViolationDetector';
 import { isQaSubmissionDoc, type QaWorkspaceConfig } from '../../lib/workspace/googleWorkspaceQa';
 import WorkspaceQaPanel from './WorkspaceQaPanel';
+import { callEconomyApi, isEconomyBackendEnabled } from '../../lib/social/economyApi';
 
 export interface AdminControlPanelProps {
   appId: string;
@@ -932,7 +933,14 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                                     return;
                                   }
                                   try {
-                                    await fb.upd(getDocRef('users', u.id), { coins: newCoins });
+                                    if (isEconomyBackendEnabled()) {
+                                      await callEconomyApi('admin/coins/set', {
+                                        targetUserId: u.id,
+                                        coins: newCoins,
+                                      });
+                                    } else {
+                                      await fb.upd(getDocRef('users', u.id), { coins: newCoins });
+                                    }
                                     showToast(`@${u.id} のコインを ${newCoins} C に設定しました！`);
                                   } catch {
                                     try {

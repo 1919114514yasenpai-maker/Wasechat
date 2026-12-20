@@ -58,6 +58,7 @@ import {
   type PolicyScanFinding,
 } from './lib/security/policyViolationDetector';
 import type { PolicyViolationModalState } from './components/common/PolicyViolationModal';
+import { callEconomyApi, isEconomyBackendEnabled } from './lib/social/economyApi';
 import {
   loadBlogDrafts,
   saveBlogDrafts,
@@ -3055,14 +3056,28 @@ export default function App() {
         } catch(e){}
 
         if (hasActiveFirebaseOwnership) {
-          fb.upd(getDocRef('users', loginUser.id), {
-            coins: fb.increment(10),
-            lastNewsBonusTime: today,
-            lastNewsBonusAt: fb.serverTimestamp(),
-          }).catch((err) => console.warn('[NewsBonus] sync failed:', err));
+          if (isEconomyBackendEnabled()) {
+            callEconomyApi('bonus/news', { userId: loginUser.id })
+              .then((res) => {
+                setLoginUser((prev: any) =>
+                  prev
+                    ? { ...prev, coins: res.coins, lastNewsBonusTime: res.lastNewsBonusTime || today }
+                    : prev
+                );
+                showToast("ニュース閲覧ボーナス！ 🪙 10コインを獲得しました🎉");
+              })
+              .catch((err) => console.warn('[NewsBonus] backend claim failed:', err));
+          } else {
+            fb.upd(getDocRef('users', loginUser.id), {
+              coins: fb.increment(10),
+              lastNewsBonusTime: today,
+              lastNewsBonusAt: fb.serverTimestamp(),
+            }).catch((err) => console.warn('[NewsBonus] sync failed:', err));
+            showToast("ニュース閲覧ボーナス！ 🪙 10コインを獲得しました🎉");
+          }
+        } else {
+          showToast("ニュース閲覧ボーナス！ 🪙 10コインを獲得しました🎉");
         }
-
-        showToast("ニュース閲覧ボーナス！ 🪙 10コインを獲得しました🎉");
       }
     }
   }, [room, loginUser?.id, hasActiveFirebaseOwnership]);
@@ -5292,52 +5307,71 @@ export default function App() {
 
     setIsPollGiftBusy(true);
     try {
-      const giftId = generateSecureId('gift');
+      let giftId: string;
+      let createdGift: CoinGiftItem;
+      let nextSenderCoins: number;
       const now = Date.now();
 
-      const senderRef = getDocRef('users', loginUser.id);
-      const recipientRef = getDocRef('users', toUser);
-      const giftRef = getDocRef('coin_gifts', giftId);
-
-      const { createdGift, nextSenderCoins } = await fb.runTransaction(async (tx: any) => {
-        const senderSnap = await tx.get(senderRef);
-        const recipientSnap = await tx.get(recipientRef);
-        if (!senderSnap.exists()) throw new Error('送信元のユーザー情報が見つかりません。');
-        if (!recipientSnap.exists()) throw new Error(`ユーザー @${toUser} が見つかりません。`);
-
-        const sData: any = senderSnap.data() || {};
-        const rData: any = recipientSnap.data() || {};
-        const currentSenderCoins = Number(sData.coins ?? 0);
-        if (typeof sData.coins !== 'number' || currentSenderCoins < amount) {
-          throw new Error(`所持コイン（${currentSenderCoins.toLocaleString()}枚）が不足しています。`);
-        }
-
-        const recipientUids = Array.from(
-          new Set([
-            ...(rData.authUid ? [rData.authUid] : []),
-            ...(Array.isArray(rData.authUids) ? rData.authUids : []),
-            ...resolveUserUids(toUser),
-          ].filter(Boolean))
-        ).slice(0, 20);
-
-        const giftDoc: CoinGiftItem = {
-          id: giftId,
-          fromUser: loginUser.id,
-          fromUid: uid,
+      if (isEconomyBackendEnabled()) {
+        const res = await callEconomyApi('gift/send', {
+          userId: loginUser.id,
           toUser,
-          ...(recipientUids.length > 0 ? { recipientUids } : {}),
+          roomId: targetRoomId,
           amount,
           message: sanitizeMessageText(input.message || '').slice(0, 200),
-          roomId: targetRoomId,
-          status: 'pending',
-          createdAt: now,
-        };
+        });
+        createdGift = res.gift;
+        giftId = createdGift.id;
+        nextSenderCoins = res.coins;
+      } else {
+        giftId = generateSecureId('gift');
 
-        const updatedCoins = currentSenderCoins - amount;
-        tx.update(senderRef, { coins: updatedCoins });
-        tx.set(giftRef, giftDoc);
-        return { createdGift: giftDoc, nextSenderCoins: updatedCoins };
-      });
+        const senderRef = getDocRef('users', loginUser.id);
+        const recipientRef = getDocRef('users', toUser);
+        const giftRef = getDocRef('coin_gifts', giftId);
+
+        const txOut = await fb.runTransaction(async (tx: any) => {
+          const senderSnap = await tx.get(senderRef);
+          const recipientSnap = await tx.get(recipientRef);
+          if (!senderSnap.exists()) throw new Error('送信元のユーザー情報が見つかりません。');
+          if (!recipientSnap.exists()) throw new Error(`ユーザー @${toUser} が見つかりません。`);
+
+          const sData: any = senderSnap.data() || {};
+          const rData: any = recipientSnap.data() || {};
+          const currentSenderCoins = Number(sData.coins ?? 0);
+          if (typeof sData.coins !== 'number' || currentSenderCoins < amount) {
+            throw new Error(`所持コイン（${currentSenderCoins.toLocaleString()}枚）が不足しています。`);
+          }
+
+          const recipientUids = Array.from(
+            new Set([
+              ...(rData.authUid ? [rData.authUid] : []),
+              ...(Array.isArray(rData.authUids) ? rData.authUids : []),
+              ...resolveUserUids(toUser),
+            ].filter(Boolean))
+          ).slice(0, 20);
+
+          const giftDoc: CoinGiftItem = {
+            id: giftId,
+            fromUser: loginUser.id,
+            fromUid: uid,
+            toUser,
+            ...(recipientUids.length > 0 ? { recipientUids } : {}),
+            amount,
+            message: sanitizeMessageText(input.message || '').slice(0, 200),
+            roomId: targetRoomId,
+            status: 'pending',
+            createdAt: now,
+          };
+
+          const updatedCoins = currentSenderCoins - amount;
+          tx.update(senderRef, { coins: updatedCoins });
+          tx.set(giftRef, giftDoc);
+          return { createdGift: giftDoc, nextSenderCoins: updatedCoins };
+        });
+        createdGift = txOut.createdGift;
+        nextSenderCoins = txOut.nextSenderCoins;
+      }
 
       setCoinGifts((prev) => [createdGift, ...prev.filter((g) => g.id !== giftId)]);
       setLoginUser((prev: any) => (prev ? { ...prev, coins: nextSenderCoins } : prev));
@@ -5394,6 +5428,24 @@ export default function App() {
     }
     setIsPollGiftBusy(true);
     try {
+      if (isEconomyBackendEnabled()) {
+        const res = await callEconomyApi('gift/claim', {
+          userId: loginUser.id,
+          giftId: gift.id,
+        });
+        const claimedAt = Date.now();
+        setCoinGifts((prev) =>
+          prev.map((g) => (g.id === gift.id ? { ...g, status: 'claimed', claimedAt, claimedByUid: uid } : g))
+        );
+        setLoginUser((prev: any) => (prev ? { ...prev, coins: res.coins } : prev));
+        setDbUsers((prev: any) =>
+          prev?.[loginUser.id]
+            ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], coins: res.coins } }
+            : prev
+        );
+        showToast(`🎉 ${gift.amount.toLocaleString()} コインを受け取りました！`);
+        return;
+      }
       const giftRef = getDocRef('coin_gifts', gift.id);
       const userRef = getDocRef('users', loginUser.id);
       const now = Date.now();
@@ -5436,6 +5488,24 @@ export default function App() {
     }
     setIsPollGiftBusy(true);
     try {
+      if (isEconomyBackendEnabled()) {
+        const res = await callEconomyApi('gift/cancel', {
+          userId: loginUser.id,
+          giftId: gift.id,
+        });
+        const claimedAt = Date.now();
+        setCoinGifts((prev) =>
+          prev.map((g) => (g.id === gift.id ? { ...g, status: 'cancelled', claimedAt, claimedByUid: uid } : g))
+        );
+        setLoginUser((prev: any) => (prev ? { ...prev, coins: res.coins } : prev));
+        setDbUsers((prev: any) =>
+          prev?.[loginUser.id]
+            ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], coins: res.coins } }
+            : prev
+        );
+        showToast(`ギフトを取り消し、🪙 ${gift.amount.toLocaleString()} コインを返金しました。`);
+        return;
+      }
       const giftRef = getDocRef('coin_gifts', gift.id);
       const userRef = getDocRef('users', loginUser.id);
       const now = Date.now();
@@ -6524,18 +6594,26 @@ export default function App() {
     if (!ensureUidOwnershipForWrite(isBan ? 'ユーザーのBAN' : 'BAN解除')) return false;
     setIsPending(true);
     try {
-      const payload: any = { banned: isBan, time: Date.now(), adminId: loginUser?.id || '' };
-      if (reason && reason.trim()) {
-        payload.reason = reason.trim().slice(0, 300);
-      }
-      const batch = fb.writeBatch();
-      batch.set(getDocRef('bans', cleanId), payload);
-      targetAuthUids
-        .filter((u): u is string => typeof u === 'string' && u.length > 0 && u.length <= 128 && /^[a-zA-Z0-9_\-]+$/.test(u))
-        .forEach((uid) => {
-          batch.set(getDocRef('bans_uid', uid), payload);
+      if (isEconomyBackendEnabled()) {
+        await callEconomyApi('admin/ban', {
+          targetUserId: cleanId,
+          banned: isBan,
+          reason: reason?.trim() || '',
         });
-      await batch.commit();
+      } else {
+        const payload: any = { banned: isBan, time: Date.now(), adminId: loginUser?.id || '' };
+        if (reason && reason.trim()) {
+          payload.reason = reason.trim().slice(0, 300);
+        }
+        const batch = fb.writeBatch();
+        batch.set(getDocRef('bans', cleanId), payload);
+        targetAuthUids
+          .filter((u): u is string => typeof u === 'string' && u.length > 0 && u.length <= 128 && /^[a-zA-Z0-9_\-]+$/.test(u))
+          .forEach((uid) => {
+            batch.set(getDocRef('bans_uid', uid), payload);
+          });
+        await batch.commit();
+      }
       setBanList((prev) => {
         const next = isBan
           ? (prev.includes(cleanId) ? prev : [...prev, cleanId])

@@ -468,7 +468,7 @@ async function signRs256Jwt(
   return `${unsigned}.${bytesToBase64Url(sig)}`;
 }
 
-async function getGoogleDatastoreAccessToken(sa: FirebaseServiceAccount): Promise<string> {
+export async function getGoogleDatastoreAccessToken(sa: FirebaseServiceAccount): Promise<string> {
   const nowMs = Date.now();
   if (
     cachedGoogleToken &&
