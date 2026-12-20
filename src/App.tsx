@@ -203,6 +203,7 @@ import TopHeader from './components/layout/TopHeader';
 import AccountBanners from './components/layout/AccountBanners';
 import MobileBottomNav from './components/layout/MobileBottomNav';
 import TweetCard from './components/social/TweetCard';
+import MaintenanceScreen, { type MaintenanceConfig } from './components/common/MaintenanceScreen';
 
 const detectInitialLowDataMode = (): boolean => {
   try {
@@ -426,6 +427,8 @@ export default function App() {
   const [adminTermsInput, setAdminTermsInput] = useState<string>('');
   const [adminPrivacyInput, setAdminPrivacyInput] = useState<string>('');
   const [qaWorkspaceConfig, setQaWorkspaceConfig] = useState<QaWorkspaceConfig | null>(null);
+  const [maintenanceConfig, setMaintenanceConfig] = useState<MaintenanceConfig>({ enabled: false, message: '' });
+  const [showAdminLoginDuringMaintenance, setShowAdminLoginDuringMaintenance] = useState(false);
   
   const [shopStickerPacks, setShopStickerPacks] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_shop_stickers'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
   const [shopThemes, setShopThemes] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_shop_themes'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
@@ -1555,6 +1558,7 @@ export default function App() {
     policyPrivacy,
     setPolicyPrivacy,
     setQaWorkspaceConfig,
+    setMaintenanceConfig,
     activePolicyDoc,
     setTweets,
     setBlogs,
@@ -3059,11 +3063,13 @@ export default function App() {
           if (isEconomyBackendEnabled()) {
             callEconomyApi('bonus/news', { userId: loginUser.id })
               .then((res) => {
-                setLoginUser((prev: any) =>
-                  prev
-                    ? { ...prev, coins: res.coins, lastNewsBonusTime: res.lastNewsBonusTime || today }
-                    : prev
-                );
+                if (typeof res?.coins === 'number' && Number.isFinite(res.coins)) {
+                  setLoginUser((prev: any) =>
+                    prev
+                      ? { ...prev, coins: res.coins, lastNewsBonusTime: res.lastNewsBonusTime || today }
+                      : prev
+                  );
+                }
                 showToast("ニュース閲覧ボーナス！ 🪙 10コインを獲得しました🎉");
               })
               .catch((err) => console.warn('[NewsBonus] backend claim failed:', err));
@@ -5437,12 +5443,14 @@ export default function App() {
         setCoinGifts((prev) =>
           prev.map((g) => (g.id === gift.id ? { ...g, status: 'claimed', claimedAt, claimedByUid: uid } : g))
         );
-        setLoginUser((prev: any) => (prev ? { ...prev, coins: res.coins } : prev));
-        setDbUsers((prev: any) =>
-          prev?.[loginUser.id]
-            ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], coins: res.coins } }
-            : prev
-        );
+        if (typeof res?.coins === 'number' && Number.isFinite(res.coins)) {
+          setLoginUser((prev: any) => (prev ? { ...prev, coins: res.coins } : prev));
+          setDbUsers((prev: any) =>
+            prev?.[loginUser.id]
+              ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], coins: res.coins } }
+              : prev
+          );
+        }
         showToast(`🎉 ${gift.amount.toLocaleString()} コインを受け取りました！`);
         return;
       }
@@ -5497,12 +5505,14 @@ export default function App() {
         setCoinGifts((prev) =>
           prev.map((g) => (g.id === gift.id ? { ...g, status: 'cancelled', claimedAt, claimedByUid: uid } : g))
         );
-        setLoginUser((prev: any) => (prev ? { ...prev, coins: res.coins } : prev));
-        setDbUsers((prev: any) =>
-          prev?.[loginUser.id]
-            ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], coins: res.coins } }
-            : prev
-        );
+        if (typeof res?.coins === 'number' && Number.isFinite(res.coins)) {
+          setLoginUser((prev: any) => (prev ? { ...prev, coins: res.coins } : prev));
+          setDbUsers((prev: any) =>
+            prev?.[loginUser.id]
+              ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], coins: res.coins } }
+              : prev
+          );
+        }
         showToast(`ギフトを取り消し、🪙 ${gift.amount.toLocaleString()} コインを返金しました。`);
         return;
       }
@@ -7206,8 +7216,39 @@ export default function App() {
     );
   }
 
+  // メンテナンスモード（管理者以外はアクセス遮断）
+  if (maintenanceConfig.enabled && !isAdmin && !showAdminLoginDuringMaintenance) {
+    return (
+      <MaintenanceScreen
+        config={maintenanceConfig}
+        isSignedIn={Boolean(loginUser)}
+        onRetry={() => {
+          fb.getDocFromServer(getDocRef('policy', 'maintenance'))
+            .then((snap: any) => {
+              if (snap?.exists?.()) {
+                const d = snap.data() || {};
+                setMaintenanceConfig({
+                  enabled: d.enabled === true,
+                  message: typeof d.message === 'string' ? d.message : '',
+                  updatedAt: typeof d.updatedAt === 'number' ? d.updatedAt : undefined,
+                  updatedBy: typeof d.updatedBy === 'string' ? d.updatedBy : undefined,
+                });
+              } else {
+                setMaintenanceConfig({ enabled: false, message: '' });
+              }
+            })
+            .catch(() => {});
+        }}
+        onOpenAdminLogin={() => {
+          setShowAdminLoginDuringMaintenance(true);
+        }}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
   // キャッシュ済みログインユーザーがいれば Firebase Auth の完了を待たずに即座に画面を表示する
-  if (!loginUser) {
+  if (!loginUser || (maintenanceConfig.enabled && !isAdmin && showAdminLoginDuringMaintenance)) {
     return (
       <Suspense fallback={<div className="min-h-[100dvh] flex items-center justify-center text-xs font-bold text-slate-400">読み込み中...</div>}>
         <LoginView
@@ -7498,6 +7539,19 @@ export default function App() {
           setProfileTarget={setProfileTarget}
           renderAvatarBox={renderAvatarBox}
         />
+
+        {maintenanceConfig.enabled && isAdmin && (
+          <div className="bg-amber-500 text-slate-950 px-4 py-1.5 text-[11px] font-black flex flex-wrap items-center justify-between gap-2 shrink-0 z-40">
+            <span>🟠 メンテナンスモード中：管理者以外のユーザーはアクセスできません</span>
+            <button
+              type="button"
+              onClick={() => setRoom('admin_settings')}
+              className="px-2.5 py-0.5 rounded-lg bg-slate-950 text-amber-300 text-[10px] font-black border-0 cursor-pointer"
+            >
+              管理パネルで解除
+            </button>
+          </div>
+        )}
 
         <AccountBanners
           selectedHashTag={selectedHashTag}
@@ -7971,6 +8025,18 @@ export default function App() {
                 adminRecords={adminRecords}
                 qaWorkspaceConfig={qaWorkspaceConfig}
                 onConfigUpdated={setQaWorkspaceConfig}
+                maintenanceConfig={maintenanceConfig}
+                onMaintenanceUpdated={setMaintenanceConfig}
+                onUserCoinsUpdated={(targetUserId: string, newCoins: number) => {
+                  setDbUsers((prev: any) =>
+                    prev?.[targetUserId]
+                      ? { ...prev, [targetUserId]: { ...prev[targetUserId], coins: newCoins } }
+                      : prev
+                  );
+                  if (loginUser?.id === targetUserId) {
+                    setLoginUser((prev: any) => (prev ? { ...prev, coins: newCoins } : prev));
+                  }
+                }}
                 styles={styles}
                 dbUsers={dbUsers}
                 tweetsCount={tweets.length}

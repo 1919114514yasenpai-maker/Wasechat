@@ -251,7 +251,7 @@ async function deliverPush(
   env: Env,
   subscription: { endpoint: string; keys: { p256dh: string; auth: string } },
   payloadJson: string
-): Promise<{ status: number; ok: boolean; gone?: boolean }> {
+): Promise<{ status: number; ok: boolean; gone?: boolean; errorDetail?: string }> {
   const plaintext = new TextEncoder().encode(payloadJson);
   const encrypted = await encryptWebPushPayload(plaintext, subscription.keys.p256dh, subscription.keys.auth);
   const authorization = await createVapidAuthorizationHeader(
@@ -273,7 +273,11 @@ async function deliverPush(
   if (resp.status === 404 || resp.status === 410) {
     return { status: 410, ok: false, gone: true };
   }
-  return { status: resp.status, ok: resp.ok };
+  if (!resp.ok) {
+    const detail = await resp.text().catch(() => '');
+    return { status: resp.status, ok: false, errorDetail: detail.slice(0, 140) };
+  }
+  return { status: resp.status, ok: true };
 }
 
 export default {
@@ -362,7 +366,11 @@ export default {
         return jsonResponse({ ok: false, gone: true }, 410, headers);
       }
       if (!result.ok) {
-        return jsonResponse({ ok: false, error: `Push service returned ${result.status}` }, 502, headers);
+        return jsonResponse(
+          { ok: false, error: `Push service returned ${result.status}${result.errorDetail ? `: ${result.errorDetail}` : ''}` },
+          502,
+          headers
+        );
       }
       return jsonResponse({ ok: true }, 200, headers);
     } catch (err: any) {

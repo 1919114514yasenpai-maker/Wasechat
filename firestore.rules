@@ -1203,7 +1203,7 @@ service cloud.firestore {
         allow delete: if isAdmin(appId) && isValidId(uid);
       }
       match /policy/{policyId} {
-        allow read: if isSignedIn();
+        allow read: if isSignedIn() || policyId == 'maintenance';
         allow write: if isAdmin(appId) && isValidId(policyId) && !('gasSharedSecret' in incoming());
       }
       match /policy_secrets/{secretId} {

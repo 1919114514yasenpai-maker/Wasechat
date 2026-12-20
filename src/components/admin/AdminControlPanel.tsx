@@ -13,6 +13,7 @@ import {
 import { isQaSubmissionDoc, type QaWorkspaceConfig } from '../../lib/workspace/googleWorkspaceQa';
 import WorkspaceQaPanel from './WorkspaceQaPanel';
 import { callEconomyApi, isEconomyBackendEnabled } from '../../lib/social/economyApi';
+import type { MaintenanceConfig } from '../common/MaintenanceScreen';
 
 export interface AdminControlPanelProps {
   appId: string;
@@ -23,6 +24,9 @@ export interface AdminControlPanelProps {
   adminRecords?: Array<{ id: string; userId?: string; role?: string; time?: number }>;
   qaWorkspaceConfig?: QaWorkspaceConfig | null;
   onConfigUpdated?: (cfg: QaWorkspaceConfig | null) => void;
+  maintenanceConfig?: MaintenanceConfig;
+  onMaintenanceUpdated?: (cfg: MaintenanceConfig) => void;
+  onUserCoinsUpdated?: (userId: string, newCoins: number) => void;
   styles: any;
   dbUsers: Record<string, any>;
   tweetsCount: number;
@@ -76,6 +80,9 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
   adminRecords = [],
   qaWorkspaceConfig = null,
   onConfigUpdated,
+  maintenanceConfig = { enabled: false, message: '' },
+  onMaintenanceUpdated,
+  onUserCoinsUpdated,
   styles,
   dbUsers,
   tweetsCount,
@@ -196,6 +203,108 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto space-y-6 pr-1">
+          <div
+            className={`rounded-2xl border p-4 sm:p-5 space-y-3 transition ${
+              maintenanceConfig.enabled
+                ? 'bg-amber-500/10 border-amber-500/45'
+                : `${styles.bgCard} ${styles.borderMain}`
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Icon
+                  name="ShieldAlert"
+                  size={18}
+                  className={maintenanceConfig.enabled ? 'text-amber-500 shrink-0' : 'text-emerald-500 shrink-0'}
+                />
+                <div className="min-w-0">
+                  <h4 className="font-black text-sm">
+                    メンテナンスモード（管理者以外アクセス不可）
+                  </h4>
+                  <p className={`text-[11px] font-bold ${styles.textMuted}`}>
+                    {maintenanceConfig.enabled
+                      ? '現在メンテナンス中：管理者のみ操作できます'
+                      : '通常稼働中：すべてのユーザーがアクセスできます'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isPending}
+                onClick={async () => {
+                  if (!ensureUidOwnershipForWrite('メンテナンスモード切替')) return;
+                  const nextEnabled = !maintenanceConfig.enabled;
+                  const msgEl = document.getElementById('maintenance-message-input') as HTMLTextAreaElement | null;
+                  const nextMessage = (msgEl?.value ?? maintenanceConfig.message ?? '').trim().slice(0, 400);
+                  const payload: MaintenanceConfig = {
+                    enabled: nextEnabled,
+                    message: nextMessage,
+                    updatedAt: Date.now(),
+                    updatedBy: loginUser?.id || '',
+                  };
+                  setIsPending(true);
+                  try {
+                    await fb.setDoc(getDocRef('policy', 'maintenance'), payload, { merge: true });
+                    onMaintenanceUpdated?.(payload);
+                    showToast(
+                      nextEnabled
+                        ? '🟠 メンテナンスモードをONにしました（管理者以外アクセス不可）'
+                        : '🟢 メンテナンスモードをOFFにしました（通常公開に戻しました）'
+                    );
+                  } catch (err: any) {
+                    showToast(formatFirestoreWriteError(err, 'メンテナンス設定の保存に失敗しました'));
+                  } finally {
+                    setIsPending(false);
+                  }
+                }}
+                className={`px-4 py-2 rounded-xl text-xs font-black border-0 cursor-pointer transition shadow-sm ${
+                  maintenanceConfig.enabled
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    : 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                }`}
+              >
+                {maintenanceConfig.enabled ? 'メンテナンス終了（解除）' : 'メンテナンス開始'}
+              </button>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <textarea
+                id="maintenance-message-input"
+                defaultValue={maintenanceConfig.message || ''}
+                rows={2}
+                placeholder="表示するメッセージ（空欄なら標準のメンテナンス文面を表示）"
+                className={`flex-1 p-2.5 rounded-xl text-xs font-bold outline-none border ${styles.borderMain} ${styles.bgInput} focus:border-amber-500 resize-none`}
+              />
+              <button
+                type="button"
+                disabled={isPending}
+                onClick={async () => {
+                  if (!ensureUidOwnershipForWrite('メンテナンス文面の保存')) return;
+                  const msgEl = document.getElementById('maintenance-message-input') as HTMLTextAreaElement | null;
+                  const nextMessage = (msgEl?.value ?? '').trim().slice(0, 400);
+                  const payload: MaintenanceConfig = {
+                    enabled: maintenanceConfig.enabled,
+                    message: nextMessage,
+                    updatedAt: Date.now(),
+                    updatedBy: loginUser?.id || '',
+                  };
+                  setIsPending(true);
+                  try {
+                    await fb.setDoc(getDocRef('policy', 'maintenance'), payload, { merge: true });
+                    onMaintenanceUpdated?.(payload);
+                    showToast('メンテナンス案内メッセージを保存しました');
+                  } catch (err: any) {
+                    showToast(formatFirestoreWriteError(err, 'メッセージの保存に失敗しました'));
+                  } finally {
+                    setIsPending(false);
+                  }
+                }}
+                className="px-4 py-2 sm:self-end rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-black border-0 cursor-pointer transition shrink-0"
+              >
+                文面保存
+              </button>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
             <div className={`${styles.bgCard} p-4 rounded-2xl border ${styles.borderMain} text-center`}>
               <span className={`text-[10px] uppercase font-black ${styles.textMuted}`}>全登録ユーザー数</span>
@@ -934,23 +1043,22 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                                   }
                                   try {
                                     if (isEconomyBackendEnabled()) {
-                                      await callEconomyApi('admin/coins/set', {
+                                      const res = await callEconomyApi('admin/coins/set', {
                                         targetUserId: u.id,
                                         coins: newCoins,
                                       });
+                                      const syncedCoins =
+                                        typeof res?.coins === 'number' && Number.isFinite(res.coins)
+                                          ? res.coins
+                                          : newCoins;
+                                      onUserCoinsUpdated?.(u.id, syncedCoins);
                                     } else {
                                       await fb.upd(getDocRef('users', u.id), { coins: newCoins });
+                                      onUserCoinsUpdated?.(u.id, newCoins);
                                     }
                                     showToast(`@${u.id} のコインを ${newCoins} C に設定しました！`);
-                                  } catch {
-                                    try {
-                                      const s = safeStorage.getItem('wase_db_users');
-                                      if (s) {
-                                        const dict = JSON.parse(s);
-                                        if (dict[u.id]) { dict[u.id].coins = newCoins; safeStorage.setItem('wase_db_users', JSON.stringify(dict)); }
-                                      }
-                                    } catch {}
-                                    showToast(`⚠️DB制限中: ローカルでコインを ${newCoins} C に設定しました`);
+                                  } catch (err: any) {
+                                    showToast(formatFirestoreWriteError(err, 'コイン設定に失敗しました'));
                                   }
                                 }
                               }}

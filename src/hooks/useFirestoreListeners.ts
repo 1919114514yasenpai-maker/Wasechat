@@ -30,6 +30,7 @@ import { isUserBlocked, type BlockedUsersMap } from '../lib/social/blockHelpers'
 import type { PollItem, CoinGiftItem } from '../components/chat/modals/PollsGiftsModals';
 import type { ShopFrameItem } from '../lib/social/creatorEconomy';
 import { QA_WORKSPACE_DOC_ID, type QaWorkspaceConfig } from '../lib/workspace/googleWorkspaceQa';
+import type { MaintenanceConfig } from '../components/common/MaintenanceScreen';
 
 export interface UseFirestoreListenersParams {
   isDbReady: boolean;
@@ -89,6 +90,7 @@ export interface UseFirestoreListenersParams {
   policyPrivacy: string;
   setPolicyPrivacy: React.Dispatch<React.SetStateAction<string>>;
   setQaWorkspaceConfig?: React.Dispatch<React.SetStateAction<QaWorkspaceConfig | null>>;
+  setMaintenanceConfig?: React.Dispatch<React.SetStateAction<MaintenanceConfig>>;
   activePolicyDoc: 'privacy' | 'terms' | null;
   setTweets: React.Dispatch<React.SetStateAction<any[]>>;
   setBlogs: React.Dispatch<React.SetStateAction<any[]>>;
@@ -361,6 +363,29 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     const timer = setTimeout(() => p.setBootTier2Ready(true), 450);
     return () => clearTimeout(timer);
   }, [p.isDbReady, p.currentUser]);
+
+  // メンテナンスモードリアルタイム監視（未ログイン時も含む）
+  useEffect(() => {
+    if (!p.isDbReady || !p.setMaintenanceConfig) return;
+    const unsub = fb.onSnap(
+      getDocRef('policy', 'maintenance'),
+      (docSnap: any) => {
+        if (docSnap && docSnap.exists?.()) {
+          const d = docSnap.data() || {};
+          p.setMaintenanceConfig?.({
+            enabled: d.enabled === true,
+            message: typeof d.message === 'string' ? d.message : '',
+            updatedAt: typeof d.updatedAt === 'number' ? d.updatedAt : undefined,
+            updatedBy: typeof d.updatedBy === 'string' ? d.updatedBy : undefined,
+          });
+        } else {
+          p.setMaintenanceConfig?.({ enabled: false, message: '' });
+        }
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [p.isDbReady]);
 
   // Tier-1 基本コレクション購読 (users, bans, rooms)
   useEffect(() => {

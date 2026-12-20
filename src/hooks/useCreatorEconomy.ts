@@ -798,6 +798,11 @@ export function useCreatorEconomy({
           userId: loginUser.id,
           missionKey: mission.key,
         });
+        if (typeof res?.coins !== 'number' || !Number.isFinite(res.coins)) {
+          throw new Error('報酬情報の取得に失敗しました');
+        }
+        const rewardAmount =
+          typeof res?.reward === 'number' && Number.isFinite(res.reward) ? res.reward : mission.reward;
         const approxTs = { toMillis: () => Number(res.timestampMs || Date.now()) };
         setLoginUser((prev: any) =>
           prev
@@ -809,7 +814,7 @@ export function useCreatorEconomy({
               }
             : prev
         );
-        return showToast(`🪙 ミッション達成！ +${res.reward}コインを獲得しました`);
+        return showToast(`🪙 ミッション達成！ +${rewardAmount}コインを獲得しました`);
       }
       const userRef = getDocRef('users', loginUser.id);
       const outcome = await fb.runTransaction(async (tx) => {
