@@ -579,7 +579,11 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
         authProvider: p.pendingAuthUser.providerData?.[0]?.providerId === 'google.com' ? 'google' : 'password',
       };
 
-      await fb.setDoc(userDocRef, newUserPublic);
+      // users + auth_uid_index must be created in one batch (one customId per auth uid)
+      const batch = fb.writeBatch();
+      batch.set(userDocRef, newUserPublic);
+      batch.set(getDocRef('auth_uid_index', p.pendingAuthUser.uid), { userId: newId, time: Date.now() });
+      await batch.commit();
       await fb.setDoc(
         getDocRef('users_private', newId),
         {

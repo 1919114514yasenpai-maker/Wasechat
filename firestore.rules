@@ -166,7 +166,7 @@ service cloud.firestore {
                    'isOfficial', 'isOfficialVerified', 'avatarResetReason', 'avatarResetAt', 'avatarResetBy', 'avatarResetAckAt',
                    'following', 'followers', 'timelineVisibility', 'mutedRooms',
                    'unlockedFrames', 'appliedTweetFrameId', 'appliedBlogFrameId',
-                   'lastCheerTxId', 'lastMissionKey', 'lastTweetMissionAt',
+                   'lastCheerTxId', 'lastMissionKey', 'lastTweetMissionAt', 'lastUnlockItemId',
                    'lastBlogMissionAt', 'lastReactMissionAt', 'missionHistory',
                    'e2eePubKey', 'e2eePubHistory', 'e2eeUpdatedAt',
                    'pass', 'secretQuestion', 'secretAnswer', 'masterKey'
@@ -194,6 +194,7 @@ service cloud.firestore {
                  (!('lastShareBonusAt' in data) || data.lastShareBonusAt is timestamp) &&
                  (!('lastGiftTxId' in data) || (data.lastGiftTxId is string && data.lastGiftTxId.size() <= 128)) &&
                  (!('lastCheerTxId' in data) || (data.lastCheerTxId is string && data.lastCheerTxId.size() <= 128)) &&
+                 (!('lastUnlockItemId' in data) || (data.lastUnlockItemId is string && data.lastUnlockItemId.size() <= 128 && true)) &&
                  (!('lastMissionKey' in data) || (data.lastMissionKey is string && data.lastMissionKey.size() <= 64)) &&
                  (!('lastTweetMissionAt' in data) || data.lastTweetMissionAt is timestamp) &&
                  (!('lastBlogMissionAt' in data) || data.lastBlogMissionAt is timestamp) &&
@@ -227,14 +228,6 @@ service cloud.firestore {
           ];
         }
 
-        // Keep unrelated updates compatible while legacy records are cleaned up.
-        // Only removal is allowed; secrets belong in users_secrets and private fields belong in users_private.
-        function doesNotWriteLegacyProfileSecrets() {
-          let changes = incoming().diff(existing());
-          return !changes.addedKeys().hasAny(restrictedUserDocFields()) &&
-                 !changes.changedKeys().hasAny(restrictedUserDocFields());
-        }
-
         function isValidAdminUserUpdate(data) {
           return (!('id' in data) || data.id == null || (data.id is string && data.id.size() <= 48 && data.id.matches('^[a-zA-Z0-9_\\-]+$'))) &&
                  (!('isOfficial' in data) || data.isOfficial is bool) &&
@@ -249,6 +242,169 @@ service cloud.firestore {
                  (!('roleName' in data) || data.roleName == null || (data.roleName is string && data.roleName.size() <= 128)) &&
                  (!('roleColor' in data) || data.roleColor == null || (data.roleColor is string && data.roleColor.size() <= 32)) &&
                  (!('roles' in data) || data.roles == null || (data.roles is list && data.roles.size() <= 20));
+        }
+
+        // C1: bonus/mission cooldown timestamps may only move to request.time
+        // (never deleted, nulled, or backdated) in a self-update. Unchanged
+        // fields are skipped to stay within the 1000-expression limit.
+        function bonusFieldOk(changed, f) {
+          return !(f in changed) || (!(f in existing())
+            ? incoming()[f] == request.time
+            : (f in incoming() && (incoming()[f] == existing()[f] ||
+               (incoming()[f] == request.time &&
+                (!(existing()[f] is timestamp) || incoming()[f] >= existing()[f])))));
+        }
+        function emptyOrAbsent(data, f) {
+          return !(f in data) || (data[f] is map && data[f].size() == 0);
+        }
+        // C3: an unlocked* change must add exactly the key named by
+        // lastUnlockItemId (rules cannot enumerate added map keys), backed by
+        // a same-batch shop purchase (salesCount +1, lastBuyerId, exact price
+        // deduction), a creator-owned frame, or a known template price.
+        function shopUnlockOk(col, itemId) {
+          let path = /databases/$(database)/documents/artifacts/$(appId)/public/data/$(col)/$(itemId);
+          let afterData = getAfter(path).data;
+          let beforeData = exists(path) ? get(path).data : {};
+          return (col == 'shop_frames' && afterData.get('creator', '') == userId &&
+                  afterData.get('salesCount', 0) == beforeData.get('salesCount', 0) &&
+                  incoming().get('coins', 0) == existing().get('coins', 0)) ||
+                 (exists(path) && afterData.get('lastBuyerId', '') == userId &&
+                  afterData.get('salesCount', 0) == beforeData.get('salesCount', 0) + 1 &&
+                  'coins' in incoming() &&
+                  incoming().coins == existing().get('coins', 0) - beforeData.get('price', -1));
+        }
+        function unlockChangeOk(field, col) {
+          let prev = (field in existing() && existing()[field] is map) ? existing()[field] : {};
+          let next = (field in incoming() && incoming()[field] is map) ? incoming()[field] : {};
+          let item = incoming().get('lastUnlockItemId', '');
+          let d = next.diff(prev);
+          return d.addedKeys().size() == 1 &&
+                 d.addedKeys().hasOnly([item]) &&
+                 d.removedKeys().size() == 0 &&
+                 d.changedKeys().size() == 0 &&
+                 next.get(item, false) == true &&
+                 (col == ''
+                   ? (item in {'tpl_frames_1': 100, 'tpl_comic_1': 80, 'tpl_word_1': 50} && 'coins' in incoming() &&
+                      incoming().coins == existing().get('coins', 0) - {'tpl_frames_1': 100, 'tpl_comic_1': 80, 'tpl_word_1': 50}[item])
+                   : shopUnlockOk(col, item));
+        }
+        function unlockFieldOk(changed, field, col) {
+          return !(field in changed) || unlockChangeOk(field, col);
+        }
+        function selfUpdateGuardsOk(changed) {
+          let bonusChanged = changed.intersection(['lastNewsBonusAt', 'lastShareBonusAt', 'lastTweetMissionAt', 'lastBlogMissionAt', 'lastReactMissionAt'].toSet());
+          let unlockChanged = changed.intersection(['unlockedStickers', 'unlockedThemes', 'unlockedTemplates', 'unlockedFrames'].toSet());
+          return (bonusChanged.size() == 0 ||
+                  (bonusFieldOk(changed, 'lastNewsBonusAt') &&
+                   bonusFieldOk(changed, 'lastShareBonusAt') &&
+                   bonusFieldOk(changed, 'lastTweetMissionAt') &&
+                   bonusFieldOk(changed, 'lastBlogMissionAt') &&
+                   bonusFieldOk(changed, 'lastReactMissionAt'))) &&
+                 unlockChanged.size() <= 1 &&
+                 (unlockChanged.size() == 0 ||
+                  (unlockFieldOk(changed, 'unlockedStickers', 'shop_stickers') &&
+                   unlockFieldOk(changed, 'unlockedThemes', 'shop_themes') &&
+                   unlockFieldOk(changed, 'unlockedTemplates', '') &&
+                   unlockFieldOk(changed, 'unlockedFrames', 'shop_frames')));
+        }
+        function bonusClaimOk(changed, timeField, atField, amount) {
+          let prev = existing().get(atField, null);
+          return changed.hasAll([timeField, atField]) &&
+                 incoming()[atField] == request.time &&
+                 incoming().coins <= existing().get('coins', 0) + amount &&
+                 (prev == null || (prev is timestamp && request.time.toMillis() - prev.toMillis() >= 72000000));
+        }
+        function escrowClaimOk(txField, col) {
+          let tx = incoming().get(txField, '');
+          let path = /databases/$(database)/documents/artifacts/$(appId)/public/data/$(col)/$(tx);
+          let data = (isValidId(tx) && exists(path)) ? get(path).data : {};
+          return data.get('status', '') == 'pending' &&
+                 incoming().coins == existing().get('coins', 0) + data.get('amount', -1) &&
+                 ((data.get('toUser', '') == userId && getAfter(path).data.get('status', '') == 'claimed') ||
+                  (data.get('fromUser', '') == userId && getAfter(path).data.get('status', '') == 'cancelled'));
+        }
+        function coinChangeOk(changed) {
+          return !('coins' in changed) || (incoming().coins is number && incoming().coins >= 0 && incoming().coins <= 100000000 && (
+            (!('coins' in existing()) ? incoming().coins <= 50 : incoming().coins <= existing().coins) ||
+            bonusClaimOk(changed, 'lastNewsBonusTime', 'lastNewsBonusAt', 10) ||
+            bonusClaimOk(changed, 'lastShareBonusTime', 'lastShareBonusAt', 100) ||
+            bonusClaimOk(changed, 'lastMissionKey', 'lastTweetMissionAt', 15) ||
+            bonusClaimOk(changed, 'lastMissionKey', 'lastBlogMissionAt', 30) ||
+            bonusClaimOk(changed, 'lastMissionKey', 'lastReactMissionAt', 10) ||
+            escrowClaimOk('lastGiftTxId', 'coin_gifts') ||
+            escrowClaimOk('lastCheerTxId', 'public_cheers')
+          ));
+        }
+        // Self-update validates only changed fields (unchanged fields were
+        // validated at create; changed keys are restricted by hasOnly below).
+        // Full isValidUser re-validation pushed users update over the
+        // 1000-expression limit once the C1/C3 guards were added.
+        function strFieldOk(changed, f, max) {
+          return !(f in changed) || !(f in incoming()) ||
+                 (incoming()[f] is string && incoming()[f].size() <= max);
+        }
+        function mapFieldOk(changed, f, max) {
+          return !(f in changed) || !(f in incoming()) ||
+                 (incoming()[f] is map && incoming()[f].size() <= max);
+        }
+        function tsFieldOk(changed, f) {
+          return !(f in changed) || !(f in incoming()) || incoming()[f] is timestamp;
+        }
+        function numFieldOk(changed, f) {
+          return !(f in changed) || !(f in incoming()) ||
+                 (incoming()[f] is number && incoming()[f] >= 0);
+        }
+        function changedUserFieldsOk(changed) {
+          return strFieldOk(changed, 'name', 64) && strFieldOk(changed, 'status', 140) &&
+                 strFieldOk(changed, 'statusMsg', 140) && strFieldOk(changed, 'avatar', 64) &&
+                 strFieldOk(changed, 'avatarUrl', 300000) && numFieldOk(changed, 'avatarResetAckAt') &&
+                 strFieldOk(changed, 'lastNewsBonusTime', 32) && tsFieldOk(changed, 'lastNewsBonusAt') &&
+                 strFieldOk(changed, 'lastShareBonusTime', 32) && tsFieldOk(changed, 'lastShareBonusAt') &&
+                 strFieldOk(changed, 'lastGiftTxId', 128) && strFieldOk(changed, 'lastCheerTxId', 128) &&
+                 strFieldOk(changed, 'lastMissionKey', 64) && tsFieldOk(changed, 'lastTweetMissionAt') &&
+                 tsFieldOk(changed, 'lastBlogMissionAt') && tsFieldOk(changed, 'lastReactMissionAt') &&
+                 mapFieldOk(changed, 'missionHistory', 50) && strFieldOk(changed, 'lastUnlockItemId', 128) &&
+                 mapFieldOk(changed, 'unlockedStickers', 200) && mapFieldOk(changed, 'unlockedThemes', 200) &&
+                 mapFieldOk(changed, 'unlockedTemplates', 50) && mapFieldOk(changed, 'unlockedFrames', 100) &&
+                 mapFieldOk(changed, 'following', 1000) && strFieldOk(changed, 'e2eePubKey', 256) &&
+                 numFieldOk(changed, 'e2eeUpdatedAt') &&
+                 (!('passkeys' in changed) || !('passkeys' in incoming()) ||
+                  (incoming().passkeys is list && incoming().passkeys.size() <= 10 &&
+                   (incoming().passkeys.size() == 0 ||
+                    (incoming().passkeys[0] is map && 'id' in incoming().passkeys[0] &&
+                     incoming().passkeys[0].id is string && incoming().passkeys[0].id.size() <= 512)))) &&
+                 (!('timelineVisibility' in changed) || !('timelineVisibility' in incoming()) ||
+                  incoming().timelineVisibility in ['public', 'mutual', 'followers', 'following']) &&
+                 (!('appliedTweetFrameId' in changed) || incoming().get('appliedTweetFrameId', null) == null ||
+                  (incoming().appliedTweetFrameId is string && incoming().appliedTweetFrameId.size() <= 64)) &&
+                 (!('appliedBlogFrameId' in changed) || incoming().get('appliedBlogFrameId', null) == null ||
+                  (incoming().appliedBlogFrameId is string && incoming().appliedBlogFrameId.size() <= 64)) &&
+                 (!('e2eePubHistory' in changed) || !('e2eePubHistory' in incoming()) ||
+                  (incoming().e2eePubHistory is list && incoming().e2eePubHistory.size() <= 16));
+        }
+        function usersUpdateOk() {
+          let d = incoming().diff(existing());
+          let changed = d.affectedKeys();
+          return !d.addedKeys().hasAny(restrictedUserDocFields()) &&
+                 !d.changedKeys().hasAny(restrictedUserDocFields()) &&
+                 (!('id' in existing()) || existing().id == null || incoming().id == existing().id) && (
+            ((existing().authUid == request.auth.uid || ('authUids' in existing() && request.auth.uid in existing().authUids)) &&
+             changedUserFieldsOk(changed) &&
+             selfUpdateGuardsOk(changed) &&
+             coinChangeOk(changed) &&
+             changed.hasOnly([
+               'name', 'status', 'statusMsg', 'avatar', 'avatarUrl', 'avatarResetAckAt', 'currentTheme', 'pinnedTweet',
+               'pushSubscription', 'lastReadTimes', 'lastActive', 'lastNewsBonusTime', 'lastNewsBonusAt',
+               'lastShareBonusTime', 'lastShareBonusAt', 'lastGiftTxId', 'lastCheerTxId',
+               'lastMissionKey', 'lastTweetMissionAt', 'lastBlogMissionAt', 'lastReactMissionAt', 'missionHistory', 'lastUnlockItemId',
+               'passkeys', 'subIntro', 'coins', 'unlockedStickers', 'unlockedThemes', 'unlockedTemplates',
+               'unlockedFrames', 'appliedTweetFrameId', 'appliedBlogFrameId',
+               'following', 'timelineVisibility', 'mutedRooms',
+               'e2eePubKey', 'e2eePubHistory', 'e2eeUpdatedAt',
+               'email', 'pass', 'secretQuestion', 'secretAnswer', 'masterKey'
+             ])) ||
+            (isAdmin(appId) && isValidAdminUserUpdate(incoming()))
+          );
         }
         allow get: if isSignedIn() && isValidId(userId);
         allow list: if isSignedIn();
@@ -266,80 +422,40 @@ service cloud.firestore {
                          !('roleName' in incoming()) &&
                          !('roleColor' in incoming()) &&
                          (!('role' in incoming()) || incoming().role == 'user') &&
-                         (!('coins' in incoming()) || (incoming().coins is number && incoming().coins >= 0 && incoming().coins <= 50));
-        allow update: if isSignedIn() &&
-                         isValidId(userId) &&
-                         doesNotWriteLegacyProfileSecrets() &&
-                         (!('id' in existing()) || existing().id == null || incoming().id == existing().id) && (
-          // Admin override (also supports legacy user docs that may predate newer schema fields)
-          (isAdmin(appId) && isValidAdminUserUpdate(incoming())) ||
-          (isValidUser(incoming()) &&
-          // User self-update: requires existing authUid/authUids ownership, blocks account-linking/role/admin/coin abuse, enforces server-timestamp cooldowns & atomic gift claims
-          (existing().authUid == request.auth.uid || ('authUids' in existing() && request.auth.uid in existing().authUids)) &&
-           (!incoming().diff(existing()).affectedKeys().hasAny(['coins']) || (
-              incoming().coins is number && incoming().coins >= 0 && (
-                // Spending / unchanged coins on general self updates (no arbitrary self-minting)
-                (!('coins' in existing()) ? incoming().coins <= 50 : incoming().coins <= existing().coins) ||
-                // Daily news view bonus (+10 max, requires serverTimestamp + 20h cooldown)
-                (incoming().diff(existing()).affectedKeys().hasAll(['lastNewsBonusTime', 'lastNewsBonusAt']) &&
-                 incoming().lastNewsBonusAt == request.time &&
-                 incoming().coins <= (!('coins' in existing()) ? 0 : existing().coins) + 10 &&
-                 (!('lastNewsBonusAt' in existing()) || existing().lastNewsBonusAt == null || (existing().lastNewsBonusAt is timestamp && request.time.toMillis() - existing().lastNewsBonusAt.toMillis() >= 72000000))) ||
-                 // Daily app share bonus (+100 max, requires serverTimestamp + 20h cooldown)
-                 (incoming().diff(existing()).affectedKeys().hasAll(['lastShareBonusTime', 'lastShareBonusAt']) &&
-                  incoming().lastShareBonusAt == request.time &&
-                  incoming().coins <= (!('coins' in existing()) ? 0 : existing().coins) + 100 &&
-                  (!('lastShareBonusAt' in existing()) || existing().lastShareBonusAt == null || (existing().lastShareBonusAt is timestamp && request.time.toMillis() - existing().lastShareBonusAt.toMillis() >= 72000000))) ||
-                 // Daily Timeline/Challenge mission reward (+15 max, requires serverTimestamp + 20h cooldown)
-                 (incoming().diff(existing()).affectedKeys().hasAll(['lastMissionKey', 'lastTweetMissionAt']) &&
-                  incoming().lastTweetMissionAt == request.time &&
-                  incoming().coins <= (!('coins' in existing()) ? 0 : existing().coins) + 15 &&
-                  (!('lastTweetMissionAt' in existing()) || existing().lastTweetMissionAt == null || (existing().lastTweetMissionAt is timestamp && request.time.toMillis() - existing().lastTweetMissionAt.toMillis() >= 72000000))) ||
-                 // Daily Blog mission reward (+30 max, requires serverTimestamp + 20h cooldown)
-                 (incoming().diff(existing()).affectedKeys().hasAll(['lastMissionKey', 'lastBlogMissionAt']) &&
-                  incoming().lastBlogMissionAt == request.time &&
-                  incoming().coins <= (!('coins' in existing()) ? 0 : existing().coins) + 30 &&
-                  (!('lastBlogMissionAt' in existing()) || existing().lastBlogMissionAt == null || (existing().lastBlogMissionAt is timestamp && request.time.toMillis() - existing().lastBlogMissionAt.toMillis() >= 72000000))) ||
-                 // Daily Sticker Reaction mission reward (+10 max, requires serverTimestamp + 20h cooldown)
-                 (incoming().diff(existing()).affectedKeys().hasAll(['lastMissionKey', 'lastReactMissionAt']) &&
-                  incoming().lastReactMissionAt == request.time &&
-                  incoming().coins <= (!('coins' in existing()) ? 0 : existing().coins) + 10 &&
-                  (!('lastReactMissionAt' in existing()) || existing().lastReactMissionAt == null || (existing().lastReactMissionAt is timestamp && request.time.toMillis() - existing().lastReactMissionAt.toMillis() >= 72000000))) ||
-                 // Atomic coin gift claim or cancellation refund
-                 ('lastGiftTxId' in incoming() &&
-                  isValidId(incoming().lastGiftTxId) &&
-                  exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)) &&
-                  get(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.status == 'pending' &&
-                  incoming().coins == (!('coins' in existing()) ? 0 : existing().coins) + get(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.amount &&
-                  ((get(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.toUser == userId &&
-                    getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.status == 'claimed') ||
-                   (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.fromUser == userId &&
-                    getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.status == 'cancelled'))) ||
-                 // Atomic public cheer claim or cancellation refund
-                 ('lastCheerTxId' in incoming() &&
-                  isValidId(incoming().lastCheerTxId) &&
-                  exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)) &&
-                  get(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.status == 'pending' &&
-                  incoming().coins == (!('coins' in existing()) ? 0 : existing().coins) + get(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.amount &&
-                  ((get(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.toUser == userId &&
-                    getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.status == 'claimed') ||
-                   (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.fromUser == userId &&
-                    getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.status == 'cancelled')))
-               )
-             )) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'status', 'statusMsg', 'avatar', 'avatarUrl', 'avatarResetAckAt', 'currentTheme', 'pinnedTweet',
-              'pushSubscription', 'lastReadTimes', 'lastActive', 'lastNewsBonusTime', 'lastNewsBonusAt',
-              'lastShareBonusTime', 'lastShareBonusAt', 'lastGiftTxId', 'lastCheerTxId',
-              'lastMissionKey', 'lastTweetMissionAt', 'lastBlogMissionAt', 'lastReactMissionAt', 'missionHistory',
-              'passkeys', 'subIntro', 'coins', 'unlockedStickers', 'unlockedThemes', 'unlockedTemplates',
-              'unlockedFrames', 'appliedTweetFrameId', 'appliedBlogFrameId',
-              'following', 'timelineVisibility', 'mutedRooms',
-              'e2eePubKey', 'e2eePubHistory', 'e2eeUpdatedAt',
-              'email', 'pass', 'secretQuestion', 'secretAnswer', 'masterKey'
-            ]))
-        );
+                         (!('coins' in incoming()) || (incoming().coins is number && incoming().coins >= 0 && incoming().coins <= 50)) &&
+                         !incoming().keys().hasAny(['lastNewsBonusAt', 'lastShareBonusAt', 'lastTweetMissionAt', 'lastBlogMissionAt', 'lastReactMissionAt', 'lastNewsBonusTime', 'lastShareBonusTime', 'lastMissionKey', 'missionHistory', 'lastGiftTxId', 'lastCheerTxId']) &&
+                         (!('unlockedStickers' in incoming()) || (incoming().unlockedStickers is map && (incoming().unlockedStickers.size() == 0 || (incoming().unlockedStickers.size() == 1 && incoming().unlockedStickers.get('basic_emoji', false) == true)))) &&
+                         emptyOrAbsent(incoming(), 'unlockedThemes') &&
+                         emptyOrAbsent(incoming(), 'unlockedTemplates') &&
+                         emptyOrAbsent(incoming(), 'unlockedFrames') &&
+                         emptyOrAbsent(incoming(), 'followers') &&
+                         emptyOrAbsent(incoming(), 'following') &&
+                         existsAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/auth_uid_index/$(request.auth.uid)) &&
+                         getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/auth_uid_index/$(request.auth.uid)).data.get('userId', '') == userId;
+        allow update: if isSignedIn() && isValidId(userId) && usersUpdateOk();
         allow delete: if isAdmin(appId) && isValidId(userId);
+      }
+
+
+      // -- AUTH UID INDEX (one customId per Firebase Auth uid) --
+      match /auth_uid_index/{uid} {
+        function indexTargetOwned() {
+          return existsAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().userId)) && (
+            getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().userId)).data.get('authUid', '') == uid ||
+            (getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().userId)).data.get('authUids', []) is list &&
+             uid in getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().userId)).data.get('authUids', []))
+          );
+        }
+        allow get: if isSignedIn() && (uid == request.auth.uid || isAdmin(appId));
+        allow list: if false;
+        allow create: if isSignedIn() &&
+                         incoming().keys().hasOnly(['userId', 'time']) &&
+                         incoming().keys().hasAll(['userId', 'time']) &&
+                         isValidId(incoming().userId) &&
+                         incoming().time is number &&
+                         (uid == request.auth.uid || isAdmin(appId)) &&
+                         indexTargetOwned();
+        allow update, delete: if isAdmin(appId);
       }
 
       // -- USER PRIVATE DATA --

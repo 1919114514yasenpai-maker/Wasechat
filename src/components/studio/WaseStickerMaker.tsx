@@ -587,7 +587,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
     if (coins < price) return showToast("コインが足りません");
     try {
       setIsPending(true);
-      const upd = { unlockedTemplates: { ...cur, [templateId]: true }, coins: coins - price };
+      const upd = { unlockedTemplates: { ...cur, [templateId]: true }, coins: coins - price, lastUnlockItemId: templateId };
       await fb.upd(getDocRef('users', loginUser.id), upd);
       const nextUser = { ...loginUser, ...upd };
       setLoginUser(nextUser);

@@ -91,10 +91,10 @@ export function useCreatorEconomy({
         const liveCur = userData.unlockedStickers || {};
         if (liveCur[packId]) return { status: 'already_owned' as const, unlockedStickers: liveCur, coins: Number(userData.coins || 0) };
 
-        const hasShopDoc = shopSnap.exists();
-        const shopData: any = hasShopDoc ? shopSnap.data() || {} : null;
-        const authPrice = hasShopDoc && typeof shopData?.price === 'number' ? shopData.price : price;
-        if (hasShopDoc && authPrice !== price) {
+        if (!shopSnap.exists()) return { status: 'missing_item' as const };
+        const shopData: any = shopSnap.data() || {};
+        const authPrice = typeof shopData?.price === 'number' ? shopData.price : price;
+        if (authPrice !== price) {
           return { status: 'price_changed' as const, authPrice };
         }
         const liveCoins = Number(userData.coins || 0);
@@ -104,16 +104,17 @@ export function useCreatorEconomy({
 
         const nextUnlocked = { ...liveCur, [packId]: true };
         const nextCoins = liveCoins - authPrice;
-        tx.update(userRef, { unlockedStickers: nextUnlocked, coins: nextCoins });
-        if (hasShopDoc) {
-          tx.update(shopRef, { salesCount: fb.increment(1), lastBuyerId: loginUser.id });
-        }
+        tx.update(userRef, { unlockedStickers: nextUnlocked, coins: nextCoins, lastUnlockItemId: packId });
+        tx.update(shopRef, { salesCount: fb.increment(1), lastBuyerId: loginUser.id });
         return { status: 'purchased' as const, unlockedStickers: nextUnlocked, coins: nextCoins };
       });
 
       if (outcome.status === 'already_owned') {
         setLoginUser((prev: any) => (prev ? { ...prev, unlockedStickers: outcome.unlockedStickers, coins: outcome.coins } : prev));
         return showToast('購入済みです');
+      }
+      if (outcome.status === 'missing_item') {
+        return showToast('商品情報が見つかりません');
       }
       if (outcome.status === 'price_changed') {
         return showToast('商品価格が更新されました。画面を更新して再度お試しください');
@@ -155,10 +156,10 @@ export function useCreatorEconomy({
         const liveCur = userData.unlockedThemes || {};
         if (liveCur[themeId]) return { status: 'already_owned' as const, unlockedThemes: liveCur, coins: Number(userData.coins || 0) };
 
-        const hasShopDoc = shopSnap.exists();
-        const shopData: any = hasShopDoc ? shopSnap.data() || {} : null;
-        const authPrice = hasShopDoc && typeof shopData?.price === 'number' ? shopData.price : price;
-        if (hasShopDoc && authPrice !== price) {
+        if (!shopSnap.exists()) return { status: 'missing_item' as const };
+        const shopData: any = shopSnap.data() || {};
+        const authPrice = typeof shopData?.price === 'number' ? shopData.price : price;
+        if (authPrice !== price) {
           return { status: 'price_changed' as const, authPrice };
         }
         const liveCoins = Number(userData.coins || 0);
@@ -168,10 +169,8 @@ export function useCreatorEconomy({
 
         const nextUnlocked = { ...liveCur, [themeId]: true };
         const nextCoins = liveCoins - authPrice;
-        tx.update(userRef, { unlockedThemes: nextUnlocked, coins: nextCoins });
-        if (hasShopDoc) {
-          tx.update(shopRef, { salesCount: fb.increment(1), lastBuyerId: loginUser.id });
-        }
+        tx.update(userRef, { unlockedThemes: nextUnlocked, coins: nextCoins, lastUnlockItemId: themeId });
+        tx.update(shopRef, { salesCount: fb.increment(1), lastBuyerId: loginUser.id });
         return { status: 'purchased' as const, unlockedThemes: nextUnlocked, coins: nextCoins };
       });
 
@@ -180,6 +179,9 @@ export function useCreatorEconomy({
         setActiveCustomTheme(themeObj);
         safeStorage.setItem('wasechat_custom_theme', JSON.stringify(themeObj));
         return showToast('テーマ適用！');
+      }
+      if (outcome.status === 'missing_item') {
+        return showToast('商品情報が見つかりません');
       }
       if (outcome.status === 'price_changed') {
         return showToast('テーマ価格が更新されました。画面を更新して再度お試しください');
@@ -539,10 +541,10 @@ export function useCreatorEconomy({
           };
         }
 
-        const hasShopDoc = shopSnap.exists();
-        const shopData: any = hasShopDoc ? shopSnap.data() || {} : null;
-        const authPrice = hasShopDoc && typeof shopData?.price === 'number' ? shopData.price : frame.price;
-        if (hasShopDoc && authPrice !== frame.price) {
+        if (!shopSnap.exists()) return { status: 'missing_item' as const };
+        const shopData: any = shopSnap.data() || {};
+        const authPrice = typeof shopData?.price === 'number' ? shopData.price : frame.price;
+        if (authPrice !== frame.price) {
           return { status: 'price_changed' as const, authPrice };
         }
         const liveCoins = Number(userData.coins || 0);
@@ -556,10 +558,9 @@ export function useCreatorEconomy({
           unlockedFrames: nextUnlocked,
           coins: nextCoins,
           appliedTweetFrameId: frame.id,
+          lastUnlockItemId: frame.id,
         });
-        if (hasShopDoc) {
-          tx.update(shopRef, { salesCount: fb.increment(1), lastBuyerId: loginUser.id });
-        }
+        tx.update(shopRef, { salesCount: fb.increment(1), lastBuyerId: loginUser.id });
         return { status: 'purchased' as const, unlockedFrames: nextUnlocked, coins: nextCoins };
       });
 
@@ -569,6 +570,9 @@ export function useCreatorEconomy({
         );
         await handleApplyFrame('tweet', frame.id);
         return;
+      }
+      if (outcome.status === 'missing_item') {
+        return showToast('商品情報が見つかりません');
       }
       if (outcome.status === 'price_changed') {
         return showToast('フレーム価格が更新されました。画面を更新して再度お試しください');
@@ -616,10 +620,16 @@ export function useCreatorEconomy({
         time: now,
         salesCount: 0,
       };
-      await fb.setDoc(getDocRef('shop_frames', frameId), docData);
-      const nextUnlocked = { ...(loginUser.unlockedFrames || {}), [frameId]: true };
-      await fb.upd(getDocRef('users', loginUser.id), { unlockedFrames: nextUnlocked }).catch((err) => {
-        console.warn('Creator frame unlock sync warning:', err);
+      // Create the frame and the creator self-unlock atomically (rules require it).
+      // Read the live unlockedFrames inside the transaction so concurrent
+      // unlocks are not dropped (rules reject removed unlock keys).
+      const nextUnlocked = await fb.runTransaction(async (tx) => {
+        const userSnap = await tx.get(getDocRef('users', loginUser.id));
+        const liveUnlocked = (userSnap.exists() ? userSnap.data()?.unlockedFrames : null) || {};
+        const merged = { ...liveUnlocked, [frameId]: true };
+        tx.set(getDocRef('shop_frames', frameId), docData);
+        tx.update(getDocRef('users', loginUser.id), { unlockedFrames: merged, lastUnlockItemId: frameId });
+        return merged;
       });
       setLoginUser((prev: any) => (prev ? { ...prev, unlockedFrames: nextUnlocked } : prev));
       setShopFrames((prev) => [docData, ...prev]);
