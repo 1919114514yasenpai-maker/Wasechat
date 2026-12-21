@@ -670,9 +670,8 @@ service cloud.firestore {
              hasRoomPermInData(appId, get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data, 'deleteOthersMessages') ||
              ('memberUids' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data &&
               get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data.memberUids is list &&
-              ((get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data.memberUids.size() == 1 &&
-                request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data.memberUids) ||
-               get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data.memberUids.size() == 0))
+              get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data.memberUids.size() == 1 &&
+              request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data.memberUids)
            ))
         );
       }
@@ -707,7 +706,16 @@ service cloud.firestore {
         // Legacy visibility defaults apply only to individual document reads.
         allow list: if isSignedIn() && (resource.data.visibility == 'public' ||
                      ownsCustomId(appId, resource.data.u) || isAdmin(appId));
-        allow create: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && incoming().time > 0 && incoming().time <= request.time.toMillis() + 300000 && ownsCustomId(appId, incoming().u) && !isBannedUser(appId, incoming().u);
+        allow create: if isSignedIn() &&
+                         isValidId(tweetId) &&
+                         isValidTweet(incoming()) &&
+                         incoming().id == tweetId &&
+                         incoming().time > 0 &&
+                         incoming().time <= request.time.toMillis() + 300000 &&
+                         (!('cheerTotal' in incoming()) || incoming().cheerTotal == 0) &&
+                         !('lastCheerTxId' in incoming()) &&
+                         ownsCustomId(appId, incoming().u) &&
+                         !isBannedUser(appId, incoming().u);
         allow update: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && (
           (incoming().diff(existing()).affectedKeys().hasOnly(['likes']) &&
            incoming().id == existing().id &&
@@ -851,10 +859,14 @@ service cloud.firestore {
                      ownsCustomId(appId, resource.data.creator) || isAdmin(appId));
         allow create: if isSignedIn() &&
                          isValidId(roomId) &&
+                         !(roomId in ['public', 'public_24h', 'private_rooms']) &&
+                         !roomId.matches('^dm_.*') &&
                          isValidRoom(incoming()) &&
+                         (!('id' in incoming()) || incoming().id == roomId) &&
                          ('creator' in incoming()) &&
                          ownsCustomId(appId, incoming().creator) &&
                          !isBannedUser(appId, incoming().creator) &&
+                         (!roomId.matches('^pri_.*') || ('isPrivate' in incoming() && incoming().isPrivate == true)) &&
                          (!('isPrivate' in incoming()) || incoming().isPrivate != true || (
                            'memberUids' in incoming() &&
                            incoming().memberUids is list &&
@@ -907,8 +919,8 @@ service cloud.firestore {
           (existing().isPrivate == true &&
            'memberUids' in existing() &&
            existing().memberUids is list &&
-           ((existing().memberUids.size() == 1 && request.auth.uid in existing().memberUids) ||
-            existing().memberUids.size() == 0))
+           existing().memberUids.size() == 1 &&
+           request.auth.uid in existing().memberUids)
         );
       }
 
@@ -1266,7 +1278,15 @@ service cloud.firestore {
         }
         allow get: if isSignedIn() && isValidId(blogId);
         allow list: if isSignedIn();
-        allow create: if isSignedIn() && isValidId(blogId) && isValidBlog(incoming()) && incoming().time > 0 && incoming().time <= request.time.toMillis() + 300000 && ownsCustomId(appId, incoming().u) && !isBannedUser(appId, incoming().u);
+        allow create: if isSignedIn() &&
+                         isValidId(blogId) &&
+                         isValidBlog(incoming()) &&
+                         incoming().time > 0 &&
+                         incoming().time <= request.time.toMillis() + 300000 &&
+                         (!('cheerTotal' in incoming()) || incoming().cheerTotal == 0) &&
+                         !('lastCheerTxId' in incoming()) &&
+                         ownsCustomId(appId, incoming().u) &&
+                         !isBannedUser(appId, incoming().u);
         allow update: if isSignedIn() && isValidId(blogId) && isValidBlog(incoming()) && incoming().u == existing().u && incoming().time == existing().time && (
           ownsCustomId(appId, existing().u) ||
           isAdmin(appId) ||

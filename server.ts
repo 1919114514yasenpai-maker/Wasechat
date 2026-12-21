@@ -470,10 +470,10 @@ app.post("/api/passkey/register/options", async (req: any, res: any) => {
     if (!/^[a-zA-Z0-9_\-]{1,32}$/.test(userId)) {
       return res.status(400).json({ error: "不正なユーザーID形式です" });
     }
-    if (reqOrigin && !isTrustedServerOrigin(reqOrigin)) {
+    if (!reqOrigin || !isTrustedServerOrigin(reqOrigin)) {
       return res.status(403).json({ error: "許可されていないオリジンです" });
     }
-    const rpId = reqOrigin ? new URL(reqOrigin).hostname : req.hostname;
+    const rpId = new URL(reqOrigin).hostname;
     if (req.body?.rpId && String(req.body.rpId) !== rpId) {
       return res.status(400).json({ error: "RP ID がオリジンと一致しません" });
     }
@@ -535,7 +535,10 @@ app.post("/api/passkey/register/verify", async (req: any, res: any) => {
     if (payload.type !== "register") {
       return res.status(400).json({ error: "Invalid challenge type" });
     }
-    if (reqOrigin && payload.origin && reqOrigin !== payload.origin) {
+    if (!payload.origin || !isTrustedServerOrigin(payload.origin)) {
+      return res.status(403).json({ error: "許可されていないオリジンです" });
+    }
+    if (reqOrigin && reqOrigin !== payload.origin) {
       return res.status(403).json({ error: "オリジン不一致のため拒否されました" });
     }
     if (!issuedChallengeNonces.has(payload.nonce)) {
@@ -557,19 +560,20 @@ app.post("/api/passkey/register/verify", async (req: any, res: any) => {
       payload.origin
     );
 
-    if (credential?.response?.attestationObject) {
-      const authData = extractAuthDataFromAttestation(credential.response.attestationObject);
-      if (!authData) {
-        return res.status(400).json({ error: "Attestationデータの検証に失敗しました" });
-      }
-      const parsed = parseAuthData(authData);
-      const expectedRpHash = await sha256(new TextEncoder().encode(payload.rpId));
-      if (!constantTimeEqual(parsed.rpIdHash, expectedRpHash)) {
-        return res.status(400).json({ error: "RP ID hash mismatch" });
-      }
-      if (!parsed.userPresent) {
-        return res.status(400).json({ error: "User presence flag missing" });
-      }
+    if (!credential?.response?.attestationObject) {
+      return res.status(400).json({ error: "Attestationデータが必要です" });
+    }
+    const authData = extractAuthDataFromAttestation(credential.response.attestationObject);
+    if (!authData) {
+      return res.status(400).json({ error: "Attestationデータの検証に失敗しました" });
+    }
+    const parsed = parseAuthData(authData);
+    const expectedRpHash = await sha256(new TextEncoder().encode(payload.rpId));
+    if (!constantTimeEqual(parsed.rpIdHash, expectedRpHash)) {
+      return res.status(400).json({ error: "RP ID hash mismatch" });
+    }
+    if (!parsed.userPresent) {
+      return res.status(400).json({ error: "User presence flag missing" });
     }
 
     const algorithm = Number(credential?.response?.publicKeyAlgorithm ?? -7);
@@ -616,10 +620,10 @@ app.post("/api/passkey/login/options", async (req: any, res: any) => {
     const proxied = await proxyToCloudflarePasskey("/login/options", "POST", req.body, reqOrigin);
     if (proxied) return res.status(proxied.status).json(proxied.data);
 
-    if (reqOrigin && !isTrustedServerOrigin(reqOrigin)) {
+    if (!reqOrigin || !isTrustedServerOrigin(reqOrigin)) {
       return res.status(403).json({ error: "許可されていないオリジンです" });
     }
-    const rpId = reqOrigin ? new URL(reqOrigin).hostname : req.hostname;
+    const rpId = new URL(reqOrigin).hostname;
     if (req.body?.rpId && String(req.body.rpId) !== rpId) {
       return res.status(400).json({ error: "RP ID がオリジンと一致しません" });
     }
@@ -685,7 +689,10 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
     if (payload.type !== "authenticate") {
       return res.status(400).json({ error: "Invalid challenge type" });
     }
-    if (reqOrigin && payload.origin && reqOrigin !== payload.origin) {
+    if (!payload.origin || !isTrustedServerOrigin(payload.origin)) {
+      return res.status(403).json({ error: "許可されていないオリジンです" });
+    }
+    if (reqOrigin && reqOrigin !== payload.origin) {
       return res.status(403).json({ error: "オリジン不一致のため拒否されました" });
     }
     if (!issuedChallengeNonces.has(payload.nonce)) {
@@ -1191,7 +1198,6 @@ app.post(
     const safeRoomId = SAFE_VIDEO_ROOM_ID_REGEX.test(rawRoomId) ? rawRoomId : "";
     const rawPeerId = String(req.headers["x-video-peer-id"] || "").trim();
     const safePeerId = SAFE_WASE_ID_REGEX.test(rawPeerId) ? rawPeerId : "";
-    const requestedParticipants = sanitizeVideoParticipantUids(req.headers["x-video-participant-uids"] || "");
 
     const isConfidentialRoom =
       safeRoomId.startsWith("dm_") || (safeRoomId.startsWith("pri_") && safeRoomId !== "private_rooms");
@@ -1214,31 +1220,29 @@ app.post(
       if (!priRoomDoc) {
         return res.status(404).json({ error: "プライベートルームが見つかりません" });
       }
-      if (Array.isArray(priRoomDoc.memberUids)) {
-        for (const mUid of priRoomDoc.memberUids) {
-          if (typeof mUid === "string" && mUid) participantUidSet.add(mUid);
-        }
+      if (!Array.isArray(priRoomDoc.memberUids) || !priRoomDoc.memberUids.includes(decodedToken.uid)) {
+        return res.status(403).json({ error: "このプライベートルームのメンバーではないためアップロードできません" });
+      }
+      for (const mUid of priRoomDoc.memberUids) {
+        if (typeof mUid === "string" && mUid) participantUidSet.add(mUid);
       }
     } else if (safeRoomId.startsWith("dm_")) {
-      if (safePeerId) {
-        const peerDoc = sa
-          ? await fetchFirestorePublicDoc(sa, "users", safePeerId).catch(() => null)
-          : await fetchFirestorePublicDocWithToken("wasechat-c6d1f", idToken, "users", safePeerId, appCheckHeader).catch(() => null);
-        if (typeof peerDoc?.authUid === "string" && peerDoc.authUid) {
-          participantUidSet.add(peerDoc.authUid);
-        }
-        if (Array.isArray(peerDoc?.authUids)) {
-          for (const u of peerDoc.authUids) {
-            if (typeof u === "string" && u) participantUidSet.add(u);
-          }
-        }
+      if (!safePeerId) {
+        return res.status(400).json({ error: "DM動画の送信先ユーザー指定が必要です" });
       }
-      for (const u of requestedParticipants) {
-        participantUidSet.add(u);
+      const peerDoc = sa
+        ? await fetchFirestorePublicDoc(sa, "users", safePeerId).catch(() => null)
+        : await fetchFirestorePublicDocWithToken("wasechat-c6d1f", idToken, "users", safePeerId, appCheckHeader).catch(() => null);
+      if (!peerDoc) {
+        return res.status(404).json({ error: "送信先ユーザーが見つかりません" });
       }
-    } else if (isPrivate) {
-      for (const u of requestedParticipants) {
-        participantUidSet.add(u);
+      if (typeof peerDoc.authUid === "string" && peerDoc.authUid) {
+        participantUidSet.add(peerDoc.authUid);
+      }
+      if (Array.isArray(peerDoc.authUids)) {
+        for (const u of peerDoc.authUids) {
+          if (typeof u === "string" && u) participantUidSet.add(u);
+        }
       }
     }
 
@@ -1449,8 +1453,10 @@ app.post("/api/github-bug-issue", async (req: any, res: any) => {
     return res.status(401).json({ error: authErr?.message || "認証トークンが無効です" });
   }
 
-  const maxIssuesPerWindow = decodedToken.signInProvider === "anonymous" ? 2 : 10;
-  if (!checkGithubIssueUidLimit(decodedToken.uid, maxIssuesPerWindow)) {
+  if (decodedToken.signInProvider === "anonymous") {
+    return res.status(403).json({ error: "匿名セッションからはGitHub Issueを自動作成できません。ログイン後にお試しください。" });
+  }
+  if (!checkGithubIssueUidLimit(decodedToken.uid, 10)) {
     return res.status(429).json({ error: "短時間に多くのIssueは作成できません。数分後に再試行してください。" });
   }
 
@@ -1562,17 +1568,15 @@ app.post("/api/github-bug-issue", async (req: any, res: any) => {
       console.warn("[GITHUB ISSUE] API error:", ghRes.status, `${repoOwner}/${repoName}`, ghMsg);
       let friendlyError = `GitHub Issueの作成に失敗しました (HTTP ${ghRes.status})`;
       if (ghRes.status === 401) {
-        friendlyError = "GitHub認証エラー(401): GITHUB_TOKEN が無効・未再生成・または期限切れです";
+        friendlyError = "GitHub認証エラー(401): サーバー側のトークン設定をご確認ください";
       } else if (ghRes.status === 403) {
-        friendlyError = "GitHub権限エラー(403): GITHUB_TOKEN にこのリポジトリへの Issues 書き込み権限（repo）がありません";
+        friendlyError = "GitHub権限エラー(403): サーバー側のIssues書き込み権限をご確認ください";
       } else if (ghRes.status === 404) {
-        friendlyError = `GitHubリポジトリが見つかりません(404): GITHUB_REPO (${repoOwner}/${repoName}) とトークン権限を確認してください`;
+        friendlyError = "GitHubリポジトリが見つかりません(404): サーバー側のリポジトリ設定をご確認ください";
       } else if (ghRes.status === 410) {
         friendlyError = "GitHubリポジトリ側で Issues 機能が無効になっています(410)";
       } else if (ghRes.status === 422) {
-        friendlyError = `GitHub API入力エラー(422)${ghMsg ? `: ${ghMsg}` : ""}`;
-      } else if (ghMsg) {
-        friendlyError = `GitHub Issueの作成に失敗しました (${ghRes.status}: ${ghMsg})`;
+        friendlyError = "GitHub APIの入力検証で拒否されました(422)";
       }
       return res.status(502).json({
         created: false,

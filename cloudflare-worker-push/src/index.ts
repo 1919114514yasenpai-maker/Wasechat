@@ -5,10 +5,13 @@
 
 export interface Env {
   ALLOWED_ORIGINS?: string;
+  FIREBASE_PROJECT_ID?: string;
   VAPID_SUBJECT?: string;
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;
 }
+
+const DEFAULT_FIREBASE_PROJECT_ID = 'wasechat-c6d1f';
 
 const MAX_BODY_BYTES = 16 * 1024;
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
@@ -25,6 +28,96 @@ const DEFAULT_TRUSTED_ORIGINS = [
 ];
 
 const ipRateLimits = new Map<string, { count: number; resetAt: number }>();
+let cachedJwks: { keys: JsonWebKey[]; expMs: number } | null = null;
+
+async function fetchWithTimeout(
+  url: string,
+  init?: RequestInit,
+  timeoutMs = 8000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...(init || {}), signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function stripControlChars(input: unknown, maxLen: number): string {
+  return String(input ?? '')
+    .replace(/[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g, '')
+    .trim()
+    .slice(0, maxLen);
+}
+
+async function getFirebaseJwks(force = false): Promise<JsonWebKey[]> {
+  const now = Date.now();
+  if (!force && cachedJwks && cachedJwks.expMs > now && cachedJwks.keys.length > 0) {
+    return cachedJwks.keys;
+  }
+  const resp = await fetchWithTimeout(
+    'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com',
+    undefined,
+    8000
+  );
+  if (!resp.ok) throw new Error(`Firebase JWKS fetch failed (${resp.status})`);
+  const cc = resp.headers.get('cache-control') || '';
+  const m = cc.match(/max-age=(\d+)/i);
+  const ttlMs = m ? Math.max(60_000, Number(m[1]) * 1000) : 3600_000;
+  const data = (await resp.json()) as { keys?: JsonWebKey[] };
+  const keys = Array.isArray(data?.keys) ? data.keys : [];
+  cachedJwks = { keys, expMs: now + ttlMs };
+  return keys;
+}
+
+async function verifyFirebaseIdToken(
+  idToken: string,
+  expectedProjectId: string
+): Promise<{ uid: string; signInProvider?: string }> {
+  if (!idToken || idToken.length > 16384) throw new Error('Missing token');
+  const parts = idToken.split('.');
+  if (parts.length !== 3) throw new Error('Invalid token format');
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = JSON.parse(new TextDecoder().decode(b64UrlToBytes(headerB64)));
+  const payload = JSON.parse(new TextDecoder().decode(b64UrlToBytes(payloadB64)));
+  if (header?.alg !== 'RS256' || !header?.kid) throw new Error('Unsupported algorithm');
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload?.aud !== expectedProjectId) throw new Error('Audience mismatch');
+  if (payload?.iss !== `https://securetoken.google.com/${expectedProjectId}`) throw new Error('Issuer mismatch');
+  if (typeof payload?.sub !== 'string' || !payload.sub || payload.sub.length > 128) throw new Error('Invalid subject');
+  if (typeof payload?.exp !== 'number' || payload.exp <= nowSec) throw new Error('Token expired');
+  if (typeof payload?.iat !== 'number' || payload.iat > nowSec + 300) throw new Error('Invalid issued-at');
+
+  let jwks = await getFirebaseJwks(false);
+  let jwk = jwks.find((k: any) => k?.kid === header.kid);
+  if (!jwk) {
+    jwks = await getFirebaseJwks(true);
+    jwk = jwks.find((k: any) => k?.kid === header.kid);
+  }
+  if (!jwk) throw new Error('Signing key not found');
+
+  const key = await crypto.subtle.importKey(
+    'jwk',
+    jwk,
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['verify']
+  );
+  const ok = await crypto.subtle.verify(
+    'RSASSA-PKCS1-v1_5',
+    key,
+    b64UrlToBytes(sigB64) as BufferSource,
+    new TextEncoder().encode(`${headerB64}.${payloadB64}`) as BufferSource
+  );
+  if (!ok) throw new Error('Invalid signature');
+  return {
+    uid: payload.sub,
+    signInProvider: typeof payload?.firebase?.sign_in_provider === 'string'
+      ? payload.firebase.sign_in_provider
+      : undefined,
+  };
+}
 
 function checkRateLimit(ip: string): boolean {
   const now = Date.now();
@@ -260,22 +353,25 @@ async function deliverPush(
     env.VAPID_PUBLIC_KEY!,
     env.VAPID_PRIVATE_KEY!
   );
-  const resp = await fetch(subscription.endpoint, {
-    method: 'POST',
-    headers: {
-      Authorization: authorization,
-      'Content-Encoding': 'aes128gcm',
-      'Content-Type': 'application/octet-stream',
-      TTL: '86400',
+  const resp = await fetchWithTimeout(
+    subscription.endpoint,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: authorization,
+        'Content-Encoding': 'aes128gcm',
+        'Content-Type': 'application/octet-stream',
+        TTL: '86400',
+      },
+      body: encrypted as BufferSource,
     },
-    body: encrypted as BufferSource,
-  });
+    10000
+  );
   if (resp.status === 404 || resp.status === 410) {
     return { status: 410, ok: false, gone: true };
   }
   if (!resp.ok) {
-    const detail = await resp.text().catch(() => '');
-    return { status: resp.status, ok: false, errorDetail: detail.slice(0, 140) };
+    return { status: resp.status, ok: false };
   }
   return { status: resp.status, ok: true };
 }
@@ -324,6 +420,17 @@ export default {
       return jsonResponse({ error: 'Not found' }, 404, headers);
     }
 
+    const authHeader = String(request.headers.get('Authorization') || '').trim();
+    if (!authHeader.toLowerCase().startsWith('bearer ')) {
+      return jsonResponse({ error: 'Push送信には認証トークンが必要です' }, 401, headers);
+    }
+    const projectId = String(env.FIREBASE_PROJECT_ID || DEFAULT_FIREBASE_PROJECT_ID).trim();
+    try {
+      await verifyFirebaseIdToken(authHeader.slice(7).trim(), projectId);
+    } catch {
+      return jsonResponse({ error: '認証トークンが無効です' }, 401, headers);
+    }
+
     if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) {
       return jsonResponse(
         { error: 'サーバー設定エラー: VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY が未設定です' },
@@ -343,12 +450,15 @@ export default {
         return jsonResponse({ error: '不正なPushサブスクリプションです' }, 400, headers);
       }
 
+      const rawRoomId = typeof body.roomId === 'string' ? body.roomId.trim() : '';
+      const safeRoomId = /^[a-zA-Z0-9_\-]{1,128}$/.test(rawRoomId) ? rawRoomId : undefined;
+      const safeTag = typeof body.tag === 'string' ? stripControlChars(body.tag, 80) : '';
       const notificationPayload = JSON.stringify({
-        title: String(body.title || 'Wasechat').slice(0, 120),
-        body: String(body.body || '').slice(0, 300),
-        tag: typeof body.tag === 'string' ? body.tag.slice(0, 80) : undefined,
+        title: stripControlChars(body.title || 'Wasechat', 120) || 'Wasechat',
+        body: stripControlChars(body.body || '', 300),
+        ...(safeTag ? { tag: safeTag } : {}),
         url: sanitizePushUrl(body.url),
-        roomId: typeof body.roomId === 'string' ? body.roomId.slice(0, 128) : undefined,
+        ...(safeRoomId ? { roomId: safeRoomId } : {}),
       });
 
       const delayMs = Math.max(0, Math.min(10000, Math.floor(Number(body.delay) || 0)));
@@ -367,7 +477,7 @@ export default {
       }
       if (!result.ok) {
         return jsonResponse(
-          { ok: false, error: `Push service returned ${result.status}${result.errorDetail ? `: ${result.errorDetail}` : ''}` },
+          { ok: false, error: `Push service returned ${result.status}` },
           502,
           headers
         );

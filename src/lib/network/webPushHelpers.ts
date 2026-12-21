@@ -215,11 +215,16 @@ export function extractCleanSubFromBrowser(subscription: PushSubscription): Clea
 
 export async function postPushPayloadWithFailover(payload: string, keepalive = false) {
   const cfWorkerUrl = 'https://wasechat-push.1919114514yasenpai.workers.dev/send-push';
+  const idToken = await fb.auth.currentUser?.getIdToken().catch(() => '');
+  const cfHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+  };
   let cfRes: Response | null = null;
   try {
     cfRes = await fetch(cfWorkerUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: cfHeaders,
       ...(keepalive ? { keepalive: true } : {}),
       body: payload,
     });
@@ -228,7 +233,7 @@ export async function postPushPayloadWithFailover(payload: string, keepalive = f
       try {
         cfRes = await fetch(cfWorkerUrl, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: cfHeaders,
           body: payload,
         });
       } catch {}
@@ -238,7 +243,6 @@ export async function postPushPayloadWithFailover(payload: string, keepalive = f
     return cfRes;
   }
 
-  const idToken = await fb.auth.currentUser?.getIdToken().catch(() => '');
   if (idToken) {
     const appCheckToken = await getAppCheckToken();
     try {

@@ -2082,16 +2082,34 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
         if (!snap || !snap.exists?.()) return;
         const privData = { ...(snap.data() || {}), id: targetId };
         myPrivateUserRef.current = privData;
+        const mergePriv = (prev: any) => {
+          const prevRead = prev?.lastReadTimes && typeof prev.lastReadTimes === 'object' ? prev.lastReadTimes : {};
+          const nextRead = privData.lastReadTimes && typeof privData.lastReadTimes === 'object' ? privData.lastReadTimes : {};
+          const mergedRead: Record<string, number> = {};
+          for (const [k, v] of Object.entries({ ...prevRead, ...nextRead })) {
+            const pVal = typeof prevRead[k] === 'number' && Number.isFinite(prevRead[k]) ? prevRead[k] : 0;
+            const nVal = typeof nextRead[k] === 'number' && Number.isFinite(nextRead[k]) ? nextRead[k] : 0;
+            const maxVal = Math.max(pVal, nVal);
+            if (maxVal > 0) mergedRead[k] = maxVal;
+          }
+          const hasAnyRead = Object.keys(mergedRead).length > 0;
+          return {
+            ...prev,
+            ...privData,
+            ...(hasAnyRead ? { lastReadTimes: mergedRead } : {}),
+            id: targetId,
+          };
+        };
         p.setDbUsers((prev: any) => {
           const base = prev?.[targetId] || { id: targetId };
           return {
             ...(prev || {}),
-            [targetId]: stripSensitiveUserFields({ ...base, ...privData, id: targetId }),
+            [targetId]: stripSensitiveUserFields(mergePriv(base)),
           };
         });
         p.setLoginUser((prev: any) => {
           if (!prev || prev.id !== targetId) return prev;
-          return stripSensitiveUserFields({ ...prev, ...privData, id: targetId });
+          return stripSensitiveUserFields(mergePriv(prev));
         });
       },
       () => {}

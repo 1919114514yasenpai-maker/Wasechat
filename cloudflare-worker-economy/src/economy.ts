@@ -54,6 +54,22 @@ const SHOP_COLLECTION_MAP: Record<'sticker' | 'theme' | 'frame', { col: string; 
   frame: { col: 'shop_frames', unlockedField: 'unlockedFrames' },
 };
 
+const DEFAULT_SHOP_FALLBACK: Partial<Record<'sticker' | 'theme', Record<string, Record<string, any>>>> = {
+  sticker: {
+    wase_special: { id: 'wase_special', name: 'ワセ・スペシャル', price: 90, icon: '🎨', items: ['✨', '💎', '👑', '🎉', '🌟', '🍿', '💡', '🔥', '🐾', '🎀', '🎈', '🎵'] },
+    gamers: { id: 'gamers', name: 'ゲーマーセット', price: 120, items: ['🎮', '👾', '🕹️', '🏆', '💯', '💥', '⚔️', '🛡️', '⚡', '🤖', '💀', '👽'] },
+    animals: { id: 'animals', name: 'どうぶつセット', price: 100, items: ['🐶', '🐱', '🐭', '🐹', '🐰', '🦊', '🐻', '🐼', '🐨', '🐯', '🦁', '🐮'] },
+    food: { id: 'food', name: '食べ物セット', price: 100, items: ['🍎', '🍓', '🍉', '🍔', '🍟', '🍕', '🌭', '🥪', '🌮', '🍣', '🍙', '🍰'] },
+    words: { id: 'words', name: 'テキストスタンプ', price: 150, items: ['おはよう', 'こんにちは', 'こんばんは', 'ありがとう', 'ごめん', 'おやすみ', '了解！', '草', '神', 'それな', '？', '！'] },
+  },
+  theme: {
+    neon_cyber: { id: 'neon_cyber', name: 'サイバーネオン', price: 100, icon: '🔋', themeConfig: { primary: '#10b981', primaryHover: '#059669', bgDark: '#090d16', bgLight: '#f8fafc', headerDark: '#121b2d', headerLight: '#ffffff', textDark: '#10b981', textLight: '#0f172a' } },
+    cozy_wood: { id: 'cozy_wood', name: 'ウッド＆モカ', price: 50, icon: '☕', themeConfig: { primary: '#b45309', primaryHover: '#92400e', bgDark: '#1c1917', bgLight: '#fdfbf7', headerDark: '#292524', headerLight: '#fffcf9', textDark: '#f5f5f4', textLight: '#44403c' } },
+    sakura: { id: 'sakura', name: 'さくらピンク', price: 80, icon: '🌸', themeConfig: { primary: '#ec4899', primaryHover: '#db2777', bgDark: '#1d121c', bgLight: '#fff7ed', headerDark: '#2a1a27', headerLight: '#fff0f3', textDark: '#fdf2f8', textLight: '#500724' } },
+    deep_ocean: { id: 'deep_ocean', name: 'ディープオーシャン', price: 70, icon: '🐳', themeConfig: { primary: '#0ea5e9', primaryHover: '#0284c7', bgDark: '#07111e', bgLight: '#f0f9ff', headerDark: '#0b1e33', headerLight: '#ffffff', textDark: '#f0f9ff', textLight: '#0369a1' } },
+  },
+};
+
 function base64UrlToBytes(b64url: string): Uint8Array {
   let b64 = b64url.replace(/-/g, '+').replace(/_/g, '/');
   while (b64.length % 4) b64 += '=';
@@ -493,6 +509,8 @@ export async function handleEconomyAction(
     if (!spec) {
       return { status: 400, body: { error: '無効なミッションキーです。' } };
     }
+    const initialCaller = await resolveCallerUser(deps, token, verified.uid, userId);
+    if (!('ok' in initialCaller)) return initialCaller;
     if (spec.activityCol) {
       const posted = await hasRecentUserPost(deps, token, spec.activityCol, userId, nowMs);
       if (!posted) {
@@ -507,7 +525,7 @@ export async function handleEconomyAction(
       }
     }
     for (let attempt = 0; attempt < MAX_COMMIT_RETRIES; attempt++) {
-      const caller = await resolveCallerUser(deps, token, verified.uid, userId);
+      const caller = attempt === 0 ? initialCaller : await resolveCallerUser(deps, token, verified.uid, userId);
       if (!('ok' in caller)) return caller;
       const { userMeta } = caller;
       const cd = isCooldownReady(userMeta.data[spec.timestampField], nowMs);
@@ -582,7 +600,8 @@ export async function handleEconomyAction(
       if (!('ok' in caller)) return caller;
       const { userMeta } = caller;
       const shopMeta = await getDocMeta(deps, token, mapping.col, itemId);
-      if (!shopMeta.exists) {
+      const fallbackItem = !shopMeta.exists ? DEFAULT_SHOP_FALLBACK[type as 'sticker' | 'theme']?.[itemId] : undefined;
+      if (!shopMeta.exists && !fallbackItem) {
         return { status: 404, body: { error: 'この商品はショップに未登録のため購入できません。' } };
       }
       const curUnlocked = userMeta.data[mapping.unlockedField] && typeof userMeta.data[mapping.unlockedField] === 'object'
@@ -592,25 +611,33 @@ export async function handleEconomyAction(
       if (curUnlocked[itemId]) {
         return { status: 200, body: { ok: true, alreadyOwned: true, coins: liveCoins, unlocked: curUnlocked } };
       }
-      const price = Math.max(0, Math.floor(Number(shopMeta.data.price || 0)));
+      const itemSource = shopMeta.exists ? shopMeta.data : fallbackItem!;
+      const price = Math.max(0, Math.floor(Number(itemSource.price || 0)));
       if (liveCoins < price) {
         return { status: 400, body: { error: `コインが足りません（残高 ${liveCoins}コイン）` } };
       }
       const nextUnlocked = { ...curUnlocked, [itemId]: true };
       const nextCoins = liveCoins - price;
-      const nextSales = Math.max(0, Number(shopMeta.data.salesCount || 0)) + 1;
+      const nextSales = Math.max(0, Number(itemSource.salesCount || 0)) + 1;
       const userPatch: Record<string, any> = {
         coins: nextCoins,
         [mapping.unlockedField]: nextUnlocked,
         lastPurchaseItemId: itemId,
       };
       if (type === 'frame') userPatch.appliedTweetFrameId = itemId;
+      const shopWrite = shopMeta.exists
+        ? buildUpdateWrite(shopMeta.name, shopMeta.updateTime, {
+            salesCount: nextSales,
+            lastBuyerId: userId,
+          })
+        : buildCreateWrite(shopMeta.name, {
+            ...fallbackItem!,
+            salesCount: 1,
+            lastBuyerId: userId,
+          });
       const res = await commitWrites(deps, token, [
         buildUpdateWrite(userMeta.name, userMeta.updateTime, userPatch),
-        buildUpdateWrite(shopMeta.name, shopMeta.updateTime, {
-          salesCount: nextSales,
-          lastBuyerId: userId,
-        }),
+        shopWrite,
       ]);
       if (res.ok) {
         return { status: 200, body: { ok: true, alreadyOwned: false, coins: nextCoins, unlocked: nextUnlocked, price } };
@@ -695,6 +722,12 @@ export async function handleEconomyAction(
     }
     if (!Number.isInteger(amount) || amount < 1 || amount > 5000) {
       return { status: 400, body: { error: '送金額は1〜5,000コインで指定してください。' } };
+    }
+    if (roomId.startsWith('dm_')) {
+      const expectedDmRoomId = `dm_${[userId, toUser].sort().join('_')}`;
+      if (roomId !== expectedDmRoomId) {
+        return { status: 403, body: { error: '指定されたDMルームIDが送受信者と一致しません。' } };
+      }
     }
     if (roomId.startsWith('pri_')) {
       const roomMeta = await getDocMeta(deps, token, 'rooms', roomId);
@@ -887,16 +920,23 @@ export async function handleEconomyAction(
     if (!spec || !targetType || !SAFE_ID_RE.test(targetId)) {
       return { status: 400, body: { error: 'ブースト指定が不正です。' } };
     }
+    const targetCol = targetType === 'blog' ? 'blogs' : 'timeline';
     for (let attempt = 0; attempt < MAX_COMMIT_RETRIES; attempt++) {
       const caller = await resolveCallerUser(deps, token, verified.uid, userId);
       if (!('ok' in caller)) return caller;
+      const targetMeta = await getDocMeta(deps, token, targetCol, targetId);
+      if (!targetMeta.exists) {
+        return { status: 404, body: { error: '対象の投稿が見つかりませんでした。' } };
+      }
       const { userMeta } = caller;
       const liveCoins = Math.max(0, Number(userMeta.data.coins || 0));
       if (liveCoins < spec.price) {
         return { status: 400, body: { error: `コインが不足しています（残高 ${liveCoins}コイン）` } };
       }
       const spotId = generateSecureId('spot');
-      const authorId = typeof body?.authorId === 'string' && SAFE_USER_ID_RE.test(body.authorId.trim()) ? body.authorId.trim() : '';
+      const authorId = typeof targetMeta.data.u === 'string' && SAFE_USER_ID_RE.test(targetMeta.data.u.trim())
+        ? targetMeta.data.u.trim()
+        : '';
       const spotDoc = {
         id: spotId,
         targetType,

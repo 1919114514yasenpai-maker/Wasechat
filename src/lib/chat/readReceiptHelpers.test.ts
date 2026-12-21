@@ -1,8 +1,12 @@
 import {
   formatReadTime,
+  getLatestRoomMessageTime,
   getMessageReadEntries,
   getMessagesNeedingReadReceipt,
   hasUserReadMessage,
+  isSyncableChatRoom,
+  mergeMonotonicReadTimes,
+  trimReadTimesMap,
 } from './readReceiptHelpers';
 
 describe('readReceiptHelpers', () => {
@@ -65,5 +69,39 @@ describe('readReceiptHelpers', () => {
     expect(formatReadTime(today, now)).toBe('09:05');
     expect(formatReadTime(earlier, now)).toBe('12/18 22:15');
     expect(formatReadTime(null, now)).toBe('');
+  });
+
+  test('filters non-chat navigation routes out of synced lastReadTimes', () => {
+    expect(isSyncableChatRoom('dm_alice_bob')).toBe(true);
+    expect(isSyncableChatRoom('pri_room_1')).toBe(true);
+    expect(isSyncableChatRoom('public')).toBe(true);
+    expect(isSyncableChatRoom('timeline')).toBe(false);
+    expect(isSyncableChatRoom('messages')).toBe(false);
+    expect(isSyncableChatRoom('shop')).toBe(false);
+    expect(isSyncableChatRoom('')).toBe(false);
+  });
+
+  test('merges lastReadTimes monotonically without regressing newer timestamps', () => {
+    const res1 = mergeMonotonicReadTimes(
+      { dm_a_b: 5000, pri_1: 2000 },
+      { dm_a_b: 3000, pri_1: 8000, pub_x: 1000, bad: NaN }
+    );
+    expect(res1.changed).toBe(true);
+    expect(res1.merged).toEqual({ dm_a_b: 5000, pri_1: 8000, pub_x: 1000 });
+
+    const res2 = mergeMonotonicReadTimes(res1.merged, { dm_a_b: 4000, pri_1: 8000 });
+    expect(res2.changed).toBe(false);
+    expect(res2.merged).toEqual(res1.merged);
+  });
+
+  test('trims lastReadTimes to the most recent entries and finds latest room message time', () => {
+    expect(trimReadTimesMap({ a: 100, b: 500, c: 300 }, 2)).toEqual({ b: 500, c: 300 });
+    const msgs = [
+      { roomId: 'dm_a_b', time: 1000 },
+      { roomId: 'other', time: 9999 },
+      { roomId: 'dm_a_b', time: 2500 },
+    ];
+    expect(getLatestRoomMessageTime(msgs, 'dm_a_b')).toBe(2500);
+    expect(getLatestRoomMessageTime(msgs, 'missing')).toBe(0);
   });
 });

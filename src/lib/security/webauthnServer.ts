@@ -169,20 +169,47 @@ export function derEcdsaToP1363(der: Uint8Array, coordinateSize = 32): Uint8Arra
     throw new Error('不正なECDSA署名形式です');
   }
   let offset = 2;
+  let seqLen = der[1];
   if (der[1] & 0x80) {
     const lenBytes = der[1] & 0x7f;
+    if (lenBytes === 0 || lenBytes > 2 || 2 + lenBytes > der.length) {
+      throw new Error('不正なECDSA署名長です');
+    }
+    seqLen = 0;
+    for (let i = 0; i < lenBytes; i++) {
+      seqLen = (seqLen << 8) | der[2 + i];
+    }
     offset = 2 + lenBytes;
   }
-  if (der[offset] !== 0x02) throw new Error('ECDSA署名(r)の解析に失敗しました');
+  if (offset + seqLen !== der.length) {
+    throw new Error('ECDSA署名のデータ長が一致しません');
+  }
+  if (offset + 2 > der.length || der[offset] !== 0x02) {
+    throw new Error('ECDSA署名(r)の解析に失敗しました');
+  }
   const rLen = der[offset + 1];
   const rStart = offset + 2;
+  if (rLen === 0 || rLen > coordinateSize + 1 || rStart + rLen > der.length) {
+    throw new Error('ECDSA署名(r)の長さが不正です');
+  }
   const rBytes = der.slice(rStart, rStart + rLen);
+  if (rBytes.length > coordinateSize && rBytes[0] !== 0x00) {
+    throw new Error('ECDSA署名(r)の形式が不正です');
+  }
   offset = rStart + rLen;
 
-  if (der[offset] !== 0x02) throw new Error('ECDSA署名(s)の解析に失敗しました');
+  if (offset + 2 > der.length || der[offset] !== 0x02) {
+    throw new Error('ECDSA署名(s)の解析に失敗しました');
+  }
   const sLen = der[offset + 1];
   const sStart = offset + 2;
+  if (sLen === 0 || sLen > coordinateSize + 1 || sStart + sLen > der.length || sStart + sLen !== der.length) {
+    throw new Error('ECDSA署名(s)の長さが不正です');
+  }
   const sBytes = der.slice(sStart, sStart + sLen);
+  if (sBytes.length > coordinateSize && sBytes[0] !== 0x00) {
+    throw new Error('ECDSA署名(s)の形式が不正です');
+  }
 
   const out = new Uint8Array(coordinateSize * 2);
   const rTrim = rBytes.length > coordinateSize ? rBytes.slice(rBytes.length - coordinateSize) : rBytes;
@@ -271,8 +298,8 @@ export async function verifyClientDataAndRp(
   if (clientData.challenge !== expectedChallenge) {
     throw new Error('チャレンジ値が一致しません');
   }
-  if (expectedOrigin && clientData.origin !== expectedOrigin) {
-    throw new Error(`オリジン不一致: ${clientData.origin}`);
+  if (!expectedOrigin || clientData.origin !== expectedOrigin) {
+    throw new Error('オリジンが一致しません');
   }
   if (clientData.crossOrigin === true) {
     throw new Error('クロスオリジン認証は禁止されています');

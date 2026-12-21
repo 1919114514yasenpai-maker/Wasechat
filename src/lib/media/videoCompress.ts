@@ -604,18 +604,6 @@ function sendVideoUploadXhr(
       const cleanPeer = metadata.peerId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
       if (cleanPeer) xhr.setRequestHeader('X-Video-Peer-Id', cleanPeer);
     }
-    if (Array.isArray(metadata?.participantUids) && metadata.participantUids.length > 0) {
-      const cleanUids = Array.from(
-        new Set(
-          metadata.participantUids
-            .map((u) => String(u || '').replace(/[^a-zA-Z0-9_:-]/g, '').slice(0, 128))
-            .filter(Boolean)
-        )
-      )
-        .slice(0, 32)
-        .join(',');
-      if (cleanUids) xhr.setRequestHeader('X-Video-Participant-Uids', cleanUids);
-    }
     if (appCheckToken) {
       xhr.setRequestHeader('X-Firebase-AppCheck', appCheckToken);
     }

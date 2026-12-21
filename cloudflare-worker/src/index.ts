@@ -449,17 +449,50 @@ async function verifyChallengeToken(token: string, secret: string): Promise<Chal
   return payload;
 }
 
+function stripControlChars(input: unknown, maxLen: number): string {
+  return String(input ?? '')
+    .replace(/[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g, '')
+    .trim()
+    .slice(0, maxLen);
+}
+
 function derEcdsaToP1363(der: Uint8Array, coordinateSize = 32): Uint8Array {
   if (der.length < 8 || der[0] !== 0x30) throw new Error('不正なECDSA DER署名です');
   let offset = 2;
-  if (der[1] & 0x80) offset = 2 + (der[1] & 0x7f);
-  if (der[offset] !== 0x02) throw new Error('不正なECDSA r値です');
+  let seqLen = der[1];
+  if (der[1] & 0x80) {
+    const lenBytes = der[1] & 0x7f;
+    if (lenBytes === 0 || lenBytes > 2 || 2 + lenBytes > der.length) {
+      throw new Error('不正なECDSA署名長です');
+    }
+    seqLen = 0;
+    for (let i = 0; i < lenBytes; i++) {
+      seqLen = (seqLen << 8) | der[2 + i];
+    }
+    offset = 2 + lenBytes;
+  }
+  if (offset + seqLen !== der.length) throw new Error('ECDSA署名のデータ長が一致しません');
+  if (offset + 2 > der.length || der[offset] !== 0x02) throw new Error('不正なECDSA r値です');
   const rLen = der[offset + 1];
-  const rBytes = der.slice(offset + 2, offset + 2 + rLen);
-  offset = offset + 2 + rLen;
-  if (der[offset] !== 0x02) throw new Error('不正なECDSA s値です');
+  const rStart = offset + 2;
+  if (rLen === 0 || rLen > coordinateSize + 1 || rStart + rLen > der.length) {
+    throw new Error('不正なECDSA r値長です');
+  }
+  const rBytes = der.slice(rStart, rStart + rLen);
+  if (rBytes.length > coordinateSize && rBytes[0] !== 0x00) {
+    throw new Error('不正なECDSA r値形式です');
+  }
+  offset = rStart + rLen;
+  if (offset + 2 > der.length || der[offset] !== 0x02) throw new Error('不正なECDSA s値です');
   const sLen = der[offset + 1];
-  const sBytes = der.slice(offset + 2, offset + 2 + sLen);
+  const sStart = offset + 2;
+  if (sLen === 0 || sLen > coordinateSize + 1 || sStart + sLen > der.length || sStart + sLen !== der.length) {
+    throw new Error('不正なECDSA s値長です');
+  }
+  const sBytes = der.slice(sStart, sStart + sLen);
+  if (sBytes.length > coordinateSize && sBytes[0] !== 0x00) {
+    throw new Error('不正なECDSA s値形式です');
+  }
 
   const out = new Uint8Array(coordinateSize * 2);
   const rTrim = rBytes.length > coordinateSize ? rBytes.slice(rBytes.length - coordinateSize) : rBytes;
@@ -732,6 +765,9 @@ export default {
         const { challengeToken, credential, label, pqPublicKey, pqAlgorithm } = body;
         const payload = await verifyChallengeToken(challengeToken, secret);
         if (payload.type !== 'register') return jsonResponse({ error: '不正なチャレンジ種別です' }, 400, headers);
+        if (!payload.origin || !isOriginAllowed(payload.origin, env)) {
+          return jsonResponse({ error: '許可されていないオリジンです' }, 403, headers);
+        }
         if (reqOrigin && reqOrigin !== payload.origin) {
           return jsonResponse({ error: 'オリジン不一致のため拒否されました' }, 403, headers);
         }
@@ -760,24 +796,23 @@ export default {
         if (clientData.origin !== payload.origin) return jsonResponse({ error: 'オリジンが一致しません' }, 403, headers);
         if (clientData.crossOrigin === true) return jsonResponse({ error: 'クロスオリジン登録は禁止されています' }, 403, headers);
 
-        let initialSignCount = 0;
-        let userVerified = false;
-        if (credential.response.attestationObject) {
-          const authData = extractAuthDataFromAttestation(credential.response.attestationObject);
-          if (!authData) {
-            return jsonResponse({ error: 'Attestationデータの検証に失敗しました' }, 400, headers);
-          }
-          const parsed = parseAuthData(authData);
-          const expectedRpHash = await sha256(new TextEncoder().encode(payload.rpId));
-          if (!constantTimeEqual(parsed.rpIdHash, expectedRpHash)) {
-            return jsonResponse({ error: 'RP ID ハッシュが一致しません' }, 400, headers);
-          }
-          if (!parsed.userPresent) {
-            return jsonResponse({ error: 'ユーザー存在フラグ(UP)が無効です' }, 400, headers);
-          }
-          initialSignCount = parsed.signCount;
-          userVerified = parsed.userVerified;
+        if (!credential.response?.attestationObject) {
+          return jsonResponse({ error: 'Attestationデータが必要です' }, 400, headers);
         }
+        const authData = extractAuthDataFromAttestation(credential.response.attestationObject);
+        if (!authData) {
+          return jsonResponse({ error: 'Attestationデータの検証に失敗しました' }, 400, headers);
+        }
+        const parsed = parseAuthData(authData);
+        const expectedRpHash = await sha256(new TextEncoder().encode(payload.rpId));
+        if (!constantTimeEqual(parsed.rpIdHash, expectedRpHash)) {
+          return jsonResponse({ error: 'RP ID ハッシュが一致しません' }, 400, headers);
+        }
+        if (!parsed.userPresent) {
+          return jsonResponse({ error: 'ユーザー存在フラグ(UP)が無効です' }, 400, headers);
+        }
+        const initialSignCount = parsed.signCount;
+        const userVerified = parsed.userVerified;
 
         const algorithm = Number(credential.response?.publicKeyAlgorithm ?? -7);
         const publicKey = String(credential.response?.publicKey || '');
@@ -789,6 +824,12 @@ export default {
           validatedPqKey = String(pqPublicKey);
         }
 
+        const safeLabel =
+          stripControlChars(
+            label || (validatedPqKey ? 'Cloudflare 耐量子PQC パスキー' : 'Cloudflare FIDO2 パスキー'),
+            64
+          ) || 'Cloudflare FIDO2 パスキー';
+
         const passkeyRecord = {
           id: credential.id,
           userId: payload.userId,
@@ -799,12 +840,16 @@ export default {
           signCount: initialSignCount,
           userVerified,
           createdAt: Date.now(),
-          label: String(label || (validatedPqKey ? 'Cloudflare 耐量子PQC パスキー' : 'Cloudflare FIDO2 パスキー')).slice(0, 64),
+          label: safeLabel,
           issuer: validatedPqKey ? 'Cloudflare Workers (FIDO2 + ML-DSA-65)' : 'Cloudflare Workers FIDO2',
           edgeColo: (request as any).cf?.colo || 'EDGE'
         };
 
         if (env.PASSKEY_KV) {
+          const existingCred = await env.PASSKEY_KV.get(`cred:${credential.id}`);
+          if (existingCred) {
+            return jsonResponse({ error: 'このパスキーIDは既に登録されています' }, 409, headers);
+          }
           await env.PASSKEY_KV.put(`cred:${credential.id}`, JSON.stringify(passkeyRecord));
         }
 
@@ -869,6 +914,9 @@ export default {
         let { publicKey, algorithm, pqPublicKey } = body;
         const payload = await verifyChallengeToken(challengeToken, secret);
         if (payload.type !== 'authenticate') return jsonResponse({ error: '不正なチャレンジ種別です' }, 400, headers);
+        if (!payload.origin || !isOriginAllowed(payload.origin, env)) {
+          return jsonResponse({ error: '許可されていないオリジンです' }, 403, headers);
+        }
         if (reqOrigin && reqOrigin !== payload.origin) {
           return jsonResponse({ error: 'オリジン不一致のため拒否されました' }, 403, headers);
         }
@@ -924,6 +972,15 @@ export default {
             401,
             headers
           );
+        } else {
+          const cleanUserId = typeof userId === 'string' ? userId.trim() : '';
+          if (!cleanUserId || !storedCred.userId || storedCred.userId !== cleanUserId) {
+            return jsonResponse(
+              { error: 'パスキーの所有者情報が一致しないためログインを中止しました。' },
+              401,
+              headers
+            );
+          }
         }
 
         if (!publicKey || typeof publicKey !== 'string') {
@@ -951,7 +1008,7 @@ export default {
           return jsonResponse({ error: 'ユーザー存在フラグ(UP)が無効です' }, 400, headers);
         }
 
-        if (storedCred && typeof storedCred.signCount === 'number' && storedCred.signCount > 0 && parsed.signCount > 0) {
+        if (storedCred && typeof storedCred.signCount === 'number' && storedCred.signCount > 0) {
           if (parsed.signCount <= storedCred.signCount) {
             return jsonResponse({ error: '不正な署名カウンタ（複製された鍵の可能性）を検知しました' }, 401, headers);
           }

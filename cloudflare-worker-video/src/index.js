@@ -709,24 +709,29 @@ export default {
         if (!priRoomDoc) {
           return jsonResponse({ error: "プライベートルームが見つかりません" }, 404, corsHeaders);
         }
-        if (Array.isArray(priRoomDoc.memberUids)) {
-          for (const mUid of priRoomDoc.memberUids) {
-            if (typeof mUid === "string" && mUid) participantUidSet.add(mUid);
-          }
+        if (!Array.isArray(priRoomDoc.memberUids) || !priRoomDoc.memberUids.includes(decodedPayload.sub)) {
+          return jsonResponse({ error: "このプライベートルームのメンバーではないためアップロードできません" }, 403, corsHeaders);
+        }
+        for (const mUid of priRoomDoc.memberUids) {
+          if (typeof mUid === "string" && mUid) participantUidSet.add(mUid);
         }
       } else if (safeRoomId.startsWith("dm_")) {
-        if (safePeerId) {
-          const peerDoc = await fetchFirestorePublicDocWithToken(projectId, idToken, "users", safePeerId, appCheckHeader).catch(() => null);
-          if (typeof peerDoc?.authUid === "string" && peerDoc.authUid) participantUidSet.add(peerDoc.authUid);
-          if (Array.isArray(peerDoc?.authUids)) {
-            for (const u of peerDoc.authUids) {
-              if (typeof u === "string" && u) participantUidSet.add(u);
-            }
+        if (!safePeerId) {
+          return jsonResponse({ error: "DM動画の送信先ユーザー指定が必要です" }, 400, corsHeaders);
+        }
+        const peerDoc = await fetchFirestorePublicDocWithToken(projectId, idToken, "users", safePeerId, appCheckHeader).catch(() => null);
+        if (!peerDoc) {
+          return jsonResponse({ error: "送信先ユーザーが見つかりません" }, 404, corsHeaders);
+        }
+        if (typeof peerDoc.authUid === "string" && peerDoc.authUid) participantUidSet.add(peerDoc.authUid);
+        if (Array.isArray(peerDoc.authUids)) {
+          for (const u of peerDoc.authUids) {
+            if (typeof u === "string" && u) participantUidSet.add(u);
           }
         }
-        for (const u of requestedParticipants) participantUidSet.add(u);
-      } else if (isPrivate) {
-        for (const u of requestedParticipants) participantUidSet.add(u);
+      } else {
+        // Non-room private uploads stay restricted to the authenticated uploader.
+        void requestedParticipants;
       }
 
       const ext = contentType === "video/webm" ? "webm" : contentType === "video/quicktime" ? "mov" : "mp4";
@@ -1026,8 +1031,14 @@ export default {
       }
 
       const issueSignInProvider = String(decodedPayload?.firebase?.sign_in_provider || "");
-      const maxIssuesPerWindow = issueSignInProvider === "anonymous" ? 2 : 10;
-      if (!checkSlidingLimit(issueUidLimits, decodedPayload.sub, maxIssuesPerWindow, 5 * 60_000)) {
+      if (issueSignInProvider === "anonymous") {
+        return jsonResponse(
+          { error: "GitHub Issue の自動作成にはアカウント連携（Google/メール）が必要です。" },
+          403,
+          corsHeaders
+        );
+      }
+      if (!checkSlidingLimit(issueUidLimits, decodedPayload.sub, 10, 5 * 60_000)) {
         return jsonResponse(
           { error: "短時間に多くのIssueは作成できません。数分後に再試行してください。" },
           429,
@@ -1157,20 +1168,17 @@ export default {
         }
 
         if (!ghRes.ok) {
-          const ghMsg = stripControlChars(String(ghData?.message || ""), 120);
           let friendlyError = `GitHub Issueの作成に失敗しました (HTTP ${ghRes.status})`;
           if (ghRes.status === 401) {
-            friendlyError = "GitHub認証エラー(401): トークンが無効・未再生成・または期限切れです";
+            friendlyError = "GitHub認証エラー(401): サーバー側のトークン設定をご確認ください";
           } else if (ghRes.status === 403) {
-            friendlyError = "GitHub権限エラー(403): トークンにこのリポジトリへの Issues 書き込み権限（repo）がありません";
+            friendlyError = "GitHub権限エラー(403): サーバー側のIssues書き込み権限をご確認ください";
           } else if (ghRes.status === 404) {
-            friendlyError = `GitHubリポジトリが見つかりません(404): ${repoOwner}/${repoName} とトークン権限を確認してください`;
+            friendlyError = "GitHubリポジトリが見つかりません(404): サーバー側のリポジトリ設定をご確認ください";
           } else if (ghRes.status === 410) {
             friendlyError = "GitHubリポジトリ側で Issues 機能が無効になっています(410)";
           } else if (ghRes.status === 422) {
-            friendlyError = `GitHub API入力エラー(422)${ghMsg ? `: ${ghMsg}` : ""}`;
-          } else if (ghMsg) {
-            friendlyError = `GitHub Issueの作成に失敗しました (${ghRes.status}: ${ghMsg})`;
+            friendlyError = "GitHub APIの入力検証で拒否されました(422)";
           }
           return jsonResponse(
             {

@@ -135,8 +135,13 @@ import {
   type CustomRolesMap,
 } from './lib/chat/roomHelpers';
 import {
+  getLatestRoomMessageTime,
   getMessageReadEntries,
   getMessagesNeedingReadReceipt,
+  isSyncableChatRoom,
+  MAX_LAST_READ_ROOMS,
+  mergeMonotonicReadTimes,
+  trimReadTimesMap,
 } from './lib/chat/readReceiptHelpers';
 import {
   extractDmPeerFromRoomId,
@@ -1240,42 +1245,133 @@ export default function App() {
   const dbUsersRef = useRef<any>(dbUsers);
   const lastReadSyncMapRef = useRef<Record<string, number>>({});
   const readReceiptMarkedIdsRef = useRef<Set<string>>(new Set());
+  const prevReadSyncUserIdRef = useRef<string>('');
   useEffect(() => {
     dbUsersRef.current = dbUsers;
   }, [dbUsers]);
 
+  // ログインアカウント切替時にローカルキャッシュと Firestore users_private.lastReadTimes を単調増加マージして同期
   useEffect(() => {
-    if (!loginUser || !hasActiveFirebaseOwnership || !room || ['timeline', 'reels', 'news', 'shop', 'admin_settings', 'messages', 'public_rooms', 'thread_rooms', 'private_rooms', 'blog_view', 'sticker_maker', 'notification_test'].includes(room)) return;
-    const updateLastRead = async (force = false) => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      const now = Date.now();
-      const latestMap = {
-        ...(dbUsersRef.current?.[loginUser.id]?.lastReadTimes || {}),
-        ...(loginUser.lastReadTimes || {}),
-        ...lastReadSyncMapRef.current,
-      };
-      const currentLast = typeof latestMap?.[room] === 'number' ? latestMap[room] : 0;
-      if (force || now - currentLast > 18 * 1000) {
-        const updatedTimes = { ...latestMap, [room]: now };
-        lastReadSyncMapRef.current[room] = now;
-        fb.setDoc(
-          getDocRef('users_private', loginUser.id),
-          {
-            id: loginUser.id,
-            lastReadTimes: updatedTimes,
-            updatedAt: now,
-          },
-          { merge: true }
-        ).catch((err) => console.warn('[lastReadTimes] private sync failed:', err));
-        fb.upd(getDocRef('users', loginUser.id), {
-          lastActive: now,
-        }).catch(() => {});
+    const uid = loginUser?.id || '';
+    if (!uid) {
+      prevReadSyncUserIdRef.current = '';
+      lastReadSyncMapRef.current = {};
+      readReceiptMarkedIdsRef.current = new Set();
+      setRoomLastRead({});
+      return;
+    }
+
+    const isAccountSwitch = prevReadSyncUserIdRef.current !== uid;
+    if (isAccountSwitch) {
+      prevReadSyncUserIdRef.current = uid;
+      lastReadSyncMapRef.current = {};
+      readReceiptMarkedIdsRef.current = new Set();
+    }
+
+    let localUserRead: Record<string, number> = {};
+    try {
+      const userScopedRaw = safeStorage.getItem(`wase_room_last_read_${uid}`);
+      if (userScopedRaw) {
+        localUserRead = JSON.parse(userScopedRaw) || {};
+      } else if (isAccountSwitch) {
+        const legacyGlobalRaw = safeStorage.getItem('wase_room_last_read');
+        const legacyUserRaw = safeStorage.getItem(`wase_last_read_${uid}`);
+        const legacyGlobal = legacyGlobalRaw ? JSON.parse(legacyGlobalRaw) || {} : {};
+        const legacyUser = legacyUserRaw ? JSON.parse(legacyUserRaw) || {} : {};
+        localUserRead = mergeMonotonicReadTimes(legacyGlobal, legacyUser).merged;
       }
+    } catch {
+      localUserRead = {};
+    }
+
+    const remoteRead =
+      loginUser?.lastReadTimes && typeof loginUser.lastReadTimes === 'object'
+        ? loginUser.lastReadTimes
+        : {};
+    const syncRefMerged = mergeMonotonicReadTimes(lastReadSyncMapRef.current, remoteRead);
+    lastReadSyncMapRef.current = syncRefMerged.merged;
+
+    setRoomLastRead((prev) => {
+      const base = isAccountSwitch ? localUserRead : prev;
+      const mergedLocalAndPrev = mergeMonotonicReadTimes(base, localUserRead).merged;
+      const res = mergeMonotonicReadTimes(mergedLocalAndPrev, remoteRead);
+      const nextMap = trimReadTimesMap(res.merged, MAX_LAST_READ_ROOMS);
+      if (isAccountSwitch || res.changed) {
+        try {
+          safeStorage.setItem(`wase_room_last_read_${uid}`, JSON.stringify(nextMap));
+        } catch {}
+        return nextMap;
+      }
+      return prev;
+    });
+  }, [loginUser?.id, loginUser?.lastReadTimes]);
+
+  const persistRoomLastReadToDb = useCallback(
+    async (targetRoom: string, minTs?: number, forcePresence: boolean = false) => {
+      const uid = loginUser?.id;
+      if (!uid || !hasActiveFirebaseOwnership || !isSyncableChatRoom(targetRoom)) return;
+      const now = Date.now();
+      const latestMap = mergeMonotonicReadTimes(
+        mergeMonotonicReadTimes(dbUsersRef.current?.[uid]?.lastReadTimes, loginUser?.lastReadTimes).merged,
+        lastReadSyncMapRef.current
+      ).merged;
+      const currentLast = typeof latestMap[targetRoom] === 'number' ? latestMap[targetRoom] : 0;
+      const targetTs = Math.max(now, typeof minTs === 'number' && Number.isFinite(minTs) ? minTs : 0);
+      const hasNewerMsg = typeof minTs === 'number' && minTs > currentLast;
+      const needsWrite = forcePresence || currentLast === 0 || hasNewerMsg || now - currentLast > 18 * 1000;
+      if (!needsWrite) return;
+
+      const nextTs = Math.max(currentLast, targetTs);
+      lastReadSyncMapRef.current = { ...lastReadSyncMapRef.current, [targetRoom]: nextTs };
+      const nextFullMap = { ...latestMap, [targetRoom]: nextTs };
+      const exceedsCap = Object.keys(nextFullMap).length > MAX_LAST_READ_ROOMS;
+
+      const payload: Record<string, any> = exceedsCap
+        ? {
+            id: uid,
+            lastReadTimes: trimReadTimesMap(nextFullMap, MAX_LAST_READ_ROOMS),
+            updatedAt: nextTs,
+          }
+        : {
+            id: uid,
+            lastReadTimes: { [targetRoom]: nextTs },
+            updatedAt: nextTs,
+          };
+
+      setRoomLastRead((prev) => {
+        if ((prev[targetRoom] || 0) >= nextTs) return prev;
+        const next = { ...prev, [targetRoom]: nextTs };
+        try {
+          safeStorage.setItem(`wase_room_last_read_${uid}`, JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+
+      fb.setDoc(getDocRef('users_private', uid), payload, { merge: true }).catch((err) =>
+        console.warn('[lastReadTimes] private sync failed:', err)
+      );
+      if (forcePresence || now - currentLast > 18 * 1000) {
+        fb.upd(getDocRef('users', uid), { lastActive: nextTs }).catch(() => {});
+      }
+    },
+    [loginUser?.id, loginUser?.lastReadTimes, hasActiveFirebaseOwnership]
+  );
+
+  const latestActiveRoomMsgTime = useMemo(
+    () => (isSyncableChatRoom(room) ? getLatestRoomMessageTime(allMessages, room) : 0),
+    [allMessages, room]
+  );
+
+  useEffect(() => {
+    if (!loginUser?.id || !hasActiveFirebaseOwnership || !isSyncableChatRoom(room)) return;
+    const syncIfVisible = (force: boolean) => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void persistRoomLastReadToDb(room, latestActiveRoomMsgTime, force);
     };
-    const bootTimer = setTimeout(() => updateLastRead(true), 2500);
-    const interval = setInterval(() => updateLastRead(false), 20 * 1000);
+    const bootTimer = setTimeout(() => syncIfVisible(true), 350);
+    const interval = setInterval(() => syncIfVisible(false), 20 * 1000);
     const onVisChange = () => {
-      if (document.visibilityState === 'visible') updateLastRead(true);
+      if (document.visibilityState === 'visible') syncIfVisible(true);
     };
     document.addEventListener('visibilitychange', onVisChange);
     return () => {
@@ -1283,16 +1379,11 @@ export default function App() {
       clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisChange);
     };
-  }, [room, loginUser?.id, hasActiveFirebaseOwnership]);
+  }, [room, loginUser?.id, hasActiveFirebaseOwnership, latestActiveRoomMsgTime, persistRoomLastReadToDb]);
 
   // 各メッセージドキュメントの readBy マップへ既読ユーザーと時刻を記録
   useEffect(() => {
-    if (
-      !loginUser?.id ||
-      !hasActiveFirebaseOwnership ||
-      !room ||
-      ['timeline', 'reels', 'news', 'shop', 'admin_settings', 'messages', 'public_rooms', 'thread_rooms', 'private_rooms', 'blog_view', 'sticker_maker', 'notification_test'].includes(room)
-    ) {
+    if (!loginUser?.id || !hasActiveFirebaseOwnership || !isSyncableChatRoom(room)) {
       return;
     }
     const uid = loginUser.id;
@@ -1302,10 +1393,12 @@ export default function App() {
       if (pending.length === 0) return;
       const now = Date.now();
       for (const msg of pending) {
+        if (Array.isArray(msg.readBy)) continue;
         readReceiptMarkedIdsRef.current.add(msg.id);
         fb.upd(getDocRef('messages', msg.id), {
           [`readBy.${uid}`]: now,
-        }).catch(() => {
+        }).catch((err) => {
+          console.warn('[readBy] sync failed:', err?.message || err);
           readReceiptMarkedIdsRef.current.delete(msg.id);
         });
       }
@@ -1907,10 +2000,14 @@ export default function App() {
     persistClearedRooms(nextCleared);
     persistHiddenRooms(nextHidden);
     setRoomLastRead((prev) => {
-      const updated = { ...prev, [targetRoomId]: now };
-      try { safeStorage.setItem('wase_last_read_' + loginUser.id, JSON.stringify(updated)); } catch {}
+      const nextTs = Math.max(prev[targetRoomId] || 0, now);
+      const updated = { ...prev, [targetRoomId]: nextTs };
+      try {
+        safeStorage.setItem(`wase_room_last_read_${loginUser.id}`, JSON.stringify(updated));
+      } catch {}
       return updated;
     });
+    void persistRoomLastReadToDb(targetRoomId, now, true);
     if (room === targetRoomId) {
       setRoom(targetRoomId.startsWith('pri_') ? 'private_rooms' : targetRoomId.startsWith('dm_') ? 'messages' : 'timeline');
     }
@@ -2018,15 +2115,17 @@ export default function App() {
 
   // 現在の部屋を閲覧したときに未読状態をクリア（既読タイムスタンプ更新）
   useEffect(() => {
-    if (!room || !loginUser) return;
-    const now = Date.now();
-    setRoomLastRead(prev => {
-      if (prev[room] && now - prev[room] < 800) return prev;
-      const next = { ...prev, [room]: now };
-      safeStorage.setItem('wase_room_last_read', JSON.stringify(next));
+    if (!room || !loginUser?.id || !isSyncableChatRoom(room)) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    const nextTs = Math.max(Date.now(), latestActiveRoomMsgTime || 0);
+    setRoomLastRead((prev) => {
+      const cur = prev[room] || 0;
+      if (cur >= nextTs || (cur > 0 && nextTs - cur < 800)) return prev;
+      const next = { ...prev, [room]: nextTs };
+      safeStorage.setItem(`wase_room_last_read_${loginUser.id}`, JSON.stringify(next));
       return next;
     });
-  }, [room, allMessages.length, loginUser]);
+  }, [room, allMessages.length, latestActiveRoomMsgTime, loginUser?.id]);
 
   useEffect(() => {
     const bg = activeCustomTheme 
@@ -3412,6 +3511,11 @@ export default function App() {
     } catch (error) { setSpeedStatus('error'); setSpeedVerdict("⚠️ タイムアウト"); setVerdictColor("text-rose-600 bg-rose-50"); }
   };
 
+  const effectiveRoomLastRead = useMemo(
+    () => mergeMonotonicReadTimes(roomLastRead, loginUser?.lastReadTimes).merged,
+    [roomLastRead, loginUser?.lastReadTimes]
+  );
+
   // 未読件数計算（単一パスで事前集計してサイドバー・ボトムナビのO(N*M)ループを解消）
   const unreadCountsByRoom = useMemo(() => {
     const map = new Map<string, number>();
@@ -3431,13 +3535,13 @@ export default function App() {
       }
       if (deletedDocIdSet.has(m.id)) continue;
       if (threadRooms[rId] && now - (m.time || 0) >= dayMs) continue;
-      const lastRead = Math.max(roomLastRead[rId] || 0, clearedRooms[rId] || 0);
+      const lastRead = Math.max(effectiveRoomLastRead[rId] || 0, clearedRooms[rId] || 0);
       if ((m.time || 0) > lastRead) {
         map.set(rId, (map.get(rId) || 0) + 1);
       }
     }
     return map;
-  }, [loginUser?.id, room, hiddenRoomSet, allMessages, deletedDocIdSet, threadRooms, roomLastRead, clearedRooms, blockedUsers]);
+  }, [loginUser?.id, room, hiddenRoomSet, allMessages, deletedDocIdSet, threadRooms, effectiveRoomLastRead, clearedRooms, blockedUsers]);
 
   const getUnreadCount = useCallback(
     (targetRoomId: string): number => (targetRoomId ? unreadCountsByRoom.get(targetRoomId) || 0 : 0),

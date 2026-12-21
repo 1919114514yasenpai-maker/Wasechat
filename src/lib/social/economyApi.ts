@@ -1,10 +1,20 @@
 import { fb } from '../../firebase/firebase';
 
 const DEFAULT_ECONOMY_API_URL = 'https://wasechat-economy-worker.1919114514yasenpai.workers.dev';
-const rawEconomyUrl = (import.meta.env?.VITE_ECONOMY_API_URL || DEFAULT_ECONOMY_API_URL)
-  .trim()
-  .replace(/\/+$/, '')
-  .replace(/\/health$/, '');
+
+export function normalizeEconomyApiUrl(raw?: string): string {
+  let cleaned = String(raw || '').trim();
+  if (!cleaned) cleaned = DEFAULT_ECONOMY_API_URL;
+  cleaned = cleaned.replace(/\/+$/, '').replace(/\/health$/i, '').replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(cleaned)) {
+    const withoutLeadingSlashes = cleaned.replace(/^\/+/, '');
+    const isLocal = /^(localhost|127\.0\.0\.1)(:|\/|$)/i.test(withoutLeadingSlashes);
+    cleaned = `${isLocal ? 'http' : 'https'}://${withoutLeadingSlashes}`;
+  }
+  return cleaned;
+}
+
+const rawEconomyUrl = normalizeEconomyApiUrl(import.meta.env?.VITE_ECONOMY_API_URL);
 
 export function isEconomyBackendEnabled(): boolean {
   return Boolean(rawEconomyUrl);

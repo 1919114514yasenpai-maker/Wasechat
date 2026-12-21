@@ -126,3 +126,93 @@ export function formatReadTime(ts: number | null | undefined, nowTs: number = Da
   if (sameDay) return `${hh}:${mm}`;
   return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
 }
+
+export const MAX_LAST_READ_ROOMS = 500;
+
+const NON_CHAT_ROOM_IDS = new Set([
+  'timeline',
+  'reels',
+  'news',
+  'shop',
+  'admin_settings',
+  'messages',
+  'public_rooms',
+  'thread_rooms',
+  'private_rooms',
+  'blog_view',
+  'sticker_maker',
+  'notification_test',
+]);
+
+/**
+ * Returns true when `roomId` represents an actual chat room whose read state
+ * should be persisted to Firestore `users_private/{id}.lastReadTimes`.
+ */
+export function isSyncableChatRoom(roomId?: string | null): boolean {
+  if (!roomId || typeof roomId !== 'string') return false;
+  return !NON_CHAT_ROOM_IDS.has(roomId);
+}
+
+/**
+ * Monotonically merges two `{ [roomId]: timestampMs }` read maps by keeping
+ * the newest positive timestamp per room so read positions never regress
+ * across devices or concurrent snapshots.
+ */
+export function mergeMonotonicReadTimes(
+  base?: Record<string, any> | null,
+  incoming?: Record<string, any> | null
+): { merged: Record<string, number>; changed: boolean } {
+  const merged: Record<string, number> = {};
+  if (base && typeof base === 'object') {
+    for (const [k, v] of Object.entries(base)) {
+      if (k && typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        merged[k] = v;
+      }
+    }
+  }
+  let changed = false;
+  if (incoming && typeof incoming === 'object') {
+    for (const [k, v] of Object.entries(incoming)) {
+      if (!k || typeof v !== 'number' || !Number.isFinite(v) || v <= 0) continue;
+      if (merged[k] === undefined || v > merged[k]) {
+        merged[k] = v;
+        changed = true;
+      }
+    }
+  }
+  return { merged, changed };
+}
+
+/**
+ * Caps a `lastReadTimes` map to the most recently read rooms so it never
+ * exceeds the Firestore security rules limit (`size() <= 500`).
+ */
+export function trimReadTimesMap(
+  map: Record<string, number>,
+  maxEntries: number = MAX_LAST_READ_ROOMS
+): Record<string, number> {
+  const entries = Object.entries(map).filter(
+    ([k, v]) => Boolean(k) && typeof v === 'number' && Number.isFinite(v) && v > 0
+  );
+  if (entries.length <= maxEntries) {
+    return Object.fromEntries(entries);
+  }
+  entries.sort((a, b) => b[1] - a[1]);
+  return Object.fromEntries(entries.slice(0, maxEntries));
+}
+
+/**
+ * Returns the latest message timestamp inside `roomId`, or 0 if none exist.
+ */
+export function getLatestRoomMessageTime(messages: any[], roomId: string): number {
+  if (!roomId || !Array.isArray(messages) || messages.length === 0) return 0;
+  let latest = 0;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (!m || m.roomId !== roomId) continue;
+    const t = typeof m.time === 'number' && Number.isFinite(m.time) ? m.time : 0;
+    if (t > latest) latest = t;
+  }
+  return latest;
+}
+

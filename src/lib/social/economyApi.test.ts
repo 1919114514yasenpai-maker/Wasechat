@@ -6,6 +6,7 @@ import {
   SPOTLIGHT_PRICES,
   TEMPLATE_PRICES,
 } from '../../../cloudflare-worker-economy/src/economy';
+import { normalizeEconomyApiUrl } from './economyApi';
 
 const dummyDeps = {
   appId: 'test-app',
@@ -67,5 +68,17 @@ describe('economy backend engine', () => {
   ])('rejects unauthenticated access to %s', async (action) => {
     const res = await handleEconomyAction(dummyDeps, action, null, {});
     expect(res.status).toBe(401);
+  });
+
+  it('normalizes VITE_ECONOMY_API_URL when protocol, trailing slash, or /health is present/missing', () => {
+    expect(normalizeEconomyApiUrl('wasechat-economy-worker.1919114514yasenpai.workers.dev')).toBe(
+      'https://wasechat-economy-worker.1919114514yasenpai.workers.dev'
+    );
+    expect(normalizeEconomyApiUrl('  wasechat-economy-worker.1919114514yasenpai.workers.dev/health/  ')).toBe(
+      'https://wasechat-economy-worker.1919114514yasenpai.workers.dev'
+    );
+    expect(normalizeEconomyApiUrl('https://example.workers.dev/')).toBe('https://example.workers.dev');
+    expect(normalizeEconomyApiUrl('localhost:3000/')).toBe('http://localhost:3000');
+    expect(normalizeEconomyApiUrl('')).toBe('https://wasechat-economy-worker.1919114514yasenpai.workers.dev');
   });
 });

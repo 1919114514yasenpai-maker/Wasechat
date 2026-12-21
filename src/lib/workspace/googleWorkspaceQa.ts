@@ -643,7 +643,7 @@ function syncSpreadsheetEditors_(ss, targetEmails) {
 function doPost(e) {
   try {
     const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
-    if (CONFIG.SHARED_SECRET && body.secret !== CONFIG.SHARED_SECRET) {
+    if (!CONFIG.SHARED_SECRET || body.secret !== CONFIG.SHARED_SECRET) {
       return jsonOut_({ ok: false, error: 'Unauthorized secret' });
     }
     const props = PropertiesService.getScriptProperties();

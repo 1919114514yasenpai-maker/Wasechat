@@ -89,6 +89,9 @@ export function useCreatorEconomy({
           type: 'sticker',
           itemId: packId,
         });
+        if (typeof res?.coins !== 'number' || !Number.isFinite(res.coins) || !res?.unlocked || typeof res.unlocked !== 'object') {
+          throw new Error('購入応答が不正です');
+        }
         setLoginUser((prev: any) =>
           prev ? { ...prev, unlockedStickers: res.unlocked, coins: res.coins } : prev
         );
@@ -144,7 +147,7 @@ export function useCreatorEconomy({
       showToast('獲得しました！');
     } catch (e: any) {
       console.warn('Buy sticker error:', e);
-      showToast('エラーが発生しました');
+      showToast(e?.message || 'エラーが発生しました');
     } finally {
       endEconomyOp();
     }
@@ -168,6 +171,9 @@ export function useCreatorEconomy({
           type: 'theme',
           itemId: themeId,
         });
+        if (typeof res?.coins !== 'number' || !Number.isFinite(res.coins) || !res?.unlocked || typeof res.unlocked !== 'object') {
+          throw new Error('購入応答が不正です');
+        }
         setLoginUser((prev: any) =>
           prev ? { ...prev, unlockedThemes: res.unlocked, coins: res.coins } : prev
         );
@@ -229,7 +235,7 @@ export function useCreatorEconomy({
       showToast('獲得＆適用！');
     } catch (e: any) {
       console.warn('Buy theme error:', e);
-      showToast('エラーが発生しました');
+      showToast(e?.message || 'エラーが発生しました');
     } finally {
       endEconomyOp();
     }
@@ -636,6 +642,9 @@ export function useCreatorEconomy({
           type: 'frame',
           itemId: frame.id,
         });
+        if (typeof res?.coins !== 'number' || !Number.isFinite(res.coins) || !res?.unlocked || typeof res.unlocked !== 'object') {
+          throw new Error('購入応答が不正です');
+        }
         setLoginUser((prev: any) =>
           prev
             ? {
