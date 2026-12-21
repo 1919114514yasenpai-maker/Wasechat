@@ -328,8 +328,8 @@ describe('Wasechat Security Fortress Rules', () => {
     }));
   });
 
-  // [14] Self-Coin Inflation Blocking
-  it('Payload [14] - Should deny self-minting huge coins while allowing normal purchases and small bonuses', async () => {
+  // [14] Direct Client Economy Mutation Blocking
+  it('Payload [14] - Should deny direct client coins and bonus updates (server-authoritative economy)', async () => {
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       await ctx.firestore().doc(`${rootPath}/users/coin_user`).set({
         id: 'coin_user',
@@ -342,11 +342,19 @@ describe('Wasechat Security Fortress Rules', () => {
     const userCtx = testEnv.authenticatedContext('coin_uid');
     // Attacker tries to inflate coins to 99999
     await assertFails(userCtx.firestore().doc(`${rootPath}/users/coin_user`).update({ coins: 99999 }));
-    // Normal share bonus (+100) with required serverTimestamp is allowed
-    await assertSucceeds(userCtx.firestore().doc(`${rootPath}/users/coin_user`).update({
+    // Direct client bonus update is also denied now that bonuses go through the economy worker
+    await assertFails(userCtx.firestore().doc(`${rootPath}/users/coin_user`).update({
       coins: 150,
       lastShareBonusTime: '2026-12-08',
       lastShareBonusAt: serverTimestamp(),
+    }));
+    // Direct client unlock mutation is denied
+    await assertFails(userCtx.firestore().doc(`${rootPath}/users/coin_user`).update({
+      unlockedFrames: { frame_gold: true },
+    }));
+    // Cosmetic frame preference update remains allowed
+    await assertSucceeds(userCtx.firestore().doc(`${rootPath}/users/coin_user`).update({
+      appliedTweetFrameId: 'frame_neon',
     }));
   });
 
@@ -1579,8 +1587,8 @@ describe('Wasechat Security Fortress Rules', () => {
     await assertSucceeds(activeAdminDb.doc(`${rootPath}/bans/alice`).get());
   });
 
-  // [37] Shop SalesCount Purchase Coupling (#20)
-  it('Payload [37] - Should block unbacked salesCount inflation and allow atomic purchase batches', async () => {
+  // [37] Server-Authoritative Shop, Cheers, Spotlight & Frame Lockdown
+  it('Payload [37] - Should block direct client shop purchases, cheers, spotlight boosts, frame creation, and cheerTotal updates', async () => {
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       const db = ctx.firestore();
       await db.doc(`${rootPath}/users/buyer`).set({ id: 'buyer', authUid: 'buyer_uid', coins: 200, time: 0 });
@@ -1602,11 +1610,26 @@ describe('Wasechat Security Fortress Rules', () => {
         salesCount: 0,
         time: 1000,
       });
+      await db.doc(`${rootPath}/timeline/tweet_cheer_target`).set({
+        id: 'tweet_cheer_target',
+        u: 'other',
+        t: 'Hello world',
+        visibility: 'public',
+        cheerTotal: 0,
+        time: 1000,
+      });
+      await db.doc(`${rootPath}/blogs/blog_cheer_target`).set({
+        title: 'Title',
+        content: 'Body',
+        u: 'other',
+        cheerTotal: 0,
+        time: 1000,
+      });
     });
 
     const buyerDb = testEnv.authenticatedContext('buyer_uid').firestore();
 
-    // Standalone salesCount increment without purchase commit fails
+    // Standalone salesCount increment fails
     await assertFails(buyerDb.doc(`${rootPath}/shop_themes/theme_paid`).update({ salesCount: increment(1) }));
 
     // Spoofing another user's ID in lastBuyerId fails
@@ -1617,29 +1640,73 @@ describe('Wasechat Security Fortress Rules', () => {
     });
     await assertFails(spoofBatch.commit());
 
-    // Valid atomic purchase batch succeeds
-    const validBatch = buyerDb.batch();
-    validBatch.update(buyerDb.doc(`${rootPath}/users/buyer`), {
+    // Direct client atomic purchase batch and unlockedThemes self-update fail (server-authoritative)
+    const directBatch = buyerDb.batch();
+    directBatch.update(buyerDb.doc(`${rootPath}/users/buyer`), {
       coins: 120,
       unlockedThemes: { theme_paid: true },
     });
-    validBatch.update(buyerDb.doc(`${rootPath}/shop_themes/theme_paid`), {
+    directBatch.update(buyerDb.doc(`${rootPath}/shop_themes/theme_paid`), {
       salesCount: increment(1),
       lastBuyerId: 'buyer',
     });
-    await assertSucceeds(validBatch.commit());
-
-    // Replay of already-unlocked item fails
-    const replayBatch = buyerDb.batch();
-    replayBatch.update(buyerDb.doc(`${rootPath}/users/buyer`), {
-      coins: 40,
+    await assertFails(directBatch.commit());
+    await assertFails(buyerDb.doc(`${rootPath}/users/buyer`).update({
       unlockedThemes: { theme_paid: true },
-    });
-    replayBatch.update(buyerDb.doc(`${rootPath}/shop_themes/theme_paid`), {
-      salesCount: increment(1),
-      lastBuyerId: 'buyer',
-    });
-    await assertFails(replayBatch.commit());
+    }));
+
+    // Direct client public_cheers creation fails
+    await assertFails(buyerDb.doc(`${rootPath}/public_cheers/cheer_12345678`).set({
+      id: 'cheer_12345678',
+      fromUser: 'buyer',
+      fromUid: 'buyer_uid',
+      toUser: 'other',
+      targetType: 'tweet',
+      targetId: 'tweet_cheer_target',
+      amount: 10,
+      message: 'Nice!',
+      status: 'pending',
+      createdAt: 2000,
+    }));
+
+    // Direct client spotlight_boosts creation fails
+    await assertFails(buyerDb.doc(`${rootPath}/spotlight_boosts/spot_12345678`).set({
+      id: 'spot_12345678',
+      targetType: 'tweet',
+      targetId: 'tweet_cheer_target',
+      authorId: 'other',
+      sponsorId: 'buyer',
+      sponsorUid: 'buyer_uid',
+      amount: 50,
+      createdAt: 2000,
+      expiresAt: 88400000,
+    }));
+
+    // Non-admin direct shop_frames creation fails
+    await assertFails(buyerDb.doc(`${rootPath}/shop_frames/frame_custom_1`).set({
+      id: 'frame_custom_1',
+      name: 'Custom Frame',
+      price: 50,
+      creator: 'buyer',
+      frameConfig: {
+        accent: '#7c3aed',
+        bgLight: 'linear-gradient(135deg, #ffffff, #ede9fe)',
+        bgDark: 'linear-gradient(135deg, #0f172a, #1e1b4b)',
+        borderLight: '#c4b5fd',
+        borderDark: '#6d28d9',
+      },
+      time: 2000,
+    }));
+
+    // Direct client cheerTotal / lastCheerTxId updates on timeline & blogs fail
+    await assertFails(buyerDb.doc(`${rootPath}/timeline/tweet_cheer_target`).update({
+      cheerTotal: 100,
+      lastCheerTxId: 'cheer_fake_1',
+    }));
+    await assertFails(buyerDb.doc(`${rootPath}/blogs/blog_cheer_target`).update({
+      cheerTotal: 100,
+      lastCheerTxId: 'cheer_fake_2',
+    }));
   });
 
   // [38] Inbox Notification Source Event Verification (#21) & my_stickers Validation (#23)

@@ -11,7 +11,7 @@ import {
   type MissionDefinition,
 } from '../lib/social/creatorEconomy';
 import type { PublicCheerTarget } from '../components/social/modals/EcosystemModals';
-import { callEconomyApi, isEconomyBackendEnabled } from '../lib/social/economyApi';
+import { callEconomyApi } from '../lib/social/economyApi';
 
 export interface UseCreatorEconomyParams {
   loginUser: any;
@@ -83,68 +83,18 @@ export function useCreatorEconomy({
     if (!tryBeginEconomyOp()) return;
 
     try {
-      if (isEconomyBackendEnabled()) {
-        const res = await callEconomyApi('shop/buy', {
-          userId: loginUser.id,
-          type: 'sticker',
-          itemId: packId,
-        });
-        if (typeof res?.coins !== 'number' || !Number.isFinite(res.coins) || !res?.unlocked || typeof res.unlocked !== 'object') {
-          throw new Error('購入応答が不正です');
-        }
-        setLoginUser((prev: any) =>
-          prev ? { ...prev, unlockedStickers: res.unlocked, coins: res.coins } : prev
-        );
-        return showToast(res.alreadyOwned ? '購入済みです' : '獲得しました！');
-      }
-      const userRef = getDocRef('users', loginUser.id);
-      const shopRef = getDocRef('shop_stickers', packId);
-      const outcome = await fb.runTransaction(async (tx) => {
-        const [userSnap, shopSnap] = await Promise.all([tx.get(userRef), tx.get(shopRef)]);
-        if (!userSnap.exists()) throw new Error('ユーザー情報が見つかりません');
-        const userData: any = userSnap.data() || {};
-        const liveCur = userData.unlockedStickers || {};
-        if (liveCur[packId]) return { status: 'already_owned' as const, unlockedStickers: liveCur, coins: Number(userData.coins || 0) };
-
-        const hasShopDoc = shopSnap.exists();
-        if (!hasShopDoc) {
-          return { status: 'not_registered' as const };
-        }
-        const shopData: any = shopSnap.data() || {};
-        const authPrice = typeof shopData?.price === 'number' ? shopData.price : price;
-        if (authPrice !== price) {
-          return { status: 'price_changed' as const, authPrice };
-        }
-        const liveCoins = Number(userData.coins || 0);
-        if (authPrice > 0 && liveCoins < authPrice) {
-          return { status: 'insufficient' as const, liveCoins };
-        }
-
-        const nextUnlocked = { ...liveCur, [packId]: true };
-        const nextCoins = liveCoins - authPrice;
-        tx.update(userRef, { unlockedStickers: nextUnlocked, coins: nextCoins, lastPurchaseItemId: packId });
-        tx.update(shopRef, { salesCount: fb.increment(1), lastBuyerId: loginUser.id });
-        return { status: 'purchased' as const, unlockedStickers: nextUnlocked, coins: nextCoins };
+      const res = await callEconomyApi('shop/buy', {
+        userId: loginUser.id,
+        type: 'sticker',
+        itemId: packId,
       });
-
-      if (outcome.status === 'already_owned') {
-        setLoginUser((prev: any) => (prev ? { ...prev, unlockedStickers: outcome.unlockedStickers, coins: outcome.coins } : prev));
-        return showToast('購入済みです');
+      if (typeof res?.coins !== 'number' || !Number.isFinite(res.coins) || !res?.unlocked || typeof res.unlocked !== 'object') {
+        throw new Error('購入応答が不正です');
       }
-      if (outcome.status === 'not_registered') {
-        return showToast('この商品はショップに未登録のため購入できません。');
-      }
-      if (outcome.status === 'price_changed') {
-        return showToast('商品価格が更新されました。画面を更新して再度お試しください');
-      }
-      if (outcome.status === 'insufficient') {
-        return showToast(`コインが足りません（残高 ${outcome.liveCoins}コイン）`);
-      }
-
       setLoginUser((prev: any) =>
-        prev ? { ...prev, unlockedStickers: outcome.unlockedStickers, coins: outcome.coins } : prev
+        prev ? { ...prev, unlockedStickers: res.unlocked, coins: res.coins } : prev
       );
-      showToast('獲得しました！');
+      showToast(res.alreadyOwned ? '購入済みです' : '獲得しました！');
     } catch (e: any) {
       console.warn('Buy sticker error:', e);
       showToast(e?.message || 'エラーが発生しました');
@@ -165,74 +115,20 @@ export function useCreatorEconomy({
     if (!tryBeginEconomyOp()) return;
 
     try {
-      if (isEconomyBackendEnabled()) {
-        const res = await callEconomyApi('shop/buy', {
-          userId: loginUser.id,
-          type: 'theme',
-          itemId: themeId,
-        });
-        if (typeof res?.coins !== 'number' || !Number.isFinite(res.coins) || !res?.unlocked || typeof res.unlocked !== 'object') {
-          throw new Error('購入応答が不正です');
-        }
-        setLoginUser((prev: any) =>
-          prev ? { ...prev, unlockedThemes: res.unlocked, coins: res.coins } : prev
-        );
-        setActiveCustomTheme(themeObj);
-        safeStorage.setItem('wasechat_custom_theme', JSON.stringify(themeObj));
-        return showToast(res.alreadyOwned ? 'テーマ適用！' : '獲得＆適用！');
-      }
-      const userRef = getDocRef('users', loginUser.id);
-      const shopRef = getDocRef('shop_themes', themeId);
-      const outcome = await fb.runTransaction(async (tx) => {
-        const [userSnap, shopSnap] = await Promise.all([tx.get(userRef), tx.get(shopRef)]);
-        if (!userSnap.exists()) throw new Error('ユーザー情報が見つかりません');
-        const userData: any = userSnap.data() || {};
-        const liveCur = userData.unlockedThemes || {};
-        if (liveCur[themeId]) return { status: 'already_owned' as const, unlockedThemes: liveCur, coins: Number(userData.coins || 0) };
-
-        const hasShopDoc = shopSnap.exists();
-        if (!hasShopDoc) {
-          return { status: 'not_registered' as const };
-        }
-        const shopData: any = shopSnap.data() || {};
-        const authPrice = typeof shopData?.price === 'number' ? shopData.price : price;
-        if (authPrice !== price) {
-          return { status: 'price_changed' as const, authPrice };
-        }
-        const liveCoins = Number(userData.coins || 0);
-        if (authPrice > 0 && liveCoins < authPrice) {
-          return { status: 'insufficient' as const, liveCoins };
-        }
-
-        const nextUnlocked = { ...liveCur, [themeId]: true };
-        const nextCoins = liveCoins - authPrice;
-        tx.update(userRef, { unlockedThemes: nextUnlocked, coins: nextCoins, lastPurchaseItemId: themeId });
-        tx.update(shopRef, { salesCount: fb.increment(1), lastBuyerId: loginUser.id });
-        return { status: 'purchased' as const, unlockedThemes: nextUnlocked, coins: nextCoins };
+      const res = await callEconomyApi('shop/buy', {
+        userId: loginUser.id,
+        type: 'theme',
+        itemId: themeId,
       });
-
-      if (outcome.status === 'already_owned') {
-        setLoginUser((prev: any) => (prev ? { ...prev, unlockedThemes: outcome.unlockedThemes, coins: outcome.coins } : prev));
-        setActiveCustomTheme(themeObj);
-        safeStorage.setItem('wasechat_custom_theme', JSON.stringify(themeObj));
-        return showToast('テーマ適用！');
+      if (typeof res?.coins !== 'number' || !Number.isFinite(res.coins) || !res?.unlocked || typeof res.unlocked !== 'object') {
+        throw new Error('購入応答が不正です');
       }
-      if (outcome.status === 'not_registered') {
-        return showToast('このテーマはショップに未登録のため購入できません。');
-      }
-      if (outcome.status === 'price_changed') {
-        return showToast('テーマ価格が更新されました。画面を更新して再度お試しください');
-      }
-      if (outcome.status === 'insufficient') {
-        return showToast(`コインが足りません（残高 ${outcome.liveCoins}コイン）`);
-      }
-
       setLoginUser((prev: any) =>
-        prev ? { ...prev, unlockedThemes: outcome.unlockedThemes, coins: outcome.coins } : prev
+        prev ? { ...prev, unlockedThemes: res.unlocked, coins: res.coins } : prev
       );
       setActiveCustomTheme(themeObj);
       safeStorage.setItem('wasechat_custom_theme', JSON.stringify(themeObj));
-      showToast('獲得＆適用！');
+      showToast(res.alreadyOwned ? 'テーマ適用！' : '獲得＆適用！');
     } catch (e: any) {
       console.warn('Buy theme error:', e);
       showToast(e?.message || 'エラーが発生しました');
@@ -320,105 +216,40 @@ export function useCreatorEconomy({
     if (!tryBeginEconomyOp()) return;
 
     try {
-      if (isEconomyBackendEnabled()) {
-        const cleanMsg = sanitizeMessageText(message || '').trim().slice(0, 140);
-        const res = await callEconomyApi('cheer/send', {
-          userId: loginUser.id,
-          targetType: target.targetType,
-          targetId: target.targetId,
-          amount: intAmount,
-          message: cleanMsg,
-        });
-        setLoginUser((prev: any) => (prev ? { ...prev, coins: res.coins } : prev));
-        setPublicCheers((prev) => [res.cheer, ...prev]);
-        if (target.targetType === 'tweet') {
-          setTweets((prev) =>
-            prev.map((t) => (t.id === target.targetId ? { ...t, cheerTotal: res.cheerTotal } : t))
-          );
-        } else {
-          setBlogs((prev) =>
-            prev.map((b) => (b.id === target.targetId ? { ...b, cheerTotal: res.cheerTotal } : b))
-          );
-          if (selectedBlog?.id === target.targetId) {
-            setSelectedBlog((prev: any) => (prev ? { ...prev, cheerTotal: res.cheerTotal } : prev));
-          }
-        }
-        dispatchInboxNotifications({
-          recipientIds: [res.cheer?.toUser || target.authorId],
-          type: target.targetType === 'blog' ? 'cheer_blog' : 'cheer_tweet',
-          sourceId: target.targetId,
-          excerpt: `${intAmount}コインのエール${cleanMsg ? `「${cleanMsg}」` : ''}`,
-          isAnonymous: false,
-          deterministicKeyParts: ['cheer', res.cheer?.id || generateSecureId('cheer')],
-        });
-        showToast(`🪙 @${res.cheer?.toUser || target.authorId} に ${intAmount}コインのエールを送りました！`);
-        setCheerSheetTarget(null);
-        return;
-      }
-      const userRef = getDocRef('users', loginUser.id);
-      const targetCol = target.targetType === 'blog' ? 'blogs' : 'timeline';
-      const targetRef = getDocRef(targetCol, target.targetId);
-      const cheerId = generateSecureId('cheer');
       const cleanMsg = sanitizeMessageText(message || '').trim().slice(0, 140);
-      const now = Date.now();
-      const cheerDoc = {
-        id: cheerId,
-        fromUser: loginUser.id,
-        fromUid: currentUser.uid,
-        toUser: target.authorId,
+      const res = await callEconomyApi('cheer/send', {
+        userId: loginUser.id,
         targetType: target.targetType,
         targetId: target.targetId,
         amount: intAmount,
         message: cleanMsg,
-        status: 'pending',
-        createdAt: now,
-      };
-
-      const outcome = await fb.runTransaction(async (tx) => {
-        const [userSnap, targetSnap] = await Promise.all([tx.get(userRef), tx.get(targetRef)]);
-        if (!targetSnap.exists()) return { status: 'missing_target' as const };
-        const freshCoins = Number((userSnap.exists() ? userSnap.data()?.coins : loginUser.coins) || 0);
-        if (freshCoins < intAmount) {
-          return { status: 'insufficient' as const, freshCoins };
-        }
-        const prevCheerTotal = Number(targetSnap.data()?.cheerTotal || 0);
-        const nextCoins = freshCoins - intAmount;
-        const nextCheerTotal = prevCheerTotal + intAmount;
-
-        tx.set(getDocRef('public_cheers', cheerId), cheerDoc);
-        tx.update(userRef, { coins: nextCoins });
-        tx.update(targetRef, { cheerTotal: nextCheerTotal, lastCheerTxId: cheerId });
-        return { status: 'ok' as const, nextCoins, nextCheerTotal };
       });
-
-      if (outcome.status === 'missing_target') return showToast('対象の投稿が見つかりませんでした');
-      if (outcome.status === 'insufficient') {
-        return showToast(`コインが不足しています（残高 ${outcome.freshCoins}コイン）`);
+      if (typeof res?.coins !== 'number' || !Number.isFinite(res.coins) || !res?.cheer) {
+        throw new Error('応援応答が不正です');
       }
-
-      setLoginUser((prev: any) => (prev ? { ...prev, coins: outcome.nextCoins } : prev));
-      setPublicCheers((prev) => [cheerDoc, ...prev]);
+      setLoginUser((prev: any) => (prev ? { ...prev, coins: res.coins } : prev));
+      setPublicCheers((prev) => [res.cheer, ...prev]);
       if (target.targetType === 'tweet') {
         setTweets((prev) =>
-          prev.map((t) => (t.id === target.targetId ? { ...t, cheerTotal: outcome.nextCheerTotal } : t))
+          prev.map((t) => (t.id === target.targetId ? { ...t, cheerTotal: res.cheerTotal } : t))
         );
       } else {
         setBlogs((prev) =>
-          prev.map((b) => (b.id === target.targetId ? { ...b, cheerTotal: outcome.nextCheerTotal } : b))
+          prev.map((b) => (b.id === target.targetId ? { ...b, cheerTotal: res.cheerTotal } : b))
         );
         if (selectedBlog?.id === target.targetId) {
-          setSelectedBlog((prev: any) => (prev ? { ...prev, cheerTotal: outcome.nextCheerTotal } : prev));
+          setSelectedBlog((prev: any) => (prev ? { ...prev, cheerTotal: res.cheerTotal } : prev));
         }
       }
       dispatchInboxNotifications({
-        recipientIds: [target.authorId],
+        recipientIds: [res.cheer?.toUser || target.authorId],
         type: target.targetType === 'blog' ? 'cheer_blog' : 'cheer_tweet',
         sourceId: target.targetId,
         excerpt: `${intAmount}コインのエール${cleanMsg ? `「${cleanMsg}」` : ''}`,
         isAnonymous: false,
-        deterministicKeyParts: ['cheer', cheerId],
+        deterministicKeyParts: ['cheer', res.cheer?.id || generateSecureId('cheer')],
       });
-      showToast(`🪙 @${target.authorId} に ${intAmount}コインのエールを送りました！`);
+      showToast(`🪙 @${res.cheer?.toUser || target.authorId} に ${intAmount}コインのエールを送りました！`);
       setCheerSheetTarget(null);
     } catch (e: any) {
       console.warn('Public cheer error:', e);
@@ -434,47 +265,18 @@ export function useCreatorEconomy({
     if (!tryBeginEconomyOp()) return;
 
     try {
-      if (isEconomyBackendEnabled()) {
-        const res = await callEconomyApi('cheer/claim', {
-          userId: loginUser.id,
-          cheerId: cheer.id,
-        });
-        setLoginUser((prev: any) => (prev ? { ...prev, coins: res.coins } : prev));
-        setPublicCheers((prev) =>
-          prev.map((c) => (c.id === cheer.id ? { ...c, status: 'claimed', claimedAt: res.claimedAt || Date.now() } : c))
-        );
-        showToast(`🎉 ${res.amount}コインのエールを受け取りました！`);
-        return;
-      }
-      const userRef = getDocRef('users', loginUser.id);
-      const cheerRef = getDocRef('public_cheers', cheer.id);
-      const now = Date.now();
-      const outcome = await fb.runTransaction(async (tx) => {
-        const [userSnap, cheerSnap] = await Promise.all([tx.get(userRef), tx.get(cheerRef)]);
-        if (!cheerSnap.exists() || cheerSnap.data()?.status !== 'pending') {
-          return { status: 'not_pending' as const };
-        }
-        const liveCheer: any = cheerSnap.data();
-        const reward = Number(liveCheer.amount || cheer.amount || 0);
-        const freshCoins = Number((userSnap.exists() ? userSnap.data()?.coins : loginUser.coins) || 0);
-        const nextCoins = freshCoins + reward;
-        tx.update(cheerRef, {
-          status: 'claimed',
-          claimedAt: now,
-          claimedByUid: currentUser.uid,
-        });
-        tx.update(userRef, {
-          coins: nextCoins,
-          lastCheerTxId: cheer.id,
-        });
-        return { status: 'ok' as const, nextCoins, reward };
+      const res = await callEconomyApi('cheer/claim', {
+        userId: loginUser.id,
+        cheerId: cheer.id,
       });
-
-      if (outcome.status === 'not_pending') return showToast('このエールは既に処理済みです');
-
-      setLoginUser((prev: any) => (prev ? { ...prev, coins: outcome.nextCoins } : prev));
-      setPublicCheers((prev) => prev.map((c) => (c.id === cheer.id ? { ...c, status: 'claimed', claimedAt: now } : c)));
-      showToast(`🎉 ${outcome.reward}コインのエールを受け取りました！`);
+      if (typeof res?.coins !== 'number' || !Number.isFinite(res.coins)) {
+        throw new Error('受取応答が不正です');
+      }
+      setLoginUser((prev: any) => (prev ? { ...prev, coins: res.coins } : prev));
+      setPublicCheers((prev) =>
+        prev.map((c) => (c.id === cheer.id ? { ...c, status: 'claimed', claimedAt: res.claimedAt || Date.now() } : c))
+      );
+      showToast(`🎉 ${res.amount}コインのエールを受け取りました！`);
     } catch (e: any) {
       console.warn('Claim cheer error:', e);
       showToast('受け取りに失敗しました: ' + (e?.message || '権限エラー'));
@@ -489,52 +291,21 @@ export function useCreatorEconomy({
     if (!tryBeginEconomyOp()) return;
 
     try {
-      if (isEconomyBackendEnabled()) {
-        const res = await callEconomyApi('cheer/cancel', {
-          userId: loginUser.id,
-          cheerId: cheer.id,
-        });
-        setLoginUser((prev: any) => (prev ? { ...prev, coins: res.coins } : prev));
-        setPublicCheers((prev) =>
-          prev.map((c) => (c.id === cheer.id ? { ...c, status: 'cancelled', claimedAt: res.claimedAt || Date.now() } : c))
-        );
-        showToast(`↩️ ${res.amount}コインを取り消し返金しました`);
-        return;
-      }
-      const userRef = getDocRef('users', loginUser.id);
-      const cheerRef = getDocRef('public_cheers', cheer.id);
-      const now = Date.now();
-      const outcome = await fb.runTransaction(async (tx) => {
-        const [userSnap, cheerSnap] = await Promise.all([tx.get(userRef), tx.get(cheerRef)]);
-        if (!cheerSnap.exists() || cheerSnap.data()?.status !== 'pending') {
-          return { status: 'not_pending' as const };
-        }
-        const liveCheer: any = cheerSnap.data();
-        const refund = Number(liveCheer.amount || cheer.amount || 0);
-        const freshCoins = Number((userSnap.exists() ? userSnap.data()?.coins : loginUser.coins) || 0);
-        const nextCoins = freshCoins + refund;
-        tx.update(cheerRef, {
-          status: 'cancelled',
-          claimedAt: now,
-          claimedByUid: currentUser.uid,
-        });
-        tx.update(userRef, {
-          coins: nextCoins,
-          lastCheerTxId: cheer.id,
-        });
-        return { status: 'ok' as const, nextCoins, refund };
+      const res = await callEconomyApi('cheer/cancel', {
+        userId: loginUser.id,
+        cheerId: cheer.id,
       });
-
-      if (outcome.status === 'not_pending') return showToast('このエールは既に処理済みです');
-
-      setLoginUser((prev: any) => (prev ? { ...prev, coins: outcome.nextCoins } : prev));
+      if (typeof res?.coins !== 'number' || !Number.isFinite(res.coins)) {
+        throw new Error('取消応答が不正です');
+      }
+      setLoginUser((prev: any) => (prev ? { ...prev, coins: res.coins } : prev));
       setPublicCheers((prev) =>
-        prev.map((c) => (c.id === cheer.id ? { ...c, status: 'cancelled', claimedAt: now } : c))
+        prev.map((c) => (c.id === cheer.id ? { ...c, status: 'cancelled', claimedAt: res.claimedAt || Date.now() } : c))
       );
-      showToast(`↩️ ${outcome.refund}コインを取り消し返金しました`);
+      showToast(`↩️ ${res.amount}コインを取り消し返金しました`);
     } catch (e: any) {
       console.warn('Cancel cheer error:', e);
-      showToast('取消返金に失敗しました');
+      showToast(e?.message || '取消返金に失敗しました');
     } finally {
       endEconomyOp();
     }
@@ -547,53 +318,18 @@ export function useCreatorEconomy({
     if (!tryBeginEconomyOp()) return;
 
     try {
-      if (isEconomyBackendEnabled()) {
-        const res = await callEconomyApi('spotlight/boost', {
-          userId: loginUser.id,
-          targetType: target.targetType,
-          targetId: target.targetId,
-          authorId: target.authorId,
-          tier: tier.id,
-        });
-        setLoginUser((prev: any) => (prev ? { ...prev, coins: res.coins } : prev));
-        setSpotlightBoosts((prev) => [res.boost, ...prev]);
-        showToast(`✨ ${tier.label}のスポットライト掲載を開始しました！`);
-        setCheerSheetTarget(null);
-        return;
-      }
-      const userRef = getDocRef('users', loginUser.id);
-      const spotId = generateSecureId('spot');
-      const now = Date.now();
-      const spotDoc = {
-        id: spotId,
+      const res = await callEconomyApi('spotlight/boost', {
+        userId: loginUser.id,
         targetType: target.targetType,
         targetId: target.targetId,
         authorId: target.authorId,
-        sponsorId: loginUser.id,
-        sponsorUid: currentUser.uid,
-        amount: tier.cost,
-        createdAt: now,
-        expiresAt: now + tier.hours * 3600000,
-      };
-
-      const outcome = await fb.runTransaction(async (tx) => {
-        const userSnap = await tx.get(userRef);
-        const freshCoins = Number((userSnap.exists() ? userSnap.data()?.coins : loginUser.coins) || 0);
-        if (freshCoins < tier.cost) {
-          return { status: 'insufficient' as const, freshCoins };
-        }
-        const nextCoins = freshCoins - tier.cost;
-        tx.set(getDocRef('spotlight_boosts', spotId), spotDoc);
-        tx.update(userRef, { coins: nextCoins });
-        return { status: 'ok' as const, nextCoins };
+        tier: tier.id,
       });
-
-      if (outcome.status === 'insufficient') {
-        return showToast(`コインが不足しています（必要 ${tier.cost}コイン）`);
+      if (typeof res?.coins !== 'number' || !Number.isFinite(res.coins) || !res?.boost) {
+        throw new Error('ブースト応答が不正です');
       }
-
-      setLoginUser((prev: any) => (prev ? { ...prev, coins: outcome.nextCoins } : prev));
-      setSpotlightBoosts((prev) => [spotDoc, ...prev]);
+      setLoginUser((prev: any) => (prev ? { ...prev, coins: res.coins } : prev));
+      setSpotlightBoosts((prev) => [res.boost, ...prev]);
       showToast(`✨ ${tier.label}のスポットライト掲載を開始しました！`);
       setCheerSheetTarget(null);
     } catch (e: any) {
@@ -636,104 +372,31 @@ export function useCreatorEconomy({
     if (!tryBeginEconomyOp()) return;
 
     try {
-      if (isEconomyBackendEnabled()) {
-        const res = await callEconomyApi('shop/buy', {
-          userId: loginUser.id,
-          type: 'frame',
-          itemId: frame.id,
-        });
-        if (typeof res?.coins !== 'number' || !Number.isFinite(res.coins) || !res?.unlocked || typeof res.unlocked !== 'object') {
-          throw new Error('購入応答が不正です');
-        }
-        setLoginUser((prev: any) =>
-          prev
-            ? {
-                ...prev,
-                unlockedFrames: res.unlocked,
-                coins: res.coins,
-                appliedTweetFrameId: frame.id,
-              }
-            : prev
-        );
-        setActiveTweetFrameId(frame.id);
-        safeStorage.setItem('wase_tweet_frame', frame.id);
-        return showToast(
-          res.alreadyOwned
-            ? `${frame.icon} 「${frame.name}」を投稿既定に設定しました！`
-            : `${frame.icon} 「${frame.name}」を獲得＆投稿既定に設定しました！`
-        );
-      }
-      const userRef = getDocRef('users', loginUser.id);
-      const shopRef = getDocRef('shop_frames', frame.id);
-      const outcome = await fb.runTransaction(async (tx) => {
-        const [userSnap, shopSnap] = await Promise.all([tx.get(userRef), tx.get(shopRef)]);
-        if (!userSnap.exists()) throw new Error('ユーザー情報が見つかりません');
-        const userData: any = userSnap.data() || {};
-        const liveCur = userData.unlockedFrames || {};
-        if (liveCur[frame.id]) {
-          return {
-            status: 'already_owned' as const,
-            unlockedFrames: liveCur,
-            coins: Number(userData.coins || 0),
-          };
-        }
-
-        const hasShopDoc = shopSnap.exists();
-        if (!hasShopDoc) {
-          return { status: 'not_registered' as const };
-        }
-        const shopData: any = shopSnap.data() || {};
-        const authPrice = typeof shopData?.price === 'number' ? shopData.price : frame.price;
-        if (authPrice !== frame.price) {
-          return { status: 'price_changed' as const, authPrice };
-        }
-        const liveCoins = Number(userData.coins || 0);
-        if (authPrice > 0 && liveCoins < authPrice) {
-          return { status: 'insufficient' as const, liveCoins };
-        }
-
-        const nextUnlocked = { ...liveCur, [frame.id]: true };
-        const nextCoins = liveCoins - authPrice;
-        tx.update(userRef, {
-          unlockedFrames: nextUnlocked,
-          coins: nextCoins,
-          appliedTweetFrameId: frame.id,
-          lastPurchaseItemId: frame.id,
-        });
-        tx.update(shopRef, { salesCount: fb.increment(1), lastBuyerId: loginUser.id });
-        return { status: 'purchased' as const, unlockedFrames: nextUnlocked, coins: nextCoins };
+      const res = await callEconomyApi('shop/buy', {
+        userId: loginUser.id,
+        type: 'frame',
+        itemId: frame.id,
       });
-
-      if (outcome.status === 'already_owned') {
-        setLoginUser((prev: any) =>
-          prev ? { ...prev, unlockedFrames: outcome.unlockedFrames, coins: outcome.coins } : prev
-        );
-        await handleApplyFrame('tweet', frame.id);
-        return;
+      if (typeof res?.coins !== 'number' || !Number.isFinite(res.coins) || !res?.unlocked || typeof res.unlocked !== 'object') {
+        throw new Error('購入応答が不正です');
       }
-      if (outcome.status === 'not_registered') {
-        return showToast('このフレームはショップに未登録のため購入できません。');
-      }
-      if (outcome.status === 'price_changed') {
-        return showToast('フレーム価格が更新されました。画面を更新して再度お試しください');
-      }
-      if (outcome.status === 'insufficient') {
-        return showToast(`コインが足りません（残高 ${outcome.liveCoins}コイン）`);
-      }
-
       setLoginUser((prev: any) =>
         prev
           ? {
               ...prev,
-              unlockedFrames: outcome.unlockedFrames,
-              coins: outcome.coins,
+              unlockedFrames: res.unlocked,
+              coins: res.coins,
               appliedTweetFrameId: frame.id,
             }
           : prev
       );
       setActiveTweetFrameId(frame.id);
       safeStorage.setItem('wase_tweet_frame', frame.id);
-      showToast(`${frame.icon} 「${frame.name}」を獲得＆投稿既定に設定しました！`);
+      showToast(
+        res.alreadyOwned
+          ? `${frame.icon} 「${frame.name}」を投稿既定に設定しました！`
+          : `${frame.icon} 「${frame.name}」を獲得＆投稿既定に設定しました！`
+      );
     } catch (e: any) {
       console.warn('Buy frame error:', e);
       showToast(e?.message || 'フレームの獲得に失敗しました');
@@ -748,44 +411,19 @@ export function useCreatorEconomy({
     if (!tryBeginEconomyOp()) return;
 
     try {
-      if (isEconomyBackendEnabled()) {
-        const res = await callEconomyApi('frame/create', {
-          userId: loginUser.id,
-          name: sanitizeMessageText(frameInput.name).trim().slice(0, 48),
-          icon: sanitizeMessageText(frameInput.icon || '🎨').trim().slice(0, 8),
-          price: Math.max(0, Math.min(1000, Math.floor(Number(frameInput.price) || 0))),
-          frameConfig: frameInput.frameConfig,
-        });
-        setLoginUser((prev: any) => (prev ? { ...prev, unlockedFrames: res.unlocked } : prev));
-        setShopFrames((prev) => [res.frame, ...prev]);
-        showToast(`✨ フレーム「${res.frame.name}」をショップに出品しました！`);
-        return;
-      }
-      const frameId = generateSecureId('frame');
-      const now = Date.now();
-      const docData: ShopFrameItem = {
-        id: frameId,
+      const res = await callEconomyApi('frame/create', {
+        userId: loginUser.id,
         name: sanitizeMessageText(frameInput.name).trim().slice(0, 48),
         icon: sanitizeMessageText(frameInput.icon || '🎨').trim().slice(0, 8),
         price: Math.max(0, Math.min(1000, Math.floor(Number(frameInput.price) || 0))),
-        creator: loginUser.id,
         frameConfig: frameInput.frameConfig,
-        time: now,
-        salesCount: 0,
-      };
-      const userRef = getDocRef('users', loginUser.id);
-      const frameRef = getDocRef('shop_frames', frameId);
-      const nextUnlocked = await fb.runTransaction(async (tx) => {
-        const userSnap = await tx.get(userRef);
-        const liveUnlocked = userSnap.exists() ? userSnap.data()?.unlockedFrames || {} : loginUser.unlockedFrames || {};
-        const merged = { ...liveUnlocked, [frameId]: true };
-        tx.set(frameRef, docData);
-        tx.update(userRef, { unlockedFrames: merged, lastPurchaseItemId: frameId });
-        return merged;
       });
-      setLoginUser((prev: any) => (prev ? { ...prev, unlockedFrames: nextUnlocked } : prev));
-      setShopFrames((prev) => [docData, ...prev]);
-      showToast(`✨ フレーム「${docData.name}」をショップに出品しました！`);
+      if (!res?.frame || !res?.unlocked || typeof res.unlocked !== 'object') {
+        throw new Error('フレーム出品応答が不正です');
+      }
+      setLoginUser((prev: any) => (prev ? { ...prev, unlockedFrames: res.unlocked } : prev));
+      setShopFrames((prev) => [res.frame, ...prev]);
+      showToast(`✨ フレーム「${res.frame.name}」をショップに出品しました！`);
     } catch (e: any) {
       console.warn('Create frame error:', e);
       showToast('フレームの出品に失敗しました: ' + (e?.message || '権限エラー'));
@@ -802,56 +440,27 @@ export function useCreatorEconomy({
     if (!tryBeginEconomyOp()) return;
 
     try {
-      if (isEconomyBackendEnabled()) {
-        const res = await callEconomyApi('mission/claim', {
-          userId: loginUser.id,
-          missionKey: mission.key,
-        });
-        if (typeof res?.coins !== 'number' || !Number.isFinite(res.coins)) {
-          throw new Error('報酬情報の取得に失敗しました');
-        }
-        const rewardAmount =
-          typeof res?.reward === 'number' && Number.isFinite(res.reward) ? res.reward : mission.reward;
-        const approxTs = { toMillis: () => Number(res.timestampMs || Date.now()) };
-        setLoginUser((prev: any) =>
-          prev
-            ? {
-                ...prev,
-                coins: res.coins,
-                lastMissionKey: mission.key,
-                [mission.timestampField]: approxTs,
-              }
-            : prev
-        );
-        return showToast(`🪙 ミッション達成！ +${rewardAmount}コインを獲得しました`);
-      }
-      const userRef = getDocRef('users', loginUser.id);
-      const outcome = await fb.runTransaction(async (tx) => {
-        const snap = await tx.get(userRef);
-        if (!snap.exists()) throw new Error('ユーザー情報が見つかりません');
-        const userData: any = snap.data() || {};
-        if (getMissionCooldownRemainingMs(userData, mission.timestampField) > 0) {
-          return { status: 'cooldown' as const };
-        }
-        const freshCoins = Number(userData.coins || 0);
-        const nextCoins = freshCoins + mission.reward;
-        tx.update(userRef, {
-          coins: nextCoins,
-          lastMissionKey: mission.key,
-          [mission.timestampField]: fb.serverTimestamp(),
-        });
-        return { status: 'ok' as const, nextCoins };
+      const res = await callEconomyApi('mission/claim', {
+        userId: loginUser.id,
+        missionKey: mission.key,
       });
-
-      if (outcome.status === 'cooldown') {
-        return showToast('このミッションはクールダウン中です');
+      if (typeof res?.coins !== 'number' || !Number.isFinite(res.coins)) {
+        throw new Error('報酬情報の取得に失敗しました');
       }
-
-      const approxTs = { toMillis: () => Date.now() };
+      const rewardAmount =
+        typeof res?.reward === 'number' && Number.isFinite(res.reward) ? res.reward : mission.reward;
+      const approxTs = { toMillis: () => Number(res.timestampMs || Date.now()) };
       setLoginUser((prev: any) =>
-        prev ? { ...prev, coins: outcome.nextCoins, lastMissionKey: mission.key, [mission.timestampField]: approxTs } : prev
+        prev
+          ? {
+              ...prev,
+              coins: res.coins,
+              lastMissionKey: mission.key,
+              [mission.timestampField]: approxTs,
+            }
+          : prev
       );
-      showToast(`🪙 ミッション達成！ +${mission.reward}コインを獲得しました`);
+      showToast(`🪙 ミッション達成！ +${rewardAmount}コインを獲得しました`);
     } catch (e: any) {
       console.warn('Mission claim error:', e);
       showToast('ミッション報酬の受け取りに失敗しました: ' + (e?.message || 'クールダウン確認中'));

@@ -3161,47 +3161,41 @@ export default function App() {
         loginUser.lastNewsBonusTime !== today
       ) {
         newsBonusClaimedRef.current = bonusKey;
-        safeStorage.setItem(`wase_news_bonus_date_${loginUser.id}`, today);
 
-        const nextCoins = (loginUser.coins || 0) + 10;
-        const nextUser = { ...loginUser, coins: nextCoins, lastNewsBonusTime: today };
-        setLoginUser(nextUser);
+        if (!hasActiveFirebaseOwnership) return;
 
-        try {
-          safeStorage.setItem('wase_login_user', sealLocalJson(nextUser));
-          const s = safeStorage.getItem('wase_db_users');
-          if (s) {
-            const dict = JSON.parse(s);
-            dict[nextUser.id] = sanitizePublicUserRecord(nextUser);
-            persistUsersLight(dict, safeStorage);
-          }
-        } catch(e){}
-
-        if (hasActiveFirebaseOwnership) {
-          if (isEconomyBackendEnabled()) {
-            callEconomyApi('bonus/news', { userId: loginUser.id })
-              .then((res) => {
-                if (typeof res?.coins === 'number' && Number.isFinite(res.coins)) {
-                  setLoginUser((prev: any) =>
-                    prev
-                      ? { ...prev, coins: res.coins, lastNewsBonusTime: res.lastNewsBonusTime || today }
-                      : prev
-                  );
-                }
-                showToast("ニュース閲覧ボーナス！ 🪙 10コインを獲得しました🎉");
-              })
-              .catch((err) => console.warn('[NewsBonus] backend claim failed:', err));
-          } else {
-            fb.upd(getDocRef('users', loginUser.id), {
-              coins: fb.increment(10),
-              lastNewsBonusTime: today,
-              lastNewsBonusAt: fb.serverTimestamp(),
-            }).catch((err) => console.warn('[NewsBonus] sync failed:', err));
+        callEconomyApi('bonus/news', { userId: loginUser.id })
+          .then((res) => {
+            safeStorage.setItem(`wase_news_bonus_date_${loginUser.id}`, today);
+            if (typeof res?.coins === 'number' && Number.isFinite(res.coins)) {
+              setLoginUser((prev: any) => {
+                if (!prev) return prev;
+                const nextUser = {
+                  ...prev,
+                  coins: res.coins,
+                  lastNewsBonusTime: res.lastNewsBonusTime || today,
+                };
+                try {
+                  safeStorage.setItem('wase_login_user', sealLocalJson(nextUser));
+                  const s = safeStorage.getItem('wase_db_users');
+                  if (s) {
+                    const dict = JSON.parse(s);
+                    dict[nextUser.id] = sanitizePublicUserRecord(nextUser);
+                    persistUsersLight(dict, safeStorage);
+                  }
+                } catch {}
+                return nextUser;
+              });
+            }
             showToast("ニュース閲覧ボーナス！ 🪙 10コインを獲得しました🎉");
-          }
-        } else {
-          showToast("ニュース閲覧ボーナス！ 🪙 10コインを獲得しました🎉");
-        }
+          })
+          .catch((err: any) => {
+            if (err?.status === 429) {
+              safeStorage.setItem(`wase_news_bonus_date_${loginUser.id}`, today);
+            } else {
+              console.warn('[NewsBonus] backend claim failed:', err);
+            }
+          });
       }
     }
   }, [room, loginUser?.id, hasActiveFirebaseOwnership]);
@@ -5102,7 +5096,6 @@ export default function App() {
       setSelectedImage(null); 
       setIsTweetFormOpen(false); 
     }
-    if (!isRT) setSessionMissionProgress((p) => ({ ...p, tweeted: true })); 
     showToast(
       isRT
         ? "リツイートしました！"
@@ -5124,6 +5117,7 @@ export default function App() {
       if (encTweetImg.value) tweetDocToSave.img = encTweetImg.value;
       await fb.setDoc(getDocRef('timeline', newTweet.id), tweetDocToSave); 
       if (!isRT) {
+        setSessionMissionProgress((p) => ({ ...p, tweeted: true }));
         const mentionedIds = extractMentionUserIds(textToPost).filter((targetId) =>
           canViewByVisibility(resolvedVisibility, loginUser.id, targetId, dbUsers)
         );
@@ -5139,6 +5133,7 @@ export default function App() {
       }
     } catch(e: any) { 
       console.warn("Firestore error on tweet post: using local state fallback", e);
+      showToast("⚠️ データベース保存に失敗したため、ローカルのみに表示しています");
     } finally { 
       setIsPending(false); 
     }
@@ -5436,71 +5431,20 @@ export default function App() {
 
     setIsPollGiftBusy(true);
     try {
-      let giftId: string;
-      let createdGift: CoinGiftItem;
-      let nextSenderCoins: number;
       const now = Date.now();
-
-      if (isEconomyBackendEnabled()) {
-        const res = await callEconomyApi('gift/send', {
-          userId: loginUser.id,
-          toUser,
-          roomId: targetRoomId,
-          amount,
-          message: sanitizeMessageText(input.message || '').slice(0, 200),
-        });
-        createdGift = res.gift;
-        giftId = createdGift.id;
-        nextSenderCoins = res.coins;
-      } else {
-        giftId = generateSecureId('gift');
-
-        const senderRef = getDocRef('users', loginUser.id);
-        const recipientRef = getDocRef('users', toUser);
-        const giftRef = getDocRef('coin_gifts', giftId);
-
-        const txOut = await fb.runTransaction(async (tx: any) => {
-          const senderSnap = await tx.get(senderRef);
-          const recipientSnap = await tx.get(recipientRef);
-          if (!senderSnap.exists()) throw new Error('送信元のユーザー情報が見つかりません。');
-          if (!recipientSnap.exists()) throw new Error(`ユーザー @${toUser} が見つかりません。`);
-
-          const sData: any = senderSnap.data() || {};
-          const rData: any = recipientSnap.data() || {};
-          const currentSenderCoins = Number(sData.coins ?? 0);
-          if (typeof sData.coins !== 'number' || currentSenderCoins < amount) {
-            throw new Error(`所持コイン（${currentSenderCoins.toLocaleString()}枚）が不足しています。`);
-          }
-
-          const recipientUids = Array.from(
-            new Set([
-              ...(rData.authUid ? [rData.authUid] : []),
-              ...(Array.isArray(rData.authUids) ? rData.authUids : []),
-              ...resolveUserUids(toUser),
-            ].filter(Boolean))
-          ).slice(0, 20);
-
-          const giftDoc: CoinGiftItem = {
-            id: giftId,
-            fromUser: loginUser.id,
-            fromUid: uid,
-            toUser,
-            ...(recipientUids.length > 0 ? { recipientUids } : {}),
-            amount,
-            message: sanitizeMessageText(input.message || '').slice(0, 200),
-            roomId: targetRoomId,
-            status: 'pending',
-            createdAt: now,
-          };
-
-          const updatedCoins = currentSenderCoins - amount;
-          tx.update(senderRef, { coins: updatedCoins });
-          tx.set(giftRef, giftDoc);
-          return { createdGift: giftDoc, nextSenderCoins: updatedCoins };
-        });
-        createdGift = txOut.createdGift;
-        nextSenderCoins = txOut.nextSenderCoins;
+      const res = await callEconomyApi('gift/send', {
+        userId: loginUser.id,
+        toUser,
+        roomId: targetRoomId,
+        amount,
+        message: sanitizeMessageText(input.message || '').slice(0, 200),
+      });
+      if (typeof res?.coins !== 'number' || !Number.isFinite(res.coins) || !res?.gift?.id) {
+        throw new Error('ギフト送信応答が不正です。');
       }
+      const createdGift: CoinGiftItem = res.gift;
+      const giftId: string = createdGift.id;
+      const nextSenderCoins: number = res.coins;
 
       setCoinGifts((prev) => [createdGift, ...prev.filter((g) => g.id !== giftId)]);
       setLoginUser((prev: any) => (prev ? { ...prev, coins: nextSenderCoins } : prev));
@@ -5557,49 +5501,21 @@ export default function App() {
     }
     setIsPollGiftBusy(true);
     try {
-      if (isEconomyBackendEnabled()) {
-        const res = await callEconomyApi('gift/claim', {
-          userId: loginUser.id,
-          giftId: gift.id,
-        });
-        const claimedAt = Date.now();
-        setCoinGifts((prev) =>
-          prev.map((g) => (g.id === gift.id ? { ...g, status: 'claimed', claimedAt, claimedByUid: uid } : g))
-        );
-        if (typeof res?.coins === 'number' && Number.isFinite(res.coins)) {
-          setLoginUser((prev: any) => (prev ? { ...prev, coins: res.coins } : prev));
-          setDbUsers((prev: any) =>
-            prev?.[loginUser.id]
-              ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], coins: res.coins } }
-              : prev
-          );
-        }
-        showToast(`🎉 ${gift.amount.toLocaleString()} コインを受け取りました！`);
-        return;
-      }
-      const giftRef = getDocRef('coin_gifts', gift.id);
-      const userRef = getDocRef('users', loginUser.id);
-      const now = Date.now();
-      const { nextCoins, claimedAt } = await fb.runTransaction(async (tx: any) => {
-        const gSnap = await tx.get(giftRef);
-        const uSnap = await tx.get(userRef);
-        if (!gSnap.exists()) throw new Error('ギフトが見つかりません。');
-        const gd: any = gSnap.data();
-        if (gd.status !== 'pending') throw new Error('このギフトはすでに処理済みです。');
-        const currentCoins = Number(uSnap.exists() ? (uSnap.data()?.coins ?? 0) : 0);
-        const updatedCoins = currentCoins + Number(gd.amount || 0);
-        tx.update(giftRef, { status: 'claimed', claimedAt: now, claimedByUid: uid });
-        tx.update(userRef, { coins: updatedCoins, lastGiftTxId: gift.id });
-        return { nextCoins: updatedCoins, claimedAt: now };
+      const res = await callEconomyApi('gift/claim', {
+        userId: loginUser.id,
+        giftId: gift.id,
       });
-
+      if (typeof res?.coins !== 'number' || !Number.isFinite(res.coins)) {
+        throw new Error('ギフト受取応答が不正です。');
+      }
+      const claimedAt = Number(res.claimedAt || Date.now());
       setCoinGifts((prev) =>
         prev.map((g) => (g.id === gift.id ? { ...g, status: 'claimed', claimedAt, claimedByUid: uid } : g))
       );
-      setLoginUser((prev: any) => (prev ? { ...prev, coins: nextCoins } : prev));
+      setLoginUser((prev: any) => (prev ? { ...prev, coins: res.coins } : prev));
       setDbUsers((prev: any) =>
         prev?.[loginUser.id]
-          ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], coins: nextCoins } }
+          ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], coins: res.coins } }
           : prev
       );
       showToast(`🎉 ${gift.amount.toLocaleString()} コインを受け取りました！`);
@@ -5619,49 +5535,21 @@ export default function App() {
     }
     setIsPollGiftBusy(true);
     try {
-      if (isEconomyBackendEnabled()) {
-        const res = await callEconomyApi('gift/cancel', {
-          userId: loginUser.id,
-          giftId: gift.id,
-        });
-        const claimedAt = Date.now();
-        setCoinGifts((prev) =>
-          prev.map((g) => (g.id === gift.id ? { ...g, status: 'cancelled', claimedAt, claimedByUid: uid } : g))
-        );
-        if (typeof res?.coins === 'number' && Number.isFinite(res.coins)) {
-          setLoginUser((prev: any) => (prev ? { ...prev, coins: res.coins } : prev));
-          setDbUsers((prev: any) =>
-            prev?.[loginUser.id]
-              ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], coins: res.coins } }
-              : prev
-          );
-        }
-        showToast(`ギフトを取り消し、🪙 ${gift.amount.toLocaleString()} コインを返金しました。`);
-        return;
-      }
-      const giftRef = getDocRef('coin_gifts', gift.id);
-      const userRef = getDocRef('users', loginUser.id);
-      const now = Date.now();
-      const { nextCoins, claimedAt } = await fb.runTransaction(async (tx: any) => {
-        const gSnap = await tx.get(giftRef);
-        const uSnap = await tx.get(userRef);
-        if (!gSnap.exists()) throw new Error('ギフトが見つかりません。');
-        const gd: any = gSnap.data();
-        if (gd.status !== 'pending') throw new Error('受取待ちのギフトのみ取り消しできます。');
-        const currentCoins = Number(uSnap.exists() ? (uSnap.data()?.coins ?? 0) : 0);
-        const updatedCoins = currentCoins + Number(gd.amount || 0);
-        tx.update(giftRef, { status: 'cancelled', claimedAt: now, claimedByUid: uid });
-        tx.update(userRef, { coins: updatedCoins, lastGiftTxId: gift.id });
-        return { nextCoins: updatedCoins, claimedAt: now };
+      const res = await callEconomyApi('gift/cancel', {
+        userId: loginUser.id,
+        giftId: gift.id,
       });
-
+      if (typeof res?.coins !== 'number' || !Number.isFinite(res.coins)) {
+        throw new Error('ギフト取消応答が不正です。');
+      }
+      const claimedAt = Number(res.claimedAt || Date.now());
       setCoinGifts((prev) =>
         prev.map((g) => (g.id === gift.id ? { ...g, status: 'cancelled', claimedAt, claimedByUid: uid } : g))
       );
-      setLoginUser((prev: any) => (prev ? { ...prev, coins: nextCoins } : prev));
+      setLoginUser((prev: any) => (prev ? { ...prev, coins: res.coins } : prev));
       setDbUsers((prev: any) =>
         prev?.[loginUser.id]
-          ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], coins: nextCoins } }
+          ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], coins: res.coins } }
           : prev
       );
       showToast(`ギフトを取り消し、🪙 ${gift.amount.toLocaleString()} コインを返金しました。`);

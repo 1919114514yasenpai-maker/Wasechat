@@ -3,7 +3,7 @@ import { fb } from '../../firebase/firebase';
 import Icon from '../common/Icon';
 import { safeStorage } from '../../lib/storage/storage';
 import { sanitizeImageSrc, sanitizeMessageText } from '../../lib/security/quantumCrypto';
-import { callEconomyApi, isEconomyBackendEnabled } from '../../lib/social/economyApi';
+import { callEconomyApi } from '../../lib/social/economyApi';
 
 const appId = 'c_68da442d1d346823_migration_html-842';
 const STORAGE_KEY = "wase_sticker_maker_my_stickers";
@@ -590,68 +590,23 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
     if (coins < authPrice) return showToast("コインが足りません");
     try {
       setIsPending(true);
-      if (isEconomyBackendEnabled()) {
-        const res = await callEconomyApi('shop/buy', {
-          userId: loginUser.id,
-          type: 'template',
-          itemId: templateId,
-        });
-        const nextUser = {
-          ...loginUser,
-          unlockedTemplates: res.unlocked,
-          coins: res.coins,
-        };
-        setLoginUser(nextUser);
-        return showToast(res.alreadyOwned ? "購入済みです" : "テンプレートを獲得しました！");
-      }
-      const userRef = getDocRef('users', loginUser.id);
-      const outcome = await fb.runTransaction(async (tx) => {
-        const userSnap = await tx.get(userRef);
-        if (!userSnap.exists()) throw new Error('ユーザー情報が見つかりません');
-        const userData: any = userSnap.data() || {};
-        const liveCur = userData.unlockedTemplates || {};
-        const liveCoins = Number(userData.coins || 0);
-        if (liveCur[templateId]) {
-          return { status: 'already_owned' as const, unlockedTemplates: liveCur, coins: liveCoins };
-        }
-        if (liveCoins < authPrice) {
-          return { status: 'insufficient' as const, liveCoins };
-        }
-        const nextUnlocked = { ...liveCur, [templateId]: true };
-        const nextCoins = liveCoins - authPrice;
-        tx.update(userRef, {
-          unlockedTemplates: nextUnlocked,
-          coins: nextCoins,
-          lastPurchaseItemId: templateId,
-        });
-        return { status: 'purchased' as const, unlockedTemplates: nextUnlocked, coins: nextCoins };
+      const res = await callEconomyApi('shop/buy', {
+        userId: loginUser.id,
+        type: 'template',
+        itemId: templateId,
       });
-      if (outcome.status === 'already_owned') {
-        setLoginUser({ ...loginUser, unlockedTemplates: outcome.unlockedTemplates, coins: outcome.coins });
-        return showToast("購入済みです");
-      }
-      if (outcome.status === 'insufficient') {
-        return showToast(`コインが足りません（残高 ${outcome.liveCoins}コイン）`);
+      if (typeof res?.coins !== 'number' || !Number.isFinite(res.coins) || !res?.unlocked || typeof res.unlocked !== 'object') {
+        throw new Error('購入応答が不正です');
       }
       const nextUser = {
         ...loginUser,
-        unlockedTemplates: outcome.unlockedTemplates,
-        coins: outcome.coins,
+        unlockedTemplates: res.unlocked,
+        coins: res.coins,
       };
       setLoginUser(nextUser);
-      try {
-        const s = safeStorage.getItem('wase_db_users');
-        if (s) {
-          const dict = JSON.parse(s);
-          if (dict[nextUser.id]) {
-            dict[nextUser.id] = nextUser;
-            safeStorage.setItem('wase_db_users', JSON.stringify(dict));
-          }
-        }
-      } catch(e){}
-      showToast("テンプレートを獲得しました！");
-    } catch(e) {
-      showToast("テンプレート購入に失敗しました");
+      showToast(res.alreadyOwned ? "購入済みです" : "テンプレートを獲得しました！");
+    } catch (e: any) {
+      showToast(e?.message || "テンプレート購入に失敗しました");
     } finally {
       setIsPending(false);
     }

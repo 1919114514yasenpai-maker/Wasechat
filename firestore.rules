@@ -139,25 +139,6 @@ service cloud.firestore {
                (!('primaryHover' in cfg) || (cfg.primaryHover is string && cfg.primaryHover.size() <= 32));
       }
 
-      function isBackedSalesCountPurchase(appId, itemId, unlockedField) {
-        return incoming().diff(existing()).affectedKeys().hasOnly(['salesCount', 'lastBuyerId']) &&
-               incoming().salesCount is number &&
-               (!('salesCount' in existing()) ? incoming().salesCount == 1 : incoming().salesCount == existing().salesCount + 1) &&
-               'lastBuyerId' in incoming() &&
-               ownsCustomId(appId, incoming().lastBuyerId) &&
-               existsAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)) &&
-               (!(unlockedField in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data) ||
-                !(itemId in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data[unlockedField]) ||
-                get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data[unlockedField][itemId] != true) &&
-               unlockedField in getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data &&
-               getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data[unlockedField] is map &&
-               getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data[unlockedField].get(itemId, false) == true &&
-               (!('coins' in getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data)
-                 ? (!('coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data) && existing().price == 0)
-                 : getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data.coins ==
-                   (!('coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data) ? 0 : get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().lastBuyerId)).data.coins) - existing().price);
-      }
-
       // -- USERS --
       match /users/{userId} {
 
@@ -266,60 +247,6 @@ service cloud.firestore {
                    'pass', 'secretQuestion', 'secretAnswer', 'masterKey'
                  ]);
         }
-
-        function isValidUnlockedMapUpdate(appId, userId, field, shopCol, allowCreatorCreate) {
-          let changed = incoming().diff(existing()).affectedKeys().hasAny([field]);
-          let prev = existing().get(field, {});
-          let next = incoming().get(field, {});
-          let d = next.diff(prev);
-          let itemId = incoming().get('lastPurchaseItemId', '');
-          return !changed || (
-            next is map &&
-            d.removedKeys().size() == 0 && (
-              (d.addedKeys().size() == 0 && d.changedKeys().size() == 0) || (
-                isValidId(itemId) &&
-                d.addedKeys().hasOnly([itemId]) &&
-                d.changedKeys().hasOnly([itemId]) &&
-                next.get(itemId, false) == true && (
-                  (exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/$(shopCol)/$(itemId)) &&
-                   getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/$(shopCol)/$(itemId)).data.lastBuyerId == userId &&
-                   getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/$(shopCol)/$(itemId)).data.salesCount ==
-                     get(/databases/$(database)/documents/artifacts/$(appId)/public/data/$(shopCol)/$(itemId)).data.get('salesCount', 0) + 1 &&
-                   incoming().get('coins', 0) == existing().get('coins', 0) -
-                     get(/databases/$(database)/documents/artifacts/$(appId)/public/data/$(shopCol)/$(itemId)).data.price) ||
-                  (allowCreatorCreate == true &&
-                   !exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/$(shopCol)/$(itemId)) &&
-                   existsAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/$(shopCol)/$(itemId)) &&
-                   getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/$(shopCol)/$(itemId)).data.creator == userId &&
-                   getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/$(shopCol)/$(itemId)).data.get('salesCount', 0) == 0)
-                )
-              )
-            )
-          );
-        }
-
-        function isValidTemplateUnlockUpdate() {
-          let changed = incoming().diff(existing()).affectedKeys().hasAny(['unlockedTemplates']);
-          let prev = existing().get('unlockedTemplates', {});
-          let next = incoming().get('unlockedTemplates', {});
-          let d = next.diff(prev);
-          let itemId = incoming().get('lastPurchaseItemId', '');
-          return !changed || (
-            next is map &&
-            d.removedKeys().size() == 0 && (
-              (d.addedKeys().size() == 0 && d.changedKeys().size() == 0) || (
-                isValidId(itemId) &&
-                d.addedKeys().hasOnly([itemId]) &&
-                d.changedKeys().hasOnly([itemId]) &&
-                next.get(itemId, false) == true && (
-                  (itemId == 'tpl_frames_1' && incoming().get('coins', 0) == existing().get('coins', 0) - 100) ||
-                  (itemId == 'tpl_comic_1' && incoming().get('coins', 0) == existing().get('coins', 0) - 80) ||
-                  (itemId == 'tpl_word_1' && incoming().get('coins', 0) == existing().get('coins', 0) - 50)
-                )
-              )
-            )
-          );
-        }
         allow get: if isSignedIn() && isValidId(userId);
         allow list: if isSignedIn();
         allow create: if isSignedIn() &&
@@ -352,79 +279,12 @@ service cloud.firestore {
           // Admin override (also supports legacy user docs that may predate newer schema fields)
           (isAdmin(appId) && isValidAdminUserUpdate(incoming())) ||
           (isValidUser(incoming()) &&
-          // User self-update: requires existing authUid/authUids ownership, blocks account-linking/role/admin/coin abuse, enforces server-timestamp cooldowns & atomic gift claims
+          // User self-update: requires existing authUid/authUids ownership; all economy fields are server-authoritative only.
           (existing().authUid == request.auth.uid || ('authUids' in existing() && request.auth.uid in existing().authUids)) &&
-           (!incoming().diff(existing()).affectedKeys().hasAny(['coins']) || (
-              incoming().coins is number && incoming().coins >= 0 && (
-                // Spending / unchanged coins on general self updates (no arbitrary self-minting)
-                (!('coins' in existing()) ? incoming().coins <= 50 : incoming().coins <= existing().coins) ||
-                // Daily news view bonus (+10 max, requires serverTimestamp + 20h cooldown)
-                (incoming().diff(existing()).affectedKeys().hasAll(['lastNewsBonusTime', 'lastNewsBonusAt']) &&
-                 incoming().lastNewsBonusAt == request.time &&
-                 incoming().coins <= (!('coins' in existing()) ? 0 : existing().coins) + 10 &&
-                 (!('lastNewsBonusAt' in existing()) || existing().lastNewsBonusAt == null || (existing().lastNewsBonusAt is timestamp && request.time.toMillis() - existing().lastNewsBonusAt.toMillis() >= 72000000))) ||
-                 // Daily app share bonus (+100 max, requires serverTimestamp + 20h cooldown)
-                 (incoming().diff(existing()).affectedKeys().hasAll(['lastShareBonusTime', 'lastShareBonusAt']) &&
-                  incoming().lastShareBonusAt == request.time &&
-                  incoming().coins <= (!('coins' in existing()) ? 0 : existing().coins) + 100 &&
-                  (!('lastShareBonusAt' in existing()) || existing().lastShareBonusAt == null || (existing().lastShareBonusAt is timestamp && request.time.toMillis() - existing().lastShareBonusAt.toMillis() >= 72000000))) ||
-                 // Daily Timeline/Challenge mission reward (+15 max, requires serverTimestamp + 20h cooldown)
-                 (incoming().diff(existing()).affectedKeys().hasAll(['lastMissionKey', 'lastTweetMissionAt']) &&
-                  incoming().lastTweetMissionAt == request.time &&
-                  incoming().coins <= (!('coins' in existing()) ? 0 : existing().coins) + 15 &&
-                  (!('lastTweetMissionAt' in existing()) || existing().lastTweetMissionAt == null || (existing().lastTweetMissionAt is timestamp && request.time.toMillis() - existing().lastTweetMissionAt.toMillis() >= 72000000))) ||
-                 // Daily Blog mission reward (+30 max, requires serverTimestamp + 20h cooldown)
-                 (incoming().diff(existing()).affectedKeys().hasAll(['lastMissionKey', 'lastBlogMissionAt']) &&
-                  incoming().lastBlogMissionAt == request.time &&
-                  incoming().coins <= (!('coins' in existing()) ? 0 : existing().coins) + 30 &&
-                  (!('lastBlogMissionAt' in existing()) || existing().lastBlogMissionAt == null || (existing().lastBlogMissionAt is timestamp && request.time.toMillis() - existing().lastBlogMissionAt.toMillis() >= 72000000))) ||
-                 // Daily Sticker Reaction mission reward (+10 max, requires serverTimestamp + 20h cooldown)
-                 (incoming().diff(existing()).affectedKeys().hasAll(['lastMissionKey', 'lastReactMissionAt']) &&
-                  incoming().lastReactMissionAt == request.time &&
-                  incoming().coins <= (!('coins' in existing()) ? 0 : existing().coins) + 10 &&
-                  (!('lastReactMissionAt' in existing()) || existing().lastReactMissionAt == null || (existing().lastReactMissionAt is timestamp && request.time.toMillis() - existing().lastReactMissionAt.toMillis() >= 72000000))) ||
-                 // Atomic coin gift claim or cancellation refund
-                 ('lastGiftTxId' in incoming() &&
-                  isValidId(incoming().lastGiftTxId) &&
-                  exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)) &&
-                  get(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.status == 'pending' &&
-                  incoming().coins == (!('coins' in existing()) ? 0 : existing().coins) + get(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.amount &&
-                  ((get(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.toUser == userId &&
-                    getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.status == 'claimed') ||
-                   (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.fromUser == userId &&
-                    getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/coin_gifts/$(incoming().lastGiftTxId)).data.status == 'cancelled'))) ||
-                 // Atomic public cheer claim or cancellation refund
-                 ('lastCheerTxId' in incoming() &&
-                  isValidId(incoming().lastCheerTxId) &&
-                  exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)) &&
-                  get(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.status == 'pending' &&
-                  incoming().coins == (!('coins' in existing()) ? 0 : existing().coins) + get(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.amount &&
-                  ((get(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.toUser == userId &&
-                    getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.status == 'claimed') ||
-                   (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.fromUser == userId &&
-                    getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.status == 'cancelled')))
-               )
-             )) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['lastNewsBonusAt']) || ('lastNewsBonusAt' in incoming() && incoming().lastNewsBonusAt == request.time)) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['lastShareBonusAt']) || ('lastShareBonusAt' in incoming() && incoming().lastShareBonusAt == request.time)) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['lastTweetMissionAt']) || ('lastTweetMissionAt' in incoming() && incoming().lastTweetMissionAt == request.time)) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['lastBlogMissionAt']) || ('lastBlogMissionAt' in incoming() && incoming().lastBlogMissionAt == request.time)) &&
-            (!incoming().diff(existing()).affectedKeys().hasAny(['lastReactMissionAt']) || ('lastReactMissionAt' in incoming() && incoming().lastReactMissionAt == request.time)) &&
-            ((incoming().diff(existing()).affectedKeys().hasAny(['unlockedStickers']) ? 1 : 0) +
-             (incoming().diff(existing()).affectedKeys().hasAny(['unlockedThemes']) ? 1 : 0) +
-             (incoming().diff(existing()).affectedKeys().hasAny(['unlockedTemplates']) ? 1 : 0) +
-             (incoming().diff(existing()).affectedKeys().hasAny(['unlockedFrames']) ? 1 : 0)) <= 1 &&
-            isValidUnlockedMapUpdate(appId, userId, 'unlockedStickers', 'shop_stickers', false) &&
-            isValidUnlockedMapUpdate(appId, userId, 'unlockedThemes', 'shop_themes', false) &&
-            isValidUnlockedMapUpdate(appId, userId, 'unlockedFrames', 'shop_frames', true) &&
-            isValidTemplateUnlockUpdate() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'status', 'statusMsg', 'avatar', 'avatarUrl', 'avatarResetAckAt', 'currentTheme', 'pinnedTweet',
-              'pushSubscription', 'lastReadTimes', 'lastActive', 'lastNewsBonusTime', 'lastNewsBonusAt',
-              'lastShareBonusTime', 'lastShareBonusAt', 'lastGiftTxId', 'lastCheerTxId', 'lastPurchaseItemId',
-              'lastMissionKey', 'lastTweetMissionAt', 'lastBlogMissionAt', 'lastReactMissionAt', 'missionHistory',
-              'passkeys', 'subIntro', 'coins', 'unlockedStickers', 'unlockedThemes', 'unlockedTemplates',
-              'unlockedFrames', 'appliedTweetFrameId', 'appliedBlogFrameId',
+              'pushSubscription', 'lastReadTimes', 'lastActive', 'passkeys', 'subIntro',
+              'appliedTweetFrameId', 'appliedBlogFrameId',
               'following', 'timelineVisibility', 'mutedRooms',
               'e2eePubKey', 'e2eePubHistory', 'e2eeUpdatedAt',
               'email', 'pass', 'secretQuestion', 'secretAnswer', 'masterKey'
@@ -731,17 +591,6 @@ service cloud.firestore {
            (!('stickerReactions' in existing()) || existing().stickerReactions == null
              ? incoming().stickerReactions.size() <= 1
              : incoming().stickerReactions.diff(existing().stickerReactions).affectedKeys().size() <= 1)) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['cheerTotal', 'lastCheerTxId']) &&
-           incoming().id == existing().id &&
-           incoming().u == existing().u &&
-           incoming().time == existing().time &&
-           'lastCheerTxId' in incoming() &&
-           isValidId(incoming().lastCheerTxId) &&
-           !exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)) &&
-           existsAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)) &&
-           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.targetType == 'tweet' &&
-           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.targetId == tweetId &&
-           incoming().cheerTotal == (!('cheerTotal' in existing()) || existing().cheerTotal == null ? 0 : existing().cheerTotal) + getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.amount) ||
           (ownsCustomId(appId, existing().u) && incoming().diff(existing()).affectedKeys().hasOnly(['t', 'img', 'visibility', 'editedAt', 'frameId', 'challengeTag']) &&
            incoming().u == existing().u && incoming().id == existing().id && incoming().time == existing().time) ||
           isAdmin(appId)
@@ -1113,22 +962,9 @@ service cloud.firestore {
           ('recipientUids' in resource.data && request.auth.uid in resource.data.recipientUids) ||
           isAdmin(appId)
         );
-        allow create: if isSignedIn() &&
-                         isValidId(giftId) &&
-                         isValidCoinGift(incoming()) &&
-                         incoming().id == giftId &&
-                         incoming().fromUid == request.auth.uid &&
-                         incoming().status == 'pending' &&
-                         incoming().roomId.matches('^(dm|pri)_.*') &&
-                         !('claimedAt' in incoming()) &&
-                         !('claimedByUid' in incoming()) &&
-                         ownsCustomId(appId, incoming().fromUser) &&
-                         (!incoming().roomId.matches('^pri_.*') || isPrivateRoomMember(appId, incoming().roomId)) &&
-                         exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().toUser)) &&
-                         'coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().fromUser)).data &&
-                         get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().fromUser)).data.coins >= incoming().amount &&
-                         getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().fromUser)).data.coins == get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().fromUser)).data.coins - incoming().amount;
-        allow update: if isSignedIn() &&
+        // All coin gift escrow writes are server-authoritative via wasechat-economy-worker.
+        allow create: if false;
+        allow update: if isAdmin(appId) &&
                          isValidId(giftId) &&
                          isValidCoinGift(incoming()) &&
                          incoming().id == existing().id &&
@@ -1139,29 +975,7 @@ service cloud.firestore {
                          incoming().message == existing().message &&
                          incoming().createdAt == existing().createdAt &&
                          (!('roomId' in existing()) || incoming().roomId == existing().roomId) &&
-                         (!('recipientUids' in existing()) || incoming().recipientUids == existing().recipientUids) && (
-          isAdmin(appId) ||
-          // Recipient claims pending gift atomically with coin balance increment
-          (existing().status == 'pending' &&
-           incoming().status == 'claimed' &&
-           ownsCustomId(appId, existing().toUser) &&
-           'claimedAt' in incoming() &&
-           'claimedByUid' in incoming() &&
-           incoming().claimedByUid == request.auth.uid &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedAt', 'claimedByUid']) &&
-           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().toUser)).data.lastGiftTxId == giftId &&
-           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().toUser)).data.coins == (!('coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().toUser)).data) ? 0 : get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().toUser)).data.coins) + existing().amount) ||
-          // Sender cancels unclaimed pending gift atomically with coin balance refund
-          (existing().status == 'pending' &&
-           incoming().status == 'cancelled' &&
-           (existing().fromUid == request.auth.uid || ownsCustomId(appId, existing().fromUser)) &&
-           'claimedAt' in incoming() &&
-           'claimedByUid' in incoming() &&
-           incoming().claimedByUid == request.auth.uid &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedAt', 'claimedByUid']) &&
-           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().fromUser)).data.lastGiftTxId == giftId &&
-           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().fromUser)).data.coins == (!('coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().fromUser)).data) ? 0 : get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().fromUser)).data.coins) + existing().amount)
-        );
+                         (!('recipientUids' in existing()) || incoming().recipientUids == existing().recipientUids);
         allow delete: if isAdmin(appId) && isValidId(giftId);
       }
 
@@ -1298,14 +1112,6 @@ service cloud.firestore {
            (!('stickerReactions' in existing()) || existing().stickerReactions == null
              ? incoming().stickerReactions.size() <= 1
              : incoming().stickerReactions.diff(existing().stickerReactions).affectedKeys().size() <= 1)) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['cheerTotal', 'lastCheerTxId']) &&
-           'lastCheerTxId' in incoming() &&
-           isValidId(incoming().lastCheerTxId) &&
-           !exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)) &&
-           existsAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)) &&
-           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.targetType == 'blog' &&
-           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.targetId == blogId &&
-           incoming().cheerTotal == (!('cheerTotal' in existing()) || existing().cheerTotal == null ? 0 : existing().cheerTotal) + getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/public_cheers/$(incoming().lastCheerTxId)).data.amount) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['comments']) &&
            incoming().comments is list &&
            incoming().comments.size() >= 1 &&
@@ -1466,10 +1272,7 @@ service cloud.firestore {
         }
         allow read: if isSignedIn();
         allow create: if isAdmin(appId) && isValidId(themeId) && isValidShopTheme(incoming()) && incoming().id == themeId;
-        allow update: if isSignedIn() && isValidId(themeId) && isValidShopTheme(incoming()) && (!('id' in existing()) || incoming().id == existing().id) && (
-          isAdmin(appId) ||
-          isBackedSalesCountPurchase(appId, themeId, 'unlockedThemes')
-        );
+        allow update: if isAdmin(appId) && isValidId(themeId) && isValidShopTheme(incoming()) && (!('id' in existing()) || incoming().id == existing().id);
         allow delete: if isSignedIn() && isValidId(themeId) && (
           isAdmin(appId) ||
           ('creator' in existing() && ownsCustomId(appId, existing().creator))
@@ -1495,10 +1298,7 @@ service cloud.firestore {
         }
         allow read: if isSignedIn();
         allow create: if isAdmin(appId) && isValidId(stickerId) && isValidShopSticker(incoming()) && incoming().id == stickerId;
-        allow update: if isSignedIn() && isValidId(stickerId) && isValidShopSticker(incoming()) && (!('id' in existing()) || incoming().id == existing().id) && (
-          isAdmin(appId) ||
-          isBackedSalesCountPurchase(appId, stickerId, 'unlockedStickers')
-        );
+        allow update: if isAdmin(appId) && isValidId(stickerId) && isValidShopSticker(incoming()) && (!('id' in existing()) || incoming().id == existing().id);
         allow delete: if isSignedIn() && isValidId(stickerId) && (
           isAdmin(appId) ||
           ('creator' in existing() && ownsCustomId(appId, existing().creator))
@@ -1546,19 +1346,9 @@ service cloud.firestore {
                  (!('lastBuyerId' in data) || (data.lastBuyerId is string && data.lastBuyerId.size() >= 1 && data.lastBuyerId.size() <= 48 && data.lastBuyerId.matches('^[a-zA-Z0-9_\\-]+$')));
         }
         allow read: if isSignedIn();
-        allow create: if isSignedIn() &&
-                         isValidId(frameId) &&
-                         isValidShopFrame(incoming()) &&
-                         incoming().id == frameId && (
-          isAdmin(appId) ||
-          ('creator' in incoming() &&
-           ownsCustomId(appId, incoming().creator) &&
-           (!('salesCount' in incoming()) || incoming().salesCount == 0))
-        );
-        allow update: if isSignedIn() && isValidId(frameId) && isValidShopFrame(incoming()) && (!('id' in existing()) || incoming().id == existing().id) && (
-          isAdmin(appId) ||
-          isBackedSalesCountPurchase(appId, frameId, 'unlockedFrames')
-        );
+        // Frame creation and salesCount updates are server-authoritative via wasechat-economy-worker.
+        allow create: if isAdmin(appId) && isValidId(frameId) && isValidShopFrame(incoming()) && incoming().id == frameId;
+        allow update: if isAdmin(appId) && isValidId(frameId) && isValidShopFrame(incoming()) && (!('id' in existing()) || incoming().id == existing().id);
         allow delete: if isSignedIn() && isValidId(frameId) && (
           isAdmin(appId) ||
           ('creator' in existing() && ownsCustomId(appId, existing().creator))
@@ -1588,24 +1378,9 @@ service cloud.firestore {
         }
         allow get: if isSignedIn() && isValidId(cheerId);
         allow list: if isSignedIn() && resource.data.targetType in ['tweet', 'blog'];
-        allow create: if isSignedIn() &&
-                         isValidId(cheerId) &&
-                         isValidPublicCheer(incoming()) &&
-                         incoming().id == cheerId &&
-                         incoming().fromUid == request.auth.uid &&
-                         incoming().status == 'pending' &&
-                         !('claimedAt' in incoming()) &&
-                         !('claimedByUid' in incoming()) &&
-                         ownsCustomId(appId, incoming().fromUser) &&
-                         exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().toUser)) &&
-                         ((incoming().targetType == 'tweet' &&
-                           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/timeline/$(incoming().targetId))) ||
-                          (incoming().targetType == 'blog' &&
-                           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/blogs/$(incoming().targetId)))) &&
-                         'coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().fromUser)).data &&
-                         get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().fromUser)).data.coins >= incoming().amount &&
-                         getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().fromUser)).data.coins == get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().fromUser)).data.coins - incoming().amount;
-        allow update: if isSignedIn() &&
+        // All public cheer escrow writes are server-authoritative via wasechat-economy-worker.
+        allow create: if false;
+        allow update: if isAdmin(appId) &&
                          isValidId(cheerId) &&
                          isValidPublicCheer(incoming()) &&
                          incoming().id == existing().id &&
@@ -1616,27 +1391,7 @@ service cloud.firestore {
                          incoming().targetId == existing().targetId &&
                          incoming().amount == existing().amount &&
                          incoming().message == existing().message &&
-                         incoming().createdAt == existing().createdAt && (
-          isAdmin(appId) ||
-          (existing().status == 'pending' &&
-           incoming().status == 'claimed' &&
-           ownsCustomId(appId, existing().toUser) &&
-           'claimedAt' in incoming() &&
-           'claimedByUid' in incoming() &&
-           incoming().claimedByUid == request.auth.uid &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedAt', 'claimedByUid']) &&
-           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().toUser)).data.lastCheerTxId == cheerId &&
-           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().toUser)).data.coins == (!('coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().toUser)).data) ? 0 : get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().toUser)).data.coins) + existing().amount) ||
-          (existing().status == 'pending' &&
-           incoming().status == 'cancelled' &&
-           (existing().fromUid == request.auth.uid || ownsCustomId(appId, existing().fromUser)) &&
-           'claimedAt' in incoming() &&
-           'claimedByUid' in incoming() &&
-           incoming().claimedByUid == request.auth.uid &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedAt', 'claimedByUid']) &&
-           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().fromUser)).data.lastCheerTxId == cheerId &&
-           getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().fromUser)).data.coins == (!('coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().fromUser)).data) ? 0 : get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(existing().fromUser)).data.coins) + existing().amount)
-        );
+                         incoming().createdAt == existing().createdAt;
         allow delete: if isAdmin(appId) && isValidId(cheerId);
       }
 
@@ -1659,19 +1414,8 @@ service cloud.firestore {
         }
         allow get: if isSignedIn() && isValidId(boostId);
         allow list: if isSignedIn() && resource.data.targetType in ['tweet', 'blog'];
-        allow create: if isSignedIn() &&
-                         isValidId(boostId) &&
-                         isValidSpotlightBoost(incoming()) &&
-                         incoming().id == boostId &&
-                         incoming().sponsorUid == request.auth.uid &&
-                         ownsCustomId(appId, incoming().sponsorId) &&
-                         ((incoming().targetType == 'tweet' &&
-                           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/timeline/$(incoming().targetId))) ||
-                          (incoming().targetType == 'blog' &&
-                           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/blogs/$(incoming().targetId)))) &&
-                         'coins' in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().sponsorId)).data &&
-                         get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().sponsorId)).data.coins >= incoming().amount &&
-                         getAfter(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().sponsorId)).data.coins == get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().sponsorId)).data.coins - incoming().amount;
+        // Spotlight boost creation is server-authoritative via wasechat-economy-worker.
+        allow create: if false;
         allow update: if false;
         allow delete: if isSignedIn() && isValidId(boostId) && (
           existing().sponsorUid == request.auth.uid ||
