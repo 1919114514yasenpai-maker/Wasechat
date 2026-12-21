@@ -734,9 +734,9 @@ export function useCreatorEconomy({
       setActiveTweetFrameId(frame.id);
       safeStorage.setItem('wase_tweet_frame', frame.id);
       showToast(`${frame.icon} 「${frame.name}」を獲得＆投稿既定に設定しました！`);
-    } catch (e) {
+    } catch (e: any) {
       console.warn('Buy frame error:', e);
-      showToast('フレームの獲得に失敗しました');
+      showToast(e?.message || 'フレームの獲得に失敗しました');
     } finally {
       endEconomyOp();
     }

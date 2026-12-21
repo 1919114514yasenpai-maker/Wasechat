@@ -54,7 +54,7 @@ const SHOP_COLLECTION_MAP: Record<'sticker' | 'theme' | 'frame', { col: string; 
   frame: { col: 'shop_frames', unlockedField: 'unlockedFrames' },
 };
 
-const DEFAULT_SHOP_FALLBACK: Partial<Record<'sticker' | 'theme', Record<string, Record<string, any>>>> = {
+export const DEFAULT_SHOP_FALLBACK: Record<'sticker' | 'theme' | 'frame', Record<string, Record<string, any>>> = {
   sticker: {
     wase_special: { id: 'wase_special', name: 'ワセ・スペシャル', price: 90, icon: '🎨', items: ['✨', '💎', '👑', '🎉', '🌟', '🍿', '💡', '🔥', '🐾', '🎀', '🎈', '🎵'] },
     gamers: { id: 'gamers', name: 'ゲーマーセット', price: 120, items: ['🎮', '👾', '🕹️', '🏆', '💯', '💥', '⚔️', '🛡️', '⚡', '🤖', '💀', '👽'] },
@@ -67,6 +67,98 @@ const DEFAULT_SHOP_FALLBACK: Partial<Record<'sticker' | 'theme', Record<string, 
     cozy_wood: { id: 'cozy_wood', name: 'ウッド＆モカ', price: 50, icon: '☕', themeConfig: { primary: '#b45309', primaryHover: '#92400e', bgDark: '#1c1917', bgLight: '#fdfbf7', headerDark: '#292524', headerLight: '#fffcf9', textDark: '#f5f5f4', textLight: '#44403c' } },
     sakura: { id: 'sakura', name: 'さくらピンク', price: 80, icon: '🌸', themeConfig: { primary: '#ec4899', primaryHover: '#db2777', bgDark: '#1d121c', bgLight: '#fff7ed', headerDark: '#2a1a27', headerLight: '#fff0f3', textDark: '#fdf2f8', textLight: '#500724' } },
     deep_ocean: { id: 'deep_ocean', name: 'ディープオーシャン', price: 70, icon: '🐳', themeConfig: { primary: '#0ea5e9', primaryHover: '#0284c7', bgDark: '#07111e', bgLight: '#f0f9ff', headerDark: '#0b1e33', headerLight: '#ffffff', textDark: '#f0f9ff', textLight: '#0369a1' } },
+  },
+  frame: {
+    frame_editorial_iris: {
+      id: 'frame_editorial_iris',
+      name: 'エディトリアル・アイリス',
+      price: 0,
+      icon: '🖋️',
+      frameConfig: {
+        accent: '#7c3aed',
+        bgLight: 'linear-gradient(135deg, rgba(124,58,237,0.06) 0%, rgba(255,255,255,0.96) 55%)',
+        bgDark: 'linear-gradient(135deg, rgba(124,58,237,0.16) 0%, rgba(15,23,42,0.92) 60%)',
+        borderLight: 'rgba(124,58,237,0.32)',
+        borderDark: 'rgba(167,139,250,0.42)',
+        badgeLabel: 'Starter',
+        pattern: 'clean',
+      },
+    },
+    frame_amber_journal: {
+      id: 'frame_amber_journal',
+      name: 'アンバー・ジャーナル',
+      price: 45,
+      icon: '📜',
+      frameConfig: {
+        accent: '#d97706',
+        bgLight: 'linear-gradient(135deg, rgba(245,158,11,0.09) 0%, rgba(255,251,235,0.95) 60%)',
+        bgDark: 'linear-gradient(135deg, rgba(217,119,6,0.18) 0%, rgba(28,25,23,0.94) 60%)',
+        borderLight: 'rgba(217,119,6,0.38)',
+        borderDark: 'rgba(251,191,36,0.42)',
+        badgeLabel: 'Journal',
+        pattern: 'warm',
+      },
+    },
+    frame_sakura_foil: {
+      id: 'frame_sakura_foil',
+      name: 'さくらフォイル',
+      price: 60,
+      icon: '🌸',
+      frameConfig: {
+        accent: '#db2777',
+        bgLight: 'linear-gradient(135deg, rgba(244,114,182,0.10) 0%, rgba(255,241,242,0.94) 60%)',
+        bgDark: 'linear-gradient(135deg, rgba(219,39,119,0.18) 0%, rgba(29,18,28,0.94) 60%)',
+        borderLight: 'rgba(236,72,153,0.36)',
+        borderDark: 'rgba(244,114,182,0.45)',
+        badgeLabel: 'Sakura',
+        pattern: 'soft',
+      },
+    },
+    frame_cyber_mint: {
+      id: 'frame_cyber_mint',
+      name: 'サイバー・ミント',
+      price: 80,
+      icon: '💠',
+      frameConfig: {
+        accent: '#059669',
+        bgLight: 'linear-gradient(135deg, rgba(16,185,129,0.09) 0%, rgba(240,253,250,0.95) 65%)',
+        bgDark: 'linear-gradient(135deg, rgba(16,185,129,0.17) 0%, rgba(7,17,30,0.95) 65%)',
+        borderLight: 'rgba(16,185,129,0.42)',
+        borderDark: 'rgba(52,211,153,0.48)',
+        badgeLabel: 'Neon',
+        pattern: 'tech',
+      },
+    },
+    frame_ocean_slate: {
+      id: 'frame_ocean_slate',
+      name: 'ディープ・オーシャン',
+      price: 70,
+      icon: '🌊',
+      frameConfig: {
+        accent: '#0284c7',
+        bgLight: 'linear-gradient(135deg, rgba(14,165,233,0.09) 0%, rgba(240,249,255,0.96) 65%)',
+        bgDark: 'linear-gradient(135deg, rgba(14,165,233,0.18) 0%, rgba(11,30,51,0.95) 65%)',
+        borderLight: 'rgba(14,165,233,0.38)',
+        borderDark: 'rgba(56,189,248,0.45)',
+        badgeLabel: 'Ocean',
+        pattern: 'clean',
+      },
+    },
+    frame_royal_velvet: {
+      id: 'frame_royal_velvet',
+      name: 'ロイヤル・ベルベット',
+      price: 120,
+      icon: '👑',
+      frameConfig: {
+        accent: '#4f46e5',
+        bgLight: 'linear-gradient(135deg, rgba(99,102,241,0.11) 0%, rgba(238,242,255,0.96) 65%)',
+        bgDark: 'linear-gradient(135deg, rgba(99,102,241,0.22) 0%, rgba(15,23,42,0.96) 65%)',
+        borderLight: 'rgba(99,102,241,0.44)',
+        borderDark: 'rgba(129,140,248,0.52)',
+        badgeLabel: 'Royal',
+        pattern: 'double',
+      },
+    },
   },
 };
 
@@ -332,41 +424,107 @@ function isSafeFrameBg(val: unknown): val is string {
   return /^(linear-gradient|radial-gradient)\([a-zA-Z0-9#.,%\s/()+-]+\)$/.test(trimmed) || isSafeCssColor(trimmed);
 }
 
-async function hasRecentUserPost(
+export type RecentPostCheckResult = 'found' | 'not_found' | 'error';
+
+export async function hasRecentUserPost(
   deps: EconomyDeps,
   token: string,
   collectionId: 'timeline' | 'blogs',
   userId: string,
   nowMs: number
-): Promise<boolean> {
+): Promise<RecentPostCheckResult> {
   const parent = `projects/${deps.sa.projectId}/databases/(default)/documents/artifacts/${deps.appId}/public/data`;
   const url = `https://firestore.googleapis.com/v1/${parent}:runQuery`;
   const sinceMs = nowMs - MAX_MISSION_ACTIVITY_AGE_MS;
-  const resp = await fetchWithTimeout(url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      structuredQuery: {
-        from: [{ collectionId }],
-        where: {
-          compositeFilter: {
-            op: 'AND',
-            filters: [
-              { fieldFilter: { field: { fieldPath: 'u' }, op: 'EQUAL', value: { stringValue: userId } } },
-              { fieldFilter: { field: { fieldPath: 'time' }, op: 'GREATER_THAN_OR_EQUAL', value: { integerValue: String(sinceMs) } } },
-            ],
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+  };
+
+  let primaryOk = false;
+  try {
+    // Explicitly order by time DESC to match the composite index (u ASC, time DESC) in firestore.indexes.json
+    const resp = await fetchWithTimeout(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId }],
+          where: {
+            compositeFilter: {
+              op: 'AND',
+              filters: [
+                { fieldFilter: { field: { fieldPath: 'u' }, op: 'EQUAL', value: { stringValue: userId } } },
+                { fieldFilter: { field: { fieldPath: 'time' }, op: 'GREATER_THAN_OR_EQUAL', value: { integerValue: String(sinceMs) } } },
+              ],
+            },
           },
+          orderBy: [{ field: { fieldPath: 'time' }, direction: 'DESCENDING' }],
+          limit: 1,
         },
-        limit: 1,
-      },
-    }),
-  });
-  if (!resp.ok) return false;
-  const rows = (await resp.json().catch(() => [])) as any[];
-  return Array.isArray(rows) && rows.some((r) => Boolean(r?.document));
+      }),
+    });
+    if (resp.ok) {
+      primaryOk = true;
+      const rows = (await resp.json().catch(() => [])) as any[];
+      if (Array.isArray(rows) && rows.some((r) => Boolean(r?.document))) {
+        return 'found';
+      }
+    } else {
+      const errText = (await resp.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 200);
+      console.warn(`[ECONOMY] hasRecentUserPost primary query failed (${collectionId}, ${resp.status}):`, errText);
+    }
+  } catch (err: any) {
+    console.warn(`[ECONOMY] hasRecentUserPost primary query error (${collectionId}):`, err?.message || err);
+  }
+
+  // Fallback query uses only the automatic single-field index on `time` (no composite index required)
+  // and handles mixed numeric/timestamp encodings (`integerValue`, `doubleValue`, `timestampValue`).
+  const fallbackLimit = primaryOk ? 100 : 200;
+  try {
+    const fallbackResp = await fetchWithTimeout(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId }],
+          select: {
+            fields: [{ fieldPath: 'u' }, { fieldPath: 'time' }],
+          },
+          orderBy: [{ field: { fieldPath: 'time' }, direction: 'DESCENDING' }],
+          limit: fallbackLimit,
+        },
+      }),
+    });
+    if (!fallbackResp.ok) {
+      const errText = (await fallbackResp.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 200);
+      console.warn(`[ECONOMY] hasRecentUserPost fallback query failed (${collectionId}, ${fallbackResp.status}):`, errText);
+      return primaryOk ? 'not_found' : 'error';
+    }
+    const rows = (await fallbackResp.json().catch(() => [])) as any[];
+    const docs = Array.isArray(rows) ? rows.filter((r) => Boolean(r?.document)) : [];
+    let oldestTimeMs = Number.POSITIVE_INFINITY;
+    for (const row of docs) {
+      const fields = row.document?.fields || {};
+      const author = decodeFirestoreVal(fields.u);
+      const rawTime = decodeFirestoreVal(fields.time);
+      const timeMs = typeof rawTime === 'number' && Number.isFinite(rawTime) ? rawTime : NaN;
+      if (Number.isFinite(timeMs) && timeMs < oldestTimeMs) {
+        oldestTimeMs = timeMs;
+      }
+      if (author === userId && Number.isFinite(timeMs) && timeMs >= sinceMs) {
+        return 'found';
+      }
+    }
+    // If primary failed and the fallback window did not reach past `sinceMs`, do not falsely claim no post exists.
+    if (!primaryOk && docs.length >= fallbackLimit && oldestTimeMs >= sinceMs) {
+      return 'error';
+    }
+    return 'not_found';
+  } catch (err: any) {
+    console.warn(`[ECONOMY] hasRecentUserPost fallback query error (${collectionId}):`, err?.message || err);
+    return primaryOk ? 'not_found' : 'error';
+  }
 }
 
 function ownsUserDoc(userData: Record<string, any>, uid: string): boolean {
@@ -512,8 +670,16 @@ export async function handleEconomyAction(
     const initialCaller = await resolveCallerUser(deps, token, verified.uid, userId);
     if (!('ok' in initialCaller)) return initialCaller;
     if (spec.activityCol) {
-      const posted = await hasRecentUserPost(deps, token, spec.activityCol, userId, nowMs);
-      if (!posted) {
+      const checkResult = await hasRecentUserPost(deps, token, spec.activityCol, userId, nowMs);
+      if (checkResult === 'error') {
+        return {
+          status: 503,
+          body: {
+            error: '投稿履歴の確認中に一時的なエラーが発生しました。少し時間をおいて再試行してください。',
+          },
+        };
+      }
+      if (checkResult === 'not_found') {
         return {
           status: 400,
           body: {
@@ -600,7 +766,9 @@ export async function handleEconomyAction(
       if (!('ok' in caller)) return caller;
       const { userMeta } = caller;
       const shopMeta = await getDocMeta(deps, token, mapping.col, itemId);
-      const fallbackItem = !shopMeta.exists ? DEFAULT_SHOP_FALLBACK[type as 'sticker' | 'theme']?.[itemId] : undefined;
+      const fallbackItem = !shopMeta.exists
+        ? DEFAULT_SHOP_FALLBACK[type as 'sticker' | 'theme' | 'frame']?.[itemId]
+        : undefined;
       if (!shopMeta.exists && !fallbackItem) {
         return { status: 404, body: { error: 'この商品はショップに未登録のため購入できません。' } };
       }
