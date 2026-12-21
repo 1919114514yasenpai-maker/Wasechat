@@ -5,7 +5,9 @@ import {
   onAuthStateChanged, 
   GoogleAuthProvider, 
   EmailAuthProvider,
-  signInWithPopup, 
+  signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   signInWithEmailAndPassword, 
   createUserWithEmailAndPassword, 
   signInWithCustomToken,
@@ -264,6 +266,19 @@ export const fb = {
         throw closedErr;
       }
       throw err;
+    }
+  },
+  signInGoogleRedirect: async () => {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    return await signInWithRedirect(auth, provider);
+  },
+  getGoogleRedirectResult: async () => {
+    try {
+      return await getRedirectResult(auth);
+    } catch (err) {
+      console.warn('Google redirect result warning:', err);
+      return null;
     }
   },
   linkGoogle: async (user: any) => {

@@ -2043,6 +2043,14 @@ export default function App() {
     let unsub: (() => void) | undefined;
     const initAndAuth = async () => {
       try {
+        // Process Google redirect sign-in result (used when iPad Safari / PWA blocks popups)
+        fb.getGoogleRedirectResult?.().catch(() => null);
+
+        // Wait for IndexedDB/local auth hydration before handling a null auth event
+        if (typeof (fb.auth as any)?.authStateReady === 'function') {
+          await (fb.auth as any).authStateReady().catch(() => {});
+        }
+
         unsub = fb.onAuth(fb.auth, async (user) => {
           if (user) { 
             setCurrentUser(user); 
@@ -2127,15 +2135,26 @@ export default function App() {
           else { 
             setCurrentUser(null);
             setFirebaseStatus("ready");
-            // Avoid calling signInAnonymously automatically for logged-out visitors / crawlers
-            // (prevents unnecessary 401/403 App Check rejections on initial load and Googlebot).
-            // Only attempt anonymous bridge when a cached legacy loginUser session needs it.
-            let hasCachedSession = false;
+            // Never overwrite a Google/Email/linked account session with signInAnonymously()
+            // during transient null auth states (especially on iOS/iPadOS Safari PWA cold launches).
+            let cachedUser: any = null;
             try {
               const rawCached = safeStorage.getItem('wase_login_user');
-              hasCachedSession = Boolean(rawCached && unsealLocalJson(rawCached).valid);
+              if (rawCached) {
+                const res = unsealLocalJson(rawCached);
+                if (res.valid && res.data && typeof res.data === 'object') {
+                  cachedUser = res.data;
+                }
+              }
             } catch {}
-            if (hasCachedSession) {
+            const isLinkedAccount = Boolean(
+              cachedUser &&
+                (cachedUser.authProvider === 'google' ||
+                  cachedUser.authProvider === 'password' ||
+                  cachedUser.authUid ||
+                  (Array.isArray(cachedUser.authUids) && cachedUser.authUids.length > 0))
+            );
+            if (cachedUser && !isLinkedAccount) {
               try {
                 await fb.signAnon(fb.auth);
               } catch (anonErr: any) {

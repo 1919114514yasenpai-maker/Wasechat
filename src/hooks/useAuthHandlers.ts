@@ -173,6 +173,11 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
         msg.includes('_open') ||
         msg.includes('_assert')
       ) {
+        try {
+          p.showToast('ポップアップがブロックされたため、リダイレクト認証に切り替えます...');
+          await fb.signInGoogleRedirect();
+          return;
+        } catch {}
         p.setUiError(
           'ブラウザのポップアップがブロックされました。ポップアップを許可するか、隣の「メールアドレス認証」タブをご利用ください。'
         );
@@ -656,32 +661,46 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
     try {
       let user: any;
       const currentAuthUser = fb.auth.currentUser;
-      const previousIdToken =
-        currentAuthUser && !currentAuthUser.isAnonymous
-          ? await currentAuthUser.getIdToken().catch(() => '')
-          : '';
+      const isAlreadyLinkedAccount = Boolean(
+        p.loginUser.authProvider === 'google' ||
+          p.loginUser.authUid ||
+          (Array.isArray(p.loginUser.authUids) && p.loginUser.authUids.length > 0)
+      );
       const hasGoogleProvider = Boolean(currentAuthUser?.providerData?.some((pr: any) => pr.providerId === 'google.com'));
+      let previousIdToken = '';
 
-      if (currentAuthUser && !hasGoogleProvider) {
-        try {
-          const linkCred = await fb.linkGoogle(currentAuthUser);
-          user = linkCred.user;
-        } catch (linkErr: any) {
-          if (
-            linkErr.code === 'auth/credential-already-in-use' ||
-            linkErr.code === 'auth/email-already-in-use' ||
-            linkErr.code === 'auth/requires-recent-login' ||
-            linkErr.message?.includes('already-in-use')
-          ) {
-            const cred = await fb.signInGoogle();
-            user = cred.user;
-          } else {
-            throw linkErr;
-          }
-        }
-      } else {
+      // Re-authenticating an already-linked account (or anonymous guest fallback on iPad PWA):
+      // call signInGoogle() directly BEFORE any await so Safari preserves the user-gesture token.
+      if (isAlreadyLinkedAccount && (!currentAuthUser || currentAuthUser.isAnonymous || hasGoogleProvider)) {
         const cred = await fb.signInGoogle();
         user = cred.user;
+      } else {
+        previousIdToken =
+          currentAuthUser && !currentAuthUser.isAnonymous
+            ? await currentAuthUser.getIdToken().catch(() => '')
+            : '';
+
+        if (currentAuthUser && !hasGoogleProvider) {
+          try {
+            const linkCred = await fb.linkGoogle(currentAuthUser);
+            user = linkCred.user;
+          } catch (linkErr: any) {
+            if (
+              linkErr.code === 'auth/credential-already-in-use' ||
+              linkErr.code === 'auth/email-already-in-use' ||
+              linkErr.code === 'auth/requires-recent-login' ||
+              linkErr.message?.includes('already-in-use')
+            ) {
+              const cred = await fb.signInGoogle();
+              user = cred.user;
+            } else {
+              throw linkErr;
+            }
+          }
+        } else {
+          const cred = await fb.signInGoogle();
+          user = cred.user;
+        }
       }
 
       p.setCurrentUser(user);
@@ -768,6 +787,11 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
         msg.includes('_open') ||
         msg.includes('_assert')
       ) {
+        try {
+          p.showToast('ポップアップがブロックされたため、リダイレクト認証に切り替えます...');
+          await fb.signInGoogleRedirect();
+          return;
+        } catch {}
         friendly =
           '⚠️ ポップアップがブロックされました。ブラウザの設定でポップアップを許可するか、メールアドレス認証をご利用ください。';
       } else if (err.code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
