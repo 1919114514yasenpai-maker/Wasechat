@@ -1,5 +1,3 @@
-// Zero-dependency + Post-Quantum FIDO2 / WebAuthn server verification helper
-// Compatible with both Node 20+ (server.ts) and Cloudflare Workers.
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 
 const ML_DSA_65_PK_BYTES = 1952;
@@ -163,7 +161,6 @@ export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
-// Convert ASN.1 DER ECDSA signature from WebAuthn authenticator to IEEE P1363 raw (r || s)
 export function derEcdsaToP1363(der: Uint8Array, coordinateSize = 32): Uint8Array {
   if (der.length < 8 || der[0] !== 0x30) {
     throw new Error('不正なECDSA署名形式です');
@@ -242,11 +239,9 @@ export function parseAuthData(authData: Uint8Array): {
   };
 }
 
-// Minimal CBOR map decoder for WebAuthn attestationObject -> authData extraction
 export function extractAuthDataFromAttestation(attestationObjectB64: string): Uint8Array | null {
   try {
     const bytes = base64UrlToBytes(attestationObjectB64);
-    // Look for "authData" ASCII key (68 61 75 74 68 44 61 74 61 -> preceded by 0x68 'h' length 8)
     const target = [0x68, 0x61, 0x75, 0x74, 0x68, 0x44, 0x61, 0x74, 0x61];
     for (let i = 0; i <= bytes.length - target.length - 3; i++) {
       let match = true;
@@ -260,7 +255,7 @@ export function extractAuthDataFromAttestation(attestationObjectB64: string): Ui
       const pos = i + target.length;
       const major = bytes[pos] >> 5;
       const info = bytes[pos] & 0x1f;
-      if (major !== 2) continue; // byte string
+      if (major !== 2) continue;
       let len = 0;
       let dataStart = pos + 1;
       if (info < 24) {
@@ -363,7 +358,6 @@ export async function verifyWebAuthnAssertionSignature(params: {
   const sigBytes = base64UrlToBytes(signatureB64);
 
   if (algorithm === -7) {
-    // ES256 (ECDSA P-256 + SHA-256)
     const key = await crypto.subtle.importKey(
       'spki',
       spkiBytes as BufferSource,
@@ -381,7 +375,6 @@ export async function verifyWebAuthnAssertionSignature(params: {
   }
 
   if (algorithm === -257) {
-    // RS256 (RSASSA-PKCS1-v1_5 + SHA-256)
     const key = await crypto.subtle.importKey(
       'spki',
       spkiBytes as BufferSource,
@@ -810,7 +803,7 @@ export async function createFirebaseCustomToken(params: {
       sub: sa.clientEmail,
       aud: 'https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit',
       iat,
-      exp: iat + 300, // 5-minute short-lived Custom Token
+      exp: iat + 300,
       uid,
       ...(claims ? { claims } : {})
     },

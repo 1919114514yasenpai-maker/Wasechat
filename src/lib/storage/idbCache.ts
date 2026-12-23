@@ -1,4 +1,3 @@
-// IndexedDB persistence cache wrapper with localStorage fallback
 const DB_NAME = 'wasechat_idb_cache';
 const STORE_NAME = 'keyval';
 const DB_VERSION = 1;

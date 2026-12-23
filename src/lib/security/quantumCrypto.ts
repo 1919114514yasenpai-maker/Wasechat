@@ -1,9 +1,3 @@
-// Post-Quantum & Defense-in-Depth Cryptography Module for Wasechat
-// Standards:
-// - NIST FIPS 204: ML-DSA-65 (192-bit Post-Quantum Digital Signatures)
-// - NIST FIPS 203 + X25519 Hybrid: ML-KEM-768 + X25519 (Harvest-Now-Decrypt-Later resistant)
-// - NIST FIPS 202: SHA3-512 (256-bit Post-Quantum Grover resistance, 4096-round stretched hashing)
-// - AES-256-GCM (256-bit symmetric encryption = 128-bit PQ security)
 
 import { sha3_512 } from '@noble/hashes/sha3.js';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
@@ -54,11 +48,6 @@ export function generateSecureId(prefix: string): string {
   return `${prefix}_${Date.now()}_${rand}`;
 }
 
-// ---------------------------------------------------------------------------
-// 1. Quantum-Resistant Stretched Password & Secret Hashing (SHA3-512 x 4096)
-// Output: 128 hex characters (512-bit -> 256-bit Post-Quantum security)
-// Fits directly inside Firestore rule limit (64..128 chars)
-// ---------------------------------------------------------------------------
 export function pqHashSecret(input: string, domain = 'wasechat_pqc_v3'): string {
   if (!input) return '';
   const enc = new TextEncoder();
@@ -133,10 +122,6 @@ export function constantTimeStringEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-// ---------------------------------------------------------------------------
-// 2. Anti-Tampering Session Seal (SHA3-512 Keyed MAC for localStorage)
-// Prevents DevTools tampering of `wase_login_user` (isAdmin/role/coins/id)
-// ---------------------------------------------------------------------------
 function getOrCreateDeviceSealKey(): Uint8Array {
   try {
     const existing = safeStorage.getItem(DEVICE_SEAL_KEY);
@@ -178,17 +163,12 @@ export function unsealLocalJson<T = any>(raw: string | null): { valid: boolean; 
       }
       return { valid: true, data: parsed.d as T, tampered: false };
     }
-    // Reject unsealed or unsigned JSON to prevent DevTools privilege/identity forgery
     return { valid: false, data: null, tampered: true };
   } catch {
     return { valid: false, data: null, tampered: true };
   }
 }
 
-// ---------------------------------------------------------------------------
-// 3. NIST FIPS 204 ML-DSA-65 Device Keypair & AES-256-GCM Encrypted Vault
-// Used for Hybrid Post-Quantum Passkeys (WebAuthn FIDO2 + ML-DSA-65)
-// ---------------------------------------------------------------------------
 async function getVaultAesKey(): Promise<CryptoKey> {
   const sealKey = getOrCreateDeviceSealKey();
   const keyMaterial = sha3_512(new Uint8Array([...sealKey, ...new TextEncoder().encode('wase_pq_vault_aes256')])).slice(0, 32);
@@ -207,7 +187,6 @@ export async function generateAndStorePqPasskeyIdentity(credentialId: string): P
   const ciphertext = new Uint8Array(
     await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad as BufferSource }, aesKey, secretKey as BufferSource)
   );
-  // Zero out raw secretKey in memory
   secretKey.fill(0);
 
   safeStorage.setItem(
@@ -258,10 +237,6 @@ export function hasLocalPqPasskeyIdentity(credentialId: string): boolean {
   return Boolean(safeStorage.getItem(`${PQ_PASSKEY_VAULT_PREFIX}${credentialId}`));
 }
 
-// ---------------------------------------------------------------------------
-// 4. Hybrid Post-Quantum KEM (ML-KEM-768 + X25519) + AES-256-GCM Envelope
-// Harvest-Now-Decrypt-Later resistant encryption for local/E2EE secrets
-// ---------------------------------------------------------------------------
 export async function getOrCreateHybridKemKeypair(): Promise<{ publicKey: string; algorithm: 'ML-KEM-768+X25519' }> {
   const existing = safeStorage.getItem(HYBRID_KEM_KEY);
   if (existing) {
@@ -348,12 +323,8 @@ export async function pqHybridDecrypt(envelopeJson: string): Promise<string> {
   }
 }
 
-// ---------------------------------------------------------------------------
-// 5. XSS, URL Spoofing & Safe Media Validation Helpers
-// ---------------------------------------------------------------------------
 export function sanitizeMessageText(text: unknown): string {
   if (typeof text !== 'string') return '';
-  // Strip dangerous BiDi override chars (RLO/LRO spoofing) & null bytes
   return text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g, '');
 }
 
@@ -376,11 +347,9 @@ export function sanitizeImageSrc(src: unknown): string | null {
   if (typeof src !== 'string') return null;
   const cleaned = src.trim();
   if (!cleaned) return null;
-  // Allow safe local relative assets
   if (cleaned.startsWith('/') && !cleaned.startsWith('//')) {
     return cleaned;
   }
-  // Strictly allow raster data URIs only — explicitly blocks data:image/svg+xml XSS!
   if (/^data:image\/(png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(cleaned)) {
     return cleaned;
   }

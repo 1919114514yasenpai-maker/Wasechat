@@ -67,7 +67,6 @@ export const AccountBanners: React.FC<AccountBannersProps> = ({
         </div>
       )}
 
-      {/* Firebase Auth UID未一致 / ゲスト状態での再認証バナー */}
       {loginUser &&
         isDbReady &&
         !hasActiveFirebaseOwnership &&
@@ -100,7 +99,6 @@ export const AccountBanners: React.FC<AccountBannersProps> = ({
           </div>
         )}
 
-      {/* 管理者によるプロフィール画像初期化の通知バナー */}
       {showAvatarResetBanner && (
         <div className="bg-amber-500/15 border-b border-amber-500/40 px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 shrink-0 z-40 animate-fadeIn">
           <div className="flex items-start gap-2 min-w-0">
@@ -123,7 +121,6 @@ export const AccountBanners: React.FC<AccountBannersProps> = ({
         </div>
       )}
 
-      {/* 旧バージョン自動同期E2EE鍵の検出・セキュリティ強化案内バナー */}
       {loginUser?.id && e2eeAutoSyncStatus === 'legacy_auto_detected' && (
         <div className="bg-rose-500/15 border-b border-rose-500/40 px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 shrink-0 z-40 animate-fadeIn">
           <div className="flex items-start gap-2 min-w-0">
@@ -157,7 +154,6 @@ export const AccountBanners: React.FC<AccountBannersProps> = ({
         </div>
       )}
 
-      {/* 未連携アカウントに対する引き継ぎ・保護バナー */}
       {loginUser && (!loginUser.authProvider || loginUser.authProvider === 'anonymous') && !isLinkPromptDismissed && (
         <div className="bg-gradient-to-r from-purple-900/90 via-indigo-900/90 to-purple-950/90 text-white px-4 py-2 text-xs flex items-center justify-between shadow border-b border-purple-500/30 shrink-0 z-40 animate-fadeIn">
           <div className="flex items-center gap-2 min-w-0 pr-2">

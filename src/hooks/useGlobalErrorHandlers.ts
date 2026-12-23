@@ -1,9 +1,5 @@
 import { useEffect, useState } from 'react';
 
-/**
- * Captures uncaught runtime errors and promise rejections while suppressing
- * benign browser, extension, storage quota, and background App Check noise.
- */
 export function useGlobalErrorHandlers() {
   const [globalError, setGlobalError] = useState('');
 
@@ -31,8 +27,6 @@ export function useGlobalErrorHandlers() {
     };
 
     const errorListener = (e: Event) => {
-      // Resource load failures (<img onerror>, blocked <script>, <link>, <video>)
-      // dispatch plain Events in capture phase with target !== window and must not crash the app.
       if (!(e instanceof ErrorEvent) || (e.target && e.target !== window)) {
         return;
       }

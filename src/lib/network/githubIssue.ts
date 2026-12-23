@@ -132,7 +132,6 @@ export async function submitGithubBugIssue(
         error: typeof data?.error === 'string' ? data.error : `GitHub Issueの作成に失敗しました (HTTP ${resp.status})`,
       };
 
-      // Retry next endpoint only on local/server unavailability, not on 400/401/403/429 validation/auth errors
       if (hasNext && (resp.status === 404 || resp.status >= 500)) {
         continue;
       }

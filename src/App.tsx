@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef, useMemo, useCallback, Suspense } fr
 import { fb, getAppCheckToken } from './firebase/firebase';
 import { getAppVersionLabel } from './lib/constants/appVersion';
 import Icon from './components/common/Icon';
+import AppDialogHost from './components/common/AppDialogHost';
+import { confirmDialog } from './lib/ui/appDialog';
 import { safeStorage, initIdbCacheRestore } from './lib/storage/storage';
 import { isSlowConnectionInfo } from './lib/network/speedGate';
 import { appId, getColRef, getDocRef, sanitizePublicUserRecord, stripSensitiveUserFields } from './lib/firebase/refs';
@@ -230,6 +232,7 @@ export default function App() {
   const [firebaseStatus, setFirebaseStatus] = useState("connecting");
   const [firebaseError, setFirebaseError] = useState("");
   const [currentUser, setCurrentUser] = useState<any>(null);
+  const [authStateSettled, setAuthStateSettled] = useState(false);
   
   const [loginUser, setLoginUser] = useState<any>(() => {
     try {
@@ -270,7 +273,6 @@ export default function App() {
     }
   }, [room]);
 
-  // 未読メッセージ管理 (ルームIDごとの最終閲覧タイムスタンプ)
   const [roomLastRead, setRoomLastRead] = useState<Record<string, number>>(() => {
     try {
       const raw = safeStorage.getItem('wase_room_last_read');
@@ -280,7 +282,6 @@ export default function App() {
     }
   });
 
-  // LINE風・個人ブロックリスト（自分の画面のみ相手の投稿・メッセージ・通知を非表示にする）
   const [blockedUsers, setBlockedUsers] = useState<BlockedUsersMap>({});
   const blockedUsersRef = useRef<BlockedUsersMap>({});
   const lastLocalBlockMutationAtRef = useRef<number>(0);
@@ -314,7 +315,6 @@ export default function App() {
     }
   }, [loginUser?.id, loginUser?.blockedUsers, loginUser?.updatedAt]);
 
-  // パスキー (WebAuthn + ML-DSA-65 ハイブリッド) & 耐量子KEM状態
   const [isPasskeyAvail, setIsPasskeyAvail] = useState(false);
   const [savedPasskeys, setSavedPasskeys] = useState<PasskeyInfo[]>(() => getLocalPasskeys());
   const [passkeyAttachmentMode, setPasskeyAttachmentMode] = useState<PasskeyAttachmentMode>('all');
@@ -326,7 +326,6 @@ export default function App() {
   }, []);
 
 
-  // ログインユーザーセッションおよびテーマ設定の耐量子改ざん検知シール付き同期
   useEffect(() => {
     if (loginUser) {
       try {
@@ -355,7 +354,6 @@ export default function App() {
         safeStorage.removeItem('wasechat_custom_theme');
       }
     } else if (!loginUser && activeCustomTheme) {
-      // ログアウト状態でも着せ替えを初期化する
       setActiveCustomTheme(null);
       safeStorage.removeItem('wasechat_custom_theme');
     }
@@ -403,7 +401,6 @@ export default function App() {
       const u = safeStorage.getItem('wase_db_users'); 
       const p = u ? JSON.parse(u) : {}; 
       if (p && typeof p === 'object') {
-        // 🚨 SECURITY: Cleanup sensitive fields from legacy local storage cache
         Object.keys(p).forEach(k => {
           if (p[k]) {
             delete p[k].pass;
@@ -622,10 +619,8 @@ export default function App() {
     }
   };
   
-  // Google / Email / Passkey 認証 & 引き継ぎ用 State
   const [authTab, setAuthTab] = useState<'google' | 'email' | 'passkey'>('google');
 
-  // パスキータブを開いている未ログイン時のみ耐量子KEM鍵を先行準備（通常起動時は負荷軽減のため読込後の速度判定後に実施）
   useEffect(() => {
     if (loginUser || hybridKemReady || authTab !== 'passkey') return;
     const timer = setTimeout(() => {
@@ -645,7 +640,6 @@ export default function App() {
   const [transferMode, setTransferMode] = useState<'link' | 'create'>('link');
   const [isLinkPromptDismissed, setIsLinkPromptDismissed] = useState(false);
   
-  // 従来IDログイン専用引き継ぎ強制モーダル用 State
   const [isEnforcedLegacyLinkModalOpen, setIsEnforcedLegacyLinkModalOpen] = useState(false);
   const [legacyLinkTab, setLegacyLinkTab] = useState<'google' | 'email'>('google');
   const [legacyEmailInput, setLegacyEmailInput] = useState('');
@@ -655,7 +649,6 @@ export default function App() {
   const [settingsLinkError, setSettingsLinkError] = useState('');
   const [settingsLinkSuccess, setSettingsLinkSuccess] = useState('');
   
-  // Cookie 機能 & 同意用 State
   const [isCookieConsentAccepted, setIsCookieConsentAccepted] = useState<boolean>(() => safeStorage.getItem('wase_cookie_consent') === 'accepted');
   const [isCookieModalOpen, setIsCookieModalOpen] = useState(false);
   
@@ -989,7 +982,6 @@ export default function App() {
     return true;
   };
 
-  // ページフォーカス・権限イベント・設定画面表示時に通知権限をチェックする（1秒ポーリング廃止）
   useEffect(() => {
     if (typeof window === 'undefined' || !('Notification' in window)) return;
     const updatePermission = () => {
@@ -1020,7 +1012,6 @@ export default function App() {
     }
   }, [isSettingsOpen, room]);
 
-  // 画面リサイズ時にモバイル用サイドバーを安全に閉じる
   const [windowWidth, setWindowWidth] = useState(typeof window !== 'undefined' ? window.innerWidth : 1024);
   const [deletedDocIds, setDeletedDocIds] = useState<string[]>(() => { try { const s = safeStorage.getItem('wase_deleted_docs'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr : []; } catch(e) { return []; } });
   const deletedDocIdSet = useMemo(() => new Set<string>(deletedDocIds), [deletedDocIds]);
@@ -1053,22 +1044,60 @@ export default function App() {
 
   const handleShareApp = async () => {
     const handleSuccess = async () => {
+      if (!loginUser || !hasActiveFirebaseOwnership) return;
       const today = new Date().toDateString();
-      const lastShareDate = safeStorage.getItem('wase_last_share_date');
-      if (today !== lastShareDate) {
-        safeStorage.setItem('wase_last_share_date', today);
-        if (loginUser) {
-          const newCoins = (loginUser.coins || 0) + 100;
-          try {
-            await fb.upd(getDocRef('users', loginUser.id), { coins: newCoins });
-            setLoginUser({ ...loginUser, coins: newCoins });
-            showToast('シェアありがとうございます！ボーナス100コインが付与されました！🎉');
-          } catch(e) {
-            console.warn(e);
-          }
-        }
-      } else {
+      const lastShareDate = safeStorage.getItem(`wase_last_share_date_${loginUser.id}`);
+      if (today === lastShareDate || loginUser.lastShareBonusTime === today) {
         showToast('シェアありがとうございます！ (コイン獲得は1日1回までになります)');
+        return;
+      }
+      try {
+        const res = await callEconomyApi('bonus/share', { userId: loginUser.id });
+        safeStorage.setItem(`wase_last_share_date_${loginUser.id}`, res.lastShareBonusTime || today);
+        if (typeof res?.coins === 'number' && Number.isFinite(res.coins)) {
+          const nextCoins = res.coins;
+          const nextShareDate = res.lastShareBonusTime || today;
+          setLoginUser((prev: any) => {
+            if (!prev) return prev;
+            const nextUser = {
+              ...prev,
+              coins: nextCoins,
+              lastShareBonusTime: nextShareDate,
+            };
+            try {
+              safeStorage.setItem('wase_login_user', sealLocalJson(nextUser));
+              const s = safeStorage.getItem('wase_db_users');
+              if (s) {
+                const dict = JSON.parse(s);
+                dict[nextUser.id] = sanitizePublicUserRecord(nextUser);
+                persistUsersLight(dict, safeStorage);
+              }
+            } catch {}
+            return nextUser;
+          });
+          setDbUsers((prev: any) =>
+            prev?.[loginUser.id]
+              ? {
+                  ...prev,
+                  [loginUser.id]: {
+                    ...prev[loginUser.id],
+                    coins: nextCoins,
+                    lastShareBonusTime: nextShareDate,
+                  },
+                }
+              : prev
+          );
+        }
+        const reward = typeof res?.reward === 'number' ? res.reward : 100;
+        showToast(`シェアありがとうございます！ボーナス${reward}コインが付与されました！🎉`);
+      } catch (err: any) {
+        if (err?.status === 429) {
+          safeStorage.setItem(`wase_last_share_date_${loginUser.id}`, today);
+          showToast('シェアありがとうございます！ (コイン獲得は1日1回までになります)');
+        } else {
+          console.warn('[ShareBonus] backend claim failed:', err);
+          showToast(err?.message || 'シェアボーナスの受け取りに失敗しました');
+        }
       }
     };
 
@@ -1080,13 +1109,15 @@ export default function App() {
           url: window.location.href,
         });
         await handleSuccess();
-      } catch (err) {
-        // user cancelled
-      }
+      } catch {}
     } else {
-      navigator.clipboard.writeText(window.location.href);
-      showToast('URLをコピーしました！どこかへ貼り付けてシェアしましょう！');
-      await handleSuccess();
+      try {
+        await navigator.clipboard.writeText(window.location.href);
+        showToast('URLをコピーしました！どこかへ貼り付けてシェアしましょう！');
+        await handleSuccess();
+      } catch {
+        showToast('URLのコピーに失敗しました');
+      }
     }
   };
 
@@ -1126,7 +1157,6 @@ export default function App() {
     }
   }, [dbUsers]);
 
-  // Open Friend QR confirmation automatically when opened via ?addFriendToken=<token>
   useEffect(() => {
     if (pendingQrToken && loginUser?.id && isDbReady && !isEnforcedLegacyLinkModalOpen) {
       setFriendQrTab('scan');
@@ -1134,7 +1164,6 @@ export default function App() {
     }
   }, [pendingQrToken, loginUser?.id, isDbReady, isEnforcedLegacyLinkModalOpen]);
 
-  // Load current secretQuestion status when Settings opens
   useEffect(() => {
     if (!isSettingsOpen || !loginUser?.id || !isDbReady || !hasActiveFirebaseOwnership) return;
     let cancelled = false;
@@ -1148,7 +1177,6 @@ export default function App() {
     return () => { cancelled = true; };
   }, [isSettingsOpen, loginUser?.id, isDbReady, hasActiveFirebaseOwnership]);
 
-  // Verify explicit UID-based admin authority strictly from /admins/{uid}
   useEffect(() => {
     if (!isDbReady || !currentFbUid) {
       setHasAdminUidDoc(false);
@@ -1168,7 +1196,6 @@ export default function App() {
     };
   }, [isDbReady, currentFbUid]);
 
-  // Server-assisted admin UID bootstrap if session UID/verified email is server-allowlisted
   useEffect(() => {
     if (!isDbReady || !currentFbUid || hasAdminUidDoc || isCurrentFbAnon) return;
     if (adminSyncAttemptedUidRef.current === currentFbUid) return;
@@ -1193,7 +1220,6 @@ export default function App() {
     };
   }, [isDbReady, currentFbUid, hasAdminUidDoc, isCurrentFbAnon, loginUser?.id]);
 
-  // Subscribe to /admins list when verified admin
   useEffect(() => {
     if (!isDbReady || !isAdmin) {
       setAdminRecords([]);
@@ -1232,9 +1258,8 @@ export default function App() {
   useEffect(() => {
     if (loginUser && hasActiveFirebaseOwnership) {
       const updatePresence = () => fb.upd(getDocRef('users', loginUser.id), { lastActive: Date.now() }).catch(()=>{});
-      // 起動直後の書き込みRPCとsnapshotエコーを避けるため初回更新を3.5秒遅延
       const bootTimer = setTimeout(updatePresence, 3500);
-      const interval = setInterval(updatePresence, 3 * 60 * 1000); // 3 minutes
+      const interval = setInterval(updatePresence, 3 * 60 * 1000);
       return () => {
         clearTimeout(bootTimer);
         clearInterval(interval);
@@ -1250,7 +1275,6 @@ export default function App() {
     dbUsersRef.current = dbUsers;
   }, [dbUsers]);
 
-  // ログインアカウント切替時にローカルキャッシュと Firestore users_private.lastReadTimes を単調増加マージして同期
   useEffect(() => {
     const uid = loginUser?.id || '';
     if (!uid) {
@@ -1381,7 +1405,6 @@ export default function App() {
     };
   }, [room, loginUser?.id, hasActiveFirebaseOwnership, latestActiveRoomMsgTime, persistRoomLastReadToDb]);
 
-  // 各メッセージドキュメントの readBy マップへ既読ユーザーと時刻を記録
   useEffect(() => {
     if (!loginUser?.id || !hasActiveFirebaseOwnership || !isSyncableChatRoom(room)) {
       return;
@@ -1743,7 +1766,6 @@ export default function App() {
     prevInboxIdsRef,
   });
 
-  // 通知タップ時（Service Worker経由・URLクエリ ?room=...）や招待リンク（?inviteRoom=pri_...）に対象チャットへ直接移動・自動入室
   const pendingInviteRoomRef = useRef<string>('');
   useEffect(() => {
     if (!loginUser?.id || typeof window === 'undefined') return;
@@ -1787,7 +1809,6 @@ export default function App() {
     return () => navigator.serviceWorker.removeEventListener('message', handleSwMessage);
   }, []);
 
-  // 参加中プライベートルームをFirestoreのroomsと同期（PWA/別端末対策）
   useEffect(() => {
     if (!loginUser?.id || !Array.isArray(allRoomsList) || allRoomsList.length === 0) return;
     const myUid = fb.auth.currentUser?.uid || currentUser?.uid || '';
@@ -1812,7 +1833,6 @@ export default function App() {
     });
   }, [allRoomsList, loginUser?.id, currentUser?.uid, leftPrivateRooms]);
 
-  // ルームごとの通知ミュート状態（Firestoreの users/{id}.mutedRooms とローカルキャッシュを同期）
   useEffect(() => {
     if (!loginUser?.id) {
       setLocalMutedRooms({});
@@ -1841,7 +1861,6 @@ export default function App() {
     return localMutedRooms;
   }, [loginUser?.id, dbUsers, localMutedRooms]);
 
-  // 一時ミュートの期限切れをUIに自動反映するタイマー
   useEffect(() => {
     const hasTimedMute = Object.values(effectiveMutedRooms || {}).some(
       (v) => typeof v === 'number' && v > 0
@@ -1869,8 +1888,12 @@ export default function App() {
           ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], mutedRooms: nextMuted } }
           : prev
       );
-      if (isDbReady) {
-        await fb.upd(getDocRef('users', loginUser.id), { mutedRooms: nextMuted });
+      if (isDbReady && hasActiveFirebaseOwnership) {
+        await fb.setDoc(
+          getDocRef('users_private', loginUser.id),
+          { id: loginUser.id, mutedRooms: nextMuted, updatedAt: now },
+          { merge: true }
+        );
       }
       const label = formatMuteRemainingLabel(nextMuted[targetRoomId], now);
       showToast(`🔕 通知をミュートしました（${label}）`);
@@ -1897,8 +1920,12 @@ export default function App() {
           ? { ...prev, [loginUser.id]: { ...prev[loginUser.id], mutedRooms: nextMuted } }
           : prev
       );
-      if (isDbReady) {
-        await fb.upd(getDocRef('users', loginUser.id), { mutedRooms: nextMuted });
+      if (isDbReady && hasActiveFirebaseOwnership) {
+        await fb.setDoc(
+          getDocRef('users_private', loginUser.id),
+          { id: loginUser.id, mutedRooms: nextMuted, updatedAt: now },
+          { merge: true }
+        );
       }
       showToast('🔔 通知ミュートを解除しました');
     } catch (e) {
@@ -1909,7 +1936,6 @@ export default function App() {
     }
   };
 
-  // LINE風：チャットの非表示・削除（自分側のみ・相手に一切影響なし）のローカル永続化
   useEffect(() => {
     if (!loginUser?.id) {
       setHiddenRooms({});
@@ -1944,7 +1970,6 @@ export default function App() {
     }
   };
 
-  // 非表示後に新着メッセージが届けばLINE同様に自動で一覧に再表示する（単一パスで事前計算）
   const hiddenRoomSet = useMemo(() => {
     const set = new Set<string>();
     const hiddenKeys = Object.keys(hiddenRooms);
@@ -2042,9 +2067,7 @@ export default function App() {
       const isFreshMessage = typeof m.time === 'number' && m.time > appStartTimeRef.current - 5000;
       if (!isFreshMessage) return;
 
-      // ミュート中のルームは通知を抑止する
       if (isRoomMutedForUser(effectiveMutedRooms, m.roomId)) return;
-      // ブロック中の相手からのメッセージ・DMは通知を抑止する
       if (!m.isAnonymous && isUserBlocked(blockedUsersRef.current, m.u, loginUser.id)) return;
       const dmPeerForNotif =
         typeof m.roomId === 'string' && m.roomId.startsWith('dm_')
@@ -2097,7 +2120,6 @@ export default function App() {
             typeof document !== 'undefined' &&
             document.visibilityState === 'visible';
 
-          // アプリを開いている間（フォアグラウンド表示中）は通知バナー・OS通知を出さない
           if (!isAppVisible && !hasActiveWebPushSubRef.current) {
             const osTitle = isDM
               ? `💬 ${senderDisplay} (DM)`
@@ -2113,7 +2135,6 @@ export default function App() {
     prevMessagesRef.current = allMessages;
   }, [allMessages, loginUser?.id, joinedPrivateRooms, allRoomsList, dbUsers, allFriends, effectiveMutedRooms, room]);
 
-  // 現在の部屋を閲覧したときに未読状態をクリア（既読タイムスタンプ更新）
   useEffect(() => {
     if (!room || !loginUser?.id || !isSyncableChatRoom(room)) return;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -2142,22 +2163,20 @@ export default function App() {
     let unsub: (() => void) | undefined;
     const initAndAuth = async () => {
       try {
-        // Process Google redirect sign-in result (used when iPad Safari / PWA blocks popups)
         fb.getGoogleRedirectResult?.().catch(() => null);
 
-        // Wait for IndexedDB/local auth hydration before handling a null auth event
         if (typeof (fb.auth as any)?.authStateReady === 'function') {
           await (fb.auth as any).authStateReady().catch(() => {});
         }
 
         unsub = fb.onAuth(fb.auth, async (user) => {
+          setAuthStateSettled(true);
           if (user) { 
             setCurrentUser(user); 
             setFirebaseStatus("ready"); 
             setIsDbReady(true); 
             console.log(`Wasechat ${getAppVersionLabel()} - PWA Ready`);
 
-            // Googleまたはメール認証ユーザーの場合、プロファイルを自動復元
             if (!user.isAnonymous) {
               try {
                 let uSnap = await fb.getDocs(fb.query(getColRef('users'), fb.where('authUid', '==', user.uid)));
@@ -2234,8 +2253,6 @@ export default function App() {
           else { 
             setCurrentUser(null);
             setFirebaseStatus("ready");
-            // Never overwrite a Google/Email/linked account session with signInAnonymously()
-            // during transient null auth states (especially on iOS/iPadOS Safari PWA cold launches).
             let cachedUser: any = null;
             try {
               const rawCached = safeStorage.getItem('wase_login_user');
@@ -2250,6 +2267,7 @@ export default function App() {
               cachedUser &&
                 (cachedUser.authProvider === 'google' ||
                   cachedUser.authProvider === 'password' ||
+                  cachedUser.authProvider === 'passkey' ||
                   cachedUser.authUid ||
                   (Array.isArray(cachedUser.authUids) && cachedUser.authUids.length > 0))
             );
@@ -2266,7 +2284,6 @@ export default function App() {
     };
     initAndAuth();
 
-    // Prevent context menu (right click / mobile long press menu) on all image elements
     const handleContextMenu = (e: MouseEvent) => {
       const target = e.target as HTMLElement;
       if (target && target.tagName === 'IMG') {
@@ -2281,10 +2298,16 @@ export default function App() {
     };
   }, []);
 
-  // Passkey や既存ログインセッションがあるにもかかわらず Firebase Auth が未接続のままになると
-  // isDbReady が false のまま停止しチャットが読み込まれないため、匿名セッションで自動接続する
   useEffect(() => {
-    if (!loginUser?.id || currentUser || fb.auth.currentUser) return;
+    if (!authStateSettled || !loginUser?.id || currentUser || fb.auth.currentUser) return;
+    const isLinkedAccount = Boolean(
+      loginUser.authProvider === 'google' ||
+        loginUser.authProvider === 'password' ||
+        loginUser.authProvider === 'passkey' ||
+        loginUser.authUid ||
+        (Array.isArray(loginUser.authUids) && loginUser.authUids.length > 0)
+    );
+    if (isLinkedAccount) return;
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       if (cancelled || fb.auth.currentUser) return;
@@ -2293,12 +2316,12 @@ export default function App() {
       } catch (anonErr: any) {
         console.warn("Session Firebase auth bridge failed:", anonErr?.code || anonErr?.message || anonErr);
       }
-    }, 250);
+    }, 500);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [loginUser?.id, currentUser]);
+  }, [authStateSettled, loginUser, currentUser]);
 
   useEffect(() => {
     if (isSettingsOpen) {
@@ -3012,7 +3035,7 @@ export default function App() {
       showToast("ブログの削除は投稿者本人または管理者のみ実行できます");
       return;
     }
-    if (!confirm("本当にこのブログをFirestoreから完全に削除しますか？")) return;
+    if (!(await confirmDialog({ title: 'ブログを削除', message: '本当にこのブログをFirestoreから完全に削除しますか？', confirmLabel: '削除する', danger: true }))) return;
     try {
       await fb.del(getDocRef('blogs', blogId));
       setSelectedBlog(null);
@@ -3074,7 +3097,7 @@ export default function App() {
       showToast("コメントの削除は投稿者または管理者のみ実行できます");
       return;
     }
-    if (!confirm("コメントを完全に削除しますか？")) return;
+    if (!(await confirmDialog({ title: 'コメントを削除', message: 'コメントを完全に削除しますか？', confirmLabel: '削除する', danger: true }))) return;
     try {
       await fb.upd(getDocRef('blogs', blogId), {
         comments: (currentComments || []).filter((c: any) => c.id !== commentId)
@@ -3116,7 +3139,6 @@ export default function App() {
   }, [allMessages, room]);
   useEffect(() => { setSelectedHashTag(''); setReplyingToMsg(null); }, [room]);
 
-  // 24時間経過したスレッドメッセージとストーリーの自動削除（初回は起動3秒後に遅延実行）
   useEffect(() => {
     const cleanup = () => {
       setAllMessages(prev => {
@@ -3143,7 +3165,7 @@ export default function App() {
     };
 
     const bootTimer = setTimeout(cleanup, 3000);
-    const interval = setInterval(cleanup, 60000); // 1分ごとにチェック
+    const interval = setInterval(cleanup, 60000);
     return () => {
       clearTimeout(bootTimer);
       clearInterval(interval);
@@ -3216,7 +3238,6 @@ export default function App() {
     showToast(next ? '⚡ 通信節約（軽量）モードをONにしました' : '通信節約モードをOFFにしました');
   };
 
-  // --- E2EE (End-to-End Encryption) Key Lifecycle & Auto-Decryption ---
   useEffect(() => {
     if (!loginUser?.id) {
       setMyE2eeKeyPair(null);
@@ -3256,7 +3277,6 @@ export default function App() {
     };
   }, [loginUser?.id]);
 
-  // ログインユーザーのデフォルトカードフレーム設定を同期
   useEffect(() => {
     if (!loginUser?.id) return;
     if (loginUser.appliedTweetFrameId !== undefined) {
@@ -3273,7 +3293,6 @@ export default function App() {
     }
   }, [loginUser?.id, loginUser?.appliedTweetFrameId, loginUser?.appliedBlogFrameId]);
 
-  // WaseStickerMakerで作った自作絵文字・マイスタンプをチャットでもリアルタイム同期 (Tier-2 遅延開始)
   useEffect(() => {
     const uid = fb.auth.currentUser?.uid || currentUser?.uid;
     if (!isDbReady || !loginUser?.id || !uid || !bootTier2Ready) return;
@@ -3305,7 +3324,6 @@ export default function App() {
     setIsMobileAttachTrayOpen(false);
   }, [room]);
 
-  // メモ化：チャットルーム描画 & エコシステム集計（早期returnより前に配置）
   const pinnedRoomMsg = useMemo(() => {
     return allMessages
       .filter((m) => {
@@ -3492,9 +3510,6 @@ export default function App() {
     try {
       await fetch(`https://www.google.com/images/branding/googlelogo/2x/googlelogo_color_116x41dp.png?cb=${startTime}`, { mode: 'no-cors', cache: 'no-store' });
       const duration = (Date.now() - startTime) / 1000; const ping = Math.round(duration * 1000);
-      // 取得した画像（約10KB = 80000bit）の転送時間から算出した実測ベースの概算を
-      // そのまま使う。以前は ping 帯域に応じた乱数で上書きしており、実測でない
-      // 数値を計測結果として表示していたため、その処理を除去した。
       let calcMbps = parseFloat((80000 / duration / 1000000).toFixed(2));
       if (calcMbps < 1) calcMbps = 1.52;
       setSpeedMbps(calcMbps); setPingMs(ping); setSpeedStatus('done');
@@ -3510,7 +3525,6 @@ export default function App() {
     [roomLastRead, loginUser?.lastReadTimes]
   );
 
-  // 未読件数計算（単一パスで事前集計してサイドバー・ボトムナビのO(N*M)ループを解消）
   const unreadCountsByRoom = useMemo(() => {
     const map = new Map<string, number>();
     if (!loginUser?.id) return map;
@@ -3601,7 +3615,6 @@ export default function App() {
       showToast(`${emoji} リアクションを更新しました`);
     } catch (err) {
       console.warn("Firestore reactions update error", err);
-      // fallback local
       const updatedMessages = allMessages.map(m => m.id === msg.id ? { ...m, reactions: updatedReactions } : m);
       setAllMessages(updatedMessages);
       persistMessagesLight(updatedMessages, safeStorage);
@@ -3714,8 +3727,6 @@ export default function App() {
     const msgId = generateSecureId('msg');
     const dmMeta = await resolveDmParticipantsAsync(room);
     if (room.startsWith('dm_')) {
-      // 相手の認証UIDが participantUids に入っていないDMは、ルール上 相手が二度と読めない。
-      // 送信できたように見えて届かない事故を防ぐため、その場合は送信を中止する。
       const myUidSet = new Set<string>(
         [
           currentUser?.uid,
@@ -3732,7 +3743,6 @@ export default function App() {
     }
     const requiresE2ee = isE2eeRequiredRoom(room);
 
-    // E2EE必須ルーム（DM / 鍵設定済みプライベートルーム）は fail-closed で暗号化できなければ送信中止
     let finalText = plainTextToSave;
     let finalImage: string | null = plainImageToSave;
     let didEncrypt = false;
@@ -3801,7 +3811,6 @@ export default function App() {
     const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: finalText, time: Date.now(), isAnonymous: isAnonymousPost, ...dmMeta };
     if (finalImage) msgDoc.img = finalImage;
 
-    // 送信直後から遅延なく平文表示できるようローカル復号キャッシュへ即時登録
     if (didEncrypt) {
       const sentCipherSig = `${String(finalText || '').slice(0, 40)}:${String(finalText || '').length}:${String(finalImage || '').slice(0, 32)}:${String(finalImage || '').length}:0`;
       setDecryptedMessages((prev) => ({
@@ -3815,7 +3824,6 @@ export default function App() {
       }));
     }
 
-    // 即時UI反映 (Optimistic UI update)
     const updatedMessages = [...allMessages, msgDoc];
     setAllMessages(updatedMessages);
     persistMessagesLight(updatedMessages, safeStorage);
@@ -3897,7 +3905,6 @@ export default function App() {
 
     try {
       if (isImageData) {
-        // Firestoreの100KB制限＆E2EE暗号化時のサイズ増加(約1.35倍)を確実にクリアするよう自動最適化
         const maxPlainChars = aesKey ? 68000 : 94000;
         const preparedSticker = sticker.startsWith('data:image/')
           ? await compressStickerForLimit(sticker, maxPlainChars)
@@ -3913,7 +3920,6 @@ export default function App() {
 
         let finalImgValue = encImgRaw.value;
         let finalImgEncrypted = encImgRaw.encrypted;
-        // 万一上限超過でnullになった場合はさらに軽量化して再圧縮
         if (!finalImgValue && preparedSticker.startsWith('data:image/')) {
           const ultraCompact = await compressStickerForLimit(preparedSticker, 48000);
           const retryEnc = await encryptImageWithinLimit(aesKey, ultraCompact, room, 99500, {
@@ -3976,7 +3982,6 @@ export default function App() {
       }));
     }
 
-    // 即時UI反映 (Optimistic UI update)
     const updatedMessages = [...allMessages, msgDoc];
     setAllMessages(updatedMessages);
     persistMessagesLight(updatedMessages, safeStorage);
@@ -4024,7 +4029,6 @@ export default function App() {
     else showToast(newPin ? "投稿をタイムライン上部に固定しました 📌" : "固定を解除しました");
   };
 
-  // --- ブックマーク＆まとめリスト操作 (コイン消費なし・全ユーザー無料) ---
   const findExistingBookmark = (targetType: BookmarkTargetType, targetId: string): BookmarkItem | undefined => {
     if (!loginUser?.id) return undefined;
     const expectedId = computeBookmarkDocId(loginUser.id, targetType, targetId);
@@ -4413,7 +4417,6 @@ export default function App() {
     }
   };
 
-  // --- @メンション & 専用通知ボックス操作 (コイン消費なし・全ユーザー無料) ---
   const mentionCandidates = useMemo<MentionCandidate[]>(() => {
     if (!dbUsers || !loginUser?.id) return [];
     const friendSet = new Set<string>(
@@ -4722,7 +4725,6 @@ export default function App() {
     }
     setIsPending(true);
     try {
-      // Firestoreから完全に削除
       await fb.del(getDocRef('timeline', tweet.id));
       markDocDeleted(tweet.id);
       const updated = tweets.filter(t => t.id !== tweet.id);
@@ -4752,7 +4754,6 @@ export default function App() {
     }
     setIsPending(true);
     try {
-      // Firestoreから完全に削除
       await fb.del(getDocRef('messages', msg.id));
       markDocDeleted(msg.id);
       const updated = allMessages.filter(m => m.id !== msg.id);
@@ -4777,7 +4778,6 @@ export default function App() {
     }
     setIsPending(true);
     try {
-      // Firestoreから完全に削除
       await fb.del(getDocRef('replies', reply.id));
       markDocDeleted(reply.id);
       const updated = allReplies.filter(r => r.id !== reply.id);
@@ -4888,7 +4888,6 @@ export default function App() {
         try {
           await fb.upd(getDocRef('messages', msg.id), { t: finalText, editedAt: now });
         } catch (err: any) {
-          // 旧ルール適用環境向けフォールバック（editedAtなし再試行）
           await fb.upd(getDocRef('messages', msg.id), { t: finalText });
         }
         if (didEncrypt) {
@@ -5004,7 +5003,6 @@ export default function App() {
     }
     setIsPending(true);
     try {
-      // Firestoreから完全に削除
       await fb.del(getDocRef('news', news.id));
       markDocDeleted(news.id);
       const updated = newsList.filter(n => n.id !== news.id);
@@ -5084,7 +5082,6 @@ export default function App() {
       if (safeRtImg) newTweet.img = safeRtImg;
     }
 
-    // 即時UI反映 (Optimistic UI update)
     const updatedTweets = [newTweet, ...tweets];
     setTweets(updatedTweets);
     persistListLight('wase_tweets', updatedTweets, 30, safeStorage);
@@ -5245,7 +5242,6 @@ export default function App() {
     };
   };
 
-  // --- Polls & Escrowed Coin Gifts (Zero-Trust) ---
   const ensureUidOwnershipForWrite = (featureLabel: string): string | null => {
     if (checkNeedsLinkGuard()) return null;
     const uid = fb.auth.currentUser?.uid || currentUser?.uid;
@@ -5812,7 +5808,6 @@ export default function App() {
     }
   };
 
-  // 招待DMリンク / ?inviteRoom=pri_... からパスワード（合い言葉）なしで自動入室
   const handleJoinPrivateRoomByInvite = async (targetRoomId: string) => {
     const cleanId = (targetRoomId || '').trim();
     if (!cleanId || !cleanId.startsWith('pri_') || !loginUser?.id) return;
@@ -5868,7 +5863,6 @@ export default function App() {
     }
   };
 
-  // URLクエリ ?inviteRoom=pri_... が指定されていた場合にログイン完了後すぐ自動入室
   useEffect(() => {
     if (!isDbReady || !loginUser?.id || !currentUser?.uid || !pendingInviteRoomRef.current) return;
     const inviteRoomId = pendingInviteRoomRef.current;
@@ -5880,7 +5874,6 @@ export default function App() {
     const localRoomData = allRoomsList.find((r) => r && r.id === roomId);
     const rName = localRoomData?.name || roomId;
 
-    // 1) ローカルの参加済みリストから先に外す
     const updatedRooms = joinedPrivateRooms.filter(id => id !== roomId);
     setJoinedPrivateRooms(updatedRooms);
     safeStorage.setItem('wasechat_private_rooms', JSON.stringify(updatedRooms));
@@ -5894,7 +5887,6 @@ export default function App() {
       setRoom('messages');
     }
 
-    // 2) Firestoreの members / memberUids から自分を削除し、0人になったらルーム＆メッセージを自動完全削除
     if (isDbReady && loginUser?.id && currentUser?.uid && roomId.startsWith('pri_')) {
       try {
         const roomSnap = await fb.getDoc(getDocRef('rooms', roomId));
@@ -5906,7 +5898,6 @@ export default function App() {
           const nextMemberUids = curMemberUids.filter((uid) => uid !== currentUser.uid);
 
           if (nextMemberUids.length === 0 || nextMembers.length === 0) {
-            // 最後の1人が退出 → メッセージを先に削除してからルーム本体をFirestoreから自動完全削除
             let safetyRounds = 0;
             while (safetyRounds < 20) {
               safetyRounds += 1;
@@ -5972,7 +5963,6 @@ export default function App() {
     return isPrivateRoomCreatorOrAdmin(targetRoomId);
   };
 
-  // グループロール（プライベートルーム内だけで表示されるカスタムロール）
   const getRoomGroupRoles = (targetRoomId: string): GroupRolesMap => {
     if (!targetRoomId || !targetRoomId.startsWith('pri_') || targetRoomId === 'private_rooms') return {};
     const roomData = allRoomsList.find((r) => r && r.id === targetRoomId);
@@ -6368,7 +6358,6 @@ export default function App() {
     }
   };
 
-  // LINE風の個人ユーザーブロック（自分の画面からのみ対象ユーザーの投稿・チャット・通知を非表示にする）
   const handleToggleBlockUser = async (
     targetId: string,
     shouldBlock?: boolean,
@@ -6432,7 +6421,6 @@ export default function App() {
     return true;
   };
 
-  // グループ管理者（作成者）によるプライベートルーム完全削除（Firestoreのメッセージ＆ルーム本体を削除）
   const handleDeletePrivateRoomPermanently = async (targetRoomId: string) => {
     if (!loginUser?.id || !targetRoomId || !targetRoomId.startsWith('pri_') || isDeletingPrivateRoom) return;
     const roomData = allRoomsList.find((r) => r && r.id === targetRoomId);
@@ -6443,7 +6431,6 @@ export default function App() {
     }
     setIsDeletingPrivateRoom(true);
     try {
-      // 1) ルーム内のメッセージをFirestoreから先に削除（roomsドキュメント存在チェックを満たすため）
       let safetyRounds = 0;
       while (safetyRounds < 20) {
         safetyRounds += 1;
@@ -6464,10 +6451,8 @@ export default function App() {
         if (docsArr.length < 100) break;
       }
 
-      // 2) ルーム本体ドキュメントをFirestoreから完全削除
       await fb.del(getDocRef('rooms', targetRoomId));
 
-      // 3) ローカル状態・キャッシュをクリーンアップ
       setAllRoomsList((prev) => prev.filter((r) => r?.id !== targetRoomId));
       setAllMessages((prev) => prev.filter((m) => m?.roomId !== targetRoomId));
       const updatedJoined = joinedPrivateRooms.filter((id) => id !== targetRoomId);
@@ -6504,7 +6489,6 @@ export default function App() {
     }
   };
 
-  // 閲覧中のプライベートルームが管理者によってFirestoreから完全削除された場合、自動で一覧に戻す
   const prevExistingPriRoomsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     const currentPriIds = new Set(
@@ -7204,7 +7188,6 @@ export default function App() {
     setIsCookieModalOpen,
   };
 
-  // 認証・データベース待機画面
   if (globalError) {
     return (
       <div className="p-8 text-white bg-rose-950 w-full h-full min-h-[100dvh] flex flex-col items-center justify-center animate-fadeIn gap-4 text-center">
@@ -7227,7 +7210,6 @@ export default function App() {
     );
   }
 
-  // メンテナンスモード（管理者以外はアクセス遮断）
   if (maintenanceConfig.enabled && !isAdmin && !showAdminLoginDuringMaintenance) {
     return (
       <MaintenanceScreen
@@ -7258,7 +7240,6 @@ export default function App() {
     );
   }
 
-  // キャッシュ済みログインユーザーがいれば Firebase Auth の完了を待たずに即座に画面を表示する
   if (!loginUser || (maintenanceConfig.enabled && !isAdmin && showAdminLoginDuringMaintenance)) {
     return (
       <Suspense fallback={<div className="min-h-[100dvh] flex items-center justify-center text-xs font-bold text-slate-400">読み込み中...</div>}>
@@ -7960,7 +7941,6 @@ export default function App() {
             </Suspense>
           )}
 
-          {/* 統合トーク・友達ハブ（メモ化コンポーネントで高速レンダリング） */}
           {(room === 'messages' || room === 'public_rooms' || room === 'private_rooms' || room === 'thread_rooms') && (
             <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">トーク一覧を読み込み中...</div>}>
               <TalksHubView
@@ -8561,6 +8541,8 @@ export default function App() {
       <Suspense fallback={null}>
         <AuthOverlays {...authOverlaysProps} />
       </Suspense>
+
+      <AppDialogHost styles={styles} theme={theme} />
     </div>
   );
 }

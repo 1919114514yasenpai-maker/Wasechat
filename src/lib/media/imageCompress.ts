@@ -60,7 +60,6 @@ export const compressImage = (base64Str: string, isLowData = false): Promise<str
       if (mime === 'image/webp' && compressed.length > base64Str.length) {
         compressed = canvas.toDataURL('image/jpeg', quality);
       }
-      // 端末側のIndexedDBに高画質原本をアイドル時にベストエフォート保存（軽量モード時はスキップ）
       if (!isLowData) {
         setTimeout(() => {
           import('./imageRestore')
@@ -76,7 +75,6 @@ export const compressImage = (base64Str: string, isLowData = false): Promise<str
   });
 };
 
-// スタンプ画像を透過を維持しつつFirestore・E2EE上限内に収めるヘルパー
 export const compressStickerForLimit = (base64Str: string, maxChars = 68000): Promise<string> => {
   if (!base64Str || !base64Str.startsWith('data:image/') || base64Str.length <= maxChars) {
     return Promise.resolve(base64Str);

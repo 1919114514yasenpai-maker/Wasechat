@@ -65,9 +65,6 @@ app.set("trust proxy", 1);
 app.use(compression({ threshold: 1024 }));
 const globalJsonParser = express.json({ limit: "256kb" });
 app.use((req, res, next) => {
-  // /api/upload-video はルート側で 50MB のパーサ（raw / json）を使う。
-  // グローバルな 256KB パーサを先に適用すると JSON 形式のアップロードが
-  // 常に 413 になるため、このパスだけはグローバルパーサをスキップする。
   if (req.path === "/api/upload-video") return next();
   return globalJsonParser(req, res, next);
 });
@@ -84,7 +81,6 @@ function isTrustedServerOrigin(origin: string): boolean {
   return false;
 }
 
-// Security headers on API responses (keep HTML routes iframe-compatible for AI Studio preview)
 app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
@@ -95,7 +91,6 @@ app.use((req, res, next) => {
   next();
 });
 
-// Strict Origin Allowlist CORS (no wildcard '*')
 app.use((req, res, next) => {
   const origin = String(req.headers.origin || "").trim();
   if (origin) {
@@ -119,7 +114,6 @@ app.use((req, res, next) => {
   next();
 });
 
-// Per-IP in-memory rate limiting for API abuse prevention
 const apiRateLimits = new Map<string, { count: number; resetAt: number }>();
 function checkApiRateLimit(req: any, bucket: string, maxReq: number, windowMs = 60_000): boolean {
   const now = Date.now();
@@ -147,7 +141,6 @@ function checkApiRateLimit(req: any, bucket: string, maxReq: number, windowMs = 
   return true;
 }
 
-// Set up VAPID details for Web Push protocol strictly via environment variables
 const vapidPublicKey = (process.env.VAPID_PUBLIC_KEY || "").trim();
 const vapidPrivateKey = (process.env.VAPID_PRIVATE_KEY || "").trim();
 let webPushConfigured = false;
@@ -170,14 +163,12 @@ app.get("/api/vapid-config", (_req, res) => {
   res.json({ publicKey: vapidPublicKey, configured: webPushConfigured });
 });
 
-// Explicitly serve sw.js with non-cacheable headers to avoid any browser or CDN caching
 app.get("/sw.js", (_req, res) => {
   res.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0");
   const swPath = path.join(process.cwd(), process.env.NODE_ENV !== "production" ? "public/sw.js" : "dist/sw.js");
   res.sendFile(swPath);
 });
 
-// Standalone Terms of Service & Privacy Policy routes
 app.get(["/terms", "/terms/"], (_req, res) => {
   const filePath = path.join(process.cwd(), process.env.NODE_ENV !== "production" ? "public/terms.html" : "dist/terms.html");
   res.sendFile(filePath);
@@ -188,7 +179,6 @@ app.get(["/privacy", "/privacy/"], (_req, res) => {
   res.sendFile(filePath);
 });
 
-// Authenticated Web Push gateway (Firebase ID token verified, target-subscription & sender-action verified, URL allowlisted)
 app.post("/api/send-push", async (req: any, res: any) => {
   res.set("Cache-Control", "private, max-age=0, s-maxage=0, no-cache, no-store");
   if (!checkApiRateLimit(req, "push", 20)) {
@@ -337,7 +327,6 @@ app.post("/api/send-push", async (req: any, res: any) => {
     url: safeUrl
   });
 
-  // Configure explicit APNs headers for immediate high-priority delivery on iOS/iPadOS PWA Web Push.
   const pushOptions = {
     headers: {
       "apns-push-type": "alert",
@@ -398,12 +387,8 @@ app.post("/api/send-push", async (req: any, res: any) => {
   return res.status(500).json({ error: "Push notification failed" });
 });
 
-// Cloudflare Worker Proxy / Hardened Server-side FIDO2 WebAuthn Passkey Endpoints
 const PASSKEY_HMAC_SECRET_RAW = process.env.PASSKEY_HMAC_SECRET;
 const PASSKEY_SECRET_CONFIGURED = Boolean(PASSKEY_HMAC_SECRET_RAW && PASSKEY_HMAC_SECRET_RAW.length >= 16);
-// The random value below is only a placeholder so signing helpers keep a string
-// type; the /api/passkey guard below refuses every non-health request while the
-// secret is unconfigured, so it is never used to sign a real challenge.
 const PASSKEY_HMAC_SECRET = PASSKEY_SECRET_CONFIGURED ? (PASSKEY_HMAC_SECRET_RAW as string) : randomBase64Url(32);
 const PASSKEY_CHALLENGE_TTL_MS = 2 * 60 * 1000;
 const issuedChallengeNonces = new Map<string, number>();
@@ -789,7 +774,6 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
   }
 });
 
-// Server-authoritative Coin Economy API (shared with Cloudflare Worker)
 app.post("/api/economy/*", express.json({ limit: "32kb" }), async (req: any, res: any) => {
   try {
     const sa = parseFirebaseServiceAccount(process.env as any);
@@ -814,7 +798,6 @@ app.post("/api/economy/*", express.json({ limit: "32kb" }), async (req: any, res
   }
 });
 
-// Backblaze B2 S3-Compatible Video Upload & Secure Proxy Support (Private Bucket compatible)
 const b2Bucket = (process.env.B2_BUCKET_NAME || "Wasechatmovie").trim();
 const b2Endpoint = (process.env.B2_ENDPOINT || "https://s3.us-east-005.backblazeb2.com").trim();
 const b2KeyId = (process.env.B2_KEY_ID || "").trim();
@@ -1416,7 +1399,6 @@ app.get(["/api/private-video-proxy", "/api/video-proxy"], async (req: any, res: 
   return streamVideoFromB2(req, res, fileKey);
 });
 
-// Authenticated GitHub Bug Report -> Auto-Issue endpoint (token stays strictly on server)
 const githubIssueUidLimits = new Map<string, { count: number; resetAt: number }>();
 function checkGithubIssueUidLimit(uid: string, maxReq = 10): boolean {
   const now = Date.now();
@@ -1595,7 +1577,6 @@ app.post("/api/github-bug-issue", async (req: any, res: any) => {
   }
 });
 
-// Authenticated UID-based Admin bootstrap sync (allowlisted via ADMIN_UIDS / ADMIN_EMAILS env vars)
 app.post("/api/admin/sync-uid", async (req: any, res: any) => {
   res.set("Cache-Control", "private, max-age=0, s-maxage=0, no-cache, no-store");
   if (!checkApiRateLimit(req, "admin-sync", 10)) {
@@ -1669,7 +1650,6 @@ app.post("/api/admin/sync-uid", async (req: any, res: any) => {
   }
 });
 
-// Server-verified account linking & cross-device verified-email UID sync
 app.post("/api/account/link-sync", async (req: any, res: any) => {
   res.set("Cache-Control", "private, max-age=0, s-maxage=0, no-cache, no-store");
   if (!checkApiRateLimit(req, "account-link", 10)) {
@@ -1737,7 +1717,6 @@ app.post("/api/account/link-sync", async (req: any, res: any) => {
         return res.json({ linked: true, userId: existingByUids[0].id, alreadyLinked: true });
       }
 
-      // Search users_private first, then fall back to legacy unmigrated users docs
       let emailMatches = await queryFirestorePublicCollection({
         sa,
         collectionName: "users_private",
@@ -1921,7 +1900,6 @@ app.post("/api/account/link-sync", async (req: any, res: any) => {
   }
 });
 
-// Server-side atomic migration moving private/secret fields out of users/{id}
 app.post("/api/account/migrate-private", async (req: any, res: any) => {
   res.set("Cache-Control", "private, max-age=0, s-maxage=0, no-cache, no-store");
   if (!checkApiRateLimit(req, "account-migrate", 20)) {
@@ -2107,13 +2085,11 @@ app.post("/api/account/migrate-private", async (req: any, res: any) => {
   }
 });
 
-// Fallback for API routes to always return JSON 404 instead of HTML
 app.all("/api/*", (req, res) => {
   res.set('Cache-Control', 'private, max-age=0, s-maxage=0, no-cache, no-store');
   res.status(404).json({ error: "API route not found" });
 });
 
-// Express global error handler (keeps API responses JSON and avoids leaking stack traces)
 app.use((err: any, req: any, res: any, _next: any) => {
   if (res.headersSent) return;
   if (err?.type === "entity.too.large") {
@@ -2131,7 +2107,6 @@ app.use((err: any, req: any, res: any, _next: any) => {
 
 const isFirebaseFunction = !!process.env.FIREBASE_CONFIG || !!process.env.FUNCTIONS_EMULATOR;
 
-// Configure Vite or Static delivery (only run if NOT deployed as a function)
 if (!isFirebaseFunction) {
   process.on("unhandledRejection", (reason: any) => {
     console.warn("[SERVER] Unhandled rejection:", reason?.message || reason);
@@ -2245,6 +2220,5 @@ if (!isFirebaseFunction) {
   });
 }
 
-// Export the Express app as a Cloud Function
 export const api = onRequest({ cors: false }, app);
 

@@ -515,7 +515,6 @@ export const WorkspaceQaPanel: React.FC<WorkspaceQaPanelProps> = ({
         </div>
       </div>
 
-      {/* 現在のWasechat管理者（自動共有対象） */}
       <div className={`p-3.5 rounded-xl border space-y-2.5 ${styles.bgInput} ${styles.borderMain}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-xs font-black">
@@ -574,7 +573,6 @@ export const WorkspaceQaPanel: React.FC<WorkspaceQaPanelProps> = ({
         </div>
       </div>
 
-      {/* 管理者変更検知バナー */}
       {hasShareDrift && (
         <div className="p-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-start gap-2 text-xs font-bold text-amber-700 dark:text-amber-300">
@@ -609,7 +607,6 @@ export const WorkspaceQaPanel: React.FC<WorkspaceQaPanelProps> = ({
         </div>
       )}
 
-      {/* 質問確認用スプレッドシート風テーブル */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -779,7 +776,6 @@ export const WorkspaceQaPanel: React.FC<WorkspaceQaPanelProps> = ({
         </div>
       </div>
 
-      {/* Googleフォーム＆Googleスプレッドシート連携 (Google Apps Script / 独自ドメイン不要) */}
       <details className={`p-4 rounded-xl border ${styles.bgInput} ${styles.borderMain}`} open={Boolean(qaWorkspaceConfig)}>
         <summary className="text-xs font-black cursor-pointer select-none flex items-center justify-between gap-2 text-emerald-600 dark:text-emerald-400">
           <span className="flex items-center gap-1.5">

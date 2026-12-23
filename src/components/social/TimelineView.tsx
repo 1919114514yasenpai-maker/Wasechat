@@ -230,7 +230,6 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
         </Suspense>
       ) : (
         <>
-          {/* 検索フォーム + 鍵垢公開範囲 */}
           <div
             className={`p-3 border-b shrink-0 z-10 ${styles.headerClass} bg-slate-50/50 dark:bg-slate-905_opacity/10`}
             style={getCustomInlineStyle('card')}
@@ -349,7 +348,6 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
 
                   return (
                     <div className="space-y-3.5 animate-fadeIn">
-                      {/* まとめリスト切替バー */}
                       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
                         {[
                           { id: 'all', label: `すべて (${bookmarks.length})` },
@@ -405,7 +403,6 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                         </button>
                       </div>
 
-                      {/* 選択中まとめリストの操作バー */}
                       {activeListObj && (
                         <div
                           className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3`}
@@ -445,7 +442,6 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                         </div>
                       )}
 
-                      {/* 保存アイテム一覧 */}
                       {filteredBookmarks.length === 0 ? (
                         <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl py-12 px-6 text-center space-y-3`}>
                           <div className="text-3xl opacity-80">🔖</div>
@@ -595,7 +591,6 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                 })()
               ) : (
                 <>
-                  {/* 今週の公開お題・ミッション導線 */}
                   {(() => {
                     const weeklyChallenge = getCurrentWeeklyChallenge();
                     const badgeCount = pendingReceivedCheersCount + readyMissionCount;
@@ -654,7 +649,6 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                     );
                   })()}
 
-                  {/* スポットライト掲載カード */}
                   {activeTweetSpotlight && (
                     <div className="mb-4 rounded-2xl border border-amber-500/40 bg-amber-500/5 p-3 pb-0.5">
                       <div className="flex items-center justify-between gap-2 mb-2 px-1 text-[11px] font-black text-amber-600 dark:text-amber-400">
@@ -674,7 +668,6 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                     </div>
                   )}
 
-                  {/* ストーリー横スクロールリスト */}
                   {(() => {
                     const activeStories = stories.filter(
                       (s: any) =>
@@ -689,7 +682,6 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                     );
                     return (
                       <div className={`flex gap-3.5 overflow-x-auto no-scrollbar pb-3.5 border-b ${styles.borderMain} mb-4`}>
-                        {/* 自分自身のストーリー */}
                         <div
                           className="flex flex-col items-center shrink-0 cursor-pointer"
                           onClick={() => {

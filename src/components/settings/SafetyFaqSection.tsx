@@ -283,7 +283,6 @@ export const SafetyFaqSection: React.FC<SafetyFaqSectionProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* ヒーロー＆概要カード */}
       <div
         className={`p-4 rounded-2xl border ${
           isDark
@@ -317,7 +316,6 @@ export const SafetyFaqSection: React.FC<SafetyFaqSectionProps> = ({
         </div>
       </div>
 
-      {/* アプリ内 質問送信フォーム（メール自動入力＆管理者自動共有）＋ 外部Googleフォーム連携 */}
       <div
         className={`p-4 rounded-2xl border space-y-3 ${
           isDark
@@ -538,7 +536,6 @@ export const SafetyFaqSection: React.FC<SafetyFaqSectionProps> = ({
         )}
       </div>
 
-      {/* 検索＆カテゴリフィルター */}
       <div className={`p-3.5 rounded-2xl border space-y-3 ${cardSurface}`}>
         <div className="relative flex items-center">
           <Icon name="Search" size={15} className="absolute left-3 text-slate-400 pointer-events-none" />
@@ -598,7 +595,6 @@ export const SafetyFaqSection: React.FC<SafetyFaqSectionProps> = ({
         </div>
       </div>
 
-      {/* FAQ アコーディオン一覧 */}
       <div className="space-y-2.5">
         {filteredItems.length === 0 ? (
           <div className={`p-6 rounded-2xl border text-center space-y-2 ${cardSurface}`}>
@@ -710,7 +706,6 @@ export const SafetyFaqSection: React.FC<SafetyFaqSectionProps> = ({
         )}
       </div>
 
-      {/* 利用ガイドライン・クイックチェック＆関連リンク */}
       <div className={`p-4 rounded-2xl border space-y-3 ${cardSurface}`}>
         <div className="flex items-center gap-2 text-xs font-black text-purple-600 dark:text-purple-400">
           <Icon name="CheckCircle" size={15} /> 安全に使うためのチェックリスト

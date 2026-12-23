@@ -266,7 +266,6 @@ export function usePushNotifications({
         userSnap && userSnap.exists?.() ? userSnap.data() : dbUsersRef.current?.[loginUser.id] || loginUser;
       const existingPushSub = currentPrivateDoc?.pushSubscription || legacyUserDoc?.pushSubscription;
       const mergedPushSub = mergeDevicePushSubscription(existingPushSub, cleanSubscription);
-      // Do not keep E2EE public keys nested inside private pushSubscription anymore
       delete (mergedPushSub as any).e2eePubKey;
       delete (mergedPushSub as any).e2eePubHistory;
       delete (mergedPushSub as any).e2eeUpdatedAt;
@@ -287,7 +286,6 @@ export function usePushNotifications({
     }
   };
 
-  // 端末のWeb Push購読状態をFirestoreへ自動同期
   useEffect(() => {
     if (!isDbReady || !bootTier2Ready || !loginUser?.id || !hasActiveFirebaseOwnership) return;
     if (typeof window === 'undefined' || !('Notification' in window) || Notification.permission !== 'granted') {
@@ -398,8 +396,6 @@ export function usePushNotifications({
     try {
       if (!targetUserId || !loginUser?.id) return;
 
-      // For other users, pushSubscription & mutedRooms are isolated in users_private:
-      // resolve and authorize delivery strictly on the server without reading peer secrets client-side.
       if (targetUserId !== loginUser.id) {
         const serverPayload = JSON.stringify({
           targetUserId,

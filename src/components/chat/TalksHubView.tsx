@@ -147,7 +147,6 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
 
   const myFriendsSet = useMemo(() => new Set<string>(myFriendsArr), [myFriendsArr]);
 
-  // Single-pass O(M) index for latest message per room (avoids O(R * M) per-row filter/sort)
   const latestMsgByRoom = useMemo(() => {
     const deletedSet = new Set(deletedDocIds);
     const latestMap = new Map<string, any>();
@@ -219,7 +218,6 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
     <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-2.5 sm:p-4 md:p-6 pb-2.5 md:pb-6 w-full relative min-h-0">
       <div className="max-w-3xl mx-auto w-full flex-1 flex flex-col overflow-hidden min-h-0">
         <div className={`w-full flex-1 min-h-0 p-3.5 sm:p-5 ${styles.bgCard} border ${styles.borderMain} rounded-2xl flex flex-col z-20`}>
-          {/* Header Row */}
           <div className="border-b pb-3 mb-3 border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
             <h3 className="font-extrabold text-sm sm:text-base flex items-center gap-1.5 text-purple-600 dark:text-purple-400">
               <Icon name={headerIconName} size={17} /> {headerTitle}
@@ -255,7 +253,6 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
             </div>
           </div>
 
-          {/* 4-Tab Switcher: DM / 個室 / 公開 / スレッド */}
           {!isOfficialUser && (
             <div className={`grid grid-cols-4 gap-0.5 p-1 rounded-xl border ${styles.borderMain} ${styles.bgInput} mb-3 shrink-0`}>
               {[
@@ -290,7 +287,6 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
             </div>
           )}
 
-          {/* === TAB 1: DM・友達 === */}
           {activeTalksTab === 'dm' && (
             <>
               {e2eeNeedsRestore && onOpenE2eeRestore && (
@@ -539,7 +535,6 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
             </>
           )}
 
-          {/* === TAB 2: プライベートルーム === */}
           {activeTalksTab === 'private' && (
             <>
               <div className="space-y-3 mb-3 border-b pb-3 border-slate-200 dark:border-slate-800">
@@ -737,7 +732,6 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
             </>
           )}
 
-          {/* === TAB 3: 公開チャット / TAB 4: 公開スレッド === */}
           {(activeTalksTab === 'public' || activeTalksTab === 'thread') && (() => {
             const isThread = activeTalksTab === 'thread';
             const roomDict = isThread ? threadRooms : publicRooms;

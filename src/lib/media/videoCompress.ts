@@ -1,9 +1,3 @@
-/**
- * High-reliability client-side video compression & Backblaze B2 upload module.
- * - Compresses videos cleanly (720p/480p perceptual bitrate) without hanging on iPadOS/iOS Safari.
- * - Routes uploads to local /api/upload-video (Express dev/server) or Cloudflare Worker
- *   (when deployed on static Firebase Hosting like wasechat-c6d1f.web.app).
- */
 
 export interface CompressedVideoResult {
   blob: Blob;
@@ -164,7 +158,6 @@ function pickSupportedRecorderMime(): { mimeType: string; cleanMime: string; ext
     try {
       if (MediaRecorder.isTypeSupported(c.mimeType)) return c;
     } catch {
-      // ignore unsupported query error
     }
   }
   return null;
@@ -247,14 +240,12 @@ export async function compressVideoSmart(
       video.removeAttribute('src');
       video.load();
     } catch {
-      // ignore cleanup error
     }
     if (capturedStream) {
       capturedStream.getTracks().forEach((t) => {
         try {
           t.stop();
         } catch {
-          // ignore
         }
       });
       capturedStream = null;
@@ -298,7 +289,6 @@ export async function compressVideoSmart(
     }
 
     const targetEdge = lowDataMode ? Math.min(maxEdgePx, 640) : maxEdgePx;
-    // If video is already very small and fits within target resolution, keep original quality cleanly
     if (originalBytes <= 1.0 * 1024 * 1024 && Math.max(width, height) <= targetEdge) {
       return buildOriginalResult(width, height, durationSec);
     }
@@ -328,7 +318,6 @@ export async function compressVideoSmart(
     const canvasStream = canvas.captureStream(targetFps);
     const combinedTracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
 
-    // Optional WebAudio capture — STRICT 250ms timeout so iPadOS Safari never hangs
     const AudioCtxCtor =
       typeof window !== 'undefined'
         ? window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
@@ -344,7 +333,7 @@ export async function compressVideoSmart(
         if (audioCtx.state === 'running') {
           const sourceNode = audioCtx.createMediaElementSource(video);
           const destNode = audioCtx.createMediaStreamDestination();
-          sourceNode.connect(destNode); // intentionally NOT connected to audioCtx.destination (silent encode)
+          sourceNode.connect(destNode);
           const audioTracks = destNode.stream.getAudioTracks();
           if (audioTracks.length > 0) {
             combinedTracks.push(...audioTracks);
@@ -417,7 +406,6 @@ export async function compressVideoSmart(
         try {
           video.pause();
         } catch {
-          // ignore
         }
         if (recorder.state !== 'inactive') {
           try {
@@ -430,13 +418,11 @@ export async function compressVideoSmart(
         }
       };
 
-      // Watchdog: if Safari blocks playback or stalls without advancing currentTime within 2.5s, fall back cleanly
       const stallTimer = setTimeout(() => {
         if (video.currentTime < 0.02) {
           try {
             if (recorder.state !== 'inactive') recorder.stop();
           } catch {
-            // ignore
           }
           finish(null);
         }
@@ -459,7 +445,6 @@ export async function compressVideoSmart(
           try {
             ctx.drawImage(video, 0, 0, targetW, targetH);
           } catch {
-            // ignore single frame error
           }
           if (durationSec > 0) {
             const pct = Math.min(95, Math.max(2, Math.round((video.currentTime / durationSec) * 95)));
@@ -484,7 +469,6 @@ export async function compressVideoSmart(
         try {
           await Promise.race([video.play(), sleep(2500)]);
         } catch {
-          // If unmuted autoplay was blocked on Safari, mute & retry once immediately
           video.muted = true;
           try {
             await Promise.race([video.play(), sleep(2000)]);
@@ -563,7 +547,6 @@ function resolveVideoUploadEndpoints(): string[] {
     list.push(configuredWorker);
     if (!isStaticFirebaseHosting) list.push('/api/upload-video');
   } else if (isStaticFirebaseHosting) {
-    // Static Firebase Hosting rewrites /** to index.html, so send directly to Cloudflare Worker
     list.push(defaultWorker);
   } else {
     list.push('/api/upload-video', defaultWorker);

@@ -1,5 +1,5 @@
-const ASSETS_CACHE = 'wasechat-assets-v9';
-const SHELL_CACHE = 'wasechat-shell-v9';
+const ASSETS_CACHE = 'wasechat-assets-v10';
+const SHELL_CACHE = 'wasechat-shell-v10';
 const MAX_ASSETS_ENTRIES = 80;
 const SHELL_PRECACHE_URLS = ['/', '/beta.html', '/manifest.json', '/boot-head.js', '/boot-recover.js'];
 
@@ -47,11 +47,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never intercept cross-origin APIs (Firestore/Firebase/Google) or local /api/ or /sw.js
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/') || url.pathname === '/sw.js') return;
 
-  // 1. Hashed Vite bundles (/assets/*): Cache-First with strict MIME check
   if (url.pathname.startsWith('/assets/')) {
     event.respondWith(
       caches.open(ASSETS_CACHE).then(async (cache) => {
@@ -67,8 +65,6 @@ self.addEventListener('fetch', (event) => {
         const ct = (resp.headers.get('content-type') || '').toLowerCase();
         const isCodeAsset = url.pathname.endsWith('.js') || url.pathname.endsWith('.mjs') || url.pathname.endsWith('.css');
         if (isCodeAsset && ct.includes('text/html')) {
-          // Stale HTML requested a deleted hashed bundle and Firebase rewrote to index.html.
-          // Purge shell cache so the next navigation loads the latest HTML.
           await caches.delete(SHELL_CACHE).catch(() => {});
           return Response.error();
         }
@@ -89,7 +85,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. App shell navigation: Network-First (bypassing HTTP cache) with safe cached fallback
   if (req.mode === 'navigate') {
     const isBetaNav = url.pathname === '/beta' || url.pathname === '/beta.html';
     const shellCacheKey = isBetaNav ? '/beta.html' : '/';
@@ -122,7 +117,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3. Lightweight static shell files (manifest, icon, terms, privacy): Stale-While-Revalidate
   if (
     url.pathname === '/manifest.json' ||
     url.pathname === '/pwa_icon_512.jpg' ||
@@ -148,7 +142,6 @@ self.addEventListener('fetch', (event) => {
   }
 });
 
-// Deterministic short hash for deduplicating identical pushes when tag is absent
 function hashPushKey(str) {
   let h = 2166136261;
   for (let i = 0; i < str.length; i++) {
@@ -158,7 +151,6 @@ function hashPushKey(str) {
   return (h >>> 0).toString(36);
 }
 
-// Strict same-origin relative path & roomId sanitizer to prevent open redirect / external URL injection
 function sanitizeRoomId(raw) {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
@@ -182,7 +174,6 @@ function sanitizeNotificationUrl(rawUrl, fallbackRoomId) {
   }
 }
 
-// Background Push Notification handling
 self.addEventListener('push', (event) => {
   let data = { title: 'Wasechat', body: '新着通知があります！', url: '/' };
   if (event.data) {
@@ -228,15 +219,15 @@ self.addEventListener('push', (event) => {
             type: 'window',
             includeUncontrolled: true
           });
-          const hasVisibleClient = clientList.some((client) => {
+          const hasFocusedClient = clientList.some((client) => {
             try {
               if (new URL(client.url).origin !== self.location.origin) return false;
-              return client.visibilityState === 'visible' || client.focused === true;
+              return client.focused === true;
             } catch {
               return false;
             }
           });
-          if (hasVisibleClient) {
+          if (hasFocusedClient) {
             return;
           }
         } catch {}
@@ -260,7 +251,6 @@ self.addEventListener('push', (event) => {
   );
 });
 
-// Click action on the notification
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
@@ -303,7 +293,6 @@ self.addEventListener('notificationclick', (event) => {
   );
 });
 
-// Handle custom scheduled notification from the app
 self.addEventListener('message', (event) => {
   if (event.origin && event.origin !== self.location.origin) return;
   if (event.source && 'url' in event.source && event.source.url) {

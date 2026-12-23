@@ -54,7 +54,6 @@ export interface UseFirestoreListenersParams {
   setHybridKemReady: React.Dispatch<React.SetStateAction<boolean>>;
   timelineLimitBoost: number;
 
-  // Refs shared with App / E2EE
   dbUsers: Record<string, any>;
   dbUsersRef: React.MutableRefObject<any>;
   blockedUsersRef?: React.MutableRefObject<BlockedUsersMap>;
@@ -64,7 +63,6 @@ export interface UseFirestoreListenersParams {
   setRoom: (r: string) => void;
   showToast: (msg: string) => void;
 
-  // E2EE refs/state
   myE2eeKeyPair: StoredE2eeKeyPair | null;
   setMyE2eeKeyPair: React.Dispatch<React.SetStateAction<StoredE2eeKeyPair | null>>;
   myE2eeKeyPairRef: React.MutableRefObject<StoredE2eeKeyPair | null>;
@@ -78,7 +76,6 @@ export interface UseFirestoreListenersParams {
   setE2eeCloudVaultChecked: React.Dispatch<React.SetStateAction<boolean>>;
   setE2eeAutoSyncStatus: React.Dispatch<React.SetStateAction<any>>;
 
-  // Collections state
   setAllRoomsList: React.Dispatch<React.SetStateAction<any[]>>;
   setPublicRooms: React.Dispatch<React.SetStateAction<any>>;
   setThreadRooms: React.Dispatch<React.SetStateAction<any>>;
@@ -143,7 +140,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
   const myPrivateUserRef = useRef<Record<string, any> | null>(null);
   const privateMigrationDoneKeyRef = useRef<string>('');
 
-  // ネットワーク速度変化監視
   useEffect(() => {
     const conn = getNetworkConnection();
     const triggerIfRecovered = () => {
@@ -187,7 +183,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     };
   }, [p.initialLoadSettled, p.lowDataMode, p.measuredBootLatencyMs]);
 
-  // 初回ロード完了のフォールバック判定
   useEffect(() => {
     if (!p.isDbReady || !p.currentUser) {
       p.setInitialLoadSettled(false);
@@ -200,7 +195,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     return () => clearTimeout(timer);
   }, [p.isDbReady, p.currentUser?.uid]);
 
-  // 読み込み完了後のサーバー再検証
   useEffect(() => {
     if (!p.initialLoadSettled || !p.isDbReady || !p.currentUser?.uid) return;
     const verifyKey = `${p.currentUser.uid}:${p.loginUser?.id || 'guest'}`;
@@ -354,7 +348,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     p.hybridKemReady,
   ]);
 
-  // Tier-2 補助コレクション遅延起動
   useEffect(() => {
     if (!p.isDbReady || !p.currentUser) {
       p.setBootTier2Ready(false);
@@ -364,7 +357,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     return () => clearTimeout(timer);
   }, [p.isDbReady, p.currentUser]);
 
-  // メンテナンスモードリアルタイム監視（未ログイン時も含む）
   useEffect(() => {
     if (!p.isDbReady || !p.setMaintenanceConfig) return;
     const unsub = fb.onSnap(
@@ -387,7 +379,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     return () => unsub();
   }, [p.isDbReady]);
 
-  // Tier-1 基本コレクション購読 (users, bans, rooms)
   useEffect(() => {
     if (!p.isDbReady || !p.currentUser) return;
     const oS = (c: string, cb: (arr: any[], dict?: any) => void) =>
@@ -577,7 +568,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     };
   }, [p.isDbReady, p.currentUser, p.loginUser?.id, p.loginUser?.role, p.isAdmin]);
 
-  // Tier-2 補助コレクション購読（stories, replies, news, policy）
   useEffect(() => {
     if (!p.isDbReady || !p.currentUser || !p.bootTier2Ready) return;
 
@@ -700,7 +690,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     };
   }, [p.isDbReady, p.currentUser, p.bootTier2Ready, p.lowDataMode]);
 
-  // Tier-2 返信購読（親投稿の公開範囲に合わせて取得）
   useEffect(() => {
     if (!p.isDbReady || !p.currentUser || !p.bootTier2Ready) return;
 
@@ -839,7 +828,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     };
   }, [p.isDbReady, p.currentUser, p.bootTier2Ready, p.lowDataMode, p.loginUser?.id, p.hasActiveFirebaseOwnership]);
 
-  // タイムライン購読
   useEffect(() => {
     if (!p.isDbReady || !p.currentUser) return;
     timelineFetchStartRef.current = Date.now();
@@ -995,7 +983,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     };
   }, [p.isDbReady, p.currentUser, p.loginUser?.id, p.lowDataMode, p.timelineLimitBoost]);
 
-  // ブログ購読（画面表示時のみ）
   useEffect(() => {
     if (!p.isDbReady || !p.currentUser || p.room !== 'blog_view') return;
     let blogsCancelled = false;
@@ -1044,7 +1031,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     };
   }, [p.isDbReady, p.currentUser, p.room, p.lowDataMode]);
 
-  // ショップ・フレームの購読
   useEffect(() => {
     if (!p.isDbReady || !p.currentUser) return;
     const needsShopCatalog =
@@ -1124,7 +1110,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     p.creatorShowcaseId,
   ]);
 
-  // 公開コインエール・スポットライト枠
   useEffect(() => {
     if (!p.isDbReady || !p.currentUser || !p.loginUser?.id || !p.bootTier2Ready) {
       p.setPublicCheers([]);
@@ -1157,7 +1142,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     };
   }, [p.isDbReady, p.currentUser?.uid, p.loginUser?.id, p.bootTier2Ready]);
 
-  // 規約・初期スタンプの遅延チャンクロード
   useEffect(() => {
     if (!(p.activePolicyDoc || p.room === 'admin_settings') || (p.policyTerms && p.policyPrivacy)) return;
     import('../lib/constants/policyDefaults')
@@ -1178,7 +1162,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
       .catch(() => {});
   }, [p.isStickerMenuOpen, p.isTweetStickerMenuOpen, p.stickerReactTarget, p.shopStickerPacks.length]);
 
-  // 公開メインチャット('public')
   useEffect(() => {
     if (!p.isDbReady || !p.currentUser) return;
     if (p.room !== 'public' && (p.lowDataMode || p.room !== 'messages')) return;
@@ -1265,7 +1248,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     };
   }, [p.isDbReady, p.currentUser, p.room, p.lowDataMode]);
 
-  // 友達購読
   useEffect(() => {
     if (!p.isDbReady || !p.currentUser || !p.loginUser) {
       p.setAllFriends([]);
@@ -1314,7 +1296,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     };
   }, [p.isDbReady, p.currentUser, p.loginUser?.id, p.bootTier2Ready]);
 
-  // 投票 & コインギフト購読
   useEffect(() => {
     const uid = fb.auth.currentUser?.uid || p.currentUser?.uid;
     if (!p.isDbReady || !p.currentUser || !p.loginUser?.id || !uid) {
@@ -1415,7 +1396,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     };
   }, [p.isDbReady, p.currentUser?.uid, p.loginUser?.id, p.bootTier2Ready]);
 
-  // ブックマーク・リスト購読
   useEffect(() => {
     const uid = fb.auth.currentUser?.uid || p.currentUser?.uid;
     if (!p.isDbReady || !p.currentUser || !p.loginUser?.id || !uid) {
@@ -1472,7 +1452,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     };
   }, [p.isDbReady, p.currentUser?.uid, p.loginUser?.id, p.bootTier2Ready]);
 
-  // ブックマーク復号
   useEffect(() => {
     if (!p.loginUser?.id || p.rawBookmarksRef.current.length === 0) return;
     let cancelled = false;
@@ -1513,7 +1492,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     };
   }, [p.loginUser?.id, p.rawBookmarksVersion, p.myE2eeKeyPair?.pubB64, p.e2eeKeyHistoryVersion]);
 
-  // 専用受信トレイ通知購読
   useEffect(() => {
     const uid = fb.auth.currentUser?.uid || p.currentUser?.uid;
     if (!p.isDbReady || !p.currentUser || !p.loginUser?.id || !uid) {
@@ -1577,7 +1555,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     return () => unsubInbox();
   }, [p.isDbReady, p.currentUser?.uid, p.loginUser?.id, p.bootTier2Ready]);
 
-  // フォーカス対象ツイートへスクロール
   useEffect(() => {
     if (!p.focusedTweetId || p.room !== 'timeline') return;
     const scrollTimer = setTimeout(() => {
@@ -1595,7 +1572,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     };
   }, [p.focusedTweetId, p.room]);
 
-  // メッセージ内埋め込み投票/ギフトのオンデマンド取得
   useEffect(() => {
     if (!p.isDbReady || !p.currentUser || !p.loginUser?.id) return;
     const missingPollIds = new Set<string>();
@@ -1641,7 +1617,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     };
   }, [p.isDbReady, p.currentUser?.uid, p.loginUser?.id, p.allMessages, p.polls.length, p.coinGifts.length]);
 
-  // アクティブルーム（公開・スレッド・プライベート）のメッセージ購読
   useEffect(() => {
     if (!p.isDbReady || !p.currentUser || !p.loginUser) return;
     if (
@@ -1742,7 +1717,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     };
   }, [p.isDbReady, p.currentUser, p.loginUser?.id, p.room, p.lowDataMode]);
 
-  // アクティブDMルーム専用のメッセージ購読（他DM・プライベートルームの件数による押し出しを防止）
   useEffect(() => {
     if (!p.isDbReady || !p.currentUser || !p.loginUser || !p.room.startsWith('dm_')) return;
     const uid = fb.auth.currentUser?.uid || p.currentUser?.uid || '';
@@ -1834,7 +1808,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     };
   }, [p.isDbReady, p.currentUser?.uid, p.loginUser?.id, p.room, p.lowDataMode]);
 
-  // DM購読（未読バッジ・トークハブプレビュー用の横断購読）
   useEffect(() => {
     if (!p.isDbReady || !p.currentUser || !p.loginUser || (!p.bootTier2Ready && !p.room.startsWith('dm_'))) return;
     const uid = fb.auth.currentUser?.uid || p.currentUser?.uid || '';
@@ -1931,7 +1904,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     }
   }, [p.isDbReady, p.currentUser?.uid, p.loginUser?.id, p.room, p.lowDataMode, p.bootTier2Ready]);
 
-  // トークハブ用プライベートルーム最新1件取得
   useEffect(() => {
     if (!p.isDbReady || !p.currentUser || !p.loginUser?.id || !p.bootTier2Ready) return;
     if (!['messages', 'public_rooms', 'private_rooms', 'thread_rooms'].includes(p.room)) return;
@@ -1985,7 +1957,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     };
   }, [p.isDbReady, p.currentUser?.uid, p.loginUser?.id, p.room, p.joinedPrivateRooms, p.lowDataMode, p.bootTier2Ready]);
 
-  // 管理者用レポート＆質問／一般ユーザー自身の質問履歴購読
   useEffect(() => {
     if (!p.isDbReady || !p.currentUser) {
       p.setReports([]);
@@ -2066,7 +2037,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     };
   }, [p.isDbReady, p.currentUser, p.loginUser?.id, p.isAdmin, p.hasActiveFirebaseOwnership, p.bootTier2Ready]);
 
-  // 自身の非公開プロフィールデータ購読 (users_private/{id}) + 旧フィールドの自動移行
   useEffect(() => {
     if (!p.isDbReady || !p.hasActiveFirebaseOwnership || !p.loginUser?.id || !p.currentUser?.uid) {
       myPrivateUserRef.current = null;
@@ -2145,7 +2115,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
             return;
           }
 
-          // Try server-side atomic migration first (handles unverified legacy email safely via Admin SDK)
           let serverMigrated = false;
           try {
             const idToken = await fb.auth.currentUser?.getIdToken().catch(() => '');
@@ -2172,10 +2141,8 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
 
           if (serverMigrated) return;
 
-          // Client-side migration fallback when backend Admin SDK is unavailable (e.g. static Firebase Hosting)
           const fieldsToDelete: string[] = [];
 
-          // 1) Move legacy secrets to users_secrets/{id}
           const secretPatch: Record<string, any> = {};
           secretFields.forEach((k) => {
             if (typeof legacyData[k] === 'string' && legacyData[k]) {
@@ -2191,7 +2158,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
             } catch {}
           }
 
-          // 2) Promote E2EE public keys to top-level public fields on users/{id}
           const promotedPub = extractUserE2eePubKey(legacyData);
           const promotedHist = extractUserE2eePubKeyList(legacyData);
           const publicPromotion: Record<string, any> = {};
@@ -2205,7 +2171,6 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
             publicPromotion.e2eeUpdatedAt = Date.now();
           }
 
-          // 3) Build sanitized users_private/{id} payload
           const privatePatch: Record<string, any> = { id: targetId, updatedAt: Date.now() };
           const migratedPrivKeys: string[] = [];
 

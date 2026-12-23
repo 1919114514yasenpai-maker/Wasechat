@@ -68,7 +68,6 @@ export function lazyWithRetry<T extends React.ComponentType<any>>(
         throw firstErr;
       }
 
-      // 1st retry after a brief pause (absorbs transient dev server restarts or proxy blips)
       await new Promise((resolve) => setTimeout(resolve, 350));
       try {
         return await importer();
@@ -77,7 +76,6 @@ export function lazyWithRetry<T extends React.ComponentType<any>>(
           throw secondErr;
         }
 
-        // 2nd retry after purging stale Service Worker caches
         await purgePwaCaches();
         await new Promise((resolve) => setTimeout(resolve, 400));
         try {

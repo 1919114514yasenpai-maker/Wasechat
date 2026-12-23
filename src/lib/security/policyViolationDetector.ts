@@ -29,7 +29,6 @@ export interface PolicyViolationResult {
 export interface ViolationDetectionOptions {
   context?: 'tweet' | 'message' | 'reply' | 'blog' | 'blog_comment' | 'story' | 'profile';
   isConfidential?: boolean;
-  /** Optional raw count of URLs threshold override */
   maxUrlsWarning?: number;
   maxUrlsBlock?: number;
 }
@@ -70,13 +69,11 @@ export function normalizeTextForPolicyCheck(raw: string): {
     .normalize('NFKC');
   const normalized = cleaned.replace(/\s+/g, ' ').trim();
   const lower = normalized.toLowerCase();
-  // Compact form strips spaces and middle-dot evasion separators (e.g. "死 ね", "闇・バイト")
   const compact = lower.replace(/[\s・･•*_~`'"]+/g, '');
   return { normalized, lower, compact };
 }
 
 const RULES: RuleDefinition[] = [
-  // 1. 重大な脅迫・自傷他害・殺害予告・曝し予告
   {
     id: 'harassment_severe_threat',
     category: 'harassment',
@@ -93,7 +90,6 @@ const RULES: RuleDefinition[] = [
     ],
     useCompactMatch: false,
   },
-  // 2. 強い侮辱・誹謗中傷（警告）
   {
     id: 'harassment_abusive_language',
     category: 'harassment',
@@ -106,7 +102,6 @@ const RULES: RuleDefinition[] = [
     ],
     useCompactMatch: true,
   },
-  // 3. 違法取引・闇バイト・危険行為の勧誘
   {
     id: 'illegal_solicitation',
     category: 'illegal_or_harmful',
@@ -119,7 +114,6 @@ const RULES: RuleDefinition[] = [
     ],
     useCompactMatch: true,
   },
-  // 4. アカウント売買・譲渡・認証情報の詐取（第2条2項・第3条）
   {
     id: 'fraud_account_trade_or_phishing',
     category: 'impersonation_or_fraud',
@@ -134,7 +128,6 @@ const RULES: RuleDefinition[] = [
     ],
     useCompactMatch: true,
   },
-  // 5. 不正アクセス・コイン不正取得・ボット悪用
   {
     id: 'spam_cheat_or_bot_exploit',
     category: 'spam_or_bot',
@@ -146,7 +139,6 @@ const RULES: RuleDefinition[] = [
     ],
     useCompactMatch: true,
   },
-  // 6. XSS / 悪意あるスクリプトインジェクション試行
   {
     id: 'malicious_script_injection',
     category: 'malicious_injection',
@@ -161,7 +153,6 @@ const RULES: RuleDefinition[] = [
     ],
     useCompactMatch: false,
   },
-  // 7. なりすまし・不審な外部誘導（警告）
   {
     id: 'impersonation_suspicious_claim',
     category: 'impersonation_or_fraud',
@@ -173,7 +164,6 @@ const RULES: RuleDefinition[] = [
     ],
     useCompactMatch: true,
   },
-  // 8. 個人情報の晒し・流出リスク（警告）
   {
     id: 'pii_exposure_warning',
     category: 'pii_risk',
@@ -232,7 +222,6 @@ export function detectPolicyViolation(
     }
   }
 
-  // URL spam / link flooding check
   const urlMatches = lower.match(/https?:\/\/[^\s　]+/gi) || [];
   const maxUrlsWarning = options.maxUrlsWarning ?? (options.context === 'blog' ? 20 : 4);
   const maxUrlsBlock = options.maxUrlsBlock ?? (options.context === 'blog' ? 40 : 8);
@@ -256,7 +245,6 @@ export function detectPolicyViolation(
     });
   }
 
-  // Extreme single character flooding (e.g., 45+ identical non-whitespace non-separator characters)
   if (/([^\sー\-=*#・.。!！?？wｗ])\1{44,}/i.test(lower)) {
     addMatch({
       ruleId: 'spam_character_flood',
@@ -272,7 +260,6 @@ export function detectPolicyViolation(
   const hasWarn = matches.some((m) => m.severity === 'warning');
   const severity: PolicyViolationSeverity = hasBlock ? 'block' : hasWarn ? 'warning' : 'none';
 
-  // Sort block matches before warning matches
   matches.sort((a, b) => {
     if (a.severity === b.severity) return 0;
     return a.severity === 'block' ? -1 : 1;
@@ -291,9 +278,6 @@ export function detectPolicyViolation(
   };
 }
 
-// ---------------------------------------------------------------------------
-// Client-side rate / duplicate spam burst guard
-// ---------------------------------------------------------------------------
 
 interface RecentSubmissionEntry {
   textKey: string;
@@ -421,9 +405,6 @@ export function mergeViolationResults(
   };
 }
 
-// ---------------------------------------------------------------------------
-// Admin Content Scanner helper (Public / Non-E2EE content only)
-// ---------------------------------------------------------------------------
 
 export interface ScannableContentInput {
   id: string;
@@ -449,7 +430,6 @@ export function scanPublicContentForViolations(items: ScannableContentInput[]): 
   const findings: PolicyScanFinding[] = [];
   for (const item of items) {
     if (!item?.id || !item.text) continue;
-    // Never attempt to scan E2EE ciphertext or confidential rooms
     if (item.roomId && (item.roomId.startsWith('dm_') || item.roomId.startsWith('pri_'))) {
       continue;
     }

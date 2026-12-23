@@ -173,12 +173,6 @@ export function isFrameUnlocked(user: any, frameId: string, price?: number): boo
   return Boolean(user?.unlockedFrames?.[frameId]);
 }
 
-// =========================================================================
-// Lightweight Sticker Reaction Tokens (Zero Base64 payload inside posts)
-// Format:
-//   Emoji reaction:   e_<utf16_hex_joined_by_dash>
-//   Sticker reaction: s_<sanitizedPackId>_<index>
-// =========================================================================
 
 export function encodeEmojiReactionKey(emoji: string): string {
   const clean = emoji.trim().slice(0, 12);
@@ -280,9 +274,6 @@ export function getReactionEntries(
   return list.sort((a, b) => b.count - a.count);
 }
 
-// =========================================================================
-// Weekly Prompt Challenges (Deterministic weekly rotation)
-// =========================================================================
 
 export interface WeeklyChallengePrompt {
   id: string;
@@ -329,9 +320,6 @@ export function getCurrentWeeklyChallenge(nowMs: number = Date.now()): WeeklyCha
   return WEEKLY_CHALLENGES[Math.abs(weekIdx)];
 }
 
-// =========================================================================
-// Daily Coin Missions (Matched strictly to firestore.rules cooldown fields)
-// =========================================================================
 
 export type MissionTimestampField =
   | 'lastTweetMissionAt'
@@ -374,7 +362,7 @@ export const MISSION_DEFINITIONS: MissionDefinition[] = [
   },
 ];
 
-export const MISSION_COOLDOWN_MS = 20 * 60 * 60 * 1000; // Matches firestore.rules 72000000ms
+export const MISSION_COOLDOWN_MS = 20 * 60 * 60 * 1000;
 
 export function extractTimestampMs(val: any): number | null {
   if (!val) return null;
@@ -405,9 +393,6 @@ export function formatRemainingDuration(ms: number): string {
   return `あと${mins}分`;
 }
 
-// =========================================================================
-// Spotlight & Creator Catalog Helpers
-// =========================================================================
 
 export const SPOTLIGHT_TIERS = [
   { id: 'short', label: '6時間ピックアップ', hours: 6, cost: 20 },

@@ -213,53 +213,67 @@ export function extractCleanSubFromBrowser(subscription: PushSubscription): Clea
   };
 }
 
-export async function postPushPayloadWithFailover(payload: string, keepalive = false) {
-  const cfWorkerUrl = 'https://wasechat-push.1919114514yasenpai.workers.dev/send-push';
-  const idToken = await fb.auth.currentUser?.getIdToken().catch(() => '');
-  const cfHeaders: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-  };
-  let cfRes: Response | null = null;
+const CF_PUSH_WORKER_URL = 'https://wasechat-push.1919114514yasenpai.workers.dev/send-push';
+
+function isJsonResponse(res: Response | null): boolean {
+  if (!res) return false;
+  const ct = String(res.headers.get('content-type') || '').toLowerCase();
+  return ct.includes('application/json');
+}
+
+async function fetchPushEndpoint(
+  url: string,
+  headers: Record<string, string>,
+  payload: string,
+  keepalive: boolean
+): Promise<Response | null> {
   try {
-    cfRes = await fetch(cfWorkerUrl, {
+    return await fetch(url, {
       method: 'POST',
-      headers: cfHeaders,
+      headers,
       ...(keepalive ? { keepalive: true } : {}),
       body: payload,
     });
   } catch {
     if (keepalive) {
       try {
-        cfRes = await fetch(cfWorkerUrl, {
+        return await fetch(url, {
           method: 'POST',
-          headers: cfHeaders,
+          headers,
           body: payload,
         });
       } catch {}
     }
+    return null;
   }
+}
+
+export async function postPushPayloadWithFailover(payload: string, keepalive = false) {
+  const idToken = await fb.auth.currentUser?.getIdToken().catch(() => '');
+  const cfHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+  };
+  const cfRes = await fetchPushEndpoint(CF_PUSH_WORKER_URL, cfHeaders, payload, keepalive);
   if (cfRes && (cfRes.ok || cfRes.status === 410)) {
     return cfRes;
   }
 
   if (idToken) {
     const appCheckToken = await getAppCheckToken();
-    try {
-      const localRes = await fetch('/api/send-push', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-          ...(appCheckToken ? { 'X-Firebase-AppCheck': appCheckToken } : {}),
-        },
-        ...(keepalive ? { keepalive: true } : {}),
-        body: payload,
-      });
-      if (localRes.ok || localRes.status === 410 || !cfRes) {
-        return localRes;
-      }
-    } catch {}
+    const localRes = await fetchPushEndpoint(
+      '/api/send-push',
+      {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+        ...(appCheckToken ? { 'X-Firebase-AppCheck': appCheckToken } : {}),
+      },
+      payload,
+      keepalive
+    );
+    if (localRes && isJsonResponse(localRes) && (localRes.ok || localRes.status === 410 || !cfRes)) {
+      return localRes;
+    }
   }
   return cfRes;
 }
@@ -267,19 +281,32 @@ export async function postPushPayloadWithFailover(payload: string, keepalive = f
 export async function postServerResolvedPushPayload(payload: string, keepalive = false) {
   const idToken = await fb.auth.currentUser?.getIdToken().catch(() => '');
   if (!idToken) return null;
-  const appCheckToken = await getAppCheckToken();
-  try {
-    return await fetch('/api/send-push', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
-        ...(appCheckToken ? { 'X-Firebase-AppCheck': appCheckToken } : {}),
-      },
-      ...(keepalive ? { keepalive: true } : {}),
-      body: payload,
-    });
-  } catch {
-    return null;
+  const cfRes = await fetchPushEndpoint(
+    CF_PUSH_WORKER_URL,
+    {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    payload,
+    keepalive
+  );
+  if (cfRes && isJsonResponse(cfRes) && (cfRes.ok || cfRes.status === 403 || cfRes.status === 404 || cfRes.status === 410)) {
+    return cfRes;
   }
+
+  const appCheckToken = await getAppCheckToken();
+  const localRes = await fetchPushEndpoint(
+    '/api/send-push',
+    {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+      ...(appCheckToken ? { 'X-Firebase-AppCheck': appCheckToken } : {}),
+    },
+    payload,
+    keepalive
+  );
+  if (localRes && isJsonResponse(localRes)) {
+    return localRes;
+  }
+  return cfRes;
 }

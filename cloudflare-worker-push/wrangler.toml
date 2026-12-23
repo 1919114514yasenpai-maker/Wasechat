@@ -7,3 +7,5 @@ workers_dev = true
 # 許可するオリジン（本番 Firebase Hosting / AI Studio プレビュー / ローカル開発）
 ALLOWED_ORIGINS = "https://wasechat-c6d1f.web.app,https://wasechat-c6d1f.firebaseapp.com,https://ais-dev-6ojzjvjuc57edlq5kzxhjo-*.run.app,https://ais-pre-6ojzjvjuc57edlq5kzxhjo-*.run.app,http://localhost:3000,http://127.0.0.1:3000"
 VAPID_SUBJECT = "mailto:admin@wasechat.example"
+FIREBASE_PROJECT_ID = "wasechat-c6d1f"
+FIREBASE_APP_ID = "c_68da442d1d346823_migration_html-842"

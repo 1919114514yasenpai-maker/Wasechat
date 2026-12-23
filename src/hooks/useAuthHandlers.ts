@@ -2,6 +2,7 @@ import { fb } from '../firebase/firebase';
 import { getColRef, getDocRef, stripSensitiveUserFields } from '../lib/firebase/refs';
 import { safeStorage } from '../lib/storage/storage';
 import { safeCookie } from '../lib/storage/cookie';
+import { confirmDialog } from '../lib/ui/appDialog';
 import { sealLocalJson } from '../lib/security/quantumCrypto';
 import {
   registerPasskey,
@@ -47,7 +48,6 @@ export interface UseAuthHandlersParams {
   setSettingsLinkSuccess: React.Dispatch<React.SetStateAction<string>>;
   setIsEnforcedLegacyLinkModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
 
-  // Logout cleanup callbacks
   setBookmarks: React.Dispatch<React.SetStateAction<any[]>>;
   setBookmarkLists: React.Dispatch<React.SetStateAction<any[]>>;
   setBookmarkPickerTarget: React.Dispatch<React.SetStateAction<any>>;
@@ -363,7 +363,7 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
 
   const handleDeletePasskey = async (credentialId: string) => {
     if (!p.loginUser) return;
-    if (!confirm('このパスキーを端末から削除しますか？')) return;
+    if (!(await confirmDialog({ title: 'パスキーの削除', message: 'このパスキーを端末から削除しますか？', confirmLabel: '削除する', danger: true }))) return;
     removeLocalPasskey(credentialId);
     p.setSavedPasskeys(getLocalPasskeys());
     try {
@@ -401,13 +401,6 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
       const allowIds = Array.isArray(specificAllowIds) && specificAllowIds.length > 0 ? specificAllowIds : undefined;
 
       const res = await authenticatePasskey(allowIds, async (credentialId, decodedUserHandle) => {
-        // 以前はここで users コレクション全件を取得し、全ユーザーの passkeys を
-        // 走査していたが、全員のクレデンシャル情報をクライアントへ渡す設計に
-        // なるため廃止した（あわせて、sanitize 済みの dbUsers に対するメモリ内
-        // 検索も構造的にヒットしないデッドコードだったため除去）。
-        // credentialId → userId の解決は、authenticator が返す userHandle と、
-        // サーバー側検証（Firestore の権威ある公開鍵との照合＋Custom Token 発行）
-        // に委ねる。同端末のパスキーは authenticatePasskey 内のローカル保存分で解決される。
         if (decodedUserHandle) {
           return { userId: decodedUserHandle };
         }
@@ -669,8 +662,6 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
       const hasGoogleProvider = Boolean(currentAuthUser?.providerData?.some((pr: any) => pr.providerId === 'google.com'));
       let previousIdToken = '';
 
-      // Re-authenticating an already-linked account (or anonymous guest fallback on iPad PWA):
-      // call signInGoogle() directly BEFORE any await so Safari preserves the user-gesture token.
       if (isAlreadyLinkedAccount && (!currentAuthUser || currentAuthUser.isAnonymous || hasGoogleProvider)) {
         const cred = await fb.signInGoogle();
         user = cred.user;

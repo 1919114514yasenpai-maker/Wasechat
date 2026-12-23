@@ -1,5 +1,6 @@
 import React from 'react';
 import Icon from '../common/Icon';
+import { confirmDialog, promptDialog } from '../../lib/ui/appDialog';
 import OfficialBadge, { isOfficialUserVerified } from '../common/OfficialBadge';
 import { fb } from '../../firebase/firebase';
 import { getColRef, getDocRef } from '../../lib/firebase/refs';
@@ -364,7 +365,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                     </div>
                     <button
                       onClick={async () => {
-                        if (confirm(`本当に「${r.name || r.id}」を削除しますか？`)) {
+                        if (await confirmDialog({ title: 'ルームの強制削除', message: `本当に「${r.name || r.id}」を削除しますか？`, confirmLabel: '削除する', danger: true })) {
                           try {
                             setIsPending(true);
                             await fb.del(getDocRef('rooms', r.id));
@@ -390,7 +391,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
               <h4 className="font-extrabold text-sm flex items-center gap-1.5 text-amber-500"><Icon name="ShieldCheck" size={16} /> セキュリティ・保守</h4>
               <button
                 onClick={async () => {
-                  if (!confirm("全ユーザーのデータベースをスキャンし、レガシーなセキュリティ情報を削除しますか？\n(実行中、多くの書き込みが発生する可能性があります)")) return;
+                  if (!(await confirmDialog({ title: 'レガシー情報の一括削除', message: '全ユーザーのデータベースをスキャンし、レガシーなセキュリティ情報を削除しますか？\n(実行中、多くの書き込みが発生する可能性があります)', confirmLabel: '実行する', danger: true }))) return;
                   setIsPending(true);
                   let count = 0;
                   try {
@@ -544,7 +545,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                           type="button"
                           disabled={isPending}
                           onClick={async () => {
-                            if (!confirm(`管理者UID (${rec.id}) を削除しますか？`)) return;
+                            if (!(await confirmDialog({ title: '管理者UIDの削除', message: `管理者UID (${rec.id}) を削除しますか？`, confirmLabel: '削除する', danger: true }))) return;
                             try {
                               setIsPending(true);
                               await fb.del(getDocRef('admins', rec.id));
@@ -611,7 +612,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                       </div>
                       <button
                         onClick={async () => {
-                          if (confirm('この通報を削除（解決済み）にしますか？')) {
+                          if (await confirmDialog({ title: '通報の解決・削除', message: 'この通報を削除（解決済み）にしますか？', confirmLabel: '解決済みにする', danger: true })) {
                             try { await fb.del(getDocRef('reports', r.id)); showToast('通報を削除しました'); }
                             catch { showToast('削除失敗'); }
                           }
@@ -754,7 +755,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                               type="button"
                               disabled={isPending}
                               onClick={async () => {
-                                if (!confirm(`@${f.userId} の${kindLabel}を削除しますか？`)) return;
+                                if (!(await confirmDialog({ title: '投稿の削除', message: `@${f.userId} の${kindLabel}を削除しますか？`, confirmLabel: '削除する', danger: true }))) return;
                                 await onDeleteFlaggedContent(f.kind, f.id);
                               }}
                               className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-[10px] font-black border-0 cursor-pointer transition"
@@ -915,7 +916,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                                 <button
                                   type="button"
                                   onClick={async () => {
-                                    if (confirm('このバグ報告を削除しますか？')) {
+                                    if (await confirmDialog({ title: 'バグ報告の削除', message: 'このバグ報告を削除しますか？', confirmLabel: '削除する', danger: true })) {
                                       try {
                                         await fb.del(getDocRef('bugs', bug.id));
                                         showToast('バグ報告を削除しました');
@@ -1077,7 +1078,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                                 <button
                                   onClick={async () => {
                                     if (!ensureUidOwnershipForWrite('管理者権限の解除')) return;
-                                    if (confirm(`@${u.id} の管理者権限を解除しますか？`)) {
+                                    if (await confirmDialog({ title: '管理者権限の解除', message: `@${u.id} の管理者権限を解除しますか？`, confirmLabel: '解除する', danger: true })) {
                                       try {
                                         await fb.upd(getDocRef('users', u.id), { role: 'user', isAdmin: false });
                                         for (const targetUid of targetUids) {
@@ -1100,7 +1101,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                                   <button
                                     onClick={async () => {
                                       if (!ensureUidOwnershipForWrite('管理者権限の付与')) return;
-                                      if (confirm(`@${u.id} を管理者（Admin）に指名しますか？`)) {
+                                      if (await confirmDialog({ title: '管理者権限の付与', message: `@${u.id} を管理者（Admin）に指名しますか？`, confirmLabel: '付与する' })) {
                                         try {
                                           await fb.upd(getDocRef('users', u.id), { role: 'admin', isAdmin: true });
                                           for (const targetUid of targetUids) {
@@ -1170,10 +1171,20 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                                 if (!ensureUidOwnershipForWrite('マスターキー発行')) return;
                                 const bytes = randomBytes(12);
                                 const key = `MK-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
-                                if (confirm(`@${u.id} のマスターキーを発行しますか？\nキー: ${key}\n\nこのキーはDBにはSHA3-512ハッシュ化して保存されます。ユーザーに安全な経路で伝えてください。`)) {
+                                if (await confirmDialog({
+                                  title: 'マスターキー発行',
+                                  message: `@${u.id} のマスターキーを発行しますか？\nキー: ${key}\n\nこのキーはDBにはSHA3-512ハッシュ化して保存されます。ユーザーに安全な経路で伝えてください。`,
+                                  confirmLabel: '発行する',
+                                })) {
                                   try {
                                     await fb.setDoc(getDocRef('users_secrets', u.id), { masterKey: hashNewInput(key) }, { merge: true });
-                                    window.prompt("マスターキーをコピーしてください (再表示不可):", key);
+                                    await promptDialog({
+                                      title: 'マスターキーをコピー',
+                                      message: 'このキーは再表示できません。安全な経路でユーザーに伝えてください。',
+                                      defaultValue: key,
+                                      readOnly: true,
+                                      confirmLabel: '閉じる',
+                                    });
                                     showToast('マスターキーをハッシュ化して保護保存しました');
                                   } catch (e: any) { showToast(formatFirestoreWriteError(e, 'マスターキー発行に失敗しました。')); }
                                 }

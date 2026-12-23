@@ -8,12 +8,12 @@ import {
 } from './quantumCrypto';
 
 export interface PasskeyInfo {
-  id: string; // Base64URL encoded credential ID
+  id: string;
   userId: string;
   userName?: string;
-  publicKey?: string; // Base64URL encoded SPKI public key
-  algorithm?: number; // COSE algorithm ID (-7 ES256, -257 RS256)
-  pqPublicKey?: string; // Base64URL encoded NIST FIPS 204 ML-DSA-65 public key
+  publicKey?: string;
+  algorithm?: number;
+  pqPublicKey?: string;
   pqAlgorithm?: 'ML-DSA-65';
   issuer?: string;
   createdAt: number;
@@ -30,7 +30,6 @@ export function getPasskeyIssuerName(): string {
     : 'Cloudflare/WebAuthn + ML-DSA-65 耐量子';
 }
 
-// ArrayBuffer <-> Base64URL utilities
 export function bufferToBase64Url(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   let binary = '';
@@ -58,13 +57,11 @@ export function base64UrlToBuffer(base64url: string): ArrayBuffer {
 
 export type PasskeyAttachmentMode = 'all' | 'platform' | 'cross-platform';
 
-// ブラウザがパスキー（WebAuthn）に対応しているか判定
 export async function isPasskeySupported(): Promise<boolean> {
   if (typeof window === 'undefined') return false;
   return Boolean(window.PublicKeyCredential);
 }
 
-// パスキーのローカル保存キャッシュの取得
 const LOCAL_PASSKEYS_KEY = 'wase_passkeys_cache';
 
 export function getLocalPasskeys(): PasskeyInfo[] {
@@ -111,7 +108,6 @@ async function postPasskeyApi<T = any>(
   return data as T;
 }
 
-// パスキー（Cloudflare FIDO2 + NIST FIPS 204 ML-DSA-65 ハイブリッド耐量子）の登録
 export async function registerPasskey(
   userId: string,
   userName?: string,
@@ -128,7 +124,6 @@ export async function registerPasskey(
       ? attachmentMode
       : undefined;
 
-  // 1. Cloudflare / WebAuthn バックエンドから暗号化チャレンジとオプションを取得
   const optionsResp = await postPasskeyApi<any>('/register/options', {
     userId,
     userName: userName || userId,
@@ -169,7 +164,6 @@ export async function registerPasskey(
     attestation: 'none'
   };
 
-  // 2. 認証器（生体認証 / スマホ / セキュリティキー / パスキー管理アプリ）で公開鍵ペアを生成
   let credential: PublicKeyCredential | null = null;
   try {
     credential = await navigator.credentials.create({
@@ -203,10 +197,8 @@ export async function registerPasskey(
   }
   const credentialId = bufferToBase64Url(credential.rawId);
 
-  // 2.5 端末固有の NIST FIPS 204 ML-DSA-65 耐量子鍵ペアを生成し、AES-256-GCM で保護保存
   const pqIdentity = await generateAndStorePqPasskeyIdentity(credentialId);
 
-  // 3. Cloudflare / WebAuthn バックエンドで古典FIDO2鍵 + 耐量子ML-DSA-65鍵を検証・発行確定
   const verifyResp = await postPasskeyApi<any>('/register/verify', {
     challengeToken: optionsResp.challengeToken,
     origin: window.location.origin,
@@ -256,7 +248,6 @@ export type PasskeyCredentialLookupResult = {
   pqPublicKey?: string;
 };
 
-// パスキーによるハイブリッド認証（FIDO2 必須検証 + 同一端末時は ML-DSA-65 二重署名検証）
 export async function authenticatePasskey(
   allowIds?: string[],
   lookupCredential?: (
@@ -275,7 +266,6 @@ export async function authenticatePasskey(
     throw new Error('このブラウザまたは端末はパスキーに対応していません。');
   }
 
-  // 1. Cloudflare / WebAuthn バックエンドから認証用チャレンジを取得
   const optionsResp = await postPasskeyApi<any>('/login/options', {
     allowIds,
     rpId: window.location.hostname,
@@ -297,7 +287,6 @@ export async function authenticatePasskey(
     ...(allowCredentials ? { allowCredentials } : {})
   };
 
-  // 2. パスキー（Chrome保存・端末生体認証/PIN・スマホ・セキュリティキー）でチャレンジに署名
   let assertion: PublicKeyCredential | null = null;
   try {
     assertion = await navigator.credentials.get({
@@ -344,8 +333,6 @@ export async function authenticatePasskey(
     throw new Error('選択されたパスキーの公開鍵がサーバー（Firestore）に登録されていません。Googleまたはメール等で通常ログイン後、「設定」からパスキーを再登録してください。');
   }
 
-  // 2.5 このブラウザ内に耐量子秘密鍵(ML-DSA-65)がある場合は二重署名を生成
-  // Chromeパスワードマネージャー / iCloudキーチェーン同期や他プロファイル時は FIDO2 署名のみで継続
   let pqSignature: string | undefined;
   if (matchedPqPublicKey) {
     const pqMessage = `${optionsResp.challenge}:${window.location.origin}:${credentialId}`;
@@ -355,10 +342,11 @@ export async function authenticatePasskey(
     }
   }
 
-  // 3. Cloudflare / WebAuthn バックエンドでFIDO2署名（＋あれば耐量子ML-DSA-65署名）を検証
-  // サーバー側でFirestore上の権威ある公開鍵と独立照合するためFirebase IDトークンを付与
   let idToken: string | undefined;
   try {
+    if (typeof (fb.auth as any)?.authStateReady === 'function') {
+      await (fb.auth as any).authStateReady().catch(() => {});
+    }
     if (!fb.auth.currentUser) {
       await fb.signAnon(fb.auth).catch(() => null);
     }

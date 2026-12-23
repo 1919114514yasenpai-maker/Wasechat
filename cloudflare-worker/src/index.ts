@@ -1,6 +1,3 @@
-// Cloudflare Worker: Quantum-Resistant Hybrid FIDO2 / WebAuthn + ML-DSA-65 Passkey Issuer
-// Deployable on Cloudflare Workers Free Tier (no credit card required).
-// Optional KV binding: PASSKEY_KV (for distributed single-use challenge replay protection & counter tracking)
 
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 
@@ -30,8 +27,8 @@ interface ChallengePayload {
   nonce: string;
 }
 
-const CHALLENGE_TTL_MS = 2 * 60 * 1000; // 2分間の厳格な有効期限
-const MAX_BODY_BYTES = 32 * 1024; // 32KB上限 (ML-DSA-65公開鍵/署名を含む)
+const CHALLENGE_TTL_MS = 2 * 60 * 1000;
+const MAX_BODY_BYTES = 32 * 1024;
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT_MAX_REQ = 30;
 const ML_DSA_65_PK_BYTES = 1952;
@@ -46,13 +43,9 @@ const DEFAULT_TRUSTED_ORIGINS = [
   'http://127.0.0.1:3000'
 ];
 
-// Isolate-local fallback replay cache & rate limiter (complements PASSKEY_KV)
 const consumedNonces = new Map<string, number>();
 const ipRateLimits = new Map<string, { count: number; resetAt: number }>();
 
-// Fail closed: never sign or verify passkey challenges with an implicit key.
-// A per-isolate random fallback silently breaks verification across isolates
-// and hides a missing secret, so we return null and refuse the request instead.
 function getEffectiveSecret(env: Env): string | null {
   const secret = env.PASSKEY_HMAC_SECRET;
   if (secret && secret.length >= 16) {
@@ -403,7 +396,6 @@ async function createFirebaseCustomToken(
   );
 }
 
-// HMAC-SHA-512 (256-bit Post-Quantum security against Grover's algorithm)
 async function getHmacKey(secret: string): Promise<CryptoKey> {
   const material = await sha512(new TextEncoder().encode(`wasechat-pqc-hmac512-v3:${secret}`));
   return crypto.subtle.importKey(
@@ -1043,7 +1035,6 @@ export default {
           return jsonResponse({ error: 'パスキーの署名検証に失敗しました' }, 401, headers);
         }
 
-        // Verify Post-Quantum ML-DSA-65 signature when provided by the registering device
         let pqVerified = false;
         if (pqPublicKey && typeof pqPublicKey === 'string' && typeof pqSignature === 'string' && pqSignature.length > 0) {
           const pqMessage = `${payload.challenge}:${payload.origin}:${credential.id}`;

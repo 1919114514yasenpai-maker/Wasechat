@@ -17,7 +17,6 @@ export function parseFriendQrPayload(raw: string): ParsedQrPayload {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  // 1. Custom URI scheme: wasechat:qr:<token> or wasechat://qr/<token>
   if (trimmed.toLowerCase().startsWith('wasechat:')) {
     const tokenMatch = trimmed.match(/qr[:/]([a-zA-Z0-9_\-]{16,64})/i);
     if (tokenMatch?.[1] && TOKEN_REGEX.test(tokenMatch[1])) {
@@ -29,7 +28,6 @@ export function parseFriendQrPayload(raw: string): ParsedQrPayload {
     }
   }
 
-  // 2. HTTPS/HTTP deep-link URL: https://.../?addFriendToken=<token>
   try {
     const url = new URL(trimmed);
     const tokenParam = (url.searchParams.get('addFriendToken') || url.searchParams.get('qrToken') || '').trim();
@@ -41,15 +39,12 @@ export function parseFriendQrPayload(raw: string): ParsedQrPayload {
       return { kind: 'legacy_static', userId: legacyParam };
     }
   } catch {
-    // Not a full URL
   }
 
-  // 3. Direct rotating token string (e.g. fqr_...)
   if (trimmed.startsWith('fqr_') && TOKEN_REGEX.test(trimmed)) {
     return { kind: 'token', token: trimmed };
   }
 
-  // 4. Plain @userId or static ID (rejected for QR scanning to prevent replay)
   const stripped = trimmed.startsWith('@') ? trimmed.slice(1).trim() : trimmed;
   if (USER_ID_REGEX.test(stripped)) {
     return { kind: 'legacy_static', userId: stripped };
@@ -231,7 +226,6 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initialTab, initialScannedToken, currentLoginUserId]);
 
-  // Ensure an active one-time QR token exists whenever viewing "My QR"
   useEffect(() => {
     if (!isOpen || !currentLoginUserId || activeTab !== 'my_qr') return;
     if (!activeToken || activeToken.ownerId !== currentLoginUserId || Date.now() >= activeToken.expiresAt - 5000) {
@@ -240,7 +234,6 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, activeTab, currentLoginUserId]);
 
-  // Real-time listener: the instant another user scans/uses the active QR token, auto-rotate to a brand-new QR!
   useEffect(() => {
     if (!isOpen || !activeToken?.token) return;
     const watchedToken = activeToken.token;
@@ -262,7 +255,6 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, activeToken?.token]);
 
-  // Countdown timer & auto-rotation on expiry
   useEffect(() => {
     if (!isOpen || !activeToken || activeTab !== 'my_qr') return;
     const updateTick = () => {
@@ -281,7 +273,6 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, activeToken?.token, activeToken?.expiresAt, activeTab]);
 
-  // Render QR PNG whenever shareUrl changes
   useEffect(() => {
     if (!isOpen || !shareUrl) {
       setQrDataUrl('');
@@ -438,7 +429,6 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
     }
   };
 
-  // Bind MediaStream to <video> and run resilient QR scan loop once cameraActive becomes true
   useEffect(() => {
     if (!isOpen || activeTab !== 'scan' || !cameraActive || !streamRef.current) {
       return;
@@ -507,7 +497,6 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
                 return;
               }
             } catch {
-              // Fallback to jsQR
             }
           }
 
@@ -531,7 +520,6 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
             }
           }
         } catch {
-          // Ignore transient frame read errors on Safari/iOS while stream initializes
         } finally {
           isScanningFrameRef.current = false;
         }
@@ -681,7 +669,6 @@ export const FriendQrModal: React.FC<FriendQrModalProps> = ({
           </button>
         </div>
 
-        {/* タブ切替 */}
         <div className="flex bg-slate-100 dark:bg-slate-800/80 p-1 rounded-2xl border border-slate-200 dark:border-slate-700/60">
           <button
             type="button"

@@ -115,7 +115,6 @@ export function useE2eeSync({
 
   const e2eeAutoSyncedUserRef = useRef<string>('');
 
-  // ログイン時に本人限定DBの暗号化秘密鍵ボールトを確認
   useEffect(() => {
     if (!isDbReady || !loginUser?.id || !currentUser?.uid || !hasActiveFirebaseOwnership || !myE2eeKeyPair?.pubB64) {
       if (!loginUser?.id) {
@@ -227,7 +226,6 @@ export function useE2eeSync({
     };
   }, [isDbReady, loginUser?.id, currentUser?.uid, hasActiveFirebaseOwnership, myE2eeKeyPair?.pubB64]);
 
-  // ログイン時に鍵（ゼロ知識バックアップ）が未設定の人に強制設定モーダルを表示
   useEffect(() => {
     if (isDbReady && loginUser?.id && e2eeCloudVaultChecked && e2eeAutoSyncStatus === 'local_only') {
       const seen = safeStorage.getItem('wase_mandatory_e2ee_seen_' + loginUser.id);
@@ -237,7 +235,6 @@ export function useE2eeSync({
     }
   }, [isDbReady, loginUser?.id, e2eeCloudVaultChecked, e2eeAutoSyncStatus]);
 
-  // 自分のECDH公開鍵（および過去公開鍵履歴）をFirestoreのusersドキュメントへ自動同期
   const localHistoryPubSig = myE2eeKeyPairHistoryRef.current
     .filter((h) => h && !h.ephemeral && h.pubB64)
     .map((h) => h.pubB64)
@@ -367,7 +364,6 @@ export function useE2eeSync({
     };
   }, [room, loginUser?.id, dbUsers, myE2eeKeyPair?.pubB64, privateRoomE2eeKeys, e2eeAutoSyncStatus]);
 
-  // DM安全番号（12桁鍵指紋）を計算
   useEffect(() => {
     let cancelled = false;
     if (
@@ -561,7 +557,6 @@ export function useE2eeSync({
     return { img: null, legacyWeak: false };
   };
 
-  // 受信・保存済みE2EEメッセージの自動復号
   useEffect(() => {
     if (!loginUser?.id || !isE2eeSupported()) return;
     const baseTargets = allMessages.filter((m) => m && m.id && (isE2eeText(m.t) || isE2eeImage(m.img)));

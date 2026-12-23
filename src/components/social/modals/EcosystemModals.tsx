@@ -100,7 +100,6 @@ export const StickerReactionSheet: React.FC<StickerReactionSheetProps> = ({
           </button>
         </div>
 
-        {/* Pack Tabs */}
         <div className={`px-3 py-2 border-b ${styles.borderMain} flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0`}>
           {availablePacks.map((pack) => {
             const isSelected = pack.id === activePack.id;
@@ -124,7 +123,6 @@ export const StickerReactionSheet: React.FC<StickerReactionSheetProps> = ({
           })}
         </div>
 
-        {/* Pack Content */}
         <div className="flex-1 overflow-y-auto p-4 space-y-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))]">
           <div className="flex items-center justify-between gap-2 text-xs">
             <div className="min-w-0">
@@ -333,7 +331,6 @@ export const PublicCheerSheet: React.FC<PublicCheerSheetProps> = ({
           </button>
         </div>
 
-        {/* Mode Selector */}
         <div className={`px-4 py-2.5 border-b ${styles.borderMain} flex gap-2 shrink-0`}>
           <button
             type="button"
@@ -447,7 +444,6 @@ export const PublicCheerSheet: React.FC<PublicCheerSheetProps> = ({
                 </div>
               )}
 
-              {/* Support History for Target */}
               {targetCheers.length > 0 && (
                 <div className="space-y-2 pt-2 border-t border-slate-200/50 dark:border-slate-800/70">
                   <div className="flex items-center justify-between text-xs font-black">
@@ -948,7 +944,6 @@ export const MissionsModal: React.FC<MissionsModalProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-5 pb-[calc(1rem+env(safe-area-inset-bottom,0px))]">
-          {/* Pending Cheer Escrow Box */}
           {(pendingReceivedCheers.length > 0 || pendingSentCheers.length > 0) && (
             <div className="space-y-2.5">
               <div className="text-xs font-black flex items-center gap-1.5 text-amber-500">
@@ -998,7 +993,6 @@ export const MissionsModal: React.FC<MissionsModalProps> = ({
             </div>
           )}
 
-          {/* Weekly Prompt Challenge */}
           <div className={`${styles.bgCardInner} border ${styles.borderMain} rounded-2xl p-4 space-y-3`}>
             <div className="flex items-start justify-between gap-2">
               <div>
@@ -1044,7 +1038,6 @@ export const MissionsModal: React.FC<MissionsModalProps> = ({
             </div>
           </div>
 
-          {/* Daily Coin Missions */}
           <div className="space-y-2.5">
             <div className="text-xs font-black flex items-center justify-between">
               <span>デイリー交流ミッション（20時間ごとに達成可能）</span>

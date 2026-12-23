@@ -1,7 +1,3 @@
-// Hardware/Browser-Backed Non-Extractable Encrypted Key Vault (IndexedDB)
-// Protects local E2EE private keys, room passphrases, and post-quantum secret keys
-// using a non-extractable Web Crypto AES-256-GCM master key stored in IndexedDB.
-// Raw key material never leaves the browser's native crypto store into JS/localStorage.
 
 const VAULT_DB_NAME = 'wasechat_secure_vault_v1';
 const VAULT_DB_VERSION = 1;
@@ -198,12 +194,10 @@ async function getPersistentDeviceMasterKey(db: IDBDatabase): Promise<CryptoKey 
       const firstTry = await readExistingMasterKey(db);
       if (firstTry) return firstTry;
 
-      // Retry once after brief yield in case of transient WebKit IDB contention during SW update
       await new Promise((r) => setTimeout(r, 120));
       const secondTry = await readExistingMasterKey(db);
       if (secondTry) return secondTry;
 
-      // Guard: NEVER overwrite existing master keys or create a mismatched key if blobs or keys already exist!
       const [blobCount, keyCount] = await Promise.all([
         idbCount(db, STORE_BLOBS),
         idbCount(db, STORE_KEYS),
@@ -212,7 +206,6 @@ async function getPersistentDeviceMasterKey(db: IDBDatabase): Promise<CryptoKey 
         return null;
       }
 
-      // Primary: strictly NON-EXTRACTABLE AES-256-GCM key stored in IndexedDB (fresh vault only)
       const freshKey = await crypto.subtle.generateKey(
         { name: 'AES-GCM', length: 256 },
         false,
@@ -226,7 +219,6 @@ async function getPersistentDeviceMasterKey(db: IDBDatabase): Promise<CryptoKey 
         }
       }
 
-      // Fallback for Safari/WebKit iFrames that fail cloning non-extractable CryptoKey into IndexedDB
       const jwkKey = await crypto.subtle.generateKey(
         { name: 'AES-GCM', length: 256 },
         true,
@@ -328,7 +320,6 @@ export async function unsealBytesFromSecureVaultWithStatus(
     record = await idbGet<EncryptedVaultBlob>(resolved.db, STORE_BLOBS, slotKey);
   }
   if (!record && !resolved.persistent) {
-    // Check raw IDB slot existence even when master key fell back to memory
     const rawDb = await openVaultDb();
     if (rawDb) {
       const idbRec = await idbGet<EncryptedVaultBlob>(rawDb, STORE_BLOBS, slotKey);

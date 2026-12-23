@@ -29,7 +29,6 @@ export interface BlogWriteViewProps {
   blogContentInput: string;
   setBlogContentInput: (v: string) => void;
   handleBlogSubmit: () => void;
-  // Drafts & Scheduled Publishing
   blogDrafts: BlogDraftItem[];
   editingDraftId: string | null;
   onSaveDraft: () => void;
@@ -42,7 +41,6 @@ export interface BlogWriteViewProps {
   onScheduleBlog: (scheduledAt: number) => void;
   pendingBlogScheduleCount?: number;
   onOpenScheduledModal?: () => void;
-  // Creator Ecosystem
   shopFrames?: ShopFrameItem[];
   loginUser?: any;
   blogFrameId?: string | null;
@@ -341,7 +339,6 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
             </div>
           )}
 
-          {/* 予約投稿設定トグル＆日時指定 */}
           <div className={`p-3.5 rounded-2xl border ${styles.borderMain} ${theme === 'dark' ? 'bg-slate-900/50' : 'bg-slate-50'} space-y-3`}>
             <div className="flex items-center justify-between gap-2">
               <button
@@ -478,7 +475,6 @@ export interface BlogViewProps {
   draftCount?: number;
   scheduledCount?: number;
   onOpenScheduledModal?: () => void;
-  // Creator Ecosystem
   shopFrames?: ShopFrameItem[];
   shopStickerPacks?: any[];
   spotlightBoosts?: any[];

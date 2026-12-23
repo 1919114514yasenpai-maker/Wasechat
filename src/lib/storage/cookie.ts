@@ -1,6 +1,3 @@
-/**
- * Utility functions for handling browser Cookies safely with fallbacks.
- */
 
 export const safeCookie = {
   getItem: (name: string): string | null => {
@@ -30,9 +27,11 @@ export const safeCookie = {
         date.setTime(date.getTime() + (days * 24 * 60 * 60 * 1000));
         expires = "; expires=" + date.toUTCString();
       }
-      // Encode values and set strict path + SameSite for security
       const encodedName = encodeURIComponent(name);
       const encodedValue = encodeURIComponent(value);
+      if (encodedName.length + encodedValue.length + 1 > 3800) {
+        return;
+      }
       const isHttps = typeof window !== 'undefined' && window.location?.protocol === 'https:';
       const secureFlag = isHttps ? '; Secure' : '';
       document.cookie = `${encodedName}=${encodedValue}${expires}; path=/; SameSite=Lax${secureFlag}`;

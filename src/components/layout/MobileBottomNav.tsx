@@ -34,7 +34,6 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 
   return (
     <>
-      {/* Mobile Floating Post Button on Timeline */}
       {room === 'timeline' && timelineTab !== 'bookmarks' && timelineTab !== 'media' && (
         <button
           type="button"
@@ -47,14 +46,12 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         </button>
       )}
 
-      {/* Dedicated Smartphone Bottom Navigation Bar (In-flow shrink-0, hidden inside chat rooms) */}
       {!isChatRoom && (
         <nav
           className={`md:hidden shrink-0 z-40 border-t ${styles.headerClass} shadow-[0_-4px_16px_rgba(0,0,0,0.06)] dark:shadow-[0_-4px_20px_rgba(0,0,0,0.35)] pb-[max(0.25rem,env(safe-area-inset-bottom,0px))]`}
           style={getCustomInlineStyle('card')}
         >
           <div className="h-14 grid grid-cols-5 items-center px-1">
-            {/* 1. 見つける (Timeline + Reels) */}
             <button
               type="button"
               onClick={() => {
@@ -72,7 +69,6 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               <span className="text-[10px] leading-tight">見つける</span>
             </button>
 
-            {/* 2. つながる (Talks Hub) */}
             <button
               type="button"
               onClick={() => {
@@ -96,7 +92,6 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               <span className="text-[10px] leading-tight">つながる</span>
             </button>
 
-            {/* 3. 発信する (Blog) */}
             <button
               type="button"
               onClick={() => {
@@ -113,7 +108,6 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               <span className="text-[10px] leading-tight">発信する</span>
             </button>
 
-            {/* 4. 設定 */}
             <button
               type="button"
               onClick={() => {
@@ -130,7 +124,6 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               <span className="text-[10px] leading-tight">設定</span>
             </button>
 
-            {/* 5. Menu Drawer */}
             <button
               type="button"
               onClick={() => setIsMobileSidebarOpen(true)}

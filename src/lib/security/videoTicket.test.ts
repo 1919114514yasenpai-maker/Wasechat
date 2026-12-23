@@ -25,7 +25,6 @@ describe('videoTicket & private video proxy validation', () => {
       scopeId: 'dm_alice_bob',
     });
 
-    // Reject public route requesting a private key and private route requesting a public key
     expect(
       extractVideoFileKeyFromInput('/api/video-proxy?key=private_videos%2Fdm_alice_bob%2F1700_clip.mp4')
     ).toBeNull();
@@ -65,15 +64,12 @@ describe('videoTicket & private video proxy validation', () => {
     const verified = await verifyVideoTicket(ticket, key, SECRET, now + 10_000);
     expect(verified).toEqual({ k: key, u: 'alice_uid', p: 1, e: now + 60_000 });
 
-    // Key mismatch must fail
     await expect(
       verifyVideoTicket(ticket, 'private_videos/dm_alice_eve/clip_1.mp4', SECRET, now + 10_000)
     ).rejects.toThrow();
 
-    // Expiry must fail
     await expect(verifyVideoTicket(ticket, key, SECRET, now + 61_000)).rejects.toThrow();
 
-    // Tampered signature must fail
     const [b, s] = ticket.split('.');
     const tampered = `${b}.${s.slice(0, -2)}AA`;
     await expect(verifyVideoTicket(tampered, key, SECRET, now + 10_000)).rejects.toThrow();

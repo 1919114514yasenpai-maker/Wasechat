@@ -139,7 +139,6 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   }));
   const [isSavingRole, setIsSavingRole] = React.useState(false);
 
-  // Saved Custom Role editor states
   const [isCustomRoleEditorOpen, setIsCustomRoleEditorOpen] = React.useState(false);
   const [editingCustomRoleId, setEditingCustomRoleId] = React.useState<string | null>(null);
   const [customRoleNameDraft, setCustomRoleNameDraft] = React.useState('');
@@ -270,7 +269,6 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
         </div>
 
         <div className="p-5 space-y-5 overflow-y-auto">
-          {/* E2EE（エンドツーエンド暗号化）設定 */}
           {(isDmRoom || isPrivateRoom) && (
             <div
               className={`rounded-2xl border p-3.5 space-y-3 ${
@@ -398,7 +396,6 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
             </div>
           )}
 
-          {/* DM相手へのLINE風ブロック設定 */}
           {isDmRoom && dmPartnerId && onToggleBlockDmPartner && (
             <div
               className={`rounded-2xl border p-3.5 flex items-center justify-between gap-3 ${
@@ -434,7 +431,6 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
             </div>
           )}
 
-          {/* 通知ミュート設定 */}
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -660,7 +656,6 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
                     <span className="text-[10px] font-bold text-slate-400">このルーム内のみ適用</span>
                   </div>
 
-                  {/* 現在のグループロール一覧 */}
                   {Object.keys(groupRoles || {}).length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
                       {Object.entries(groupRoles || {}).map(([uid, role]) => {
@@ -699,7 +694,6 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
                     </div>
                   )}
 
-                  {/* カスタムロール管理セクション */}
                   {effectiveCanManageRoles && onSaveCustomRoomRole && (
                     <div
                       className={`rounded-xl p-3 border space-y-2.5 ${
@@ -868,7 +862,6 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
                     </div>
                   )}
 
-                  {/* メンバーごとの権限設定フォーム */}
                   {effectiveCanManageRoles && onSaveGroupRole && groupMembers.length > 0 && (
                     <div className="space-y-3 pt-1">
                       <div className="text-[11px] font-black text-slate-400">メンバーの権限設定</div>
@@ -970,7 +963,6 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
                             </button>
                           </div>
 
-                          {/* 保存済みカスタムロールからのクイック選択 */}
                           {Object.values(customRoles || {}).length > 0 && (
                             <div className="space-y-1">
                               <div className="text-[10px] font-black text-slate-400">カスタムロールを適用:</div>
@@ -999,7 +991,6 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
                             </div>
                           )}
 
-                          {/* 好きな権限を個別にON/OFF */}
                           <div className="space-y-1.5">
                             <div className="flex items-center justify-between text-[10px] font-black text-slate-400">
                               <span>個別権限（自由にON/OFF可能）</span>

@@ -80,7 +80,6 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({ src, onC
       a.click();
       document.body.removeChild(a);
     } catch {
-      // ignore
     }
   };
 
@@ -89,7 +88,6 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({ src, onC
       onClick={onClose}
       className="fixed inset-0 z-[99999] bg-black/92 backdrop-blur-md flex flex-col items-center justify-between p-3 sm:p-5 animate-fadeIn select-none"
     >
-      {/* Top Bar */}
       <div
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-4xl flex items-center justify-between gap-2 pt-[env(safe-area-inset-top,0px)] z-10"
@@ -134,7 +132,6 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({ src, onC
         </div>
       </div>
 
-      {/* Main Image Area */}
       <div
         onClick={(e) => {
           e.stopPropagation();
@@ -157,7 +154,6 @@ export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({ src, onC
         />
       </div>
 
-      {/* Bottom Restoration Controls */}
       <div
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-xl flex flex-col items-center gap-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] z-10"

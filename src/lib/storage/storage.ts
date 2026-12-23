@@ -1,16 +1,15 @@
 import { safeCookie } from './cookie';
 import { idbSet, idbGet, idbRemove } from './idbCache';
 
-// Synchronized keys that must persist via both localStorage and Cookies
 const COOKIE_SYNC_KEYS = [
   'wase_login_user',
+  'wase_device_seal_v1',
   'wasechat_theme',
   'wase_cookie_consent',
   'wase_policy_terms',
   'wase_policy_privacy'
 ];
 
-// Heavy cache keys that benefit from IndexedDB persistence
 const IDB_CACHE_KEYS = [
   'wase_all_messages',
   'wase_tweets',
@@ -43,7 +42,6 @@ export const safeStorage = {
       if (val !== null && val !== undefined) return val;
     } catch (e) {}
 
-    // Fallback to Cookie if localStorage fails or returns null for key
     return safeCookie.getItem(k);
   },
   setItem: (k: string, v: string): void => {
@@ -55,14 +53,12 @@ export const safeStorage = {
       }
     }
 
-    // Mirror heavy data and states to IndexedDB asynchronously
     if (IDB_CACHE_KEYS.includes(k) || k.startsWith('wase_')) {
       idbSet(k, v).catch(() => {});
     }
 
-    // Always mirror essential login and preference keys to browser Cookies
     if (COOKIE_SYNC_KEYS.includes(k) || k.startsWith('wase_linked_')) {
-      safeCookie.setItem(k, v, 60); // Save for 60 days
+      safeCookie.setItem(k, v, 60);
     }
   },
   removeItem: (k: string): void => {

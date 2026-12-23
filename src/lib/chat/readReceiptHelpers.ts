@@ -3,10 +3,6 @@ export interface ReadReceiptEntry {
   readAt: number | null;
 }
 
-/**
- * Checks whether a given userId has already recorded a per-message read receipt
- * in either the map format (`{ [userId]: timestampMs }`) or legacy array format.
- */
 export function hasUserReadMessage(msg: any, userId: string): boolean {
   if (!msg || !userId) return false;
   const rb = msg.readBy;
@@ -20,11 +16,6 @@ export function hasUserReadMessage(msg: any, userId: string): boolean {
   return false;
 }
 
-/**
- * Builds the deduplicated list of users who have read a chat message,
- * merging per-message `readBy` records (map or legacy array) with any
- * available `dbUsers[uId].lastReadTimes[roomId]` timestamps.
- */
 export function getMessageReadEntries(
   msg: any,
   options?: {
@@ -86,10 +77,6 @@ export function getMessageReadEntries(
     });
 }
 
-/**
- * Selects recent messages in the active room that need a per-message read receipt
- * written for `userId`, capped to keep Firestore write usage bounded.
- */
 export function getMessagesNeedingReadReceipt(
   messages: any[],
   roomId: string,
@@ -110,9 +97,6 @@ export function getMessagesNeedingReadReceipt(
   return candidates;
 }
 
-/**
- * Formats a read-receipt timestamp concisely for Japanese UI display.
- */
 export function formatReadTime(ts: number | null | undefined, nowTs: number = Date.now()): string {
   if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return '';
   const d = new Date(ts);
@@ -144,20 +128,11 @@ const NON_CHAT_ROOM_IDS = new Set([
   'notification_test',
 ]);
 
-/**
- * Returns true when `roomId` represents an actual chat room whose read state
- * should be persisted to Firestore `users_private/{id}.lastReadTimes`.
- */
 export function isSyncableChatRoom(roomId?: string | null): boolean {
   if (!roomId || typeof roomId !== 'string') return false;
   return !NON_CHAT_ROOM_IDS.has(roomId);
 }
 
-/**
- * Monotonically merges two `{ [roomId]: timestampMs }` read maps by keeping
- * the newest positive timestamp per room so read positions never regress
- * across devices or concurrent snapshots.
- */
 export function mergeMonotonicReadTimes(
   base?: Record<string, any> | null,
   incoming?: Record<string, any> | null
@@ -183,10 +158,6 @@ export function mergeMonotonicReadTimes(
   return { merged, changed };
 }
 
-/**
- * Caps a `lastReadTimes` map to the most recently read rooms so it never
- * exceeds the Firestore security rules limit (`size() <= 500`).
- */
 export function trimReadTimesMap(
   map: Record<string, number>,
   maxEntries: number = MAX_LAST_READ_ROOMS
@@ -201,9 +172,6 @@ export function trimReadTimesMap(
   return Object.fromEntries(entries.slice(0, maxEntries));
 }
 
-/**
- * Returns the latest message timestamp inside `roomId`, or 0 if none exist.
- */
 export function getLatestRoomMessageTime(messages: any[], roomId: string): number {
   if (!roomId || !Array.isArray(messages) || messages.length === 0) return 0;
   let latest = 0;

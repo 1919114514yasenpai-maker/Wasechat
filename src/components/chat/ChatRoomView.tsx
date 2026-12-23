@@ -1,5 +1,6 @@
 import React, { Suspense } from 'react';
 import Icon from '../common/Icon';
+import { confirmDialog } from '../../lib/ui/appDialog';
 import PolicyWarningBanner from '../common/PolicyWarningBanner';
 import { SecureVideo } from '../common/SecureVideo';
 import { UserLabel, getAnonId, isSingleEmoji } from '../common/UserIdentity';
@@ -288,8 +289,8 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
             </button>
             {canInviteMembers && (
               <button
-                onClick={() => {
-                  if (confirm('友達にこの部屋の招待メッセージ（DM）を送信しますか？')) {
+                onClick={async () => {
+                  if (await confirmDialog({ title: 'ルーム招待', message: '友達にこの部屋の招待メッセージ（DM）を送信しますか？', confirmLabel: '招待する' })) {
                     setIsInviteModalOpen(true);
                   }
                 }}
@@ -351,7 +352,6 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
         </div>
       )}
 
-      {/* ピン留めメッセージのヘッダーバナー */}
       {pinnedRoomMsg && (
         <div className="bg-purple-600/10 border-b border-purple-500/20 px-4 py-2.5 flex items-center justify-between text-xs font-bold text-purple-600 dark:text-purple-300 shrink-0 z-20 animate-fadeIn select-none">
           <span className="flex items-center gap-1.5 truncate flex-1 pl-1">
@@ -374,7 +374,6 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
         </div>
       )}
 
-      {/* E2EE ステータスバー（DM / プライベートルーム） */}
       {currentRoomE2eeState.eligible && (
         <div
           className={`w-full border-b px-2.5 sm:px-4 py-1 flex items-center justify-between gap-2 text-[11px] font-bold shrink-0 z-20 transition ${
@@ -423,7 +422,6 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
         </div>
       )}
 
-      {/* ルーム内メッセージ検索バー */}
       <div
         className={`border-b ${styles.borderMain} ${styles.bgCard} px-2.5 sm:px-4 py-1.5 sm:py-2 ${
           isMobileChatSearchOpen || chatSearchQuery.trim().length > 0 ? 'flex' : 'hidden sm:flex'
@@ -477,7 +475,6 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
         )}
       </div>
 
-      {/* メッセージ一覧 */}
       <div ref={scrollRef} className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 p-2.5 sm:p-4 space-y-3 sm:space-y-4 pb-6">
         {normalizedChatSearch && visibleRoomMsgs.length === 0 ? (
           <div className="py-14 text-center space-y-2.5">
@@ -875,7 +872,6 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                         </div>
                       )}
 
-                      {/* Status & Timestamp */}
                       <div
                         className={`flex flex-col text-[10px] text-slate-400 dark:text-slate-500 shrink-0 font-medium leading-none mb-1 select-none ${
                           isMe ? 'items-end' : 'items-start'
@@ -894,8 +890,9 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                                   e.stopPropagation();
                                   setReadReceiptModalMsg(m);
                                 }}
+                                title="既読したユーザーを表示"
                                 aria-label={`既読したユーザーを表示（${finalReadCount}人）`}
-                                className="text-[#85E249] dark:text-[#a0e75a] hover:underline active:opacity-75 font-extrabold text-[9px] mb-0.5 tracking-wider bg-transparent border-0 p-0 cursor-pointer"
+                                className="text-[#85E249] dark:text-[#a0e75a] hover:bg-[#85E249]/10 hover:underline active:opacity-75 font-extrabold text-[10px] mb-0.5 px-1 py-0.5 -mr-1 rounded-md tracking-wider whitespace-nowrap bg-transparent border-0 cursor-pointer transition-colors"
                               >
                                 既読{room.startsWith('dm_') ? '' : ` ${finalReadCount}`}
                               </button>
@@ -911,7 +908,6 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Emoji Reactions display pill */}
                     {m.reactions && Object.keys(m.reactions).some((k) => (m.reactions[k] || []).length > 0) && (
                       <div className={`flex flex-wrap gap-1 mt-1 ${isMe ? 'justify-end' : 'justify-start'}`}>
                         {Object.keys(m.reactions).map((emoji) => {
@@ -946,7 +942,6 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
         )}
       </div>
 
-      {/* 下部メッセージ入力ドック */}
       {blockedDmPartnerId ? (
         <div
           className={`px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] border-t ${styles.bgCard} border-slate-200 dark:border-slate-800 z-30 shrink-0 flex items-center justify-between gap-3`}
@@ -1499,6 +1494,12 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
           <ReadReceiptModal
             isOpen={Boolean(liveReadReceiptMsg)}
             entries={resolveReadEntries(liveReadReceiptMsg)}
+            messagePreview={
+              liveReadReceiptMsg.isSticker
+                ? '[スタンプ]'
+                : getDisplayMessageText(liveReadReceiptMsg) ||
+                  (getDisplayMessageImage(liveReadReceiptMsg) ? '[画像・メディア]' : '')
+            }
             dbUsers={dbUsers}
             styles={styles}
             renderAvatarBox={renderAvatarBox}

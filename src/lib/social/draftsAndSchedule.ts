@@ -56,7 +56,6 @@ const draftsKey = (userId: string) => `wase_blog_drafts_${userId}`;
 const autosaveKey = (userId: string) => `wase_blog_autosave_${userId}`;
 const scheduleKey = (userId: string) => `wase_scheduled_posts_${userId}`;
 
-// Coalesced idle storage writer so large JSON serializations do not block UI frames
 const pendingStorageComputes = new Map<string, () => string | null>();
 const pendingStorageTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -165,7 +164,6 @@ export function loadScheduledPosts(userId?: string | null): ScheduledPostItem[] 
     .filter((item) => item && typeof item.id === 'string' && typeof item.scheduledAt === 'number')
     .map((item) => ({
       ...item,
-      // Reset stale 'sending' state on fresh page load so overdue items retry safely
       status: item.status === 'sending' ? 'pending' : item.status,
     }))
     .sort((a, b) => a.scheduledAt - b.scheduledAt)
@@ -181,7 +179,6 @@ export function saveScheduledPosts(userId: string, items: ScheduledPostItem[]): 
     safeStorage.setItem(scheduleKey(userId), sealLocalJson(trimmed));
   } catch {
     try {
-      // Fallback: drop inline heavy images if storage quota is tight
       const light = trimmed.map((it) =>
         it.kind !== 'blog' && it.img && it.img.length > 4096 ? { ...it, img: null } : it
       );

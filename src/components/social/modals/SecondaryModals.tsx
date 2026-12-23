@@ -991,6 +991,8 @@ interface LineContextMenuModalProps {
   onRequestReport: (m: any, preview: any) => void;
   onReplyToMessage: (replyInfo: { u: string; preview: string; roomId: string }) => void;
   onSaveOrOpenBookmark: (m: any) => void;
+  readCount?: number;
+  onShowReadReceipts?: (m: any) => void;
 }
 
 export const LineContextMenuModal: React.FC<LineContextMenuModalProps> = ({
@@ -1016,6 +1018,8 @@ export const LineContextMenuModal: React.FC<LineContextMenuModalProps> = ({
   onRequestReport,
   onReplyToMessage,
   onSaveOrOpenBookmark,
+  readCount = 0,
+  onShowReadReceipts,
 }) => {
   const [showAllReactionEmojis, setShowAllReactionEmojis] = useState(false);
   const [customReactionEmoji, setCustomReactionEmoji] = useState('');
@@ -1228,6 +1232,25 @@ export const LineContextMenuModal: React.FC<LineContextMenuModalProps> = ({
             <Icon name="CornerUpLeft" size={14} className="text-zinc-400" />
             <span>リプライ</span>
           </button>
+
+          {onShowReadReceipts && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onShowReadReceipts(m);
+              }}
+              className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-[#a0e75a] hover:text-[#bef264] flex items-center justify-between gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
+            >
+              <span className="flex items-center gap-3">
+                <Icon name="CheckCheck" size={14} className="text-[#85E249]" />
+                <span>既読したユーザーを見る</span>
+              </span>
+              <span className="text-[11px] font-black tabular-nums opacity-85">
+                {readCount}人
+              </span>
+            </button>
+          )}
 
           <button
             onClick={() => {

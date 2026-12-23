@@ -1,5 +1,6 @@
 import React, { Suspense } from 'react';
 import Icon from '../common/Icon';
+import { confirmDialog } from '../../lib/ui/appDialog';
 import { SecureVideo } from '../common/SecureVideo';
 import { UserLabel, isSingleEmoji } from '../common/UserIdentity';
 import { AppThemeStyles } from '../../lib/constants/themeStyles';
@@ -241,10 +242,15 @@ export const TweetCard: React.FC<TweetCardProps> = ({
             {onBlockUser && (
               <button
                 type="button"
-                onClick={(e) => {
+                onClick={async (e) => {
                   e.stopPropagation();
                   if (!loginUser) return showToast('ログインしていません');
-                  if (confirm(`@${t.u} をブロックしますか？\nブロックすると、あなたの画面で相手の投稿・メッセージ・通知が非表示になります（相手には通知されません）。`)) {
+                  if (await confirmDialog({
+                    title: 'ユーザーをブロック',
+                    message: `@${t.u} をブロックしますか？\nブロックすると、あなたの画面で相手の投稿・メッセージ・通知が非表示になります（相手には通知されません）。`,
+                    confirmLabel: 'ブロックする',
+                    danger: true,
+                  })) {
                     onBlockUser(t.u);
                   }
                 }}

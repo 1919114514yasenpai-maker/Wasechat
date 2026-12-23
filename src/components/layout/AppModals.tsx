@@ -8,6 +8,7 @@ import { hashNewInput } from '../../lib/security/passwordHash';
 import { generateSecureId, sanitizeImageSrc, sanitizeMessageText } from '../../lib/security/quantumCrypto';
 import { generateRecoveryPassphrase } from '../../lib/security/e2ee';
 import { extractSingleReactionEmoji, parseQuotedReplyMessage } from '../../lib/chat/roomHelpers';
+import { getMessageReadEntries } from '../../lib/chat/readReceiptHelpers';
 import {
   canViewTweet,
   getEffectiveTweetVisibility,
@@ -23,6 +24,7 @@ import PolicyViolationModal from '../common/PolicyViolationModal';
 import type { AppThemeStyles } from '../../lib/constants/themeStyles';
 import { submitGithubBugIssue } from '../../lib/network/githubIssue';
 import { lazyWithRetry } from '../../lib/network/lazyWithRetry';
+import { confirmDialog } from '../../lib/ui/appDialog';
 
 const ImageLightboxModal = lazyWithRetry(() =>
   import('../common/ImageLightboxModal').then((m) => ({ default: m.ImageLightboxModal }))
@@ -127,8 +129,10 @@ const MissionsModal = lazyWithRetry(() =>
 const FrameCreatorModal = lazyWithRetry(() =>
   import('../social/modals/EcosystemModals').then((m) => ({ default: m.FrameCreatorModal }))
 );
+const ReadReceiptModal = lazyWithRetry(() => import('../chat/modals/ReadReceiptModal'));
 
 export const AppModals: React.FC<any> = (p) => {
+  const [readReceiptModalMsg, setReadReceiptModalMsg] = React.useState<any | null>(null);
   const {
     theme,
     styles,
@@ -173,7 +177,6 @@ export const AppModals: React.FC<any> = (p) => {
     setSelectedHashTag,
     setFocusedTweetId,
     setShopTab,
-    // Composer
     isTweetFormOpen,
     setIsTweetFormOpen,
     tweetTextAreaRef,
@@ -219,7 +222,6 @@ export const AppModals: React.FC<any> = (p) => {
     activeStickerTab,
     setActiveStickerTab,
     handlePostTweetSticker,
-    // Polls & Gifts
     isQuickPollModalOpen,
     setIsQuickPollModalOpen,
     isQuickGiftModalOpen,
@@ -232,7 +234,6 @@ export const AppModals: React.FC<any> = (p) => {
     handleSendCoinGift,
     handleClaimCoinGift,
     handleCancelCoinGift,
-    // Rooms & Broadcast & Invite
     isBroadcastModalOpen,
     setIsBroadcastModalOpen,
     isInviteModalOpen,
@@ -264,7 +265,6 @@ export const AppModals: React.FC<any> = (p) => {
     handleLeavePrivateRoom,
     handleJoinPrivateRoom,
     handleCreatePrivateRoom,
-    // Stories & Profile & Reels
     activeStoryUser,
     setActiveStoryUser,
     currentStoryIndex,
@@ -306,7 +306,6 @@ export const AppModals: React.FC<any> = (p) => {
     setSelectedReelTweet,
     setZoomedImage,
     zoomedImage,
-    // Inbox & Privacy & Settings
     notificationsOpen,
     setNotificationsOpen,
     inboxNotifications,
@@ -321,7 +320,6 @@ export const AppModals: React.FC<any> = (p) => {
     setIsSettingsOpen,
     policyViolationModal,
     setPolicyViolationModal,
-    // Delete & Moderation & Edit & Context menu
     confirmTweetDeleteTarget,
     setConfirmTweetDeleteTarget,
     handleDeleteTweet,
@@ -373,7 +371,6 @@ export const AppModals: React.FC<any> = (p) => {
     editBlogContent,
     setEditBlogContent,
     handleSaveEditedPost,
-    // QR
     isFriendQrModalOpen,
     setIsFriendQrModalOpen,
     friendQrTab,
@@ -384,7 +381,6 @@ export const AppModals: React.FC<any> = (p) => {
     subscribeToQrToken,
     lookupOneTimeQrToken,
     redeemOneTimeQrToken,
-    // Bookmarks
     bookmarkPickerTarget,
     setBookmarkPickerTarget,
     bookmarkLists,
@@ -407,7 +403,6 @@ export const AppModals: React.FC<any> = (p) => {
     sharingBookmarkList,
     setSharingBookmarkList,
     getShareRoomOptions,
-    // Room Settings / Members / E2EE
     isRoomSettingsOpen,
     setIsRoomSettingsOpen,
     effectiveMutedRooms,
@@ -459,7 +454,6 @@ export const AppModals: React.FC<any> = (p) => {
     privateRoomDeleteConfirmTarget,
     isRoomMembersOpen,
     setIsRoomMembersOpen,
-    // Schedule & Economy
     isScheduledModalOpen,
     setIsScheduledModalOpen,
     scheduledPosts,
@@ -628,7 +622,7 @@ export const AppModals: React.FC<any> = (p) => {
                 showToast('フォロワーがいません。');
                 return;
               }
-              if (!confirm(`フォロワー ${followers.length}人に一斉送信しますか？\n内容: ${text.substring(0, 20)}...`))
+              if (!(await confirmDialog({ title: '一斉送信の確認', message: `フォロワー ${followers.length}人に一斉送信しますか？\n内容: ${text.substring(0, 20)}...`, confirmLabel: '送信する' })))
                 return;
               setIsPending(true);
               let count = 0;
@@ -1240,7 +1234,6 @@ export const AppModals: React.FC<any> = (p) => {
                   }
                 } catch (err: any) {
                   console.warn('[BugReport] Auto-issue request error:', err?.message || err);
-                  // GitHub Issue creation is best-effort; always proceed with Firestore save
                 }
 
                 await fb.setDoc(getDocRef('bugs', rId), {
@@ -1376,11 +1369,35 @@ export const AppModals: React.FC<any> = (p) => {
                   requestAnimationFrame(() => chatMessageInputRef.current?.focus());
                 }}
                 onSaveOrOpenBookmark={(m) => handleSaveOrOpenBookmark('message', m, m.roomId || room)}
+                readCount={getMessageReadEntries(lineContextMenuMsg, { excludeUserId: lineContextMenuMsg.u, dbUsers }).length}
+                onShowReadReceipts={(m) => setReadReceiptModalMsg(m)}
               />
             );
           })()}
         </Suspense>
       )}
+
+      {readReceiptModalMsg && (() => {
+        const liveMsg = (allMessages || []).find((item: any) => item?.id === readReceiptModalMsg.id) || readReceiptModalMsg;
+        const preview = liveMsg.isSticker
+          ? '[スタンプ]'
+          : getDisplayMessageText(liveMsg) ||
+            (getDisplayMessageImage(liveMsg) ? '[画像・メディア]' : '');
+        return (
+          <Suspense fallback={null}>
+            <ReadReceiptModal
+              isOpen={Boolean(liveMsg)}
+              entries={getMessageReadEntries(liveMsg, { excludeUserId: liveMsg.u, dbUsers })}
+              messagePreview={preview}
+              dbUsers={dbUsers}
+              styles={styles}
+              renderAvatarBox={renderAvatarBox}
+              onSelectUser={(uidTarget) => setProfileTarget(uidTarget)}
+              onClose={() => setReadReceiptModalMsg(null)}
+            />
+          </Suspense>
+        );
+      })()}
 
       {editingPostTarget && (
         <Suspense fallback={null}>

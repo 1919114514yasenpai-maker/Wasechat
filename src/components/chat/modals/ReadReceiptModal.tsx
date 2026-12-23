@@ -1,10 +1,12 @@
 import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import Icon from '../../common/Icon';
 import { formatReadTime, type ReadReceiptEntry } from '../../../lib/chat/readReceiptHelpers';
 
 export interface ReadReceiptModalProps {
   isOpen: boolean;
   entries: ReadReceiptEntry[];
+  messagePreview?: string;
   dbUsers: Record<string, any>;
   styles: any;
   renderAvatarBox: (uid: string, isAnon: boolean, sizeClass?: string) => React.ReactNode;
@@ -15,6 +17,7 @@ export interface ReadReceiptModalProps {
 const ReadReceiptModal: React.FC<ReadReceiptModalProps> = ({
   isOpen,
   entries,
+  messagePreview,
   dbUsers,
   styles,
   renderAvatarBox,
@@ -32,7 +35,9 @@ const ReadReceiptModal: React.FC<ReadReceiptModalProps> = ({
 
   if (!isOpen) return null;
 
-  return (
+  const trimmedPreview = (messagePreview || '').trim();
+
+  const modalContent = (
     <div
       className="fixed inset-0 z-[10500] bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
       onClick={onClose}
@@ -63,10 +68,21 @@ const ReadReceiptModal: React.FC<ReadReceiptModalProps> = ({
           </button>
         </div>
 
+        {trimmedPreview && (
+          <div className={`px-5 py-2 border-b ${styles.borderMain} bg-black/[0.02] dark:bg-white/[0.02]`}>
+            <p className={`text-[11px] font-medium ${styles.textMuted} truncate`}>
+              {trimmedPreview}
+            </p>
+          </div>
+        )}
+
         <div className="flex-1 overflow-y-auto p-3 space-y-1 pb-[calc(1rem+env(safe-area-inset-bottom,0px))]">
           {entries.length === 0 ? (
-            <div className={`py-8 text-center text-xs font-bold ${styles.textMuted}`}>
-              まだ既読したユーザーはいません
+            <div className={`py-8 text-center space-y-2 text-xs font-bold ${styles.textMuted}`}>
+              <div className="inline-flex p-2.5 rounded-2xl bg-slate-500/10 text-slate-400">
+                <Icon name="CheckCheck" size={18} />
+              </div>
+              <p>まだ既読したユーザーはいません</p>
             </div>
           ) : (
             entries.map((entry) => {
@@ -81,7 +97,7 @@ const ReadReceiptModal: React.FC<ReadReceiptModalProps> = ({
                     onClose();
                     onSelectUser(entry.userId);
                   }}
-                  className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-2xl text-left border-0 bg-transparent hover:bg-black/5 dark:hover:bg-white/5 active:scale-[0.99] transition cursor-pointer`}
+                  className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-2xl text-left border-0 bg-transparent hover:bg-black/5 dark:hover:bg-white/5 active:scale-[0.99] transition cursor-pointer"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="shrink-0">
@@ -107,6 +123,9 @@ const ReadReceiptModal: React.FC<ReadReceiptModalProps> = ({
       </div>
     </div>
   );
+
+  if (typeof document === 'undefined') return modalContent;
+  return createPortal(modalContent, document.body);
 };
 
 export default React.memo(ReadReceiptModal);

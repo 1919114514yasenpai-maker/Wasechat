@@ -1,5 +1,3 @@
-// Dedicated Cloudflare Worker: Wasechat Server-Authoritative Economy & Moderation API
-// Deployable on Cloudflare Workers Free Tier (no credit card required).
 
 import { handleEconomyAction, type EconomyServiceAccount } from './economy';
 

@@ -118,7 +118,6 @@ export const RoomMembersModal: React.FC<RoomMembersModalProps> = ({
         }`}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* ヘッダー */}
         <div
           className={`px-5 py-4 border-b flex items-center justify-between gap-2 shrink-0 ${
             isDark ? 'border-slate-800 bg-slate-950/60' : 'border-slate-100 bg-slate-50/80'
@@ -151,7 +150,6 @@ export const RoomMembersModal: React.FC<RoomMembersModalProps> = ({
           </button>
         </div>
 
-        {/* LINEグループ風メンバータブ */}
         <div
           className={`px-4 pt-3 pb-2 border-b shrink-0 space-y-2.5 ${
             isDark ? 'border-slate-800' : 'border-slate-100'
@@ -238,7 +236,6 @@ export const RoomMembersModal: React.FC<RoomMembersModalProps> = ({
           </div>
         </div>
 
-        {/* メンバー一覧 */}
         <div className="flex-1 overflow-y-auto min-h-0 p-3 space-y-1">
           {displayedMembers.length === 0 ? (
             <div className="py-12 text-center text-xs font-bold text-slate-400">

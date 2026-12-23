@@ -1,6 +1,11 @@
 import { initializeApp } from "firebase/app";
 import { 
-  getAuth, 
+  getAuth,
+  initializeAuth,
+  indexedDBLocalPersistence,
+  browserLocalPersistence,
+  browserSessionPersistence,
+  browserPopupRedirectResolver,
   signInAnonymously, 
   onAuthStateChanged, 
   GoogleAuthProvider, 
@@ -57,7 +62,6 @@ const APP_CHECK_SITE_KEY =
 export const appCheck: AppCheck | null = (() => {
   if (typeof window === "undefined" || !APP_CHECK_SITE_KEY) return null;
   try {
-    // Generate a browser-local debug token; never embed a token in a bundle.
     if (import.meta.env.DEV && import.meta.env.VITE_FIREBASE_APP_CHECK_DEBUG === "true") {
       (window as any).FIREBASE_APPCHECK_DEBUG_TOKEN = true;
     }
@@ -84,7 +88,23 @@ export async function getAppCheckToken(): Promise<string> {
   }
 }
 
-export const auth = getAuth(app);
+export const auth = (() => {
+  if (typeof window === "undefined") {
+    return getAuth(app);
+  }
+  try {
+    return initializeAuth(app, {
+      persistence: [
+        indexedDBLocalPersistence,
+        browserLocalPersistence,
+        browserSessionPersistence,
+      ],
+      popupRedirectResolver: browserPopupRedirectResolver,
+    });
+  } catch {
+    return getAuth(app);
+  }
+})();
 
 export const db = (() => {
   try {
@@ -107,7 +127,6 @@ export const db = (() => {
   }
 })();
 
-// Verify connection dynamically after initial load when network speed is sufficient
 export async function testConnection(): Promise<{ ok: boolean; latencyMs: number | null; offline?: boolean }> {
   const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
   try {
@@ -119,7 +138,6 @@ export async function testConnection(): Promise<{ ok: boolean; latencyMs: number
     const errMsg = error instanceof Error ? error.message : String(error);
     const isOffline = errMsg.includes('the client is offline') || errCode === 'unavailable';
     if (!isOffline && errCode === 'permission-denied') {
-      // Server responded cleanly (reachability verified even on older (default) rule sets)
       const ended = typeof performance !== 'undefined' ? performance.now() : Date.now();
       return { ok: true, latencyMs: Math.max(1, Math.round(ended - started)) };
     }
@@ -130,7 +148,6 @@ export async function testConnection(): Promise<{ ok: boolean; latencyMs: number
   }
 }
 
-// Standardized error handling for security auditing
 export enum OperationType {
   CREATE = 'create',
   UPDATE = 'update',
@@ -178,7 +195,6 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   return new Error(JSON.stringify(errInfo));
 }
 
-// Helper functions that the UI relies on
 export const fb = {
   auth,
   db,

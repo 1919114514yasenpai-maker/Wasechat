@@ -4,6 +4,7 @@ import Icon from '../common/Icon';
 import { safeStorage } from '../../lib/storage/storage';
 import { sanitizeImageSrc, sanitizeMessageText } from '../../lib/security/quantumCrypto';
 import { callEconomyApi } from '../../lib/social/economyApi';
+import { confirmDialog } from '../../lib/ui/appDialog';
 
 const appId = 'c_68da442d1d346823_migration_html-842';
 const STORAGE_KEY = "wase_sticker_maker_my_stickers";
@@ -45,7 +46,6 @@ const compressStickerImage = (dataUrl: string, maxDim = 300, maxBytes = 60000): 
         ctx.clearRect(0, 0, dim, dim);
         ctx.drawImage(img, 0, 0, dim, dim);
 
-        // Try WebP with alpha transparency first (compact + lossless-like edges)
         for (const q of [0.85, 0.72, 0.58]) {
           const webp = canvas.toDataURL('image/webp', q);
           if (webp.startsWith('data:image/webp')) {
@@ -53,7 +53,6 @@ const compressStickerImage = (dataUrl: string, maxDim = 300, maxBytes = 60000): 
             if (webp.length <= maxBytes) return resolve(webp);
           }
         }
-        // Fallback to PNG
         const png = canvas.toDataURL('image/png');
         if (!best || png.length < best.length) best = png;
         if (png.length <= maxBytes) return resolve(png);
@@ -91,7 +90,6 @@ interface WaseStickerMakerProps {
 }
 
 export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser = false, theme, setTheme, showToast, onBackToHome, onOpenSettings, shopStickerPacks = [], shopThemes = [] }: WaseStickerMakerProps) {
-  // 状態定義
   const [view, setView] = useState<"home" | "studio" | "pack-creator" | "theme-creator" | "admin">("home");
   const [isPending, setIsPending] = useState(false);
   const [submitError, setSubmitError] = useState("");
@@ -105,13 +103,11 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
     }
   });
 
-  // --- スタンプパック作成状態 ---
   const [selectedStickerIds, setSelectedStickers] = useState<string[]>([]);
   const [packTitle, setPackTitle] = useState("");
   const [packPrice, setPackPrice] = useState<number | string>(0);
   const [packCoverIndex, setPackCoverIndex] = useState(0);
 
-  // --- 着せ替えテーマ作成状態 ---
   const [themeTitle, setThemeTitle] = useState("");
   const [themePrice, setThemePrice] = useState<number | string>(0);
   const [themeConfig, setThemeConfig] = useState({
@@ -125,10 +121,8 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
   });
   const [previewMode, setPreviewMode] = useState<"light" | "dark">("light");
 
-  // 管理者用申請リスト
   const [activeApplications, setActiveApplications] = useState<any[]>([]);
 
-  // 編集スタジオ状態
   const [creationMode, setCreationMode] = useState<"sticker" | "emoji">("sticker");
   const [customEmojiName, setCustomEmojiName] = useState("");
   const [canvasBg, setCanvasBg] = useState("transparent");
@@ -136,7 +130,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [activeTool, setActiveTool] = useState("photo");
 
-  // 各詳細パラメータ
   const [uploadedImage, setUploadedImage] = useState<string | null>(null);
   const [isCropping, setIsCropping] = useState(false);
   const [cropShape, setCropShape] = useState<"circle" | "square" | "none">("circle");
@@ -165,7 +158,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
   const dragStartItemPos = useRef({ x: 0, y: 0 });
   const isDraggingRef = useRef(false);
 
-  // Firestoreコレクション取得ヘルパー
   const getColRef = (colName: string) => fb.col(fb.db, 'artifacts', appId, 'public', 'data', colName);
   const getDocRef = (colName: string, docId: string) => fb.doc(fb.db, 'artifacts', appId, 'public', 'data', colName, docId);
   const getAuthUid = () => fb.auth.currentUser?.uid || loginUser?.authUid || '';
@@ -180,7 +172,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
   const isSessionUidLinked = Boolean(currentFbUser?.uid && knownUids.includes(currentFbUser.uid));
   const needsAccountSync = Boolean(loginUser && (!currentFbUser?.uid || !isSessionUidLinked || (currentFbUser.isAnonymous && knownUids.length > 0 && !knownUids.includes(currentFbUser.uid))));
 
-  // 1. マイスタンプ同期処理 (firestore.rules の my_stickers_${request.auth.uid} に準拠)
   useEffect(() => {
     if (!loginUser) return;
     const uid = fb.auth.currentUser?.uid;
@@ -214,7 +205,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
     }
   }, [loginUser?.id, fb.auth.currentUser?.uid]);
 
-  // 申請の監視 (管理者は全件、一般ユーザーは自身のauthUidでクエリ。権限エラー時は自動フォールバック)
   useEffect(() => {
     if (!loginUser) return;
     const uid = fb.auth.currentUser?.uid;
@@ -263,7 +253,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
     }
   }, [loginUser?.id, isAdmin, fb.auth.currentUser?.uid]);
 
-  // 2. ドラッグ＆ドロップ (PointerEvents)
   const handlePointerDownItem = (id: string, e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
     setSelectedItemId(id);
@@ -301,7 +290,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
     window.addEventListener('pointerup', handlePointerUp);
   };
 
-  // リサイズ＆回転
   const handleResizeRotateDown = (id: string, e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
     setSelectedItemId(id);
@@ -384,7 +372,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
     }
   };
 
-  // 高画質写真アップロード・切り抜き
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -498,7 +485,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
     showToast("写真を追加しました！");
   };
 
-  // 文字入れ・デコ
   const handleAddText = () => {
     if (!textInput.trim()) return;
     const newItem = {
@@ -642,7 +628,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
     }
   };
 
-  // 高画質画像出力
   const generateFinalStickerImage = (): Promise<string> => {
     return new Promise((resolve) => {
       const exportCanvas = document.createElement("canvas");
@@ -943,7 +928,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
         return;
       }
 
-      // Compress each sticker to guarantee the entire Firestore document fits comfortably under 1MB
       const perStickerBudget = Math.max(25000, Math.floor(650000 / selectedStickers.length));
       const compressedUrls: string[] = [];
       for (const s of selectedStickers) {
@@ -978,7 +962,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
 
       const byteSize = new TextEncoder().encode(JSON.stringify(applicationData)).length;
       if (byteSize > 950000) {
-        // Extra compact pass if images were extremely detailed
         const tighterBudget = Math.floor(600000 / compressedUrls.length);
         const tighterUrls = await Promise.all(
           compressedUrls.map(u => compressStickerImage(u, 200, tighterBudget))
@@ -1001,7 +984,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
     }
   };
 
-  // 管理者承認／却下
   const handleApproveSticker = async (app: any) => {
     if (!isAdmin) return;
     setAdminError("");
@@ -1119,7 +1101,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
 
   return (
     <div className="flex-1 flex flex-col justify-between overflow-hidden relative">
-      {/* 透過チェッカーボード用CSSスタイル */}
       <style>{`
         .checkerboard-bg {
           background-image: linear-gradient(45deg, #e2e8f0 25%, transparent 25%), 
@@ -1139,7 +1120,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
         }
       `}</style>
 
-      {/* サブナビゲーション */}
       <div className="h-14 shrink-0 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between px-4 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md z-30 shadow-sm">
         <div className="flex items-center gap-2">
           <span className="p-1 px-2 bg-green-500 rounded-lg text-white font-bold text-xs flex items-center justify-center gap-1">
@@ -1176,10 +1156,8 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
         </div>
       </div>
 
-      {/* コンテンツ */}
       <div className="flex-1 overflow-y-auto bg-slate-50 dark:bg-slate-950 p-2 md:p-4 text-slate-800 dark:text-slate-100">
         
-        {/* ホーム画面 */}
         {view === "home" && (
           <div className="max-w-4xl mx-auto space-y-6 py-4">
             <div className="p-6 md:p-8 rounded-3xl bg-gradient-to-tr from-green-500 to-emerald-600 text-white text-center space-y-4 shadow-lg">
@@ -1202,7 +1180,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
               </div>
             </div>
 
-            {/* マイギャラリー */}
             <div className="space-y-6">
               <div>
                 <div className="flex justify-between items-center border-b border-slate-205 dark:border-slate-800 pb-2 mb-4">
@@ -1237,7 +1214,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
                           {(app.status === 'pending' || app.status === 'approved') && (
                             <button 
                               onClick={async () => {
-                                if (confirm('この申請（公開）をキャンセル・停止しますか？')) {
+                                if (await confirmDialog({ title: '申請・公開停止', message: 'この申請（公開）をキャンセル・停止しますか？', confirmLabel: '停止する', danger: true })) {
                                   try {
                                     await fb.upd(fb.doc(fb.db, 'artifacts', appId, 'public', 'data', 'stamp_applications', app.id), { status: 'cancelled' });
                                     if (app.status === 'approved') {
@@ -1261,7 +1238,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
                           {(app.status === 'cancelled' || app.status === 'rejected') && (
                             <button 
                               onClick={async () => {
-                                if (confirm('このアイテムを再度審査に出しますか？')) {
+                                if (await confirmDialog({ title: '再審査申請', message: 'このアイテムを再度審査に出しますか？', confirmLabel: '申請する' })) {
                                   try {
                                     await fb.upd(fb.doc(fb.db, 'artifacts', appId, 'public', 'data', 'stamp_applications', app.id), { status: 'pending', time: Date.now() });
                                     showToast('再申請しました');
@@ -1321,10 +1298,8 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
           </div>
         )}
 
-        {/* 編集スタジオ */}
         {view === "studio" && (
           <div className="flex flex-col lg:flex-row gap-4 h-full min-h-[450px]">
-            {/* キャンバス */}
             <div className="flex-1 flex flex-col items-center justify-center relative p-2">
               <div className="absolute top-2 left-2 z-10 flex gap-1.5">
                 <button 
@@ -1431,7 +1406,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
               )}
             </div>
 
-            {/* パネル */}
             <div className="w-full lg:w-[350px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-850 rounded-2xl flex flex-col overflow-hidden">
               {isCropping && uploadedImage ? (
                 <div className="p-4 space-y-3 flex-1 flex flex-col justify-between">
@@ -1648,7 +1622,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
                   </div>
 
                   <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5 bg-slate-50 dark:bg-slate-900/40">
-                    {/* スタンプ / オリジナル絵文字 モード切替 */}
                     <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800/80">
                       <button
                         type="button"
@@ -1709,7 +1682,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
           </div>
         )}
 
-        {/* スタンプパック作成 */}
         {view === "pack-creator" && (
           <div className="max-w-4xl mx-auto space-y-4 py-2 animate-fadeIn text-xs">
             <div className="border-b border-slate-200 dark:border-slate-800 pb-2 flex justify-between items-center">
@@ -1829,7 +1801,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
           </div>
         )}
 
-        {/* 着せ替えテーマ作成 */}
         {view === "theme-creator" && (
           <div className="max-w-5xl mx-auto space-y-4 py-2 animate-fadeIn text-xs">
             <div className="border-b border-slate-200 dark:border-slate-800 pb-2 flex justify-between items-center">
@@ -1841,7 +1812,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {/* プレビュー */}
               <div className="flex flex-col items-center space-y-3">
                 <div className="flex gap-1.5 bg-slate-200 dark:bg-slate-800 p-1 rounded-full select-none">
                   <button onClick={() => setPreviewMode('light')} className={`px-3 py-1 rounded-full text-[10px] font-bold transition ${previewMode === 'light' ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-400'}`}>ライト</button>
@@ -1856,7 +1826,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
                     }} 
                     className="w-[230px] h-[420px] rounded-[1.25rem] overflow-hidden flex flex-col shadow-inner transition-colors duration-300 relative text-[10px]"
                   >
-                    {/* ヘッダー */}
                     <div 
                       style={{ backgroundColor: previewMode === 'light' ? themeConfig.headerLight : themeConfig.headerDark }} 
                       className="h-11 flex items-center px-3 shadow-xs shrink-0 justify-between transition-colors duration-300"
@@ -1865,7 +1834,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
                       <div style={{ backgroundColor: themeConfig.primary }} className="w-6 h-6 rounded-full text-white flex items-center justify-center shadow-xs"><Icon name="Plus" size={12} /></div>
                     </div>
 
-                    {/* 本文 */}
                     <div className="flex-1 p-3 space-y-3 opacity-90 overflow-hidden">
                       <div className="flex gap-1.5">
                         <div className="w-6 h-6 rounded-full bg-slate-300 dark:bg-slate-700"></div>
@@ -1880,7 +1848,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
                       </div>
                     </div>
 
-                    {/* 入力欄 */}
                     <div style={{ backgroundColor: previewMode === 'light' ? themeConfig.headerLight : themeConfig.headerDark }} className="p-2 flex items-center gap-1.5 border-t border-slate-500/5 shadow-inner">
                       <div className="flex-1 h-7 rounded-lg bg-slate-500/5 bg-black/5 dark:bg-white/5 px-2 flex items-center opacity-40 font-bold">トークに入力...</div>
                       <div style={{ backgroundColor: themeConfig.primary }} className="w-7 h-7 rounded-lg text-white flex items-center justify-center shadow"><Icon name="Send" size={12} /></div>
@@ -1889,7 +1856,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
                 </div>
               </div>
 
-              {/* カラーパレット */}
               <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4 shadow-sm select-none">
                 <h4 className="font-extrabold text-xs border-b pb-1">配色デザインエディター</h4>
                 
@@ -1996,7 +1962,6 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
           </div>
         )}
 
-        {/* 管理者承認コンソール */}
         {view === "admin" && (
           <div className="max-w-4xl mx-auto space-y-4 py-2 animate-fadeIn text-xs">
             <div className="border-b border-slate-200 dark:border-slate-800 pb-2">

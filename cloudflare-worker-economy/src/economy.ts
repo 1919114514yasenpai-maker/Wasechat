@@ -1,5 +1,3 @@
-// Shared server-authoritative coin economy & moderation engine (Web Crypto + Firestore REST API).
-// Runs identically on Cloudflare Workers (Free Tier) and Node.js Express (server.ts).
 
 export interface EconomyServiceAccount {
   projectId: string;
@@ -18,8 +16,8 @@ export interface EconomyHttpResult {
   body: Record<string, any>;
 }
 
-const COOLDOWN_MS = 20 * 60 * 60 * 1000; // 20 hours
-const MAX_MISSION_ACTIVITY_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
+const COOLDOWN_MS = 20 * 60 * 60 * 1000;
+const MAX_MISSION_ACTIVITY_AGE_MS = 24 * 60 * 60 * 1000;
 const NEWS_BONUS_COINS = 10;
 const SHARE_BONUS_COINS = 100;
 const MAX_COMMIT_RETRIES = 3;
@@ -443,7 +441,6 @@ export async function hasRecentUserPost(
 
   let primaryOk = false;
   try {
-    // Explicitly order by time DESC to match the composite index (u ASC, time DESC) in firestore.indexes.json
     const resp = await fetchWithTimeout(url, {
       method: 'POST',
       headers,
@@ -478,8 +475,6 @@ export async function hasRecentUserPost(
     console.warn(`[ECONOMY] hasRecentUserPost primary query error (${collectionId}):`, err?.message || err);
   }
 
-  // Fallback query uses only the automatic single-field index on `time` (no composite index required)
-  // and handles mixed numeric/timestamp encodings (`integerValue`, `doubleValue`, `timestampValue`).
   const fallbackLimit = primaryOk ? 100 : 200;
   try {
     const fallbackResp = await fetchWithTimeout(url, {
@@ -516,7 +511,6 @@ export async function hasRecentUserPost(
         return 'found';
       }
     }
-    // If primary failed and the fallback window did not reach past `sinceMs`, do not falsely claim no post exists.
     if (!primaryOk && docs.length >= fallbackLimit && oldestTimeMs >= sinceMs) {
       return 'error';
     }
@@ -606,7 +600,6 @@ export async function handleEconomyAction(
   const nowMs = Date.now();
   const isoNow = new Date(nowMs).toISOString();
 
-  // 1) Daily news bonus (+10)
   if (action === 'bonus/news') {
     for (let attempt = 0; attempt < MAX_COMMIT_RETRIES; attempt++) {
       const caller = await resolveCallerUser(deps, token, verified.uid, userId);
@@ -633,7 +626,6 @@ export async function handleEconomyAction(
     return { status: 409, body: { error: '競合が発生しました。もう一度お試しください。' } };
   }
 
-  // 2) Daily share bonus (+100)
   if (action === 'bonus/share') {
     for (let attempt = 0; attempt < MAX_COMMIT_RETRIES; attempt++) {
       const caller = await resolveCallerUser(deps, token, verified.uid, userId);
@@ -660,7 +652,6 @@ export async function handleEconomyAction(
     return { status: 409, body: { error: '競合が発生しました。もう一度お試しください。' } };
   }
 
-  // 3) Daily mission reward (+15 / +30 / +10) with server-side post verification
   if (action === 'mission/claim') {
     const missionKey = typeof body?.missionKey === 'string' ? body.missionKey.trim() : '';
     const spec = MISSION_SPEC[missionKey];
@@ -714,7 +705,6 @@ export async function handleEconomyAction(
     return { status: 409, body: { error: '競合が発生しました。もう一度お試しください。' } };
   }
 
-  // 4) Shop & template purchase
   if (action === 'shop/buy') {
     const type = typeof body?.type === 'string' ? body.type.trim() : '';
     const itemId = typeof body?.itemId === 'string' ? body.itemId.trim() : '';
@@ -815,7 +805,6 @@ export async function handleEconomyAction(
     return { status: 409, body: { error: '競合が発生しました。もう一度お試しください。' } };
   }
 
-  // 5) Creator frame creation + atomic self-unlock
   if (action === 'frame/create') {
     const name = sanitizeText(body?.name, 48);
     const icon = sanitizeText(body?.icon || '🎨', 8) || '🎨';
@@ -876,7 +865,6 @@ export async function handleEconomyAction(
     return { status: 409, body: { error: '競合が発生しました。もう一度お試しください。' } };
   }
 
-  // 6) Coin gift escrow (send / claim / cancel)
   if (action === 'gift/send') {
     const toUser = typeof body?.toUser === 'string' ? body.toUser.trim() : '';
     const roomId = typeof body?.roomId === 'string' ? body.roomId.trim() : '';
@@ -986,7 +974,6 @@ export async function handleEconomyAction(
     return { status: 409, body: { error: '競合が発生しました。もう一度お試しください。' } };
   }
 
-  // 7) Public cheers escrow (send / claim / cancel)
   if (action === 'cheer/send') {
     const targetType = body?.targetType === 'blog' ? 'blog' : body?.targetType === 'tweet' ? 'tweet' : '';
     const targetId = typeof body?.targetId === 'string' ? body.targetId.trim() : '';
@@ -1079,7 +1066,6 @@ export async function handleEconomyAction(
     return { status: 409, body: { error: '競合が発生しました。もう一度お試しください。' } };
   }
 
-  // 8) Spotlight boost
   if (action === 'spotlight/boost') {
     const tier = typeof body?.tier === 'string' ? body.tier.trim() : '';
     const targetType = body?.targetType === 'blog' ? 'blog' : body?.targetType === 'tweet' ? 'tweet' : '';
@@ -1129,7 +1115,6 @@ export async function handleEconomyAction(
     return { status: 409, body: { error: '競合が発生しました。もう一度お試しください。' } };
   }
 
-  // 9) Admin-only: set user coins
   if (action === 'admin/coins/set') {
     const adminCheck = await requireActiveAdmin(deps, token, verified.uid);
     if (!('ok' in adminCheck)) return adminCheck;
@@ -1147,7 +1132,6 @@ export async function handleEconomyAction(
     return { status: 200, body: { ok: true, targetUserId, coins } };
   }
 
-  // 10) Admin-only: atomic ban / unban on both customId and all linked authUids
   if (action === 'admin/ban') {
     const adminCheck = await requireActiveAdmin(deps, token, verified.uid);
     if (!('ok' in adminCheck)) return adminCheck;

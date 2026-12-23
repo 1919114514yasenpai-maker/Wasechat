@@ -3,7 +3,7 @@ export type MutedRoomsMap = Record<string, number>;
 export interface MuteDurationOption {
   id: string;
   label: string;
-  durationMs: number; // -1 means indefinite
+  durationMs: number;
 }
 
 export const MUTE_DURATION_OPTIONS: MuteDurationOption[] = [
@@ -72,7 +72,6 @@ export function formatMuteRemainingLabel(
   return `${mm}/${dd} ${hh}:${mi} まで`;
 }
 
-// グループロール（プライベートルーム内だけで表示されるカスタムロール）
 export type GroupRoleColor =
   | 'purple'
   | 'blue'

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import Icon from '../common/Icon';
+import { confirmDialog } from '../../lib/ui/appDialog';
 import { fb } from '../../firebase/firebase';
 import { STICKER_PACKS, DEFAULT_THEMES, DEFAULT_STICKERS } from '../../lib/constants/appDefaults';
 import {
@@ -201,7 +202,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
                 <button
                   type="button"
                   onClick={async () => {
-                    if (confirm('このフレームの公開を停止しますか？')) {
+                    if (await confirmDialog({ title: '公開停止', message: 'このフレームの公開を停止しますか？', confirmLabel: '停止する', danger: true })) {
                       try {
                         setIsPending(true);
                         await fb.del(getDocRef('shop_frames', frame.id));
@@ -224,7 +225,6 @@ export const ShopView: React.FC<ShopViewProps> = ({
 
           {renderCreatorCredit(frame.creator)}
 
-          {/* Live 0KB CSS Frame Preview */}
           <div
             className="p-3 rounded-xl border mb-3 space-y-1 transition-all"
             style={previewStyle}
@@ -322,7 +322,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
                 <button
                   type="button"
                   onClick={async () => {
-                    if (confirm('公開を停止しますか？')) {
+                    if (await confirmDialog({ title: '公開停止', message: '公開を停止しますか？', confirmLabel: '停止する', danger: true })) {
                       try {
                         setIsPending(true);
                         await fb.del(getDocRef('shop_stickers', pack.id));
@@ -442,7 +442,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
                 <button
                   type="button"
                   onClick={async () => {
-                    if (confirm('公開を停止しますか？')) {
+                    if (await confirmDialog({ title: '公開停止', message: '公開を停止しますか？', confirmLabel: '停止する', danger: true })) {
                       try {
                         setIsPending(true);
                         await fb.del(getDocRef('shop_themes', themeItem.id));
@@ -513,7 +513,6 @@ export const ShopView: React.FC<ShopViewProps> = ({
   return (
     <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-0 md:pb-0 w-full relative min-h-0">
       <div className="max-w-4xl mx-auto w-full flex-1 flex flex-col overflow-hidden">
-        {/* Header Bar */}
         <div className="flex items-start sm:items-center justify-between mb-3 shrink-0 flex-wrap gap-3">
           <div>
             <h3 className="text-base font-black flex items-center gap-2 text-purple-600 dark:text-purple-400">
@@ -552,7 +551,6 @@ export const ShopView: React.FC<ShopViewProps> = ({
           </div>
         </div>
 
-        {/* Category Tabs + Search/Sort Toolbar */}
         <div className="space-y-2.5 mb-4 shrink-0">
           <div className="grid grid-cols-4 gap-1.5">
             {[
@@ -619,7 +617,6 @@ export const ShopView: React.FC<ShopViewProps> = ({
           </div>
         </div>
 
-        {/* Content List */}
         <div className="flex-1 overflow-y-auto space-y-4 pr-1 pb-6">
           {shopTab === 'featured' && (
             <div className="space-y-4">

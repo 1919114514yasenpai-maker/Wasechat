@@ -23,13 +23,11 @@ export interface AuthOverlaysProps {
   setUiError: (v: string) => void;
   showToast: (msg: string) => void;
 
-  // Policy modal
   activePolicyDoc: 'privacy' | 'terms' | null;
   policyTerms: string;
   policyPrivacy: string;
   onClosePolicy: () => void;
 
-  // Reset password modal
   isResetPassModalOpen: boolean;
   onCloseResetPass: () => void;
   isMasterKeyMode: boolean;
@@ -48,7 +46,6 @@ export interface AuthOverlaysProps {
   setShowResetPassAnswer: (v: boolean) => void;
   authFailureRef: React.MutableRefObject<{ count: number; lockedUntil: number }>;
 
-  // Link account modal (post Google/Email login)
   isLinkModalOpen: boolean;
   pendingAuthUser: any;
   onCloseLinkModal: () => void;
@@ -61,7 +58,6 @@ export interface AuthOverlaysProps {
   handleConfirmLinkAccount: () => Promise<void>;
   handleConfirmCreateNewWaseId: () => Promise<void>;
 
-  // Enforced legacy link modal
   isEnforcedLegacyLinkModalOpen: boolean;
   legacyLinkTab: 'google' | 'email';
   setLegacyLinkTab: (t: 'google' | 'email') => void;
@@ -73,7 +69,6 @@ export interface AuthOverlaysProps {
   handleLinkCurrentAccountWithEmail: (email: string, pass: string) => Promise<void>;
   onLegacyLinkLogout: () => void;
 
-  // Cookie banner & modal
   isCookieConsentAccepted: boolean;
   setIsCookieConsentAccepted: (v: boolean) => void;
   isCookieModalOpen: boolean;

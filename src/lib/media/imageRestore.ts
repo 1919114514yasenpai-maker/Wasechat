@@ -1,19 +1,3 @@
-/**
- * Client-Side HD Image Restoration & Local Original Cache Engine
- *
- * 1) Local HD Original Cache (IndexedDB):
- *    When the user picks an image on this device, a crisp high-res version (up to 1920px, q=0.92)
- *    is stored in IndexedDB keyed by a fast fingerprint of the compressed Firestore payload.
- *    If the same compressed image is opened on this device, the literal original HD version is restored.
- *
- * 2) On-Device Super-Resolution & JPEG Artifact Restoration (Canvas DSP):
- *    For ANY compressed image (including images received from other users), runs a fast,
- *    100% client-side multi-stage pipeline:
- *      - Staged high-quality 2x upscaling (capped at 1600px max edge for smooth mobile performance)
- *      - Adaptive edge-preserving JPEG deblocking & chroma denoise (smooths flat 8x8 blocks without blurring edges)
- *      - Luminance-only adaptive unsharp masking (recovers text/line crispness without RGB color halos)
- *      - Gentle micro-contrast & vibrance restoration
- */
 
 export type RestoreLevel = 'standard' | 'ultra';
 
@@ -33,7 +17,6 @@ const STORE_NAME = 'hd_images';
 const MAX_CACHED_ITEMS = 50;
 const MAX_MEMORY_CACHE_ITEMS = 24;
 
-// In-memory cache of restored Blob URLs keyed by `${fingerprint}:${level}` (bounded LRU)
 const restoredMemoryCache = new Map<string, RestoredImageResult>();
 
 function setRestoredMemoryCache(key: string, value: RestoredImageResult): void {
@@ -56,7 +39,6 @@ function setRestoredMemoryCache(key: string, value: RestoredImageResult): void {
   }
 }
 
-/** Fast deterministic FNV-1a-based fingerprint for any data URL or URL string */
 export function computeImageFingerprint(src: string): string {
   const len = src.length;
   const sample =
@@ -118,10 +100,6 @@ function loadHtmlImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-/**
- * Save a high-resolution version (up to 1920px, JPEG 0.92) into IndexedDB keyed by the
- * compressed image's fingerprint so the original quality can be instantly restored on this device.
- */
 export async function saveLocalHdImage(
   compressedDataUrl: string,
   originalDataUrl: string
@@ -165,7 +143,6 @@ export async function saveLocalHdImage(
         const store = tx.objectStore(STORE_NAME);
         store.put({ fp, dataUrl: hdDataUrl, width: w, height: h, savedAt: Date.now() });
 
-        // Prune oldest items if over limit
         const countReq = store.count();
         countReq.onsuccess = () => {
           if (countReq.result > MAX_CACHED_ITEMS) {
@@ -189,7 +166,6 @@ export async function saveLocalHdImage(
       }
     });
   } catch {
-    // Non-fatal: cache is best-effort
   }
 }
 
@@ -227,13 +203,6 @@ function clampByte(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : v | 0;
 }
 
-/**
- * Multi-stage client-side super-resolution & JPEG restoration:
- * 1) Staged high-quality 2x upscale (capped at 1600px)
- * 2) Edge-preserving bilateral-style JPEG deblocking & chroma denoise
- * 3) Luminance-only adaptive unsharp masking (crisp details without color halos)
- * 4) Subtle micro-contrast & vibrance recovery
- */
 export async function restoreImageOnDevice(
   src: string,
   level: RestoreLevel = 'standard'
@@ -243,7 +212,6 @@ export async function restoreImageOnDevice(
   const cacheKey = `${fp}:${level}`;
   const cached = restoredMemoryCache.get(cacheKey);
   if (cached) {
-    // Refresh recency in LRU map
     restoredMemoryCache.delete(cacheKey);
     restoredMemoryCache.set(cacheKey, cached);
     return cached;
@@ -253,7 +221,6 @@ export async function restoreImageOnDevice(
   const origW = img.naturalWidth || img.width || 1;
   const origH = img.naturalHeight || img.height || 1;
 
-  // 1. Check if we have the literal original HD image cached locally on this device
   const localHd = await findLocalHdImage(src);
   if (localHd && localHd.dataUrl) {
     const result: RestoredImageResult = {
@@ -270,7 +237,6 @@ export async function restoreImageOnDevice(
     return result;
   }
 
-  // 2. Compute target super-resolution dimensions (2x upscale, capped at 1600px max edge)
   const MAX_EDGE = level === 'ultra' ? 1680 : 1440;
   let targetW = origW * 2;
   let targetH = origH * 2;
@@ -281,7 +247,6 @@ export async function restoreImageOnDevice(
     targetH = Math.max(origH, Math.round(targetH * ratio));
   }
 
-  // Staged upscale (1.42x -> target) reduces interpolation ringing compared to a single jump
   let stageCanvas = document.createElement('canvas');
   let curW = origW;
   let curH = origH;
@@ -315,13 +280,11 @@ export async function restoreImageOnDevice(
   const data = imageData.data;
   const totalPixels = curW * curH;
 
-  // Build luminance buffer (BT.709) for edge-aware filtering & luminance-only sharpening
   const lum = new Float32Array(totalPixels);
   for (let i = 0, p = 0; i < totalPixels; i++, p += 4) {
     lum[i] = 0.2126 * data[p] + 0.7152 * data[p + 1] + 0.0722 * data[p + 2];
   }
 
-  // Stage A: Edge-preserving JPEG deblocking & chroma noise reduction (3x3 adaptive bilateral)
   const deblocked = new Uint8ClampedArray(data.length);
   deblocked.set(data);
   const edgeThreshold = level === 'ultra' ? 22 : 18;
@@ -339,7 +302,6 @@ export async function restoreImageOnDevice(
       let sumB = data[p + 2] * 2;
       let wSum = 2;
 
-      // 4-connected neighbors for fast, edge-preserving smoothing
       const nIdx0 = idx - 1;
       const nIdx1 = idx + 1;
       const nIdx2 = idx - curW;
@@ -392,12 +354,10 @@ export async function restoreImageOnDevice(
     }
   }
 
-  // Recompute luminance on deblocked image for clean unsharp masking
   for (let i = 0, p = 0; i < totalPixels; i++, p += 4) {
     lum[i] = 0.2126 * deblocked[p] + 0.7152 * deblocked[p + 1] + 0.0722 * deblocked[p + 2];
   }
 
-  // Stage B: Luminance-only adaptive unsharp masking + gentle micro-contrast & vibrance recovery
   const sharpAmount = level === 'ultra' ? 0.92 : 0.62;
   const maxDelta = level === 'ultra' ? 38 : 28;
   const noiseFloor = 2.5;
@@ -410,7 +370,6 @@ export async function restoreImageOnDevice(
       const idx = rowOff + x;
       const p = idx * 4;
 
-      // 3x3 Gaussian blur of luminance
       const blurY =
         (lum[idx - curW - 1] +
           2 * lum[idx - curW] +
@@ -431,12 +390,10 @@ export async function restoreImageOnDevice(
         else if (delta < -maxDelta) delta = -maxDelta;
       }
 
-      // Apply luminance delta uniformly to RGB (zero chromatic aberration / color fringing)
       let r = deblocked[p] + delta;
       let g = deblocked[p + 1] + delta;
       let b = deblocked[p + 2] + delta;
 
-      // Gentle midtone contrast & vibrance recovery
       r = (r - 128) * contrastBoost + 128;
       g = (g - 128) * contrastBoost + 128;
       b = (b - 128) * contrastBoost + 128;

@@ -141,7 +141,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </div>
         )}
 
-        {/* 1. Google認証タブ */}
         {authTab === 'google' && (
           <div className="space-y-4 animate-fadeIn">
             <div className="text-center py-2">
@@ -162,7 +161,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </div>
         )}
 
-        {/* 2. メールアドレス認証タブ */}
         {authTab === 'email' && (
           <div className="space-y-3 animate-fadeIn">
             <div className="flex justify-between items-center mb-1">
@@ -216,7 +214,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </div>
         )}
 
-        {/* 3. パスキー認証タブ */}
         {authTab === 'passkey' && (
           <div className="space-y-4 animate-fadeIn">
             <div className="text-center py-2">
@@ -344,7 +341,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
         </ul>
       </section>
 
-      {/* ログイン画面右下のバージョン表記 */}
       <div className="fixed bottom-3 right-4 text-[10px] font-mono font-semibold text-slate-400 dark:text-slate-500 select-none opacity-80 z-50 pointer-events-none">
         Wasechat {getAppVersionLabel()}
       </div>

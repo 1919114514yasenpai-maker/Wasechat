@@ -1,13 +1,3 @@
-// Cloudflare Worker: Wasechat Video Upload & Range-Streaming Proxy for Backblaze B2 (Private Bucket)
-// Deployable on Cloudflare Workers Free Tier (no credit card required).
-// Required Worker Secrets (Variables and Secrets):
-//   B2_KEY_ID          = your Backblaze B2 Application Key ID
-//   B2_APPLICATION_KEY = your Backblaze B2 Application Key secret
-// Optional Variables (configured in wrangler.toml):
-//   B2_BUCKET_NAME     = "Wasechatmovie" (default)
-//   B2_ENDPOINT        = "https://s3.us-east-005.backblazeb2.com" (default)
-//   B2_REGION          = "us-east-005" (default)
-//   FIREBASE_PROJECT_ID = "wasechat-c6d1f" (default)
 
 const ALLOWED_VIDEO_MIMES = new Set([
   "video/mp4",
@@ -730,7 +720,6 @@ export default {
           }
         }
       } else {
-        // Non-room private uploads stay restricted to the authenticated uploader.
         void requestedParticipants;
       }
 

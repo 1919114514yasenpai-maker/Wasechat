@@ -2,16 +2,10 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // -------------------------------------------------------------------------
-    // 0. GLOBAL SAFETY NET
-    // -------------------------------------------------------------------------
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // -------------------------------------------------------------------------
-    // 1. GLOBAL HELPERS
-    // -------------------------------------------------------------------------
 
     function isSignedIn() {
       return request.auth != null;
@@ -34,16 +28,12 @@ service cloud.firestore {
              ('authUids' in userData && request.auth.uid in userData.authUids);
     }
 
-    // Admin check: strictly relies on explicit active UID-based /admins/{uid} records
     function isAdmin(appId) {
       return isSignedIn() &&
              exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/admins/$(request.auth.uid)) &&
              get(/databases/$(database)/documents/artifacts/$(appId)/public/data/admins/$(request.auth.uid)).data.get('active', false) == true;
     }
 
-    // Ban check: bans/{customId} with banned == true blocks content creation.
-    // Previously bans were only reflected in client-side UI, so a banned user
-    // could still write by calling Firestore directly.
     function isBannedUid(appId, uid) {
       return isSignedIn() &&
              isValidId(uid) &&
@@ -59,7 +49,6 @@ service cloud.firestore {
       );
     }
 
-    // Helper to verify that the user owns the custom ID 'u'
     function ownsCustomId(appId, customId) {
       return isSignedIn() &&
              isValidId(customId) &&
@@ -99,9 +88,6 @@ service cloud.firestore {
              );
     }
 
-    // -------------------------------------------------------------------------
-    // 3. APP DATA MATCH BLOCKS
-    // -------------------------------------------------------------------------
     match /test/connection {
       allow get: if isSignedIn();
       allow write: if false;
@@ -139,7 +125,6 @@ service cloud.firestore {
                (!('primaryHover' in cfg) || (cfg.primaryHover is string && cfg.primaryHover.size() <= 32));
       }
 
-      // -- USERS --
       match /users/{userId} {
 
         function isValidUser(data) {
@@ -218,8 +203,6 @@ service cloud.firestore {
           ];
         }
 
-        // Keep unrelated updates compatible while legacy records are cleaned up.
-        // Only removal is allowed; secrets belong in users_secrets and private fields belong in users_private.
         function doesNotWriteLegacyProfileSecrets() {
           let changes = incoming().diff(existing());
           return !changes.addedKeys().hasAny(restrictedUserDocFields()) &&
@@ -276,10 +259,8 @@ service cloud.firestore {
                          isValidId(userId) &&
                          doesNotWriteLegacyProfileSecrets() &&
                          (!('id' in existing()) || existing().id == null || incoming().id == existing().id) && (
-          // Admin override (also supports legacy user docs that may predate newer schema fields)
           (isAdmin(appId) && isValidAdminUserUpdate(incoming())) ||
           (isValidUser(incoming()) &&
-          // User self-update: requires existing authUid/authUids ownership; all economy fields are server-authoritative only.
           (existing().authUid == request.auth.uid || ('authUids' in existing() && request.auth.uid in existing().authUids)) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'status', 'statusMsg', 'avatar', 'avatarUrl', 'avatarResetAckAt', 'currentTheme', 'pinnedTweet',
@@ -293,8 +274,6 @@ service cloud.firestore {
         allow delete: if isAdmin(appId) && isValidId(userId);
       }
 
-      // -- USER PRIVATE DATA --
-      // Strict owner/admin only access (email, pushSubscription, passkeys, lastReadTimes, mutedRooms)
       match /users_private/{userId} {
 
         function isValidUserPrivate(data) {
@@ -353,8 +332,6 @@ service cloud.firestore {
         allow delete: if isAdmin(appId) && isValidId(userId);
       }
 
-      // -- USER SECRETS --
-      // Strict access: strictly restricted to verified account owners and admins (no client-side legacy secret reads)
       match /users_secrets/{userId} {
 
         function isValidUserSecret(data) {
@@ -371,7 +348,6 @@ service cloud.firestore {
         allow list, delete: if false;
       }
 
-      // -- E2EE ENCRYPTED PRIVATE KEY VAULT (STRICTLY OWNER-ONLY, NO ADMIN ACCESS, NO LISTING) --
       match /e2ee_key_vaults/{userId} {
 
         function isValidE2eeKeyVault(data) {
@@ -407,7 +383,6 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(userId) && ownsCustomId(appId, userId);
       }
 
-      // -- MESSAGES --
       match /messages/{msgId} {
 
         function isValidMessage(data) {
@@ -444,8 +419,6 @@ service cloud.firestore {
           )) ||
           isAdmin(appId)
         );
-        // Queries must statically prove either participantUids membership, public roomId,
-        // or access to the referenced /rooms/{roomId} document.
         allow list: if isSignedIn() && (
           request.auth.uid in resource.data.participantUids ||
           resource.data.roomId == 'public' ||
@@ -536,7 +509,6 @@ service cloud.firestore {
         );
       }
 
-      // -- TIMELINE --
       match /timeline/{tweetId} {
 
         function isValidTweet(data) {
@@ -562,8 +534,6 @@ service cloud.firestore {
                  (!('lastCheerTxId' in data) || (data.lastCheerTxId is string && data.lastCheerTxId.size() <= 128));
         }
         allow get: if isSignedIn() && isValidId(tweetId) && (resource == null || isReadableTweet(appId, existing()));
-        // Queries must prove explicit public visibility or that the caller owns the author ID.
-        // Legacy visibility defaults apply only to individual document reads.
         allow list: if isSignedIn() && (resource.data.visibility == 'public' ||
                      ownsCustomId(appId, resource.data.u) || isAdmin(appId));
         allow create: if isSignedIn() &&
@@ -598,7 +568,6 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(tweetId) && (ownsCustomId(appId, existing().u) || isAdmin(appId));
       }
 
-      // -- REPLIES --
       match /replies/{replyId} {
 
         function isValidReply(data) {
@@ -676,7 +645,6 @@ service cloud.firestore {
         );
       }
 
-      // -- ROOMS --
       match /rooms/{roomId} {
 
         function isValidRoom(data) {
@@ -701,8 +669,6 @@ service cloud.firestore {
                  (!('time' in data) || data.time is number);
         }
         allow get: if isSignedIn() && isValidId(roomId) && (resource == null || isReadableRoom(appId, existing()));
-        // Match the public, member and creator filters used by the room list.
-        // Legacy privacy defaults apply only to individual document reads.
         allow list: if isSignedIn() && (resource.data.isPrivate == false ||
                      request.auth.uid in resource.data.memberUids ||
                      ownsCustomId(appId, resource.data.creator) || isAdmin(appId));
@@ -773,7 +739,6 @@ service cloud.firestore {
         );
       }
 
-      // -- FRIENDS --
       match /friends/{docId} {
 
         function isValidFriend(data) {
@@ -790,7 +755,6 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(docId) && (ownsCustomId(appId, existing().user) || ownsCustomId(appId, existing().friend) || isAdmin(appId));
       }
 
-      // -- ONE-TIME ROTATING FRIEND QR TOKENS --
       match /friend_qr_tokens/{tokenId} {
 
         function isValidFriendQrToken(data) {
@@ -829,12 +793,10 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt &&
                          incoming().expiresAt == existing().expiresAt && (
           isAdmin(appId) ||
-          // Owner revoking their own active QR token (manual rotate / cleanup)
           (existing().ownerUid == request.auth.uid &&
            existing().status == 'active' &&
            incoming().status == 'revoked' &&
            incoming().diff(existing()).affectedKeys().hasOnly(['status'])) ||
-          // Single-use redemption by another user (terminal state: active -> used)
           (existing().status == 'active' &&
            existing().ownerUid != request.auth.uid &&
            incoming().status == 'used' &&
@@ -849,7 +811,6 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(tokenId) && (existing().ownerUid == request.auth.uid || ownsCustomId(appId, existing().ownerId) || isAdmin(appId));
       }
 
-      // -- REAL-TIME POLLS (DM & PRIVATE CHAT ONLY) --
       match /polls/{pollId} {
 
         function isValidPoll(data) {
@@ -910,12 +871,10 @@ service cloud.firestore {
                          (!('endsAt' in existing()) || incoming().endsAt == existing().endsAt) &&
                          incoming().participantUids == existing().participantUids && (
           isAdmin(appId) ||
-          // Creator closing poll early
           (existing().creatorUid == request.auth.uid &&
            existing().isClosed == false &&
            incoming().isClosed == true &&
            incoming().diff(existing()).affectedKeys().hasOnly(['isClosed'])) ||
-          // Single-user atomic vote/re-vote scoped strictly to request.auth.uid key by DM/Private room member
           (existing().isClosed == false &&
            (!('endsAt' in existing()) || existing().endsAt == 0 || request.time.toMillis() <= existing().endsAt) &&
            (request.auth.uid in existing().participantUids ||
@@ -930,7 +889,6 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(pollId) && (existing().creatorUid == request.auth.uid || ownsCustomId(appId, existing().creator) || isAdmin(appId));
       }
 
-      // -- ESCROWED COIN GIFTS (DM & PRIVATE CHAT ONLY) --
       match /coin_gifts/{giftId} {
 
         function isValidCoinGift(data) {
@@ -962,7 +920,6 @@ service cloud.firestore {
           ('recipientUids' in resource.data && request.auth.uid in resource.data.recipientUids) ||
           isAdmin(appId)
         );
-        // All coin gift escrow writes are server-authoritative via wasechat-economy-worker.
         allow create: if false;
         allow update: if isAdmin(appId) &&
                          isValidId(giftId) &&
@@ -979,7 +936,6 @@ service cloud.firestore {
         allow delete: if isAdmin(appId) && isValidId(giftId);
       }
 
-      // -- ADMIN & SYSTEM COLLECTIONS --
       match /news/{docId} { allow read: if isSignedIn(); allow write: if isAdmin(appId) && isValidId(docId); }
       match /bans/{targetId} {
 
@@ -1051,7 +1007,6 @@ service cloud.firestore {
         allow delete: if isAdmin(appId) && isValidId(uid) && uid != request.auth.uid;
       }
 
-      // -- USER CONTENT --
       match /stories/{storyId} {
 
         function isValidStory(data) {
@@ -1130,7 +1085,6 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(blogId) && (ownsCustomId(appId, existing().u) || isAdmin(appId));
       }
 
-      // -- FEEDBACK & SHOP --
       match /reports/{reportId} {
 
         function isValidReport(data) {
@@ -1305,7 +1259,6 @@ service cloud.firestore {
         );
       }
 
-      // -- SHOP CSS CARD FRAMES (LIGHTWEIGHT ZERO-IMAGE FRAMES) --
       match /shop_frames/{frameId} {
 
         function isSafeCssColor(val) {
@@ -1346,7 +1299,6 @@ service cloud.firestore {
                  (!('lastBuyerId' in data) || (data.lastBuyerId is string && data.lastBuyerId.size() >= 1 && data.lastBuyerId.size() <= 48 && data.lastBuyerId.matches('^[a-zA-Z0-9_\\-]+$')));
         }
         allow read: if isSignedIn();
-        // Frame creation and salesCount updates are server-authoritative via wasechat-economy-worker.
         allow create: if isAdmin(appId) && isValidId(frameId) && isValidShopFrame(incoming()) && incoming().id == frameId;
         allow update: if isAdmin(appId) && isValidId(frameId) && isValidShopFrame(incoming()) && (!('id' in existing()) || incoming().id == existing().id);
         allow delete: if isSignedIn() && isValidId(frameId) && (
@@ -1355,7 +1307,6 @@ service cloud.firestore {
         );
       }
 
-      // -- ESCROWED PUBLIC CHEERS (TIMELINE & BLOGS) --
       match /public_cheers/{cheerId} {
 
         function isValidPublicCheer(data) {
@@ -1378,7 +1329,6 @@ service cloud.firestore {
         }
         allow get: if isSignedIn() && isValidId(cheerId);
         allow list: if isSignedIn() && resource.data.targetType in ['tweet', 'blog'];
-        // All public cheer escrow writes are server-authoritative via wasechat-economy-worker.
         allow create: if false;
         allow update: if isAdmin(appId) &&
                          isValidId(cheerId) &&
@@ -1395,7 +1345,6 @@ service cloud.firestore {
         allow delete: if isAdmin(appId) && isValidId(cheerId);
       }
 
-      // -- COIN-FUNDED SPOTLIGHT BOOSTS --
       match /spotlight_boosts/{boostId} {
 
         function isValidSpotlightBoost(data) {
@@ -1414,7 +1363,6 @@ service cloud.firestore {
         }
         allow get: if isSignedIn() && isValidId(boostId);
         allow list: if isSignedIn() && resource.data.targetType in ['tweet', 'blog'];
-        // Spotlight boost creation is server-authoritative via wasechat-economy-worker.
         allow create: if false;
         allow update: if false;
         allow delete: if isSignedIn() && isValidId(boostId) && (
@@ -1424,7 +1372,6 @@ service cloud.firestore {
         );
       }
 
-      // -- PRIVATE BOOKMARKS & CURATED LISTS (OWNER-ISOLATED, FREE FOR ALL USERS) --
       match /bookmark_lists/{listId} {
 
         function isValidBookmarkList(data) {
@@ -1505,7 +1452,6 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(bookmarkId) && (existing().ownerUid == request.auth.uid || ownsCustomId(appId, existing().ownerId));
       }
 
-      // -- DEDICATED INBOX NOTIFICATIONS (@MENTIONS, REPLIES, LIKES) --
       match /inbox_notifications/{notifId} {
 
         function isValidInboxNotification(data) {
@@ -1572,7 +1518,6 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(notifId) && (existing().recipientUid == request.auth.uid || ownsCustomId(appId, existing().recipientId));
       }
 
-      // -- DYNAMIC COLLECTIONS --
       match /{collectionName}/{docId} {
 
         function isValidMySticker(data, docId) {

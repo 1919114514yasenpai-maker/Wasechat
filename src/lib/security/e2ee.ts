@@ -1,9 +1,3 @@
-// End-to-End Encryption (E2EE) Module for Wasechat
-// Standards:
-// - ECDH P-256 (Web Crypto API) for zero-round-trip DM shared secret derivation
-// - HKDF-SHA-256 for per-room DM key derivation
-// - PBKDF2-SHA-256 (100,000 iterations) for Private Room shared passphrase E2EE
-// - AES-256-GCM authenticated encryption for message text & images
 
 import { safeStorage } from '../storage/storage';
 import {
@@ -71,7 +65,6 @@ export function isE2eeImage(value: unknown): value is string {
 function normalizeValidPubKey(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
-  // Raw uncompressed P-256 public key is 65 bytes => 87 base64url chars
   if (!/^[A-Za-z0-9_\-]{60,120}$/.test(trimmed)) return '';
   return trimmed;
 }
@@ -245,7 +238,6 @@ export async function getOrCreateUserE2eeKeyPair(userId: string): Promise<Stored
   let idbAvailable = false;
   let blobExistsUnsealed = false;
 
-  // 1. Check encrypted IndexedDB vault first (retry once if blob exists but failed transiently)
   try {
     let sealedRes = await unsealJsonFromSecureVaultWithStatus<StoredE2eeKeyPair>(idbSlot, userId);
     if (sealedRes.blobPresent && !sealedRes.value) {
@@ -273,7 +265,6 @@ export async function getOrCreateUserE2eeKeyPair(userId: string): Promise<Stored
     }
   } catch {}
 
-  // 2. Migrate any legacy plaintext localStorage keypair into encrypted IndexedDB vault and scrub localStorage once persisted
   try {
     const saved = safeStorage.getItem(storageKey);
     if (saved) {
@@ -296,8 +287,6 @@ export async function getOrCreateUserE2eeKeyPair(userId: string): Promise<Stored
     }
   } catch {}
 
-  // If we already created an ephemeral in-memory keypair earlier while IDB was still unreachable,
-  // either promote it cleanly now that IDB is open (only if no unsealed blob exists), or reuse it.
   if (memCached?.pubB64 && memCached?.privJwk && memCached?.pubJwk && memCached.ephemeral) {
     if (idbAvailable && !blobExistsUnsealed) {
       const promoted: StoredE2eeKeyPair = {
@@ -318,7 +307,6 @@ export async function getOrCreateUserE2eeKeyPair(userId: string): Promise<Stored
     return memCached;
   }
 
-  // 3. Generate fresh ECDH P-256 keypair; if an unsealed blob exists in IDB, keep in memory only so disk is not clobbered
   try {
     const kp = await crypto.subtle.generateKey(
       { name: 'ECDH', namedCurve: 'P-256' },
@@ -402,7 +390,6 @@ export async function importUserE2eeBackup(
     if (!parsed || parsed.v !== 1 || !parsed.privJwk || !parsed.pubJwk || !parsed.pubB64) {
       return { ok: false, error: 'バックアップデータが破損しています' };
     }
-    // Verify private key can be imported cleanly
     await crypto.subtle.importKey(
       'jwk',
       parsed.privJwk,
@@ -430,7 +417,6 @@ export async function importUserE2eeBackup(
   }
 }
 
-// Per-room private E2EE passphrases protected in IndexedDB encrypted vault + memory cache
 export async function hydratePrivateRoomE2eeKeys(userId: string): Promise<Record<string, string>> {
   if (!userId) return {};
   const idbSlot = `${IDB_ROOM_KEYS_PREFIX}${userId}`;
@@ -498,7 +484,6 @@ export function generateRandomRoomPassphrase(): string {
   return `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
 }
 
-// In-memory cache of derived CryptoKeys so message decrypt is instantaneous
 const derivedKeyCache = new Map<string, CryptoKey>();
 
 export async function deriveDmAesKey(
@@ -654,7 +639,6 @@ export async function decryptE2eeImage(aesKey: CryptoKey, payload: string, roomI
   }
 }
 
-// 12-digit Safety Number (fingerprint) for verifying identity out-of-band
 export async function computeSafetyFingerprint(
   pubKeyA: string,
   pubKeyB: string,
@@ -677,7 +661,6 @@ export async function computeSafetyFingerprint(
   }
 }
 
-// Personal zero-knowledge AES-256-GCM key derived from user's own private key (for Bookmarks & private notes)
 export async function derivePersonalAesKey(myKeyPair: StoredE2eeKeyPair | null): Promise<CryptoKey | null> {
   if (!myKeyPair?.privJwk?.d || !isE2eeSupported()) return null;
   const cacheKey = `personal:${myKeyPair.pubB64}`;
@@ -707,7 +690,6 @@ export async function derivePersonalAesKey(myKeyPair: StoredE2eeKeyPair | null):
   }
 }
 
-// Scope-isolated AES-256-GCM key for shared/public collections (public rooms, timeline, replies, stories, blogs)
 export async function deriveSharedScopeAesKey(scope: string): Promise<CryptoKey | null> {
   if (!scope || !isE2eeSupported()) return null;
   const cacheKey = `scope:${scope}`;
@@ -737,7 +719,6 @@ export async function deriveSharedScopeAesKey(scope: string): Promise<CryptoKey 
   }
 }
 
-// Encrypt text while strictly respecting Firestore maxLength rules
 export async function encryptTextWithinLimit(
   aesKey: CryptoKey | null,
   plaintext: string,
@@ -881,13 +862,6 @@ export async function decryptRecordFields<T extends Record<string, any>>(
   return changed ? (copy as T) : item;
 }
 
-// ============================================================================
-// Zero-Knowledge Encrypted Cloud Key Vault (Multi-Device E2EE Key Sharing)
-// ============================================================================
-// The user's private ECDH P-256 keypair and private room passphrases are
-// wrapped client-side using PBKDF2-SHA-256 (250,000 iterations) + random salt
-// + AES-256-GCM before being stored in Firestore under an owner-only rule.
-// The recovery passphrase is NEVER transmitted to Firestore or any server.
 
 export interface E2eeKeyVaultRecord {
   v: 1;
@@ -915,8 +889,6 @@ export function generateRecoveryPassphrase(): string {
   return chars.match(/.{1,4}/g)?.join('-') || chars;
 }
 
-// [LEGACY ONLY - DO NOT USE FOR ENCRYPTION]
-// Previously used deterministic secret; kept solely to detect & migrate/purge legacy vaults.
 export async function deriveLegacyAutoVaultPassphrase(userId: string): Promise<string> {
   const data = new TextEncoder().encode(`wasechat-auto-e2ee-vault-secret-v1:${userId}`);
   const digest = await crypto.subtle.digest('SHA-256', data);
@@ -966,7 +938,6 @@ export async function encryptKeyVaultForCloud(params: {
   if (cleanPass.length < 8) {
     return { ok: false, error: 'バックアップ用パスフレーズは8文字以上で設定してください' };
   }
-  // Enforce true zero-knowledge: strictly forbid using any code-derived deterministic passphrase
   const legacyPass = await deriveLegacyAutoVaultPassphrase(userId);
   if (cleanPass === legacyPass) {
     return { ok: false, error: '推測可能な自動パスフレーズでの暗号化は禁止されています' };

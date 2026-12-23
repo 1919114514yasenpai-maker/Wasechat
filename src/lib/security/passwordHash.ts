@@ -6,7 +6,6 @@ import {
   constantTimeStringEqual,
 } from './quantumCrypto';
 
-// Legacy SHA-256 implementation kept read-only for backward verification of pre-migration hashes
 export function hashSHA256(ascii: string): string {
   function rightRotate(value: number, amount: number) {
     return (value >>> amount) | (value << (32 - amount));

@@ -236,7 +236,6 @@ export const BookmarkPickerModal: React.FC<BookmarkPickerModalProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          {/* 対象プレビュー */}
           <div className={`${styles.bgCardInner} border ${styles.borderMain} rounded-2xl p-3 flex gap-3 items-start`}>
             {sanitizeImageSrc(liveBookmark.previewImg) && (
               <img
@@ -268,7 +267,6 @@ export const BookmarkPickerModal: React.FC<BookmarkPickerModalProps> = ({
             </div>
           )}
 
-          {/* まとめリストへの追加・解除 */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-black">まとめリストに追加</span>
@@ -324,7 +322,6 @@ export const BookmarkPickerModal: React.FC<BookmarkPickerModalProps> = ({
             )}
           </div>
 
-          {/* その場で新しいまとめリスト作成 */}
           <form onSubmit={handleQuickCreateList} className="space-y-2">
             <label className="text-xs font-black block">新しいまとめリストを作成して追加</label>
             <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
@@ -363,7 +360,6 @@ export const BookmarkPickerModal: React.FC<BookmarkPickerModalProps> = ({
             </div>
           </form>
 
-          {/* 自分用メモ */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <label className="text-xs font-black">自分用メモ（任意）</label>
@@ -732,7 +728,6 @@ export const RoomBookmarksDrawer: React.FC<RoomBookmarksDrawerProps> = ({
           </button>
         </div>
 
-        {/* スコープ切替 */}
         <div className={`px-4 pt-3 pb-2 border-b ${styles.borderMain} space-y-2.5 shrink-0`}>
           <div className="grid grid-cols-3 gap-1.5">
             <button
