@@ -24,6 +24,7 @@ const MAX_COMMIT_RETRIES = 3;
 
 const SAFE_ID_RE = /^[a-zA-Z0-9_\-]{1,128}$/;
 const SAFE_USER_ID_RE = /^[a-zA-Z0-9_\-]{1,48}$/;
+const PROTECTED_ADMIN_USERS = new Set(['Mutsu_0120', 'Mutsu_0120sub', 'wasechat_develop']);
 
 export const MISSION_SPEC: Record<
   string,
@@ -1140,6 +1141,9 @@ export async function handleEconomyAction(
     const reason = sanitizeText(body?.reason || '', 300);
     if (!SAFE_USER_ID_RE.test(targetUserId)) {
       return { status: 400, body: { error: 'ユーザーIDの形式が不正です。' } };
+    }
+    if (banned && PROTECTED_ADMIN_USERS.has(targetUserId)) {
+      return { status: 403, body: { error: '絶対管理者をBANすることはできません。' } };
     }
     const targetMeta = await getDocMeta(deps, token, 'users', targetUserId);
     const authUids = Array.from(

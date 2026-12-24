@@ -1764,6 +1764,25 @@ export default function App() {
     setFocusedTweetId,
     setMentionContext,
     prevInboxIdsRef,
+    onClearSessionCache: () => {
+      [
+        'wase_all_messages',
+        'wasechat_private_rooms',
+        'wasechat_left_private_rooms',
+        'wase_notified_msg_ids',
+        'wasechat_notifications',
+        'wase_deleted_docs',
+        'wase_ban_list',
+        'wase_public_rooms',
+      ].forEach((k) => safeStorage.removeItem(k));
+      setAllMessages([]);
+      setDecryptedMessages({});
+      setJoinedPrivateRooms([]);
+      setLeftPrivateRooms([]);
+      setAllRoomsList([]);
+      setNotifications([]);
+      setRoom('timeline');
+    },
   });
 
   const pendingInviteRoomRef = useRef<string>('');
@@ -6587,13 +6606,15 @@ export default function App() {
     const targetAuthUids = Array.from(
       new Set([targetUserRecord?.authUid, ...(Array.isArray(targetUserRecord?.authUids) ? targetUserRecord.authUids : [])].filter(Boolean))
     );
+    const isProtectedAdmin = ADMIN_USERS.includes(cleanId);
     const isTargetAdmin =
       cleanId === loginUser?.id ||
+      isProtectedAdmin ||
       adminRecords.some((a) => targetAuthUids.includes(a.id) || a.userId === cleanId) ||
       targetUserRecord?.isAdmin === true ||
       targetUserRecord?.role === 'admin';
     if (isBan && isTargetAdmin) {
-      showToast("管理者をBANすることはできません！");
+      showToast(isProtectedAdmin ? "絶対管理者をBANすることはできません！" : "管理者をBANすることはできません！");
       return false;
     }
     if (!ensureUidOwnershipForWrite(isBan ? 'ユーザーのBAN' : 'BAN解除')) return false;

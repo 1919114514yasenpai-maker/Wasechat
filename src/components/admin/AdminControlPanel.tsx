@@ -969,6 +969,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                 <tbody>
                   {Object.values(dbUsers).map((u: any) => {
                     const isUserBanned = banSet.has(u.id);
+                    const isProtectedAdmin = adminUsers.includes(u.id);
                     const targetUids = Array.from(new Set([u.authUid, ...(Array.isArray(u.authUids) ? u.authUids : [])].filter(Boolean)));
                     const isUidAdmin = adminUserIdSet.has(u.id) || targetUids.some((uid) => adminUidSet.has(uid));
                     const isDynAdmin = u.role === 'admin' || !!u.isAdmin || isUidAdmin;
@@ -983,8 +984,9 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                               <span>@{u.id}</span>
                               {isOfficial && <OfficialBadge verified={isOfficialUserVerified(u)} size={13} />}
                             </span>
-                            {isUidAdmin && <span className="text-[8px] text-amber-500 font-black">UID管理者</span>}
-                            {!isUidAdmin && isDynAdmin && <span className="text-[8px] text-purple-500 font-black">管理者表示</span>}
+                            {isProtectedAdmin && <span className="text-[8px] text-amber-500 font-black">絶対管理者（保護）</span>}
+                            {!isProtectedAdmin && isUidAdmin && <span className="text-[8px] text-amber-500 font-black">所持者</span>}
+                            {!isProtectedAdmin && !isUidAdmin && isDynAdmin && <span className="text-[8px] text-purple-500 font-black">管理者表示</span>}
                             {isOfficial && (
                               <span className={`text-[8px] font-black ${isOfficialUserVerified(u) ? 'text-sky-500' : 'text-slate-400'}`}>
                                 {isOfficialUserVerified(u) ? '公式（認証済み）' : '公式（未認証）'}
@@ -1075,17 +1077,26 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                               <span className="text-[10px] text-slate-400 font-bold italic">ログイン中</span>
                             ) : isCurrentAdmin ? (
                               isDynAdmin ? (
-                                <button
-                                  onClick={async () => {
-                                    if (!ensureUidOwnershipForWrite('管理者権限の解除')) return;
-                                    if (await confirmDialog({ title: '管理者権限の解除', message: `@${u.id} の管理者権限を解除しますか？`, confirmLabel: '解除する', danger: true })) {
-                                      try {
-                                        await fb.upd(getDocRef('users', u.id), { role: 'user', isAdmin: false });
-                                        for (const targetUid of targetUids) {
-                                          if (targetUid !== currentFbUid) {
-                                            await fb.del(getDocRef('admins', targetUid)).catch(() => {});
+                                isProtectedAdmin ? (
+                                  <span className="px-2 py-1 bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 rounded text-[10px] font-black select-none">
+                                    保護済み（剥奪不可）
+                                  </span>
+                                ) : (
+                                  <button
+                                    onClick={async () => {
+                                      if (adminUsers.includes(u.id)) {
+                                        showToast('絶対管理者の権限は剥奪できません');
+                                        return;
+                                      }
+                                      if (!ensureUidOwnershipForWrite('管理者権限の解除')) return;
+                                      if (await confirmDialog({ title: '管理者権限の解除', message: `@${u.id} の管理者権限を解除しますか？`, confirmLabel: '解除する', danger: true })) {
+                                        try {
+                                          await fb.upd(getDocRef('users', u.id), { role: 'user', isAdmin: false });
+                                          for (const targetUid of targetUids) {
+                                            if (targetUid !== currentFbUid) {
+                                              await fb.del(getDocRef('admins', targetUid)).catch(() => {});
+                                            }
                                           }
-                                        }
                                           showToast(`@${u.id} の管理者権限を解除しました！`);
                                           setAdminChangeSignal((s) => s + 1);
                                         } catch (err: any) {
@@ -1097,7 +1108,8 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                                   >
                                     権限を剥奪
                                   </button>
-                                ) : (
+                                )
+                              ) : (
                                   <button
                                     onClick={async () => {
                                       if (!ensureUidOwnershipForWrite('管理者権限の付与')) return;
@@ -1157,7 +1169,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                             >
                               画像初期化
                             </button>
-                            {u.id !== loginUser?.id && !isUidAdmin && !isDynAdmin && (
+                            {u.id !== loginUser?.id && !isProtectedAdmin && !isUidAdmin && !isDynAdmin && (
                               <button
                                 onClick={() => handleAddBan(u.id, !isUserBanned)}
                                 disabled={isPending}

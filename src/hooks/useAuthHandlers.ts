@@ -57,6 +57,7 @@ export interface UseAuthHandlersParams {
   setFocusedTweetId: React.Dispatch<React.SetStateAction<string | null>>;
   setMentionContext: React.Dispatch<React.SetStateAction<any>>;
   prevInboxIdsRef: React.MutableRefObject<Set<string> | null>;
+  onClearSessionCache?: () => void;
 }
 
 export function useAuthHandlers(p: UseAuthHandlersParams) {
@@ -963,6 +964,7 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
     p.setFocusedTweetId(null);
     p.setMentionContext(null);
     p.prevInboxIdsRef.current = null;
+    p.onClearSessionCache?.();
     p.showToast('ログアウトしました');
   };
 

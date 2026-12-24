@@ -1104,6 +1104,30 @@ describe('Wasechat Security Fortress Rules', () => {
     await assertSucceeds(admin1Ctx.firestore().doc(`${rootPath}/admins/admin_2`).delete());
   });
 
+  it('Payload [32b] - Should prevent revoking, deleting, or banning named absolute admins', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/admins/other_admin_uid`).set({ role: 'admin', userId: 'other_admin', active: true, time: 0 });
+      await db.doc(`${rootPath}/admins/mutsu_uid`).set({ role: 'admin', userId: 'Mutsu_0120', active: true, time: 0 });
+      await db.doc(`${rootPath}/users/Mutsu_0120`).set({ id: 'Mutsu_0120', authUid: 'mutsu_uid', isAdmin: true, role: 'admin', time: 0 });
+      await db.doc(`${rootPath}/users/wasechat_develop`).set({ id: 'wasechat_develop', authUid: 'dev_uid', isAdmin: true, role: 'admin', time: 0 });
+    });
+
+    const otherAdminDb = testEnv.authenticatedContext('other_admin_uid').firestore();
+
+    await assertFails(otherAdminDb.doc(`${rootPath}/users/Mutsu_0120`).update({ isAdmin: false, role: 'user' }));
+    await assertFails(otherAdminDb.doc(`${rootPath}/users/Mutsu_0120`).delete());
+    await assertFails(otherAdminDb.doc(`${rootPath}/admins/mutsu_uid`).delete());
+    await assertFails(otherAdminDb.doc(`${rootPath}/admins/mutsu_uid`).update({ active: false }));
+    await assertFails(otherAdminDb.doc(`${rootPath}/admins/mutsu_uid`).update({ userId: 'someone_else' }));
+    await assertFails(otherAdminDb.doc(`${rootPath}/bans/Mutsu_0120`).set({ banned: true, time: Date.now(), adminId: 'other_admin' }));
+    await assertFails(otherAdminDb.doc(`${rootPath}/bans/wasechat_develop`).set({ banned: true, time: Date.now(), adminId: 'other_admin' }));
+    await assertFails(otherAdminDb.doc(`${rootPath}/bans_uid/mutsu_uid`).set({ banned: true, time: Date.now(), adminId: 'other_admin' }));
+    await assertFails(otherAdminDb.doc(`${rootPath}/bans_uid/dev_uid`).set({ banned: true, time: Date.now(), adminId: 'other_admin' }));
+
+    await assertSucceeds(otherAdminDb.doc(`${rootPath}/admins/mutsu_uid`).update({ active: true, role: 'admin', userId: 'Mutsu_0120', time: Date.now() }));
+  });
+
   it('Payload [33] - Should restrict non-public timeline replies to reply author, parent tweet author, and admins', async () => {
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       const db = ctx.firestore();

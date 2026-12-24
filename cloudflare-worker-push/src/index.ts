@@ -24,6 +24,7 @@ interface PushSubscriptionData {
 
 const DEFAULT_FIREBASE_PROJECT_ID = 'wasechat-c6d1f';
 const DEFAULT_APP_ID = 'c_68da442d1d346823_migration_html-842';
+const DEFAULT_VAPID_SUBJECT = 'https://wasechat-c6d1f.web.app';
 
 const MAX_BODY_BYTES = 16 * 1024;
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
@@ -602,39 +603,112 @@ async function hkdfExtractAndExpand(
   return t1.slice(0, length);
 }
 
-async function createVapidAuthorizationHeader(
-  endpoint: string,
-  subject: string,
-  publicKeyB64: string,
-  privateKeyB64: string
-): Promise<string> {
-  const parsed = new URL(endpoint);
-  const aud = `${parsed.protocol}//${parsed.host}`;
-  const exp = Math.floor(Date.now() / 1000) + 12 * 3600;
-  const enc = new TextEncoder();
-  const header = bytesToB64Url(enc.encode(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
-  const claims = bytesToB64Url(
-    enc.encode(JSON.stringify({ aud, exp, sub: subject || 'mailto:admin@wasechat.example' }))
-  );
-  const unsigned = `${header}.${claims}`;
+function normalizeVapidKey(raw?: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .replace(/\s+/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
 
-  const pubBytes = b64UrlToBytes(publicKeyB64);
+function normalizeVapidSubject(raw?: string): string {
+  const clean = String(raw || '').trim().replace(/^['"]+|['"]+$/g, '');
+  if (!clean) return DEFAULT_VAPID_SUBJECT;
+  if (clean.startsWith('mailto:') || clean.startsWith('https://')) {
+    if (/\.example$/i.test(clean)) return DEFAULT_VAPID_SUBJECT;
+    return clean;
+  }
+  return DEFAULT_VAPID_SUBJECT;
+}
+
+async function importVapidPrivateKey(publicKeyB64: string, privateKeyB64: string): Promise<CryptoKey> {
+  const cleanPub = normalizeVapidKey(publicKeyB64);
+  const cleanPriv = normalizeVapidKey(privateKeyB64);
+  if (!cleanPub || !cleanPriv) {
+    throw new Error('VAPID_PUBLIC_KEY or VAPID_PRIVATE_KEY is missing');
+  }
+  const pubBytes = b64UrlToBytes(cleanPub);
   if (pubBytes.byteLength !== 65 || pubBytes[0] !== 4) {
-    throw new Error('Invalid VAPID_PUBLIC_KEY format');
+    throw new Error('Invalid VAPID_PUBLIC_KEY format (expected 65-byte uncompressed P-256 key)');
   }
   const jwk: JsonWebKey = {
     kty: 'EC',
     crv: 'P-256',
     x: bytesToB64Url(pubBytes.slice(1, 33)),
     y: bytesToB64Url(pubBytes.slice(33, 65)),
-    d: privateKeyB64.trim(),
+    d: cleanPriv,
     ext: true,
   };
-  const key = await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  return await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+}
+
+async function validateVapidKeypair(
+  publicKeyB64: string,
+  privateKeyB64: string
+): Promise<{ valid: boolean; error?: string; publicKey?: string }> {
+  const cleanPub = normalizeVapidKey(publicKeyB64);
+  const cleanPriv = normalizeVapidKey(privateKeyB64);
+  if (!cleanPub || !cleanPriv) {
+    return { valid: false, error: 'VAPID keys not configured' };
+  }
+  try {
+    const key = await importVapidPrivateKey(cleanPub, cleanPriv);
+    const msg = new TextEncoder().encode('wasechat-vapid-check');
+    const sig = new Uint8Array(
+      await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, msg as BufferSource)
+    );
+    const pubBytes = b64UrlToBytes(cleanPub);
+    const verifyKey = await crypto.subtle.importKey(
+      'raw',
+      pubBytes as BufferSource,
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify']
+    );
+    const verified = await crypto.subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      verifyKey,
+      sig as BufferSource,
+      msg as BufferSource
+    );
+    if (!verified) {
+      return { valid: false, error: 'VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY do not match', publicKey: cleanPub };
+    }
+    return { valid: true, publicKey: cleanPub };
+  } catch (err: any) {
+    return {
+      valid: false,
+      error: stripControlChars(err?.message || 'Invalid VAPID keypair', 140),
+      publicKey: cleanPub,
+    };
+  }
+}
+
+async function createVapidAuthorizationHeader(
+  endpoint: string,
+  subject: string,
+  publicKeyB64: string,
+  privateKeyB64: string
+): Promise<string> {
+  const cleanPub = normalizeVapidKey(publicKeyB64);
+  const cleanPriv = normalizeVapidKey(privateKeyB64);
+  const parsed = new URL(endpoint);
+  const aud = `${parsed.protocol}//${parsed.host}`;
+  const exp = Math.floor(Date.now() / 1000) + 12 * 3600;
+  const enc = new TextEncoder();
+  const header = bytesToB64Url(enc.encode(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
+  const claims = bytesToB64Url(
+    enc.encode(JSON.stringify({ aud, exp, sub: normalizeVapidSubject(subject) }))
+  );
+  const unsigned = `${header}.${claims}`;
+
+  const key = await importVapidPrivateKey(cleanPub, cleanPriv);
   const sig = new Uint8Array(
     await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, enc.encode(unsigned) as BufferSource)
   );
-  return `vapid t=${unsigned}.${bytesToB64Url(sig)}, k=${publicKeyB64.trim()}`;
+  return `vapid t=${unsigned}.${bytesToB64Url(sig)}, k=${cleanPub}`;
 }
 
 async function encryptWebPushPayload(
@@ -681,41 +755,60 @@ async function encryptWebPushPayload(
   return concatBytes(header, ciphertext);
 }
 
-async function deliverPush(
+async function prepareEncryptedPushRequest(
   env: Env,
   subscription: PushSubscriptionData,
   payloadJson: string
-): Promise<{ status: number; ok: boolean; gone?: boolean }> {
+): Promise<{ endpoint: string; authorization: string; encrypted: Uint8Array }> {
   const plaintext = new TextEncoder().encode(payloadJson);
   const encrypted = await encryptWebPushPayload(plaintext, subscription.keys.p256dh, subscription.keys.auth);
   const authorization = await createVapidAuthorizationHeader(
     subscription.endpoint,
-    env.VAPID_SUBJECT || 'mailto:admin@wasechat.example',
+    env.VAPID_SUBJECT || DEFAULT_VAPID_SUBJECT,
     env.VAPID_PUBLIC_KEY!,
     env.VAPID_PRIVATE_KEY!
   );
+  return { endpoint: subscription.endpoint, authorization, encrypted };
+}
+
+async function sendPreparedPush(prepared: {
+  endpoint: string;
+  authorization: string;
+  encrypted: Uint8Array;
+}): Promise<{ status: number; ok: boolean; gone?: boolean; reason?: string }> {
   const resp = await fetchWithTimeout(
-    subscription.endpoint,
+    prepared.endpoint,
     {
       method: 'POST',
       headers: {
-        Authorization: authorization,
+        Authorization: prepared.authorization,
         'Content-Encoding': 'aes128gcm',
         'Content-Type': 'application/octet-stream',
         TTL: '86400',
         Urgency: 'high',
       },
-      body: encrypted as BufferSource,
+      body: prepared.encrypted as BufferSource,
     },
     10000
   );
   if (resp.status === 404 || resp.status === 410) {
-    return { status: 410, ok: false, gone: true };
+    return { status: resp.status, ok: false, gone: true, reason: 'subscription_expired' };
   }
   if (!resp.ok) {
-    return { status: resp.status, ok: false };
+    const rawErr = await resp.text().catch(() => '');
+    const reason = stripControlChars(rawErr, 180) || resp.statusText || '';
+    return { status: resp.status, ok: false, reason };
   }
   return { status: resp.status, ok: true };
+}
+
+async function deliverPush(
+  env: Env,
+  subscription: PushSubscriptionData,
+  payloadJson: string
+): Promise<{ status: number; ok: boolean; gone?: boolean; reason?: string }> {
+  const prepared = await prepareEncryptedPushRequest(env, subscription, payloadJson);
+  return await sendPreparedPush(prepared);
 }
 
 export default {
@@ -735,11 +828,49 @@ export default {
     const sa = parseServiceAccount(env);
 
     if (request.method === 'GET' && (path === '' || path === '/health')) {
+      const vapidConfigured = Boolean(
+        normalizeVapidKey(env.VAPID_PUBLIC_KEY) && normalizeVapidKey(env.VAPID_PRIVATE_KEY)
+      );
+      const wantDeepCheck = url.searchParams.get('check') === '1';
+      if (wantDeepCheck) {
+        const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
+        if (!checkRateLimit(clientIp)) {
+          return jsonResponse({ error: 'Rate limit exceeded' }, 429, headers);
+        }
+        const keyCheck = await validateVapidKeypair(env.VAPID_PUBLIC_KEY || '', env.VAPID_PRIVATE_KEY || '');
+        let saTokenOk = false;
+        let saError = '';
+        if (sa) {
+          try {
+            await getServiceAccountAccessToken(sa);
+            saTokenOk = true;
+          } catch (e: any) {
+            saError = stripControlChars(e?.message || 'Service account token failed', 120);
+          }
+        }
+        return jsonResponse(
+          {
+            ok: true,
+            service: 'wasechat-push',
+            vapidConfigured,
+            vapidKeyValid: keyCheck.valid,
+            ...(keyCheck.publicKey ? { vapidPublicKey: keyCheck.publicKey } : {}),
+            ...(keyCheck.error ? { vapidKeyError: keyCheck.error } : {}),
+            vapidSubject: normalizeVapidSubject(env.VAPID_SUBJECT),
+            saConfigured: Boolean(sa),
+            saTokenOk,
+            ...(saError ? { saError } : {}),
+          },
+          200,
+          headers
+        );
+      }
       return jsonResponse(
         {
           ok: true,
           service: 'wasechat-push',
-          vapidConfigured: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY),
+          vapidConfigured,
+          vapidPublicKey: normalizeVapidKey(env.VAPID_PUBLIC_KEY) || undefined,
           saConfigured: Boolean(sa),
         },
         200,
@@ -821,25 +952,36 @@ export default {
           }
         }
         if (delayMs > 0) {
+          const prepared = await prepareEncryptedPushRequest(env, sub, notificationPayload);
           ctx.waitUntil(
             new Promise((resolve) => setTimeout(resolve, delayMs))
-              .then(() => deliverPush(env, sub, notificationPayload))
+              .then(() => sendPreparedPush(prepared))
+              .then((res) => {
+                if (!res.ok) {
+                  console.warn('[PUSH WORKER] delayed push rejected:', res.status, res.reason || '');
+                }
+              })
               .catch((err) => console.warn('[PUSH WORKER] delayed send failed:', err?.message))
           );
           return jsonResponse({ ok: true, scheduled: true, delayMs }, 202, headers);
         }
         const result = await deliverPush(env, sub, notificationPayload);
         if (result.gone) {
-          return jsonResponse({ ok: false, gone: true }, 410, headers);
+          return jsonResponse({ ok: false, gone: true, status: result.status }, 410, headers);
         }
         if (!result.ok) {
+          console.warn('[PUSH WORKER] push rejected:', result.status, result.reason || '');
           return jsonResponse(
-            { ok: false, error: `Push service returned ${result.status}` },
+            {
+              ok: false,
+              pushStatus: result.status,
+              error: `Push service returned ${result.status}${result.reason ? `: ${result.reason}` : ''}`,
+            },
             502,
             headers
           );
         }
-        return jsonResponse({ ok: true }, 200, headers);
+        return jsonResponse({ ok: true, pushStatus: result.status }, 200, headers);
       }
 
       if (!sa) {
@@ -858,10 +1000,21 @@ export default {
         return jsonResponse({ error: 'Push送信には有効なtargetUserIdが必要です' }, 400, headers);
       }
 
-      const [targetPublicDoc, targetPrivateDoc] = await Promise.all([
-        fetchFirestoreDoc(sa, appId, 'users', cleanTargetId),
-        fetchFirestoreDoc(sa, appId, 'users_private', cleanTargetId).catch(() => null),
-      ]);
+      let targetPublicDoc: Record<string, any> | null = null;
+      let targetPrivateDoc: Record<string, any> | null = null;
+      try {
+        [targetPublicDoc, targetPrivateDoc] = await Promise.all([
+          fetchFirestoreDoc(sa, appId, 'users', cleanTargetId),
+          fetchFirestoreDoc(sa, appId, 'users_private', cleanTargetId).catch(() => null),
+        ]);
+      } catch (dbErr: any) {
+        console.warn('[PUSH WORKER] firestore lookup failed:', dbErr?.message);
+        return jsonResponse(
+          { ok: false, error: 'サーバー側の宛先情報参照に失敗しました (サービスアカウント権限をご確認ください)' },
+          502,
+          headers
+        );
+      }
       if (!targetPublicDoc) {
         return jsonResponse({ error: '宛先ユーザーが見つかりません' }, 404, headers);
       }
@@ -962,17 +1115,33 @@ export default {
 
       let deliveredCount = 0;
       let failedCount = 0;
+      const failureDetails: string[] = [];
       for (const r of results) {
-        if (r.status === 'fulfilled' && r.value.ok) deliveredCount += 1;
-        else failedCount += 1;
+        if (r.status === 'fulfilled' && r.value.ok) {
+          deliveredCount += 1;
+        } else {
+          failedCount += 1;
+          if (r.status === 'fulfilled') {
+            failureDetails.push(`${r.value.status}${r.value.reason ? `:${r.value.reason}` : ''}`);
+          } else {
+            failureDetails.push(stripControlChars(r.reason?.message || 'error', 120));
+          }
+        }
       }
 
       if (deliveredCount === 0 && expiredEndpoints.size === deliverySubs.length) {
         return jsonResponse({ ok: false, gone: true, expiredCount: expiredEndpoints.size }, 410, headers);
       }
       if (deliveredCount === 0) {
+        console.warn('[PUSH WORKER] all deliveries failed:', failureDetails.join(' | '));
         return jsonResponse(
-          { ok: false, deliveredCount: 0, failedCount, expiredCount: expiredEndpoints.size },
+          {
+            ok: false,
+            deliveredCount: 0,
+            failedCount,
+            expiredCount: expiredEndpoints.size,
+            error: failureDetails[0] || 'Push delivery failed',
+          },
           502,
           headers
         );
@@ -984,7 +1153,11 @@ export default {
       );
     } catch (err: any) {
       console.warn('[PUSH WORKER] send failed:', err?.message);
-      return jsonResponse({ ok: false, error: 'Push送信に失敗しました' }, 400, headers);
+      return jsonResponse(
+        { ok: false, error: stripControlChars(err?.message || 'Push送信に失敗しました', 180) },
+        400,
+        headers
+      );
     }
   },
 };

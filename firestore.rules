@@ -34,6 +34,26 @@ service cloud.firestore {
              get(/databases/$(database)/documents/artifacts/$(appId)/public/data/admins/$(request.auth.uid)).data.get('active', false) == true;
     }
 
+    function isProtectedAdminUserId(userId) {
+      return userId is string && userId in ['Mutsu_0120', 'Mutsu_0120sub', 'wasechat_develop'];
+    }
+
+    function isProtectedAdminUserDocMatchesUid(appId, userId, uid) {
+      return exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)) &&
+             (
+               get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.get('authUid', '') == uid ||
+               uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(userId)).data.get('authUids', [])
+             );
+    }
+
+    function isProtectedAdminUid(appId, uid) {
+      return isValidId(uid) && (
+        isProtectedAdminUserDocMatchesUid(appId, 'Mutsu_0120', uid) ||
+        isProtectedAdminUserDocMatchesUid(appId, 'Mutsu_0120sub', uid) ||
+        isProtectedAdminUserDocMatchesUid(appId, 'wasechat_develop', uid)
+      );
+    }
+
     function isBannedUid(appId, uid) {
       return isSignedIn() &&
              isValidId(uid) &&
@@ -230,6 +250,13 @@ service cloud.firestore {
                    'pass', 'secretQuestion', 'secretAnswer', 'masterKey'
                  ]);
         }
+
+        function preservesProtectedAdminFlags(userId) {
+          return !isProtectedAdminUserId(userId) || (
+            (!('isAdmin' in incoming().diff(existing()).affectedKeys()) || incoming().get('isAdmin', false) == true) &&
+            (!('role' in incoming().diff(existing()).affectedKeys()) || incoming().get('role', '') == 'admin')
+          );
+        }
         allow get: if isSignedIn() && isValidId(userId);
         allow list: if isSignedIn();
         allow create: if isSignedIn() &&
@@ -259,7 +286,7 @@ service cloud.firestore {
                          isValidId(userId) &&
                          doesNotWriteLegacyProfileSecrets() &&
                          (!('id' in existing()) || existing().id == null || incoming().id == existing().id) && (
-          (isAdmin(appId) && isValidAdminUserUpdate(incoming())) ||
+          (isAdmin(appId) && isValidAdminUserUpdate(incoming()) && preservesProtectedAdminFlags(userId)) ||
           (isValidUser(incoming()) &&
           (existing().authUid == request.auth.uid || ('authUids' in existing() && request.auth.uid in existing().authUids)) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -271,7 +298,7 @@ service cloud.firestore {
               'email', 'pass', 'secretQuestion', 'secretAnswer', 'masterKey'
             ]))
         );
-        allow delete: if isAdmin(appId) && isValidId(userId);
+        allow delete: if isAdmin(appId) && isValidId(userId) && !isProtectedAdminUserId(userId);
       }
 
       match /users_private/{userId} {
@@ -949,7 +976,8 @@ service cloud.firestore {
         }
         allow get: if isSignedIn() && isValidId(targetId) && (ownsCustomId(appId, targetId) || isAdmin(appId));
         allow list: if isAdmin(appId);
-        allow create, update: if isAdmin(appId) && isValidId(targetId) && isValidBan(incoming());
+        allow create, update: if isAdmin(appId) && isValidId(targetId) && isValidBan(incoming()) &&
+                                 (!incoming().get('banned', false) || !isProtectedAdminUserId(targetId));
         allow delete: if isAdmin(appId) && isValidId(targetId);
       }
       match /bans_uid/{uid} {
@@ -964,7 +992,8 @@ service cloud.firestore {
         }
         allow get: if isSignedIn() && isValidId(uid) && (uid == request.auth.uid || isAdmin(appId));
         allow list: if isAdmin(appId);
-        allow create, update: if isAdmin(appId) && isValidId(uid) && isValidBanUid(incoming());
+        allow create, update: if isAdmin(appId) && isValidId(uid) && isValidBanUid(incoming()) &&
+                                 (!incoming().get('banned', false) || !isProtectedAdminUid(appId, uid));
         allow delete: if isAdmin(appId) && isValidId(uid);
       }
       match /user_auth_index/{uid} {
@@ -1003,8 +1032,19 @@ service cloud.firestore {
         }
         allow get: if isSignedIn() && isValidId(uid) && (uid == request.auth.uid || isAdmin(appId));
         allow list: if isAdmin(appId);
-        allow create, update: if isAdmin(appId) && isValidId(uid) && isValidAdminDoc(incoming());
-        allow delete: if isAdmin(appId) && isValidId(uid) && uid != request.auth.uid;
+        allow create: if isAdmin(appId) && isValidId(uid) && isValidAdminDoc(incoming()) && (
+          (!isProtectedAdminUserId(incoming().get('userId', '')) && !isProtectedAdminUid(appId, uid)) ||
+          (incoming().get('active', false) == true && incoming().get('role', '') == 'admin')
+        );
+        allow update: if isAdmin(appId) && isValidId(uid) && isValidAdminDoc(incoming()) && (
+          (!isProtectedAdminUserId(existing().get('userId', '')) && !isProtectedAdminUid(appId, uid)) ||
+          (incoming().get('active', false) == true &&
+           incoming().get('role', '') == 'admin' &&
+           (!('userId' in existing()) || incoming().get('userId', '') == existing().get('userId', '')))
+        );
+        allow delete: if isAdmin(appId) && isValidId(uid) && uid != request.auth.uid &&
+                         !isProtectedAdminUserId(existing().get('userId', '')) &&
+                         !isProtectedAdminUid(appId, uid);
       }
 
       match /stories/{storyId} {

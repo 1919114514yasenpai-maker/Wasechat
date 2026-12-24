@@ -305,6 +305,14 @@ export function usePushNotifications({
           if (!reg) {
             reg = await navigator.serviceWorker.register('/sw.js').catch(() => undefined);
           }
+          if (!reg) return;
+          if (!reg.active) {
+            const readyReg = await Promise.race([
+              navigator.serviceWorker.ready,
+              new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 5000)),
+            ]).catch(() => undefined);
+            if (readyReg) reg = readyReg;
+          }
           if (!reg || !reg.pushManager || cancelled) return;
 
           const expectedKeyBytes = urlBase64ToUint8Array(VAPID_PUBLIC_KEY);
@@ -325,7 +333,10 @@ export function usePushNotifications({
                 userVisibleOnly: true,
                 applicationServerKey: expectedKeyBytes,
               })
-              .catch(() => null);
+              .catch((subErr) => {
+                console.warn('[PushAutoSync] subscribe failed:', subErr?.message || subErr);
+                return null;
+              });
           }
           if (!browserSub || cancelled) return;
 
@@ -407,7 +418,18 @@ export function usePushNotifications({
           ...(roomId ? { roomId } : {}),
           url: roomId ? `/?room=${encodeURIComponent(roomId)}` : '/',
         });
-        await postServerResolvedPushPayload(serverPayload, true);
+        const res = await postServerResolvedPushPayload(serverPayload, true);
+        if (!res) {
+          console.warn('[Push] cross-user request failed (no response):', targetUserId);
+        } else if (!res.ok) {
+          const errJson = await res.json().catch(() => null);
+          console.warn(
+            '[Push] cross-user send failed:',
+            targetUserId,
+            res.status,
+            errJson?.error || res.statusText || ''
+          );
+        }
         return;
       }
 

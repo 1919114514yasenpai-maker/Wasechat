@@ -1,5 +1,5 @@
-const ASSETS_CACHE = 'wasechat-assets-v10';
-const SHELL_CACHE = 'wasechat-shell-v10';
+const ASSETS_CACHE = 'wasechat-assets-v11';
+const SHELL_CACHE = 'wasechat-shell-v11';
 const MAX_ASSETS_ENTRIES = 80;
 const SHELL_PRECACHE_URLS = ['/', '/beta.html', '/manifest.json', '/boot-head.js', '/boot-recover.js'];
 
@@ -194,14 +194,10 @@ self.addEventListener('push', (event) => {
   const rawRoomId = sanitizeRoomId(data.roomId);
   const targetUrl = sanitizeNotificationUrl(data.url, rawRoomId);
 
-  const isTestPush =
-    Boolean(data.isTest) ||
-    stableTag.toLowerCase().includes('test') ||
-    String(data.title || '').includes('テスト');
-
   const options = {
     body: data.body,
     icon: iconUrl,
+    badge: iconUrl,
     tag: stableTag,
     renotify: false,
     data: {
@@ -213,26 +209,6 @@ self.addEventListener('push', (event) => {
 
   event.waitUntil(
     (async () => {
-      if (!isTestPush) {
-        try {
-          const clientList = await self.clients.matchAll({
-            type: 'window',
-            includeUncontrolled: true
-          });
-          const hasFocusedClient = clientList.some((client) => {
-            try {
-              if (new URL(client.url).origin !== self.location.origin) return false;
-              return client.focused === true;
-            } catch {
-              return false;
-            }
-          });
-          if (hasFocusedClient) {
-            return;
-          }
-        } catch {}
-      }
-
       try {
         await self.registration.showNotification(data.title, options);
       } catch (err) {

@@ -214,6 +214,7 @@ export function extractCleanSubFromBrowser(subscription: PushSubscription): Clea
 }
 
 const CF_PUSH_WORKER_URL = 'https://wasechat-push.1919114514yasenpai.workers.dev/send-push';
+export const CF_PUSH_WORKER_HEALTH_URL = 'https://wasechat-push.1919114514yasenpai.workers.dev/health';
 
 function isJsonResponse(res: Response | null): boolean {
   if (!res) return false;

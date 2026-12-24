@@ -747,7 +747,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     >
                       <Icon name="RefreshCw" size={12} /> 初期画像に戻す（理由付き）
                     </button>
-                    {pUser.id !== loginUser?.id && !(pUser.isAdmin || pUser.role === 'admin') && (
+                    {pUser.id !== loginUser?.id && !adminUsers.includes(pUser.id) && !(pUser.isAdmin || pUser.role === 'admin') && (
                       <button
                         onClick={() => onAddBan(pUser.id, !banList.includes(pUser.id))}
                         disabled={isPending}
