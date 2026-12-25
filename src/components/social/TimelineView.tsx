@@ -195,8 +195,8 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
               }`}
               style={timelineTab === 'media' ? getCustomInlineStyle('primaryBorder') : {}}
             >
-              <Icon name="Tv" size={12} />
-              動画・リール
+              <Icon name="Image" size={12} />
+              画像リール
             </button>
           </div>
         </div>

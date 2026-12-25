@@ -163,3 +163,124 @@ export function isTargetMutedForRoom(userDoc: Record<string, any> | null | undef
   if (typeof val === 'number' && val > Date.now()) return true;
   return false;
 }
+
+function stripPushControlChars(str: unknown, maxLen: number): string {
+  return String(str || '')
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+export function extractPushMentionTargets(text: unknown): Set<string> {
+  const out = new Set<string>();
+  if (typeof text !== 'string' || !text || text.startsWith('e2ee:v1:')) return out;
+  const re = /@([a-zA-Z0-9_\-]{1,48})/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    if (match[1]) out.add(match[1]);
+    if (out.size >= 30) break;
+  }
+  return out;
+}
+
+export function isVerifiedDmPushPair(params: {
+  roomId: string;
+  senderId: string;
+  targetId: string;
+  msgDoc: Record<string, any>;
+  senderDoc: Record<string, any>;
+  targetDoc: Record<string, any>;
+}): boolean {
+  const { roomId, senderId, targetId, msgDoc, senderDoc, targetDoc } = params;
+  if (!roomId.startsWith('dm_') || !senderId || !targetId || senderId === targetId) return false;
+  const expectedA = `dm_${senderId}_${targetId}`;
+  const expectedB = `dm_${targetId}_${senderId}`;
+  if (roomId !== expectedA && roomId !== expectedB) return false;
+  const participants = Array.isArray(msgDoc?.participants) ? msgDoc.participants : [];
+  if (participants.length !== 2) return false;
+  const pSet = new Set(participants.map((p: unknown) => String(p || '')));
+  if (!pSet.has(senderId) || !pSet.has(targetId)) return false;
+  const participantUids = Array.isArray(msgDoc?.participantUids) ? msgDoc.participantUids : [];
+  if (participantUids.length === 0) return false;
+  const senderLinked = participantUids.some((uid: unknown) => typeof uid === 'string' && userDocMatchesUid(senderDoc, uid));
+  const targetLinked = participantUids.some((uid: unknown) => typeof uid === 'string' && userDocMatchesUid(targetDoc, uid));
+  return senderLinked && targetLinked;
+}
+
+export function buildAuthoritativePushContent(params: {
+  roomId: string;
+  senderId: string;
+  messageId: string;
+  msgDoc: Record<string, any>;
+  roomName?: string;
+}): {
+  title: string;
+  body: string;
+  tag: string;
+  url: string;
+  cipherText?: string;
+  senderLabel?: string;
+  isEncrypted?: boolean;
+  isSticker?: boolean;
+  isPrivateRoom?: boolean;
+} {
+  const { roomId, senderId, messageId, msgDoc, roomName } = params;
+  const isDm = roomId.startsWith('dm_');
+  const isPrivate = roomId.startsWith('pri_');
+  const rawText = typeof msgDoc?.t === 'string' ? msgDoc.t : '';
+  const rawImg = typeof msgDoc?.img === 'string' ? msgDoc.img : '';
+  const isEncrypted = rawText.startsWith('e2ee:v1:') || rawImg.startsWith('e2ee:v1:');
+  const isSticker = msgDoc?.isSticker === true;
+  const senderLabel = msgDoc?.isAnonymous === true ? '匿名' : `@${senderId}`;
+
+  let title = 'Wasechat';
+  if (isDm) {
+    title = `💬 ${senderLabel} (DM)`;
+  } else if (isPrivate) {
+    title = `🔒 ${stripPushControlChars(roomName || 'プライベートルーム', 60) || 'プライベートルーム'}`;
+  } else {
+    title = `🔔 ${senderLabel} からのメンション`;
+  }
+
+  let body = '新着メッセージがあります';
+  if (isDm || isPrivate || isEncrypted) {
+    if (isSticker) {
+      body = '🔒 スタンプが届きました';
+    } else if (isDm) {
+      body = '🔒 新着のダイレクトメッセージが届きました';
+    } else {
+      body = '🔒 新着メッセージが届きました';
+    }
+    if (isPrivate) {
+      body = `${senderLabel}: ${body}`;
+    }
+  } else if (isSticker) {
+    body = 'スタンプを送信しました';
+  } else if (rawText.trim()) {
+    body = stripPushControlChars(rawText, 180) || '新着メッセージがあります';
+  } else if (rawImg) {
+    body = '画像を送信しました';
+  }
+
+  const canAttachCipher =
+    (isDm || isPrivate) &&
+    rawText.startsWith('e2ee:v1:') &&
+    rawText.length <= 1600;
+
+  return {
+    title: stripPushControlChars(title, 100) || 'Wasechat',
+    body: stripPushControlChars(body, 300) || '新着メッセージがあります',
+    tag: `msg_${messageId}`,
+    url: `/?room=${encodeURIComponent(roomId)}`,
+    ...(canAttachCipher
+      ? {
+          cipherText: rawText,
+          senderLabel,
+          isEncrypted: true,
+          isSticker,
+          isPrivateRoom: isPrivate
+        }
+      : {})
+  };
+}
+

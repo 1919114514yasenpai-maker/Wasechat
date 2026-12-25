@@ -1,7 +1,6 @@
 import React, { useMemo } from 'react';
 import Icon from '../common/Icon';
 import OfficialBadge, { isOfficialUserVerified } from '../common/OfficialBadge';
-import { isVideoMediaSrc } from '../../lib/media/videoCompress';
 import { isUserBlocked, type BlockedUsersMap } from '../../lib/social/blockHelpers';
 
 export interface TalksHubViewProps {
@@ -435,7 +434,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                           if (dt === '__custom_sticker__' || latestMsg.isSticker) return 'スタンプ';
                           if (dt) return dt;
                           if (latestMsg.img) {
-                            return isVideoMediaSrc(latestMsg.img) ? '動画' : '画像';
+                            return '画像';
                           }
                           return 'メッセージ';
                         })()

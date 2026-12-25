@@ -38,6 +38,7 @@ import {
   type PeerSafetyVerificationRecord,
 } from '../lib/security/safetyVerification';
 import { isBetaFeatureEnabled } from '../lib/constants/appVersion';
+import { clearPushRoomCryptoKeys, savePushRoomCryptoKeys } from '../lib/security/pushDecryptKeyring';
 
 export interface UseE2eeSyncParams {
   isDbReady: boolean;
@@ -632,6 +633,80 @@ export function useE2eeSync({
     }
     return { img: null, legacyWeak: false };
   };
+
+  const e2eePushDecryptBetaEnabled = isBetaFeatureEnabled('e2ee_push_decrypt');
+
+  useEffect(() => {
+    if (!isE2eeSupported()) return;
+    if (!loginUser?.id || !e2eePushDecryptBetaEnabled) {
+      void clearPushRoomCryptoKeys();
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void (async () => {
+        const priEntries = Object.entries(privateRoomE2eeKeys || {}).filter(
+          ([rid, secret]) => rid.startsWith('pri_') && rid !== 'private_rooms' && typeof secret === 'string' && secret.trim()
+        );
+        for (const [rid, secret] of priEntries) {
+          if (cancelled) return;
+          const key = await derivePrivateRoomAesKey(rid, secret);
+          if (key) {
+            await savePushRoomCryptoKeys(rid, [key]);
+          }
+        }
+
+        if (
+          e2eeAutoSyncStatus === 'needs_passphrase' ||
+          myE2eeKeyPair?.ephemeral ||
+          !myE2eeKeyPair?.privJwk
+        ) {
+          return;
+        }
+
+        const dmPeerIds = new Set<string>();
+        const dmRoomMap = new Map<string, string[] | undefined>();
+        for (const m of allMessages || []) {
+          if (!m?.roomId || typeof m.roomId !== 'string' || !m.roomId.startsWith('dm_')) continue;
+          const peer = resolveDmPeerId(m.roomId, loginUser.id, m.participants);
+          if (peer && peer !== loginUser.id) {
+            dmPeerIds.add(peer);
+            dmRoomMap.set(m.roomId, Array.isArray(m.participants) ? m.participants : undefined);
+          }
+        }
+        for (const uid of Object.keys(dbUsers || {})) {
+          if (dmPeerIds.size >= 80) break;
+          if (!uid || uid === loginUser.id) continue;
+          if (extractUserE2eePubKey(dbUsers[uid])) {
+            dmPeerIds.add(uid);
+          }
+        }
+
+        for (const peerId of dmPeerIds) {
+          if (cancelled) return;
+          const dmRoomId = `dm_${[loginUser.id, peerId].sort().join('_')}`;
+          const candidateKeys = await getCandidateDmAesKeys(dmRoomId, dmRoomMap.get(dmRoomId));
+          if (candidateKeys.length > 0) {
+            await savePushRoomCryptoKeys(dmRoomId, candidateKeys);
+          }
+        }
+      })();
+    }, 800);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    loginUser?.id,
+    myE2eeKeyPair?.pubB64,
+    myE2eeKeyPair?.ephemeral,
+    e2eeKeyHistoryVersion,
+    e2eeAutoSyncStatus,
+    privateRoomE2eeKeys,
+    dbUsers,
+    allMessages,
+    e2eePushDecryptBetaEnabled,
+  ]);
 
   useEffect(() => {
     if (!loginUser?.id || !isE2eeSupported()) return;

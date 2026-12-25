@@ -2,11 +2,9 @@ import React, { Suspense } from 'react';
 import Icon from '../common/Icon';
 import { confirmDialog } from '../../lib/ui/appDialog';
 import PolicyWarningBanner from '../common/PolicyWarningBanner';
-import { SecureVideo } from '../common/SecureVideo';
 import { UserLabel, getAnonId, isSingleEmoji } from '../common/UserIdentity';
 import { AppThemeStyles } from '../../lib/constants/themeStyles';
 import { sanitizeImageSrc } from '../../lib/security/quantumCrypto';
-import { isVideoMediaSrc, sanitizeVideoSrc } from '../../lib/media/videoCompress';
 import { isE2eeImage, isE2eeText } from '../../lib/security/e2ee';
 import { formatDateTimeLocalInput, parseDateTimeLocalInput, getScheduleQuickPresets } from '../../lib/social/draftsAndSchedule';
 import {
@@ -846,59 +844,39 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                                 </div>
                               )}
                               {imgSrc &&
-                                (() => {
-                                  const safeMsgVideo = sanitizeVideoSrc(imgSrc);
-                                  return isImageRevealed ? (
-                                    safeMsgVideo ? (
-                                      <div
-                                        onClick={(e) => e.stopPropagation()}
-                                        className="relative overflow-hidden rounded-xl max-w-full bg-black"
-                                      >
-                                        <SecureVideo
-                                          src={safeMsgVideo}
-                                          roomId={room}
-                                          messageId={m.id}
-                                          controls
-                                          playsInline
-                                          preload="metadata"
-                                          className="max-w-full max-h-64 rounded-xl bg-black"
-                                        />
-                                      </div>
-                                    ) : (
-                                      <div
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          setZoomedImage(imgSrc);
-                                        }}
-                                        className="relative inline-block cursor-zoom-in overflow-hidden rounded-xl max-w-full"
-                                      >
-                                        <img
-                                          src={imgSrc}
-                                          loading="lazy"
-                                          decoding="async"
-                                          className="max-w-full max-h-48 object-contain select-none transition duration-200 hover:opacity-95"
-                                          referrerPolicy="no-referrer"
-                                        />
-                                      </div>
-                                    )
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setRevealedImageIds((prev) => ({ ...prev, [m.id]: true }));
-                                      }}
-                                      className={`px-3 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 border cursor-pointer transition ${
-                                        isMe
-                                          ? 'bg-black/20 border-white/30 text-white hover:bg-black/30'
-                                          : 'bg-slate-500/10 border-slate-500/20 text-slate-600 dark:text-slate-300 hover:bg-slate-500/20'
-                                      }`}
-                                    >
-                                      <Icon name={safeMsgVideo ? 'Play' : 'Image'} size={14} />
-                                      <span>{safeMsgVideo ? '動画を再生（通信節約中）' : '画像を表示（通信節約中）'}</span>
-                                    </button>
-                                  );
-                                })()}
+                                (isImageRevealed ? (
+                                  <div
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setZoomedImage(imgSrc);
+                                    }}
+                                    className="relative inline-block cursor-zoom-in overflow-hidden rounded-xl max-w-full"
+                                  >
+                                    <img
+                                      src={imgSrc}
+                                      loading="lazy"
+                                      decoding="async"
+                                      className="max-w-full max-h-48 object-contain select-none transition duration-200 hover:opacity-95"
+                                      referrerPolicy="no-referrer"
+                                    />
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setRevealedImageIds((prev) => ({ ...prev, [m.id]: true }));
+                                    }}
+                                    className={`px-3 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 border cursor-pointer transition ${
+                                      isMe
+                                        ? 'bg-black/20 border-white/30 text-white hover:bg-black/30'
+                                        : 'bg-slate-500/10 border-slate-500/20 text-slate-600 dark:text-slate-300 hover:bg-slate-500/20'
+                                    }`}
+                                  >
+                                    <Icon name="Image" size={14} />
+                                    <span>画像を表示（通信節約中）</span>
+                                  </button>
+                                ))}
                               {displayMsgText &&
                                 (() => {
                                   const parsedReply = parseQuotedReplyMessage(displayMsgText);
@@ -1253,7 +1231,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
               className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl bg-purple-500/10 text-purple-600 dark:text-purple-400 border-0 cursor-pointer active:scale-95 transition"
             >
               <Icon name="Image" size={18} />
-              <span className="text-[10px] font-black">画像・動画</span>
+              <span className="text-[10px] font-black">画像</span>
             </button>
             {isPollGiftRoom && (
               <button
@@ -1317,7 +1295,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
               }`}
             >
               <Icon name="EyeOff" size={18} />
-              <span className="text-[10px] font-black">{isAnonymousPost ? '匿名 ON' : '匿名 OFF'}</span>
+              <span className="text-[10px] font-black">{isAnonymousPost ? '名前非表示 ON' : '名前非表示 OFF'}</span>
             </button>
             {isBetaFeatureEnabled('disappearing_messages') &&
               isDisappearingEligibleRoom(room) &&
@@ -1493,11 +1471,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
 
           {chatSelectedImage && !mediaUploadStatus && (
             <div className="absolute bottom-full mb-3 left-2 sm:left-4 p-2 rounded-2xl bg-black/80 flex items-center gap-2 z-[45] shadow-lg">
-              {isVideoMediaSrc(chatSelectedImage) ? (
-                <SecureVideo src={chatSelectedImage} roomId={room} controls playsInline muted className="max-h-20 rounded-lg bg-black" />
-              ) : (
-                <img src={chatSelectedImage} className="max-h-16 rounded-lg pointer-events-none" />
-              )}
+              <img src={chatSelectedImage} className="max-h-16 rounded-lg pointer-events-none" />
               <button
                 onClick={() => setChatSelectedImage(null)}
                 className="p-1 bg-rose-500 text-white rounded-full hover:bg-rose-600 border-0 cursor-pointer flex"
@@ -1510,7 +1484,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
           <input
             ref={chatFileInputRef}
             type="file"
-            accept="image/*,video/*"
+            accept="image/*"
             className="hidden"
             onChange={(e: any) => {
               const file = e.target.files?.[0];
@@ -1559,8 +1533,8 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
           <button
             onClick={() => chatFileInputRef.current?.click()}
             className="hidden sm:inline-flex p-2.5 text-slate-500 hover:text-purple-500 bg-transparent border-0 cursor-pointer shrink-0"
-            aria-label="画像・動画送信"
-            title="画像・動画送信"
+            aria-label="画像送信"
+            title="画像送信"
           >
             <Icon name="Image" size={17} />
           </button>
@@ -1703,7 +1677,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
             className={`hidden sm:inline-flex p-2.5 rounded-xl transition ${
               isAnonymousPost ? 'bg-purple-600 text-white shadow-sm' : 'text-slate-400 bg-black/5 dark:bg-white/5'
             } border-0 cursor-pointer shrink-0`}
-            title="匿名切替"
+            title="表示名を非表示（内部IDは記録）"
           >
             <Icon name="EyeOff" size={16} />
           </button>

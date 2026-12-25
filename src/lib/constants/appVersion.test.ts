@@ -37,7 +37,12 @@ describe('appVersion channel and beta feature gating', () => {
   });
 
   test('only exposes registered beta-only features cleanly', () => {
+    expect(APP_VERSION_BETA).toBe('v1.0.3.10');
+    expect(isBetaFeatureEnabled('e2ee_push_decrypt', '/beta.html')).toBe(true);
+    expect(isBetaFeatureEnabled('e2ee_push_decrypt', '/')).toBe(false);
+
     const betaOnly = getBetaOnlyFeatures();
+    expect(betaOnly.some((item) => item.id === 'e2ee_push_decrypt')).toBe(true);
     for (const item of betaOnly) {
       expect(item.enabledInBeta).toBe(true);
       expect(item.enabledInLts).toBe(false);

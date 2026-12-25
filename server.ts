@@ -5,7 +5,6 @@ import express from "express";
 import fs from "fs";
 import path from "path";
 import webpush from "web-push";
-import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import {
   bytesToBase64Url,
   constantTimeEqual,
@@ -16,6 +15,7 @@ import {
   getGoogleDatastoreAccessToken,
   isAllowedWebAuthnOrigin,
   isValidBase64Url,
+  listFirestorePublicCollectionPage,
   parseAuthData,
   parseFirebaseServiceAccount,
   patchFirestorePublicDoc,
@@ -35,10 +35,13 @@ import {
 } from "./src/lib/security/webauthnServer.ts";
 import { handleEconomyAction } from "./cloudflare-worker-economy/src/economy.ts";
 import {
+  buildAuthoritativePushContent,
+  extractPushMentionTargets,
   extractPushSubscriptionObjectsFromUserDoc,
   extractRegisteredEndpointsFromUserDoc,
   isSafePushEndpoint,
   isTargetMutedForRoom,
+  isVerifiedDmPushPair,
   mergePublicAndPrivateUserDoc,
   removeExpiredEndpointsFromPushSubscriptionData,
   SAFE_WASE_ID_REGEX,
@@ -46,16 +49,6 @@ import {
   sanitizePushUrl,
   userDocMatchesUid
 } from "./src/lib/security/pushValidation.ts";
-import {
-  docAllowsVideoKeyOrEncrypted,
-  extractVideoFileKeyFromInput,
-  PRIVATE_VIDEO_KEY_REGEX,
-  PUBLIC_VIDEO_KEY_REGEX,
-  SAFE_VIDEO_ROOM_ID_REGEX,
-  sanitizeVideoParticipantUids,
-  signVideoTicket,
-  verifyVideoTicket
-} from "./src/lib/security/videoTicket.ts";
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -63,11 +56,7 @@ const PORT = Number(process.env.PORT) || 3000;
 app.disable("x-powered-by");
 app.set("trust proxy", 1);
 app.use(compression({ threshold: 1024 }));
-const globalJsonParser = express.json({ limit: "256kb" });
-app.use((req, res, next) => {
-  if (req.path === "/api/upload-video") return next();
-  return globalJsonParser(req, res, next);
-});
+app.use(express.json({ limit: "256kb" }));
 
 function isTrustedServerOrigin(origin: string): boolean {
   if (!origin) return false;
@@ -266,6 +255,17 @@ app.post("/api/send-push", async (req: any, res: any) => {
     return res.status(404).json({ error: "対象ユーザーのPush購読先が登録されていません", noSubscription: true });
   }
 
+  let serverPushOverride: {
+    title: string;
+    body: string;
+    tag: string;
+    url: string;
+    cipherText?: string;
+    senderLabel?: string;
+    isEncrypted?: boolean;
+    isSticker?: boolean;
+    isPrivateRoom?: boolean;
+  } | null = null;
   if (!isSelfPush) {
     const cleanSenderId = typeof senderUserId === "string" ? senderUserId.trim() : "";
     const cleanMessageId = typeof messageId === "string" ? messageId.trim() : "";
@@ -291,32 +291,64 @@ app.post("/api/send-push", async (req: any, res: any) => {
       return res.status(403).json({ error: "古いメッセージに対するPush送信は許可されていません" });
     }
 
+    let resolvedRoomName: string | undefined;
     if (safeRoomId.startsWith("dm_")) {
-      const dmParticipants = Array.isArray(msgDoc.participants) ? msgDoc.participants : [];
-      const expectedDmA = `dm_${cleanSenderId}_${cleanTargetId}`;
-      const expectedDmB = `dm_${cleanTargetId}_${cleanSenderId}`;
-      const isDmMatch =
-        (dmParticipants.includes(cleanSenderId) && dmParticipants.includes(cleanTargetId)) ||
-        safeRoomId === expectedDmA ||
-        safeRoomId === expectedDmB;
+      const isDmMatch = isVerifiedDmPushPair({
+        roomId: safeRoomId,
+        senderId: cleanSenderId,
+        targetId: cleanTargetId,
+        msgDoc,
+        senderDoc,
+        targetDoc: targetPublicDoc
+      });
       if (!isDmMatch) {
         return res.status(403).json({ error: "対象ユーザーはこのDMの参加者ではありません" });
       }
     } else if (safeRoomId.startsWith("pri_")) {
       const priRoomDoc = await readPublicDoc("rooms", safeRoomId).catch(() => null);
       const members = Array.isArray(priRoomDoc?.members) ? priRoomDoc.members : [];
+      const memberUids = Array.isArray(priRoomDoc?.memberUids) ? priRoomDoc.memberUids : [];
       const creator = typeof priRoomDoc?.creator === "string" ? priRoomDoc.creator : "";
-      const senderAuthorized = members.includes(cleanSenderId) || creator === cleanSenderId;
-      const targetAuthorized = members.includes(cleanTargetId) || creator === cleanTargetId;
+      const senderAuthorized =
+        members.includes(cleanSenderId) ||
+        creator === cleanSenderId ||
+        memberUids.some((uid: unknown) => typeof uid === "string" && userDocMatchesUid(senderDoc, uid));
+      const targetAuthorized =
+        members.includes(cleanTargetId) ||
+        creator === cleanTargetId ||
+        memberUids.some((uid: unknown) => typeof uid === "string" && userDocMatchesUid(targetPublicDoc, uid));
       if (!priRoomDoc || !senderAuthorized || !targetAuthorized) {
         return res.status(403).json({ error: "送信者または受信者がプライベートルームのメンバーではありません" });
       }
+      if (typeof priRoomDoc?.name === "string" && priRoomDoc.name.trim()) {
+        resolvedRoomName = priRoomDoc.name.trim();
+      }
+    } else {
+      const mentioned = extractPushMentionTargets(msgDoc.t);
+      if (!mentioned.has(cleanTargetId)) {
+        return res.status(403).json({ error: "公開ルームの通知はメンション対象ユーザーのみ許可されています" });
+      }
     }
+
+    serverPushOverride = buildAuthoritativePushContent({
+      roomId: safeRoomId,
+      senderId: cleanSenderId,
+      messageId: cleanMessageId,
+      msgDoc,
+      roomName: resolvedRoomName
+    });
   }
 
-  const safeTitle = stripControlChars(title || "Wasechat", 100) || "Wasechat";
-  const safeBody = stripControlChars(body || "新着メッセージがあります", 500) || "新着メッセージがあります";
-  const safeTag = typeof tag === "string" ? stripControlChars(tag, 120) : "";
+  const safeTitle = serverPushOverride
+    ? serverPushOverride.title
+    : stripControlChars(title || "Wasechat", 100) || "Wasechat";
+  const safeBody = serverPushOverride
+    ? serverPushOverride.body
+    : stripControlChars(body || "新着メッセージがあります", 500) || "新着メッセージがあります";
+  const safeTag = serverPushOverride
+    ? serverPushOverride.tag
+    : typeof tag === "string" ? stripControlChars(tag, 120) : "";
+  const finalUrl = serverPushOverride ? serverPushOverride.url : safeUrl;
   const boundedDelay = typeof delay === "number" && Number.isFinite(delay) && delay > 0 ? Math.min(delay, 5000) : 0;
 
   const payload = JSON.stringify({
@@ -324,7 +356,16 @@ app.post("/api/send-push", async (req: any, res: any) => {
     body: safeBody,
     ...(safeTag ? { tag: safeTag } : {}),
     ...(safeRoomId ? { roomId: safeRoomId } : {}),
-    url: safeUrl
+    ...(serverPushOverride?.cipherText
+      ? {
+          cipherText: serverPushOverride.cipherText,
+          senderLabel: serverPushOverride.senderLabel,
+          isEncrypted: true,
+          isSticker: serverPushOverride.isSticker === true,
+          isPrivateRoom: serverPushOverride.isPrivateRoom === true
+        }
+      : {}),
+    url: finalUrl
   });
 
   const pushOptions = {
@@ -796,607 +837,6 @@ app.post("/api/economy/*", express.json({ limit: "32kb" }), async (req: any, res
     console.warn("[ECONOMY] Request failed:", err?.message);
     return res.status(500).json({ error: "コイン処理に失敗しました" });
   }
-});
-
-const b2Bucket = (process.env.B2_BUCKET_NAME || "Wasechatmovie").trim();
-const b2Endpoint = (process.env.B2_ENDPOINT || "https://s3.us-east-005.backblazeb2.com").trim();
-const b2KeyId = (process.env.B2_KEY_ID || "").trim();
-const b2AppKey = (process.env.B2_APPLICATION_KEY || "").trim();
-
-let s3Client: S3Client | null = null;
-if (b2KeyId && b2AppKey) {
-  try {
-    s3Client = new S3Client({
-      region: "us-east-005",
-      endpoint: b2Endpoint,
-      credentials: {
-        accessKeyId: b2KeyId,
-        secretAccessKey: b2AppKey
-      },
-      forcePathStyle: true,
-      maxAttempts: 2
-    });
-  } catch (e) {
-    console.warn("[B2] Failed to initialize S3Client:", (e as Error).message);
-  }
-}
-
-const VIDEO_TICKET_SECRET_RAW = (
-  process.env.VIDEO_TICKET_SECRET ||
-  process.env.PASSKEY_HMAC_SECRET ||
-  b2AppKey ||
-  ""
-).trim();
-const VIDEO_TICKET_SECRET =
-  VIDEO_TICKET_SECRET_RAW.length >= 16 ? VIDEO_TICKET_SECRET_RAW : randomBase64Url(32);
-const VIDEO_TICKET_TTL_MS = 5 * 60 * 1000;
-
-function normalizeAllowedVideoMime(rawMime: unknown): string | null {
-  if (typeof rawMime !== "string") return null;
-  const base = rawMime.split(";")[0].trim().toLowerCase();
-  if (base === "video/mp4" || base === "video/webm" || base === "video/quicktime") {
-    return base;
-  }
-  if (base === "video/x-m4v" || base === "video/m4v") {
-    return "video/mp4";
-  }
-  return null;
-}
-
-async function authorizeVideoAccess(params: {
-  decodedToken: { uid: string; signInProvider?: string };
-  idToken: string;
-  appCheckHeader: string;
-  fileKey: string;
-  isPrivate: boolean;
-  scopeId: string;
-  roomId?: string;
-  messageId?: string;
-  tweetId?: string;
-}): Promise<{ ok: boolean; status?: number; error?: string }> {
-  if (!s3Client) {
-    return { ok: false, status: 503, error: "Backblaze B2が未設定です" };
-  }
-
-  const { decodedToken, idToken, appCheckHeader, fileKey, isPrivate, scopeId } = params;
-  const requestedRoomId =
-    typeof params.roomId === "string" && SAFE_VIDEO_ROOM_ID_REGEX.test(params.roomId.trim())
-      ? params.roomId.trim()
-      : "";
-  const requestedMessageId =
-    typeof params.messageId === "string" && /^[a-zA-Z0-9_\-]{1,128}$/.test(params.messageId.trim())
-      ? params.messageId.trim()
-      : "";
-  const requestedTweetId =
-    typeof params.tweetId === "string" && /^[a-zA-Z0-9_\-]{1,128}$/.test(params.tweetId.trim())
-      ? params.tweetId.trim()
-      : "";
-
-  let headMeta: Record<string, string> = {};
-  try {
-    const headRes = await s3Client.send(
-      new HeadObjectCommand({
-        Bucket: b2Bucket,
-        Key: fileKey
-      })
-    );
-    const rawMeta = headRes.Metadata || {};
-    for (const [k, v] of Object.entries(rawMeta)) {
-      if (typeof v === "string") {
-        headMeta[k.toLowerCase()] = v;
-      }
-    }
-  } catch (err: any) {
-    const statusCode = err?.$metadata?.httpStatusCode;
-    if (statusCode === 404 || err?.name === "NotFound") {
-      return { ok: false, status: 404, error: "動画が見つかりません" };
-    }
-    return { ok: false, status: 502, error: "動画メタデータの検証に失敗しました" };
-  }
-
-  const sa = parseFirebaseServiceAccount(process.env as any);
-  const adminDoc = sa
-    ? await fetchFirestorePublicDoc(sa, "admins", decodedToken.uid).catch(() => null)
-    : await fetchFirestorePublicDocWithToken("wasechat-c6d1f", idToken, "admins", decodedToken.uid, appCheckHeader).catch(() => null);
-  if (adminDoc?.role === "admin" && adminDoc?.active === true) {
-    return { ok: true };
-  }
-
-  const metaUploaderUid = String(headMeta["uploader-uid"] || "").trim();
-  const metaRoomId = String(headMeta["room-id"] || "").trim();
-  const metaParticipants = sanitizeVideoParticipantUids(headMeta["participant-uids"] || "");
-  const effectiveRoomId = isPrivate ? scopeId || metaRoomId : requestedRoomId || metaRoomId;
-
-  if (isPrivate && decodedToken.signInProvider === "anonymous") {
-    return { ok: false, status: 403, error: "匿名セッションでは非公開動画を再生できません" };
-  }
-
-  if (metaUploaderUid && metaUploaderUid === decodedToken.uid) {
-    return { ok: true };
-  }
-
-  if (requestedMessageId) {
-    let msgDoc: Record<string, any> | null = null;
-    try {
-      msgDoc = await fetchFirestorePublicDocWithToken(
-        "wasechat-c6d1f",
-        idToken,
-        "messages",
-        requestedMessageId,
-        appCheckHeader
-      );
-    } catch {
-      return { ok: false, status: 403, error: "このメッセージの動画へのアクセス権限がありません" };
-    }
-    if (!msgDoc) {
-      return { ok: false, status: 404, error: "対象メッセージが見つかりません" };
-    }
-    if (isPrivate && (!effectiveRoomId || msgDoc.roomId !== effectiveRoomId)) {
-      return { ok: false, status: 403, error: "動画のルーム参照が一致しません" };
-    }
-    if (!isPrivate && effectiveRoomId && msgDoc.roomId !== effectiveRoomId) {
-      return { ok: false, status: 403, error: "動画のルーム参照が一致しません" };
-    }
-    if (isPrivate) {
-      const isDmMember =
-        effectiveRoomId.startsWith("dm_") &&
-        (metaParticipants.includes(decodedToken.uid) ||
-          (Array.isArray(msgDoc.participantUids) && msgDoc.participantUids.includes(decodedToken.uid)));
-      let isPriMember = false;
-      if (effectiveRoomId.startsWith("pri_")) {
-        if (Array.isArray(msgDoc.participantUids) && msgDoc.participantUids.includes(decodedToken.uid)) {
-          isPriMember = true;
-        } else {
-          const priRoomDoc = await fetchFirestorePublicDocWithToken(
-            "wasechat-c6d1f",
-            idToken,
-            "rooms",
-            effectiveRoomId,
-            appCheckHeader
-          ).catch(() => null);
-          isPriMember = Array.isArray(priRoomDoc?.memberUids) && priRoomDoc.memberUids.includes(decodedToken.uid);
-        }
-      }
-      if (!isDmMember && !isPriMember && !metaParticipants.includes(decodedToken.uid)) {
-        return { ok: false, status: 403, error: "非公開動画へのアクセス権限がありません" };
-      }
-    }
-    if (!docAllowsVideoKeyOrEncrypted(msgDoc, fileKey)) {
-      return { ok: false, status: 403, error: "指定されたメッセージにこの動画は含まれていません" };
-    }
-    return { ok: true };
-  }
-
-  if (requestedTweetId) {
-    if (isPrivate) {
-      if (!metaParticipants.includes(decodedToken.uid)) {
-        return { ok: false, status: 403, error: "非公開動画へのアクセス権限がありません" };
-      }
-    }
-    let tweetDoc: Record<string, any> | null = null;
-    try {
-      tweetDoc = await fetchFirestorePublicDocWithToken(
-        "wasechat-c6d1f",
-        idToken,
-        "timeline",
-        requestedTweetId,
-        appCheckHeader
-      );
-    } catch {
-      return { ok: false, status: 403, error: "この投稿の動画へのアクセス権限がありません" };
-    }
-    if (!tweetDoc) {
-      return { ok: false, status: 404, error: "対象投稿が見つかりません" };
-    }
-    if (!docAllowsVideoKeyOrEncrypted(tweetDoc, fileKey)) {
-      return { ok: false, status: 403, error: "指定された投稿にこの動画は含まれていません" };
-    }
-    return { ok: true };
-  }
-
-  if (isPrivate) {
-    if (effectiveRoomId.startsWith("pri_")) {
-      try {
-        const priRoomDoc = await fetchFirestorePublicDocWithToken(
-          "wasechat-c6d1f",
-          idToken,
-          "rooms",
-          effectiveRoomId,
-          appCheckHeader
-        );
-        if (Array.isArray(priRoomDoc?.memberUids) && priRoomDoc.memberUids.includes(decodedToken.uid)) {
-          return { ok: true };
-        }
-        return { ok: false, status: 403, error: "このプライベートルームの動画への参加権限がありません" };
-      } catch {
-        return { ok: false, status: 403, error: "このプライベートルームの動画への参加権限がありません" };
-      }
-    }
-    if (effectiveRoomId.startsWith("dm_") && metaParticipants.includes(decodedToken.uid)) {
-      return { ok: true };
-    }
-    return { ok: false, status: 403, error: "非公開動画へのアクセス権限がありません" };
-  }
-
-  return { ok: false, status: 403, error: "動画の再生権限を確認できませんでした（投稿またはメッセージ情報が必要です）" };
-}
-
-async function streamVideoFromB2(req: any, res: any, fileKey: string) {
-  if (!s3Client) {
-    return res.status(503).json({ error: "Backblaze B2が未設定です" });
-  }
-
-  const rawRange = typeof req.headers.range === "string" ? req.headers.range.trim() : "";
-  const validRange = /^bytes=\d*-\d*$/i.test(rawRange) ? rawRange : undefined;
-
-  try {
-    const command = new GetObjectCommand({
-      Bucket: b2Bucket,
-      Key: fileKey,
-      ...(validRange ? { Range: validRange } : {})
-    });
-    const s3Response = await s3Client.send(command);
-    if (!s3Response.Body) {
-      return res.status(404).json({ error: "動画が見つかりません" });
-    }
-
-    const safeMime = normalizeAllowedVideoMime(s3Response.ContentType) || "video/mp4";
-    res.setHeader("Content-Type", safeMime);
-    res.setHeader("Accept-Ranges", "bytes");
-    res.setHeader("Cache-Control", "private, no-store, max-age=0");
-    res.setHeader("Pragma", "no-cache");
-    res.setHeader("Vary", "Origin, Authorization");
-    if (s3Response.ContentLength !== undefined) {
-      res.setHeader("Content-Length", String(s3Response.ContentLength));
-    }
-    if (s3Response.ContentRange) {
-      res.setHeader("Content-Range", s3Response.ContentRange);
-      res.status(206);
-    }
-
-    const stream = s3Response.Body as any;
-    if (typeof stream.pipe === "function") {
-      const abortUpstream = () => {
-        if (!res.writableEnded && typeof stream.destroy === "function") {
-          stream.destroy();
-        }
-      };
-      req.on("close", abortUpstream);
-      stream.on("error", (streamErr: any) => {
-        console.warn("B2 stream pipe error:", streamErr?.message || streamErr);
-        if (!res.headersSent) {
-          res.status(502).json({ error: "動画ストリームの読み込みに失敗しました" });
-        } else if (!res.writableEnded && !res.destroyed) {
-          res.destroy();
-        }
-      });
-      res.on("close", () => {
-        req.off("close", abortUpstream);
-      });
-      stream.pipe(res);
-    } else if (stream instanceof ReadableStream) {
-      const reader = stream.getReader();
-      let clientClosed = false;
-      const onClose = () => {
-        clientClosed = true;
-        reader.cancel().catch(() => {});
-      };
-      req.on("close", onClose);
-      try {
-        while (!clientClosed && !res.destroyed && !res.writableEnded) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (!res.write(value)) {
-            await new Promise<void>((resolve) => {
-              const onDrain = () => {
-                res.off("close", onDrain);
-                resolve();
-              };
-              res.once("drain", onDrain);
-              res.once("close", onDrain);
-            });
-          }
-        }
-        if (!res.writableEnded && !res.destroyed) {
-          res.end();
-        }
-      } finally {
-        req.off("close", onClose);
-        try {
-          reader.releaseLock();
-        } catch {}
-      }
-    } else {
-      res.send(Buffer.from(await stream.transformToByteArray()));
-    }
-  } catch (err: any) {
-    if (err?.$metadata?.httpStatusCode === 416 || err?.name === "InvalidRange") {
-      return res.status(416).end();
-    }
-    console.error("B2 proxy error:", err);
-    if (!res.headersSent) {
-      return res.status(404).json({ error: "動画の取得に失敗しました" });
-    }
-    if (!res.writableEnded && !res.destroyed) {
-      res.destroy();
-    }
-  }
-}
-
-app.post(
-  "/api/upload-video",
-  express.raw({ type: ["video/*", "application/octet-stream"], limit: "50mb" }),
-  express.json({ limit: "50mb" }),
-  async (req: any, res: any) => {
-    res.set("Cache-Control", "private, no-store, max-age=0");
-    if (!checkApiRateLimit(req, "upload", 10)) {
-      return res.status(429).json({ error: "アップロード回数が上限に達しました。しばらく待ってから再試行してください。" });
-    }
-    const authHeader = String(req.headers.authorization || "").trim();
-    if (!authHeader.toLowerCase().startsWith("bearer ")) {
-      return res.status(401).json({ error: "認証が必要です" });
-    }
-    const idToken = authHeader.slice(7).trim();
-    let decodedToken: { uid: string; signInProvider?: string };
-    try {
-      decodedToken = await verifyFirebaseIdToken(idToken, "wasechat-c6d1f");
-    } catch {
-      return res.status(401).json({ error: "認証トークンが無効です" });
-    }
-
-    if (!s3Client) {
-      return res.status(503).json({ error: "Backblaze B2の認証情報(B2_KEY_ID, B2_APPLICATION_KEY)がサーバーに設定されていません。" });
-    }
-
-    let buffer: Buffer | null = null;
-    let rawFilename = "";
-    let resolvedMime: string | null = null;
-
-    if (Buffer.isBuffer(req.body)) {
-      buffer = req.body;
-      rawFilename = String(req.headers["x-video-filename"] || "").trim();
-      resolvedMime = normalizeAllowedVideoMime(req.headers["content-type"]);
-    } else if (req.body && typeof req.body === "object") {
-      const { filename, contentType, data: base64Data } = req.body;
-      if (typeof base64Data === "string" && base64Data.length > 0) {
-        const mimeMatch = base64Data.match(/^data:([^;]+);base64,/i);
-        resolvedMime = normalizeAllowedVideoMime(contentType || mimeMatch?.[1]);
-        buffer = Buffer.from(base64Data.replace(/^data:[^;]+;base64,/, ""), "base64");
-        rawFilename = typeof filename === "string" ? filename : "";
-      }
-    }
-
-    if (!buffer || buffer.length === 0) {
-      return res.status(400).json({ error: "動画データが見つかりません" });
-    }
-    if (buffer.length > 50 * 1024 * 1024) {
-      return res.status(400).json({ error: "ファイルサイズが大きすぎます (最大50MB)" });
-    }
-
-    const appCheckHeader = typeof req.headers["x-firebase-appcheck"] === "string"
-      ? req.headers["x-firebase-appcheck"].trim()
-      : "";
-    const rawVisibility = String(req.headers["x-video-visibility"] || "").trim().toLowerCase();
-    const rawRoomId = String(req.headers["x-video-room-id"] || "").trim();
-    const safeRoomId = SAFE_VIDEO_ROOM_ID_REGEX.test(rawRoomId) ? rawRoomId : "";
-    const rawPeerId = String(req.headers["x-video-peer-id"] || "").trim();
-    const safePeerId = SAFE_WASE_ID_REGEX.test(rawPeerId) ? rawPeerId : "";
-
-    const isConfidentialRoom =
-      safeRoomId.startsWith("dm_") || (safeRoomId.startsWith("pri_") && safeRoomId !== "private_rooms");
-    const isPrivate = rawVisibility === "private" || isConfidentialRoom;
-
-    if (isPrivate && decodedToken.signInProvider === "anonymous") {
-      return res.status(403).json({ error: "匿名セッションでは非公開動画をアップロードできません" });
-    }
-
-    const sa = parseFirebaseServiceAccount(process.env as any);
-    const participantUidSet = new Set<string>([decodedToken.uid]);
-
-    if (safeRoomId.startsWith("pri_") && safeRoomId !== "private_rooms") {
-      let priRoomDoc: Record<string, any> | null = null;
-      try {
-        priRoomDoc = await fetchFirestorePublicDocWithToken("wasechat-c6d1f", idToken, "rooms", safeRoomId, appCheckHeader);
-      } catch {
-        return res.status(403).json({ error: "このプライベートルームへの動画アップロード権限がありません" });
-      }
-      if (!priRoomDoc) {
-        return res.status(404).json({ error: "プライベートルームが見つかりません" });
-      }
-      if (!Array.isArray(priRoomDoc.memberUids) || !priRoomDoc.memberUids.includes(decodedToken.uid)) {
-        return res.status(403).json({ error: "このプライベートルームのメンバーではないためアップロードできません" });
-      }
-      for (const mUid of priRoomDoc.memberUids) {
-        if (typeof mUid === "string" && mUid) participantUidSet.add(mUid);
-      }
-    } else if (safeRoomId.startsWith("dm_")) {
-      if (!safePeerId) {
-        return res.status(400).json({ error: "DM動画の送信先ユーザー指定が必要です" });
-      }
-      const peerDoc = sa
-        ? await fetchFirestorePublicDoc(sa, "users", safePeerId).catch(() => null)
-        : await fetchFirestorePublicDocWithToken("wasechat-c6d1f", idToken, "users", safePeerId, appCheckHeader).catch(() => null);
-      if (!peerDoc) {
-        return res.status(404).json({ error: "送信先ユーザーが見つかりません" });
-      }
-      if (typeof peerDoc.authUid === "string" && peerDoc.authUid) {
-        participantUidSet.add(peerDoc.authUid);
-      }
-      if (Array.isArray(peerDoc.authUids)) {
-        for (const u of peerDoc.authUids) {
-          if (typeof u === "string" && u) participantUidSet.add(u);
-        }
-      }
-    }
-
-    const finalMime = resolvedMime || "video/mp4";
-    const extByMime =
-      finalMime === "video/webm" ? "webm" : finalMime === "video/quicktime" ? "mov" : "mp4";
-    const baseName = (rawFilename || `video_${Date.now()}.${extByMime}`)
-      .replace(/[^a-zA-Z0-9_.-]/g, "_")
-      .slice(-80);
-    const safeName = /\.(mp4|webm|mov|m4v)$/i.test(baseName) ? baseName : `${baseName}.${extByMime}`;
-    const privateScopeId = isConfidentialRoom
-      ? safeRoomId
-      : `tl_${decodedToken.uid.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64) || "user"}`;
-    const fileSuffix = randomBase64Url(6);
-    const fileKey = isPrivate
-      ? `private_videos/${privateScopeId}/${Date.now()}_${fileSuffix}_${safeName}`
-      : `videos/${Date.now()}_${fileSuffix}_${safeName}`;
-
-    const participantCsv = Array.from(participantUidSet).slice(0, 20).join(",").slice(0, 512);
-
-    try {
-      await s3Client.send(
-        new PutObjectCommand({
-          Bucket: b2Bucket,
-          Key: fileKey,
-          Body: buffer,
-          ContentType: finalMime,
-          CacheControl: "private, no-store, max-age=0",
-          Metadata: {
-            visibility: isPrivate ? "private" : "public",
-            "room-id": isPrivate ? privateScopeId : safeRoomId || "public",
-            "uploader-uid": decodedToken.uid,
-            ...(isPrivate && participantCsv ? { "participant-uids": participantCsv } : {})
-          }
-        })
-      );
-
-      const videoUrl = isPrivate
-        ? `/api/private-video-proxy?key=${encodeURIComponent(fileKey)}`
-        : `/api/video-proxy?key=${encodeURIComponent(fileKey)}`;
-      return res.json({ success: true, url: videoUrl, fileKey, isPrivate, bytes: buffer.length });
-    } catch (err: any) {
-      console.error("B2 upload error:", err);
-      return res.status(500).json({ error: "動画のアップロードに失敗しました" });
-    }
-  }
-);
-
-app.post("/api/video-ticket", async (req: any, res: any) => {
-  res.set("Cache-Control", "private, no-store, max-age=0");
-  if (!checkApiRateLimit(req, "video-ticket", 60)) {
-    return res.status(429).json({ error: "動画再生チケットの発行回数が上限に達しました" });
-  }
-  const authHeader = String(req.headers.authorization || "").trim();
-  if (!authHeader.toLowerCase().startsWith("bearer ")) {
-    return res.status(401).json({ error: "動画の再生には認証が必要です" });
-  }
-  const idToken = authHeader.slice(7).trim();
-  let decodedToken: { uid: string; signInProvider?: string };
-  try {
-    decodedToken = await verifyFirebaseIdToken(idToken, "wasechat-c6d1f");
-  } catch {
-    return res.status(401).json({ error: "認証トークンが無効です" });
-  }
-
-  const parsedInput = extractVideoFileKeyFromInput(req.body?.key || req.body?.url);
-  if (!parsedInput) {
-    return res.status(400).json({ error: "不正な動画キーです" });
-  }
-
-  const appCheckHeader = typeof req.headers["x-firebase-appcheck"] === "string"
-    ? req.headers["x-firebase-appcheck"].trim()
-    : "";
-
-  const authResult = await authorizeVideoAccess({
-    decodedToken,
-    idToken,
-    appCheckHeader,
-    fileKey: parsedInput.fileKey,
-    isPrivate: parsedInput.isPrivate,
-    scopeId: parsedInput.scopeId,
-    roomId: req.body?.roomId,
-    messageId: req.body?.messageId,
-    tweetId: req.body?.tweetId
-  });
-  if (!authResult.ok) {
-    return res.status(authResult.status || 403).json({ error: authResult.error || "動画のアクセス権限がありません" });
-  }
-
-  const ticket = await signVideoTicket(
-    {
-      k: parsedInput.fileKey,
-      u: decodedToken.uid,
-      p: parsedInput.isPrivate ? 1 : 0,
-      e: Date.now() + VIDEO_TICKET_TTL_MS
-    },
-    VIDEO_TICKET_SECRET
-  );
-  const proxyRoute = parsedInput.isPrivate ? "/api/private-video-proxy" : "/api/video-proxy";
-  return res.json({
-    ticket,
-    fileKey: parsedInput.fileKey,
-    isPrivate: parsedInput.isPrivate,
-    expiresInSec: Math.floor(VIDEO_TICKET_TTL_MS / 1000),
-    authorizedUrl: `${proxyRoute}?key=${encodeURIComponent(parsedInput.fileKey)}&ticket=${encodeURIComponent(ticket)}`
-  });
-});
-
-app.get(["/api/private-video-proxy", "/api/video-proxy"], async (req: any, res: any) => {
-  res.setHeader("Cache-Control", "private, no-store, max-age=0");
-  res.setHeader("Pragma", "no-cache");
-  res.setHeader("Vary", "Origin, Authorization");
-  if (!checkApiRateLimit(req, "video-proxy", 120)) {
-    return res.status(429).json({ error: "動画の再生リクエスト回数が上限に達しました" });
-  }
-
-  const isPrivateRoute = req.path === "/api/private-video-proxy";
-  const fileKey = String(req.query.key || "").trim();
-  const keyValid = isPrivateRoute
-    ? PRIVATE_VIDEO_KEY_REGEX.test(fileKey)
-    : PUBLIC_VIDEO_KEY_REGEX.test(fileKey);
-  if (!fileKey || fileKey.includes("..") || fileKey.startsWith("/") || !keyValid) {
-    return res.status(400).json({ error: "不正なファイルキーです" });
-  }
-
-  const rawTicket = typeof req.query.ticket === "string" ? req.query.ticket.trim() : "";
-  if (rawTicket) {
-    try {
-      await verifyVideoTicket(rawTicket, fileKey, VIDEO_TICKET_SECRET);
-      return streamVideoFromB2(req, res, fileKey);
-    } catch (err: any) {
-      console.warn("[VIDEO] Invalid video ticket:", err?.message);
-      return res.status(401).json({ error: "動画再生チケットが無効または期限切れです" });
-    }
-  }
-
-  const authHeader = String(req.headers.authorization || "").trim();
-  if (!authHeader.toLowerCase().startsWith("bearer ")) {
-    return res.status(401).json({ error: "動画の視聴には認証または有効な再生チケットが必要です" });
-  }
-  const idToken = authHeader.slice(7).trim();
-  let decodedToken: { uid: string; signInProvider?: string };
-  try {
-    decodedToken = await verifyFirebaseIdToken(idToken, "wasechat-c6d1f");
-  } catch {
-    return res.status(401).json({ error: "認証トークンが無効です" });
-  }
-
-  const appCheckHeader = typeof req.headers["x-firebase-appcheck"] === "string"
-    ? req.headers["x-firebase-appcheck"].trim()
-    : "";
-  const parsedKey = extractVideoFileKeyFromInput(fileKey);
-  if (!parsedKey) {
-    return res.status(400).json({ error: "不正なファイルキーです" });
-  }
-  const authResult = await authorizeVideoAccess({
-    decodedToken,
-    idToken,
-    appCheckHeader,
-    fileKey: parsedKey.fileKey,
-    isPrivate: parsedKey.isPrivate,
-    scopeId: parsedKey.scopeId,
-    roomId: typeof req.query.roomId === "string" ? req.query.roomId : undefined,
-    messageId: typeof req.query.messageId === "string" ? req.query.messageId : undefined,
-    tweetId: typeof req.query.tweetId === "string" ? req.query.tweetId : undefined
-  });
-  if (!authResult.ok) {
-    return res.status(authResult.status || 403).json({ error: authResult.error || "動画のアクセス権限がありません" });
-  }
-
-  return streamVideoFromB2(req, res, fileKey);
 });
 
 const githubIssueUidLimits = new Map<string, { count: number; resetAt: number }>();
@@ -2082,6 +1522,156 @@ app.post("/api/account/migrate-private", async (req: any, res: any) => {
   } catch (err: any) {
     console.warn("[MIGRATE PRIVATE] Failed:", err?.message);
     return res.status(500).json({ error: "非公開データ移行中にサーバーエラーが発生しました" });
+  }
+});
+
+app.post("/api/admin/migrate-legacy-secrets", async (req: any, res: any) => {
+  res.set("Cache-Control", "private, max-age=0, s-maxage=0, no-cache, no-store");
+  if (!checkApiRateLimit(req, "admin-migrate-secrets", 6)) {
+    return res.status(429).json({ error: "リクエスト回数が上限に達しました。しばらく待ってから再試行してください。" });
+  }
+  const authHeader = String(req.headers.authorization || "").trim();
+  if (!authHeader.toLowerCase().startsWith("bearer ")) {
+    return res.status(401).json({ error: "管理者認証トークンが必要です" });
+  }
+  let decodedToken: { uid: string; signInProvider?: string };
+  try {
+    decodedToken = await verifyFirebaseIdToken(authHeader.slice(7).trim(), "wasechat-c6d1f");
+  } catch (authErr: any) {
+    return res.status(401).json({ error: authErr?.message || "認証トークンが無効です" });
+  }
+  if (!decodedToken.uid || decodedToken.signInProvider === "anonymous") {
+    return res.status(403).json({ error: "管理者権限が必要です" });
+  }
+
+  const sa = parseFirebaseServiceAccount(process.env as any);
+  if (!sa) {
+    return res.status(503).json({ error: "FIREBASE_SERVICE_ACCOUNT_JSON が未設定です" });
+  }
+
+  try {
+    const adminDoc = await fetchFirestorePublicDoc(sa, "admins", decodedToken.uid).catch(() => null);
+    if (!adminDoc || adminDoc.active !== true) {
+      return res.status(403).json({ error: "アクティブな管理者のみ実行できます" });
+    }
+
+    const dryRun = req.body?.dryRun !== false;
+    const requestedPageSize = Number(req.body?.pageSize);
+    const pageSize = Number.isFinite(requestedPageSize) ? Math.max(1, Math.min(200, Math.floor(requestedPageSize))) : 100;
+    const pageToken = typeof req.body?.pageToken === "string" ? req.body.pageToken.trim() : "";
+
+    const secretKeys = ["pass", "secretQuestion", "secretAnswer", "masterKey"] as const;
+    const privateKeys = ["email", "pushSubscription", "passkeys", "lastReadTimes", "mutedRooms"] as const;
+
+    const { docs, nextPageToken } = await listFirestorePublicCollectionPage({
+      sa,
+      collectionName: "users",
+      pageSize,
+      pageToken
+    });
+
+    const summary = {
+      dryRun,
+      scanned: docs.length,
+      affectedUsers: 0,
+      migratedUsers: 0,
+      nextPageToken,
+      samples: [] as Array<{ userId: string; legacyFields: string[] }>
+    };
+
+    for (const item of docs) {
+      const userId = item.id;
+      const userDoc = item.data || {};
+      const presentSecrets = secretKeys.filter((k) => userDoc[k] !== undefined && userDoc[k] !== null && userDoc[k] !== "");
+      const presentPrivate = privateKeys.filter((k) => userDoc[k] !== undefined && userDoc[k] !== null);
+      const presentToDelete = [...secretKeys, ...privateKeys].filter((k) => userDoc[k] !== undefined);
+      if (presentToDelete.length === 0) continue;
+
+      summary.affectedUsers += 1;
+      if (summary.samples.length < 30) {
+        summary.samples.push({ userId, legacyFields: presentToDelete });
+      }
+      if (dryRun) continue;
+
+      const [existingPrivate, existingSecrets] = await Promise.all([
+        fetchFirestorePublicDoc(sa, "users_private", userId).catch(() => null),
+        fetchFirestorePublicDoc(sa, "users_secrets", userId).catch(() => null)
+      ]);
+
+      const secretPatch: Record<string, any> = {};
+      for (const k of presentSecrets) {
+        if (typeof userDoc[k] === "string" && !existingSecrets?.[k]) {
+          secretPatch[k] = userDoc[k];
+        }
+      }
+      if (Object.keys(secretPatch).length > 0) {
+        await patchFirestorePublicDoc({
+          sa,
+          collectionName: "users_secrets",
+          docId: userId,
+          fields: secretPatch
+        });
+      }
+
+      const publicPromotion: Record<string, any> = {};
+      const legacyPushSub =
+        userDoc.pushSubscription && typeof userDoc.pushSubscription === "object" ? userDoc.pushSubscription : null;
+      if (typeof legacyPushSub?.e2eePubKey === "string" && legacyPushSub.e2eePubKey.trim() && !userDoc.e2eePubKey) {
+        publicPromotion.e2eePubKey = legacyPushSub.e2eePubKey.trim();
+      }
+      if (
+        Array.isArray(legacyPushSub?.e2eePubHistory) &&
+        legacyPushSub.e2eePubHistory.length > 0 &&
+        (!Array.isArray(userDoc.e2eePubHistory) || userDoc.e2eePubHistory.length === 0)
+      ) {
+        publicPromotion.e2eePubHistory = legacyPushSub.e2eePubHistory
+          .filter((k: any) => typeof k === "string" && k.trim())
+          .slice(0, 16);
+      }
+
+      const privatePatch: Record<string, any> = { id: userId, updatedAt: Date.now() };
+      if (presentPrivate.includes("email") && typeof userDoc.email === "string" && userDoc.email.trim() && !existingPrivate?.email) {
+        privatePatch.email = userDoc.email.trim();
+      }
+      if (legacyPushSub && !existingPrivate?.pushSubscription) {
+        const cleanSub: Record<string, any> = { ...legacyPushSub };
+        delete cleanSub.e2eePubKey;
+        delete cleanSub.e2eePubHistory;
+        delete cleanSub.e2eeUpdatedAt;
+        if (Object.keys(cleanSub).length > 0) privatePatch.pushSubscription = cleanSub;
+      }
+      if (Array.isArray(userDoc.passkeys) && (!Array.isArray(existingPrivate?.passkeys) || existingPrivate.passkeys.length === 0)) {
+        privatePatch.passkeys = userDoc.passkeys.slice(0, 10);
+      }
+      if (userDoc.lastReadTimes && typeof userDoc.lastReadTimes === "object") {
+        privatePatch.lastReadTimes = { ...(userDoc.lastReadTimes || {}), ...(existingPrivate?.lastReadTimes || {}) };
+      }
+      if (userDoc.mutedRooms && typeof userDoc.mutedRooms === "object") {
+        privatePatch.mutedRooms = { ...(userDoc.mutedRooms || {}), ...(existingPrivate?.mutedRooms || {}) };
+      }
+      if (Object.keys(privatePatch).length > 2) {
+        await patchFirestorePublicDoc({
+          sa,
+          collectionName: "users_private",
+          docId: userId,
+          fields: privatePatch
+        });
+      }
+
+      await patchFirestorePublicDoc({
+        sa,
+        collectionName: "users",
+        docId: userId,
+        fields: publicPromotion,
+        deleteFieldPaths: presentToDelete
+      });
+      summary.migratedUsers += 1;
+    }
+
+    return res.json(summary);
+  } catch (err: any) {
+    console.warn("[ADMIN MIGRATE SECRETS] Failed:", err?.message);
+    return res.status(500).json({ error: "一括移行処理中にサーバーエラーが発生しました" });
   }
 });
 

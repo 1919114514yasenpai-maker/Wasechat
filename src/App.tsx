@@ -103,13 +103,6 @@ import {
   getOrCreateHybridKemKeypair,
 } from './lib/security/quantumCrypto';
 import {
-  isVideoFile,
-  isVideoMediaSrc,
-  compressVideoSmart,
-  uploadVideoToB2,
-  formatBytesCompact,
-} from './lib/media/videoCompress';
-import {
   isE2eeText,
   isE2eeImage,
   loadPrivateRoomE2eeKeys,
@@ -526,108 +519,26 @@ export default function App() {
   };
 
   const [selectedImage, setSelectedImage] = useState<any>(null);
-  const [isCompressing, setIsCompressing] = useState(false);
-  const [mediaUploadStatus, setMediaUploadStatus] = useState<string>('');
+  const [mediaUploadStatus] = useState<string>('');
   const [uiError, setUiError] = useState('');
   const [isPending, setIsPending] = useState(false);
 
   const handleMediaFileSelect = async (file: File | undefined | null, target: 'chat' | 'timeline') => {
     if (!file) return;
+    if (file.type && !file.type.startsWith('image/')) {
+      showToast('動画の投稿機能は廃止されました（画像のみ添付できます）');
+      return;
+    }
     const applyTarget = (val: string | null) => {
       if (target === 'chat') setChatSelectedImage(val);
       else setSelectedImage(val);
     };
-
-    if (!isVideoFile(file)) {
-      const reader = new FileReader();
-      reader.onload = async (ev: any) => {
-        const comp = await compressImage(ev.target.result, lowDataMode);
-        applyTarget(comp);
-      };
-      reader.readAsDataURL(file);
-      return;
-    }
-
-    if (isCompressing) {
-      showToast('別の動画を処理中です。完了までお待ちください。');
-      return;
-    }
-
-    if (!loginUser || !fb.auth.currentUser) {
-      showToast('動画のアップロードにはログインが必要です');
-      return;
-    }
-
-    setIsCompressing(true);
-    setMediaUploadStatus('動画を読み込み中...');
-    try {
-      const compressed = await compressVideoSmart(file, {
-        lowDataMode,
-        onProgress: (pct) => {
-          setMediaUploadStatus(`動画を軽量化中 ${pct}%`);
-        },
-      });
-
-      const idToken = await fb.auth.currentUser.getIdToken();
-      const appCheckToken = await getAppCheckToken().catch(() => undefined);
-      setMediaUploadStatus('動画をアップロード中 0%');
-
-      const isPrivateVideo =
-        (target === 'chat' && (room.startsWith('dm_') || (room.startsWith('pri_') && room !== 'private_rooms'))) ||
-        (target === 'timeline' && !isAnonymousPost && tweetPostVisibility !== 'public');
-      const peerId =
-        target === 'chat' && room.startsWith('dm_')
-          ? resolveDmPeerId(room, loginUser.id)
-          : undefined;
-      const participantUids = isPrivateVideo
-        ? Array.from(
-            new Set(
-              [
-                fb.auth.currentUser.uid,
-                ...(peerId && dbUsers?.[peerId]?.authUid ? [dbUsers[peerId].authUid] : []),
-                ...(peerId && Array.isArray(dbUsers?.[peerId]?.authUids) ? dbUsers[peerId].authUids : []),
-                ...(dbUsers?.[loginUser.id]?.authUid ? [dbUsers[loginUser.id].authUid] : []),
-                ...(Array.isArray(dbUsers?.[loginUser.id]?.authUids) ? dbUsers[loginUser.id].authUids : []),
-              ].filter((u): u is string => typeof u === 'string' && u.length > 0)
-            )
-          )
-        : undefined;
-
-      const uploaded = await uploadVideoToB2(
-        compressed.blob,
-        `wasechat_${Date.now()}.${compressed.extension}`,
-        idToken,
-        appCheckToken || undefined,
-        (pct) => {
-          setMediaUploadStatus(`動画をアップロード中 ${pct}%`);
-        },
-        {
-          visibility: isPrivateVideo ? 'private' : 'public',
-          ...(target === 'chat' && room ? { roomId: room } : {}),
-          ...(peerId ? { peerId } : {}),
-          ...(participantUids && participantUids.length > 0 ? { participantUids } : {}),
-        }
-      );
-
-      applyTarget(uploaded.url);
-      const origLabel = formatBytesCompact(compressed.originalBytes);
-      const compLabel = formatBytesCompact(compressed.compressedBytes);
-      if (compressed.didCompress && compressed.originalBytes > compressed.compressedBytes) {
-        const savedPct = Math.max(
-          1,
-          Math.round((1 - compressed.compressedBytes / compressed.originalBytes) * 100)
-        );
-        showToast(`🎬 動画を軽量化しました (${origLabel} → ${compLabel} / -${savedPct}%)`);
-      } else {
-        showToast(`🎬 動画を準備しました (${compLabel})`);
-      }
-    } catch (err: any) {
-      console.error('Video upload/compression failed:', err);
-      showToast(`⚠️ 動画処理エラー: ${err?.message || 'アップロードに失敗しました'}`);
-    } finally {
-      setIsCompressing(false);
-      setMediaUploadStatus('');
-    }
+    const reader = new FileReader();
+    reader.onload = async (ev: any) => {
+      const comp = await compressImage(ev.target.result, lowDataMode);
+      applyTarget(comp);
+    };
+    reader.readAsDataURL(file);
   };
   
   const [authTab, setAuthTab] = useState<'google' | 'email' | 'passkey'>('google');
@@ -2532,7 +2443,9 @@ export default function App() {
       ...newTweet,
       t: encTweetText.value,
     };
-    if (encTweetImg.value) tweetDocToSave.img = encTweetImg.value;
+    if (encTweetImg.value) {
+      tweetDocToSave.img = encTweetImg.value;
+    }
     await fb.setDoc(getDocRef('timeline', newTweet.id), tweetDocToSave);
     setSessionMissionProgress((p) => ({ ...p, tweeted: true }));
     setTweets((prev) => {
@@ -2634,7 +2547,9 @@ export default function App() {
       isAnonymous: params.isAnonymous,
       ...dmMeta,
     };
-    if (finalImage) msgDoc.img = finalImage;
+    if (finalImage) {
+      msgDoc.img = finalImage;
+    }
 
     if (didEncrypt) {
       setDecryptedMessages((prev) => ({
@@ -4004,7 +3919,9 @@ export default function App() {
     const expiresAt = disappearingBetaEnabled ? buildMessageExpiresAt(effectiveTtlMs, sendTime) : undefined;
     const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: finalText, time: sendTime, isAnonymous: isAnonymousPost, ...dmMeta };
     if (expiresAt) msgDoc.expiresAt = expiresAt;
-    if (finalImage) msgDoc.img = finalImage;
+    if (finalImage) {
+      msgDoc.img = finalImage;
+    }
     if (msgDisappearingOverrideMs !== null) setMsgDisappearingOverrideMs(null);
 
     if (didEncrypt) {
@@ -5387,7 +5304,9 @@ export default function App() {
         ...newTweet,
         t: encTweetText.value,
       };
-      if (encTweetImg.value) tweetDocToSave.img = encTweetImg.value;
+      if (encTweetImg.value) {
+        tweetDocToSave.img = encTweetImg.value;
+      }
       await fb.setDoc(getDocRef('timeline', newTweet.id), tweetDocToSave); 
       if (!isRT) {
         setSessionMissionProgress((p) => ({ ...p, tweeted: true }));

@@ -415,13 +415,14 @@ service cloud.firestore {
 
         function isValidMessage(data) {
           return data.keys().hasAll(['id', 'u', 't', 'time', 'roomId']) &&
-                 data.keys().hasOnly(['id', 'u', 't', 'time', 'roomId', 'img', 'isSticker', 'isAnonymous', 'reactions', 'readBy', 'participants', 'participantUids', 'pollId', 'giftId', 'isPinned', 'editedAt', 'expiresAt']) &&
+                 data.keys().hasOnly(['id', 'u', 't', 'time', 'roomId', 'img', 'videoKeyHash', 'isSticker', 'isAnonymous', 'reactions', 'readBy', 'participants', 'participantUids', 'pollId', 'giftId', 'isPinned', 'editedAt', 'expiresAt']) &&
                  data.id is string && data.id.size() <= 128 && data.id.matches('^msg_[a-zA-Z0-9_\\-]+$') &&
                  data.u is string && data.u.size() >= 1 && data.u.size() <= 48 && data.u.matches('^[a-zA-Z0-9_\\-]+$') &&
                  data.t is string && data.t.size() <= 1000 &&
                  data.time is number &&
                  data.roomId is string && data.roomId.size() >= 1 && data.roomId.size() <= 128 &&
                  (!('img' in data) || (data.img is string && data.img.size() <= 100000)) &&
+                 (!('videoKeyHash' in data) || (data.videoKeyHash is string && data.videoKeyHash.matches('^[a-fA-F0-9]{64}$'))) &&
                  (!('isSticker' in data) || data.isSticker is bool) &&
                  (!('isAnonymous' in data) || data.isAnonymous is bool) &&
                  (!('isPinned' in data) || data.isPinned is bool) &&
@@ -469,7 +470,10 @@ service cloud.firestore {
                            'participants' in incoming() &&
                            incoming().participants is list &&
                            incoming().participants.size() == 2 &&
+                           incoming().participants[0] != incoming().participants[1] &&
                            incoming().u in incoming().participants &&
+                           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().participants[0])) &&
+                           exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().participants[1])) &&
                            'participantUids' in incoming() &&
                            incoming().participantUids is list &&
                            request.auth.uid in incoming().participantUids &&
@@ -485,7 +489,7 @@ service cloud.firestore {
                          )) &&
                          (!('pollId' in incoming()) || incoming().roomId.matches('^(dm|pri)_.*')) &&
                          (!('giftId' in incoming()) || incoming().roomId.matches('^(dm|pri)_.*'));
-        allow update: if isSignedIn() && isValidId(msgId) && isValidMessage(incoming()) && (
+        allow update: if isSignedIn() && !isBannedUid(appId, request.auth.uid) && isValidId(msgId) && isValidMessage(incoming()) && (
           isAdmin(appId) ||
           (ownsCustomId(appId, existing().u) &&
            incoming().diff(existing()).affectedKeys().hasOnly(['t', 'editedAt', 'expiresAt']) &&
@@ -498,10 +502,16 @@ service cloud.firestore {
            incoming().u == existing().u &&
            incoming().roomId == existing().roomId &&
            incoming().time == existing().time &&
-           (!existing().roomId.matches('^dm_.*') || ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids)) &&
-           (!existing().roomId.matches('^pri_.*') ||
-            (exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)) &&
-             hasRoomPermInData(appId, get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data, 'pinMessages')))) ||
+           (
+             (existing().roomId.matches('^dm_.*') &&
+              'participantUids' in existing() &&
+              existing().participantUids is list &&
+              request.auth.uid in existing().participantUids) ||
+             (existing().roomId.matches('^pri_.*') &&
+              exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)) &&
+              hasRoomPermInData(appId, get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data, 'pinMessages')) ||
+             (!existing().roomId.matches('^(dm|pri)_.*') && ownsCustomId(appId, existing().u))
+           )) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['reactions']) &&
            incoming().id == existing().id &&
            incoming().u == existing().u &&
@@ -558,7 +568,7 @@ service cloud.firestore {
         function isValidTweet(data) {
           return data.keys().hasAll(['id', 'u', 't', 'time']) &&
                  data.keys().hasOnly([
-                   'id', 'u', 't', 'time', 'img', 'isSticker', 'isAnonymous', 'likes', 'visibility', 'editedAt',
+                   'id', 'u', 't', 'time', 'img', 'videoKeyHash', 'isSticker', 'isAnonymous', 'likes', 'visibility', 'editedAt',
                    'stickerReactions', 'frameId', 'challengeTag', 'cheerTotal', 'lastCheerTxId'
                  ]) &&
                  data.id is string && data.id.size() <= 128 && data.id.matches('^tweet_[a-zA-Z0-9_\\-]+$') &&
@@ -566,6 +576,7 @@ service cloud.firestore {
                  data.t is string && data.t.size() <= 200 &&
                  data.time is number &&
                  (!('img' in data) || (data.img is string && data.img.size() <= 100000)) &&
+                 (!('videoKeyHash' in data) || (data.videoKeyHash is string && data.videoKeyHash.matches('^[a-fA-F0-9]{64}$'))) &&
                  (!('isSticker' in data) || data.isSticker is bool) &&
                  (!('isAnonymous' in data) || data.isAnonymous is bool) &&
                  (!('likes' in data) || (data.likes is map && data.likes.size() <= 2000)) &&
@@ -590,7 +601,7 @@ service cloud.firestore {
                          !('lastCheerTxId' in incoming()) &&
                          ownsCustomId(appId, incoming().u) &&
                          !isBannedUser(appId, incoming().u);
-        allow update: if isSignedIn() && isValidId(tweetId) && isValidTweet(incoming()) && (
+        allow update: if isSignedIn() && !isBannedUid(appId, request.auth.uid) && isValidId(tweetId) && isValidTweet(incoming()) && (
           (incoming().diff(existing()).affectedKeys().hasOnly(['likes']) &&
            incoming().id == existing().id &&
            incoming().u == existing().u &&
@@ -735,7 +746,15 @@ service cloud.firestore {
                            incoming().memberUids is list &&
                            request.auth.uid in incoming().memberUids
                          ));
-        allow update: if isSignedIn() && isValidId(roomId) && isValidRoom(incoming()) && (
+        function isPermSubsetOrRemoved(oldPerms, newPerms, key) {
+          return !(key in newPerms) ||
+                 (newPerms[key] is list && (
+                   newPerms[key].size() == 0 ||
+                   (key in oldPerms && oldPerms[key] is list && oldPerms[key].hasAll(newPerms[key]))
+                 ));
+        }
+
+        allow update: if isSignedIn() && !isBannedUid(appId, request.auth.uid) && isValidId(roomId) && isValidRoom(incoming()) && (
           (!('id' in existing()) || incoming().id == existing().id) &&
           (!('creator' in existing()) || incoming().creator == existing().creator)
         ) && (
@@ -744,25 +763,23 @@ service cloud.firestore {
            hasRoomPermInData(appId, existing(), 'manageRoles')) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['members', 'memberUids']) &&
            hasRoomPermInData(appId, existing(), 'inviteMembers') &&
-           (!('creator' in existing()) || !('members' in incoming()) || existing().creator in incoming().members)) ||
+           (!('creator' in existing()) || !('members' in incoming()) || existing().creator in incoming().members) &&
+           (!('members' in existing()) || ('members' in incoming() && incoming().members.hasAll(existing().members))) &&
+           (!('memberUids' in existing()) || ('memberUids' in incoming() && incoming().memberUids.hasAll(existing().memberUids)))) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['members', 'memberUids', 'roomBans', 'groupRoles', 'permUids', 'readOnlyUids']) &&
            hasRoomPermInData(appId, existing(), 'kickOrBanMembers') &&
            (!('creator' in existing()) || !('members' in incoming()) || existing().creator in incoming().members) &&
            (!incoming().diff(existing()).affectedKeys().hasAny(['permUids']) || !('permUids' in incoming()) || (
-             (!('manageRoles' in incoming().permUids) ||
-               (incoming().permUids.manageRoles is list && (
-                 incoming().permUids.manageRoles.size() == 0 ||
-                 ('permUids' in existing() && 'manageRoles' in existing().permUids &&
-                  existing().permUids.manageRoles is list &&
-                  existing().permUids.manageRoles.hasAll(incoming().permUids.manageRoles))
-               ))) &&
-             (!('editRoomSettings' in incoming().permUids) ||
-               (incoming().permUids.editRoomSettings is list && (
-                 incoming().permUids.editRoomSettings.size() == 0 ||
-                 ('permUids' in existing() && 'editRoomSettings' in existing().permUids &&
-                  existing().permUids.editRoomSettings is list &&
-                  existing().permUids.editRoomSettings.hasAll(incoming().permUids.editRoomSettings))
-               )))
+             'permUids' in existing() &&
+             existing().permUids is map &&
+             existing().permUids.keys().hasAll(incoming().permUids.keys()) &&
+             isPermSubsetOrRemoved(existing().permUids, incoming().permUids, 'manageRoles') &&
+             isPermSubsetOrRemoved(existing().permUids, incoming().permUids, 'editRoomSettings') &&
+             isPermSubsetOrRemoved(existing().permUids, incoming().permUids, 'inviteMembers') &&
+             isPermSubsetOrRemoved(existing().permUids, incoming().permUids, 'kickOrBanMembers') &&
+             isPermSubsetOrRemoved(existing().permUids, incoming().permUids, 'pinMessages') &&
+             isPermSubsetOrRemoved(existing().permUids, incoming().permUids, 'deleteOthersMessages') &&
+             isPermSubsetOrRemoved(existing().permUids, incoming().permUids, 'manageInvites')
            ))) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['name', 'passHash', 'disappearingTtlMs', 'disappearingUpdatedBy', 'disappearingUpdatedAt']) &&
            hasRoomPermInData(appId, existing(), 'editRoomSettings')) ||
@@ -811,16 +828,21 @@ service cloud.firestore {
           isAdmin(appId)
         );
         allow create: if isSignedIn() &&
+                         !isBannedUid(appId, request.auth.uid) &&
                          isValidId(roomId) &&
                          roomId.matches('^dm_.*') &&
                          isValidDmSettings(incoming()) &&
                          incoming().roomId == roomId &&
+                         incoming().participants[0] != incoming().participants[1] &&
+                         exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().participants[0])) &&
+                         exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().participants[1])) &&
                          request.auth.uid in incoming().participantUids &&
                          ownsCustomId(appId, incoming().updatedBy) &&
                          incoming().updatedBy in incoming().participants &&
                          (roomId == 'dm_' + incoming().participants[0] + '_' + incoming().participants[1] ||
                           roomId == 'dm_' + incoming().participants[1] + '_' + incoming().participants[0]);
         allow update: if isSignedIn() &&
+                         !isBannedUid(appId, request.auth.uid) &&
                          isValidId(roomId) &&
                          isValidDmSettings(incoming()) &&
                          incoming().roomId == existing().roomId &&
@@ -1162,7 +1184,7 @@ service cloud.firestore {
                          !('lastCheerTxId' in incoming()) &&
                          ownsCustomId(appId, incoming().u) &&
                          !isBannedUser(appId, incoming().u);
-        allow update: if isSignedIn() && isValidId(blogId) && isValidBlog(incoming()) && incoming().u == existing().u && incoming().time == existing().time && (
+        allow update: if isSignedIn() && !isBannedUid(appId, request.auth.uid) && isValidId(blogId) && isValidBlog(incoming()) && incoming().u == existing().u && incoming().time == existing().time && (
           ownsCustomId(appId, existing().u) ||
           isAdmin(appId) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['likes']) &&
@@ -1677,8 +1699,14 @@ service cloud.firestore {
                             incoming().roomId.matches('^dm_.*') &&
                             incoming().status == 'ringing' &&
                             incoming().calleeId.size() >= 1 &&
+                            incoming().calleeId != incoming().callerId &&
                             incoming().calleeId.matches('^[a-zA-Z0-9_\\-]+$') &&
                             incoming().calleeUid.size() >= 1 &&
+                            exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().calleeId)) &&
+                            (
+                              get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().calleeId)).data.get('authUid', '') == incoming().calleeUid ||
+                              incoming().calleeUid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/users/$(incoming().calleeId)).data.get('authUids', [])
+                            ) &&
                             incoming().calleeUid in incoming().participantUids &&
                             incoming().participantUids.size() >= 2 &&
                             incoming().participantUids.size() <= 12 &&
@@ -1690,6 +1718,7 @@ service cloud.firestore {
                             isPrivateRoomMember(appId, incoming().roomId))
                          );
         allow update: if isSignedIn() &&
+                         !isBannedUid(appId, request.auth.uid) &&
                          isValidId(callId) &&
                          isValidCall(incoming()) &&
                          canAccessCallDoc(existing()) &&

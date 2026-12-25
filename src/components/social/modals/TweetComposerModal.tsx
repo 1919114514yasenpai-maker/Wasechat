@@ -1,8 +1,6 @@
 import React, { Suspense } from 'react';
 import Icon from '../../common/Icon';
 import PolicyWarningBanner from '../../common/PolicyWarningBanner';
-import { SecureVideo } from '../../common/SecureVideo';
-import { isVideoMediaSrc } from '../../../lib/media/videoCompress';
 import {
   TimelineLockBadge,
   TIMELINE_VISIBILITY_OPTIONS,
@@ -240,11 +238,7 @@ export const TweetComposerModal: React.FC<TweetComposerModalProps> = ({
         )}
         {selectedImage && !mediaUploadStatus && (
           <div className="relative inline-block ml-16 mb-4 mt-2">
-            {isVideoMediaSrc(selectedImage) ? (
-              <SecureVideo src={selectedImage} controls playsInline muted className="max-h-36 rounded-xl bg-black" />
-            ) : (
-              <img src={selectedImage} className="max-h-28 rounded-xl" />
-            )}
+            <img src={selectedImage} className="max-h-28 rounded-xl" />
             <button onClick={() => setSelectedImage(null)} className="absolute -top-2 -right-2 bg-red-500 text-white p-1 rounded-full"><Icon name="X" size={10} /></button>
           </div>
         )}
@@ -416,9 +410,9 @@ export const TweetComposerModal: React.FC<TweetComposerModalProps> = ({
           )}
           <div className="flex items-center gap-1.5 sm:gap-2.5 pl-1 flex-wrap">
             <button onClick={() => setIsTweetStickerMenuOpen(!isTweetStickerMenuOpen)} className={`p-2.5 ${theme === 'dark' ? 'text-slate-300 hover:bg-white/5' : 'text-slate-605 hover:bg-slate-100'} rounded-xl text-amber-500`}><Icon name="Smile" size={18} /></button>
-            <button onClick={() => fileInputRef.current?.click()} className={`p-2.5 ${theme === 'dark' ? 'text-slate-300 hover:bg-white/5' : 'text-slate-605 hover:bg-slate-100'} rounded-xl`} title="画像・動画を追加">
+            <button onClick={() => fileInputRef.current?.click()} className={`p-2.5 ${theme === 'dark' ? 'text-slate-300 hover:bg-white/5' : 'text-slate-605 hover:bg-slate-100'} rounded-xl`} title="画像を追加">
               <Icon name="Image" size={18} />
-              <input ref={fileInputRef} type="file" accept="image/*,video/*" className="hidden" onChange={(e: any) => { const file = e.target.files?.[0]; if (file) { handleMediaFileSelect(file, 'timeline'); } e.target.value = ''; }} />
+              <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={(e: any) => { const file = e.target.files?.[0]; if (file) { handleMediaFileSelect(file, 'timeline'); } e.target.value = ''; }} />
             </button>
             <button
               type="button"
@@ -435,7 +429,7 @@ export const TweetComposerModal: React.FC<TweetComposerModalProps> = ({
             >
               <Icon name="Clock" size={18} />
             </button>
-            <button onClick={() => setIsAnonymousPost(!isAnonymousPost)} className={`flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-bold whitespace-nowrap ${isAnonymousPost ? 'bg-purple-600 text-white shadow-sm' : (theme === 'dark' ? 'bg-[#1a2333] text-slate-400 hover:bg-[#232f44]' : 'bg-slate-100 text-slate-600 hover:bg-slate-200')}`} style={isAnonymousPost ? getCustomInlineStyle('primary') : {}}><Icon name="EyeOff" size={13} /> 匿名にする</button>
+            <button onClick={() => setIsAnonymousPost(!isAnonymousPost)} title="表示名を非表示にします（通報・管理用の内部IDはサーバーに記録されます）" className={`flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-bold whitespace-nowrap ${isAnonymousPost ? 'bg-purple-600 text-white shadow-sm' : (theme === 'dark' ? 'bg-[#1a2333] text-slate-400 hover:bg-[#232f44]' : 'bg-slate-100 text-slate-600 hover:bg-slate-200')}`} style={isAnonymousPost ? getCustomInlineStyle('primary') : {}}><Icon name="EyeOff" size={13} /> 表示名を非表示</button>
             {!isAnonymousPost && (
               <TimelineLockBadge
                 visibility={tweetPostVisibility}

@@ -31,6 +31,6 @@ Wasechat のコイン経済・購入・ギフト・エール・スポットラ�
 cd cloudflare-worker-economy
 npm install
 npm run build
-npx wrangler@3 secret put FIREBASE_SERVICE_ACCOUNT_JSON
+npx wrangler@4 secret put FIREBASE_SERVICE_ACCOUNT_JSON
 npm run deploy
 ```

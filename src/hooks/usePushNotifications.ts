@@ -4,7 +4,6 @@ import { getDocRef } from '../lib/firebase/refs';
 import { safeStorage } from '../lib/storage/storage';
 import { isRoomMutedForUser } from '../lib/chat/roomHelpers';
 import { extractMentionUserIds } from '../lib/chat/mentionHelpers';
-import { isVideoMediaSrc } from '../lib/media/videoCompress';
 import { isE2eeText, isE2eeImage } from '../lib/security/e2ee';
 import {
   VAPID_PUBLIC_KEY,
@@ -518,13 +517,10 @@ export function usePushNotifications({
       }
     } else {
       const resolvedBody = typeof plainTextOverride === 'string' ? plainTextOverride : String(msgDoc.t || '');
-      const isVideoAttachment = isVideoMediaSrc(msgDoc.img);
       displayText = msgDoc.isSticker
         ? 'スタンプを送信しました 🎨'
         : resolvedBody && !isE2eeText(resolvedBody)
         ? resolvedBody
-        : isVideoAttachment
-        ? '動画を送信しました 🎬'
         : '画像を送信しました 📷';
     }
 

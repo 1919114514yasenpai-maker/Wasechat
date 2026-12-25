@@ -741,7 +741,7 @@ export default {
             ],
             authenticatorSelection: {
               ...(authenticatorAttachment ? { authenticatorAttachment } : {}),
-              userVerification: 'preferred',
+              userVerification: 'required',
               residentKey: 'required',
               requireResidentKey: true
             },
@@ -803,6 +803,9 @@ export default {
         }
         if (!parsed.userPresent) {
           return jsonResponse({ error: 'ユーザー存在フラグ(UP)が無効です' }, 400, headers);
+        }
+        if (!parsed.userVerified) {
+          return jsonResponse({ error: '本人確認フラグ(UV)が必要です' }, 401, headers);
         }
         const initialSignCount = parsed.signCount;
         const userVerified = parsed.userVerified;
@@ -892,7 +895,7 @@ export default {
             challenge,
             challengeToken,
             rpId,
-            userVerification: 'preferred',
+            userVerification: 'required',
             timeout: 90000,
             allowCredentials: allowIds.map((id) => ({ id, type: 'public-key' }))
           },
@@ -1000,6 +1003,9 @@ export default {
         if (!parsed.userPresent) {
           return jsonResponse({ error: 'ユーザー存在フラグ(UP)が無効です' }, 400, headers);
         }
+        if (!parsed.userVerified) {
+          return jsonResponse({ error: '本人確認フラグ(UV)が必要です' }, 401, headers);
+        }
 
         if (storedCred && typeof storedCred.signCount === 'number' && storedCred.signCount > 0) {
           if (parsed.signCount <= storedCred.signCount) {
@@ -1037,7 +1043,10 @@ export default {
         }
 
         let pqVerified = false;
-        if (pqPublicKey && typeof pqPublicKey === 'string' && typeof pqSignature === 'string' && pqSignature.length > 0) {
+        if (pqPublicKey && typeof pqPublicKey === 'string') {
+          if (typeof pqSignature !== 'string' || pqSignature.length === 0) {
+            return jsonResponse({ error: '耐量子署名(ML-DSA-65)が必要です' }, 401, headers);
+          }
           const pqMessage = `${payload.challenge}:${payload.origin}:${credential.id}`;
           pqVerified = verifyPqSignature(pqPublicKey, pqSignature, pqMessage);
           if (!pqVerified) {

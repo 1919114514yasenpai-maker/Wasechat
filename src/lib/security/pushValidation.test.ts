@@ -1,14 +1,19 @@
 import {
+  buildAuthoritativePushContent,
+  extractPushMentionTargets,
   extractPushSubscriptionObjectsFromUserDoc,
   extractRegisteredEndpointsFromUserDoc,
   isSafePushEndpoint,
   isTargetMutedForRoom,
+  isVerifiedDmPushPair,
   mergePublicAndPrivateUserDoc,
   removeExpiredEndpointsFromPushSubscriptionData,
   sanitizePushRoomId,
   sanitizePushUrl,
   userDocMatchesUid
 } from './pushValidation';
+import { encryptE2eeText } from './e2ee';
+import { decryptPushCipherTextWithKeys, formatDecryptedPushPreview } from './pushDecryptKeyring';
 
 describe('pushValidation security helpers', () => {
   describe('sanitizePushUrl', () => {
@@ -173,6 +178,94 @@ describe('pushValidation security helpers', () => {
       expect(isTargetMutedForRoom({ mutedRooms: { dm_alice_bob: false } }, 'dm_alice_bob')).toBe(false);
       expect(isTargetMutedForRoom({ mutedRooms: { pri_1: true } }, 'public')).toBe(false);
       expect(isTargetMutedForRoom({}, 'dm_alice_bob')).toBe(false);
+    });
+  });
+
+  describe('extractPushMentionTargets', () => {
+    it('extracts valid @mentions from plaintext and ignores encrypted messages', () => {
+      expect(Array.from(extractPushMentionTargets('hi @bob and @carol_1!'))).toEqual(['bob', 'carol_1']);
+      expect(extractPushMentionTargets('e2ee:v1:@bob').size).toBe(0);
+      expect(extractPushMentionTargets('').size).toBe(0);
+    });
+  });
+
+  describe('isVerifiedDmPushPair', () => {
+    it('rejects colliding underscore room IDs unless both participants and auth UIDs match', () => {
+      expect(
+        isVerifiedDmPushPair({
+          roomId: 'dm_a_b_c',
+          senderId: 'a_b',
+          targetId: 'c',
+          msgDoc: { participants: ['a_b', 'c'], participantUids: ['uid_ab', 'uid_c'] },
+          senderDoc: { authUid: 'uid_ab' },
+          targetDoc: { authUid: 'uid_c' }
+        })
+      ).toBe(true);
+
+      expect(
+        isVerifiedDmPushPair({
+          roomId: 'dm_a_b_c',
+          senderId: 'a',
+          targetId: 'b_c',
+          msgDoc: { participants: ['a_b', 'c'], participantUids: ['uid_ab', 'uid_c'] },
+          senderDoc: { authUid: 'uid_a' },
+          targetDoc: { authUid: 'uid_bc' }
+        })
+      ).toBe(false);
+    });
+  });
+
+  describe('buildAuthoritativePushContent', () => {
+    it('derives notification content server-side and hides encrypted/confidential payloads', () => {
+      const pubMention = buildAuthoritativePushContent({
+        roomId: 'public',
+        senderId: 'alice',
+        messageId: 'msg_1',
+        msgDoc: { t: '@bob hello world', isAnonymous: false }
+      });
+      expect(pubMention.title).toContain('@alice');
+      expect(pubMention.body).toBe('@bob hello world');
+      expect(pubMention.url).toBe('/?room=public');
+
+      const dmEnc = buildAuthoritativePushContent({
+        roomId: 'dm_alice_bob',
+        senderId: 'alice',
+        messageId: 'msg_2',
+        msgDoc: { t: 'e2ee:v1:secretciphertext', isAnonymous: false }
+      });
+      expect(dmEnc.body).not.toContain('secretciphertext');
+      expect(dmEnc.body).toContain('ダイレクトメッセージ');
+      expect(dmEnc.tag).toBe('msg_msg_2');
+      expect(dmEnc.cipherText).toBe('e2ee:v1:secretciphertext');
+      expect(dmEnc.isEncrypted).toBe(true);
+      expect(dmEnc.isPrivateRoom).toBe(false);
+
+      const anonPri = buildAuthoritativePushContent({
+        roomId: 'pri_room1',
+        senderId: 'alice',
+        messageId: 'msg_3',
+        msgDoc: { t: 'e2ee:v1:cipher', isAnonymous: true },
+        roomName: '秘密部屋'
+      });
+      expect(anonPri.title).toContain('秘密部屋');
+      expect(anonPri.body).toContain('匿名');
+      expect(anonPri.body).not.toContain('alice');
+      expect(anonPri.cipherText).toBe('e2ee:v1:cipher');
+      expect(anonPri.isPrivateRoom).toBe(true);
+      expect(anonPri.senderLabel).toBe('匿名');
+    });
+
+    it('decrypts DM and private room push cipherText strictly with the matching room key', async () => {
+      const roomKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+      const wrongKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+      const cipher = await encryptE2eeText(roomKey, 'おつかれさま！明日10時でOK', 'dm_alice_bob');
+
+      const decrypted = await decryptPushCipherTextWithKeys('dm_alice_bob', cipher, [wrongKey, roomKey]);
+      expect(decrypted).toBe('おつかれさま！明日10時でOK');
+      expect(formatDecryptedPushPreview(decrypted || '')).toBe('おつかれさま！明日10時でOK');
+
+      const wrongRoom = await decryptPushCipherTextWithKeys('dm_alice_carol', cipher, [roomKey]);
+      expect(wrongRoom).toBeNull();
     });
   });
 });

@@ -1,4 +1,5 @@
 import { fb } from '../firebase/firebase';
+import { clearPushRoomCryptoKeys } from '../lib/security/pushDecryptKeyring';
 import { getColRef, getDocRef, stripSensitiveUserFields } from '../lib/firebase/refs';
 import { safeStorage } from '../lib/storage/storage';
 import { safeCookie } from '../lib/storage/cookie';
@@ -965,6 +966,7 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
     p.setMentionContext(null);
     p.prevInboxIdsRef.current = null;
     p.onClearSessionCache?.();
+    void clearPushRoomCryptoKeys();
     p.showToast('ログアウトしました');
   };
 

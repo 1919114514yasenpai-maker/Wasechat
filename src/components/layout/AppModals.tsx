@@ -1347,8 +1347,13 @@ export const AppModals: React.FC<any> = (p) => {
                   showToast('コピーしました 📋');
                 }}
                 onTogglePinMessage={async (m, nextPinned) => {
+                  const isPublicRoom = !isPriRoom && !room.startsWith('dm_');
                   if (isPriRoom && !canPin) {
                     showToast('メッセージの固定権限がありません');
+                    return;
+                  }
+                  if (isPublicRoom && !isAdmin && m.u !== loginUser?.id) {
+                    showToast('公開ルームでは自分の投稿または管理者のみ固定できます');
                     return;
                   }
                   try {

@@ -713,6 +713,37 @@ export async function queryFirestorePublicCollection(params: {
   return results;
 }
 
+export async function listFirestorePublicCollectionPage(params: {
+  sa: FirebaseServiceAccount;
+  collectionName: string;
+  pageSize?: number;
+  pageToken?: string;
+}): Promise<{ docs: Array<{ id: string; data: Record<string, any> }>; nextPageToken: string }> {
+  const { sa, collectionName, pageSize = 100, pageToken = '' } = params;
+  const boundedSize = Math.max(1, Math.min(300, Math.floor(pageSize)));
+  const token = await getGoogleDatastoreAccessToken(sa);
+  const qs = new URLSearchParams({ pageSize: String(boundedSize) });
+  if (pageToken) qs.set('pageToken', pageToken);
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(sa.projectId)}/databases/(default)/documents/artifacts/${FIREBASE_APP_ID}/public/data/${encodeURIComponent(collectionName)}?${qs.toString()}`;
+  const resp = await fetchWithTimeout(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`Firestore一覧取得エラー (${resp.status}): ${stripControlChars(errText, 120)}`);
+  }
+  const json = (await resp.json()) as any;
+  const rawDocs = Array.isArray(json?.documents) ? json.documents : [];
+  const docs = rawDocs
+    .filter((d: any) => d?.name)
+    .map((d: any) => decodeFirestoreDocument(d));
+  return {
+    docs,
+    nextPageToken: typeof json?.nextPageToken === 'string' ? json.nextPageToken : ''
+  };
+}
+
 export async function verifyPasskeyAgainstFirestoreWithBearerToken(params: {
   projectId?: string;
   idToken: string;

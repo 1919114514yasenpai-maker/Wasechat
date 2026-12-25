@@ -930,7 +930,7 @@ export default {
         return jsonResponse({ error: '不正なroomId形式です' }, 400, headers);
       }
       const safeTag = typeof body.tag === 'string' ? stripControlChars(body.tag, 80) : '';
-      const notificationPayload = JSON.stringify({
+      let notificationPayload = JSON.stringify({
         title: stripControlChars(body.title || 'Wasechat', 120) || 'Wasechat',
         body: stripControlChars(body.body || '', 300),
         ...(safeTag ? { tag: safeTag } : {}),
@@ -945,10 +945,28 @@ export default {
           return jsonResponse({ error: '不正なPushサブスクリプションです' }, 400, headers);
         }
         const cleanTargetId = typeof body.targetUserId === 'string' ? body.targetUserId.trim() : '';
-        if (sa && SAFE_WASE_ID_REGEX.test(cleanTargetId)) {
+        if (!SAFE_WASE_ID_REGEX.test(cleanTargetId)) {
+          return jsonResponse({ error: 'Push送信には有効なtargetUserIdが必要です' }, 400, headers);
+        }
+        if (sa) {
           const targetPublicDoc = await fetchFirestoreDoc(sa, appId, 'users', cleanTargetId).catch(() => null);
-          const isSelfPush = userDocMatchesUid(targetPublicDoc, decodedToken.uid);
-          if (!isSelfPush) {
+          if (!userDocMatchesUid(targetPublicDoc, decodedToken.uid)) {
+            return jsonResponse({ error: '他ユーザー宛てPushでは購読先のサーバー検証が必要です' }, 403, headers);
+          }
+        } else {
+          const idTok = authHeader.slice(7).trim();
+          const userDocUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/artifacts/${encodeURIComponent(appId)}/public/data/users/${encodeURIComponent(cleanTargetId)}`;
+          const userResp = await fetch(userDocUrl, { headers: { Authorization: `Bearer ${idTok}` } }).catch(() => null);
+          if (!userResp || !userResp.ok) {
+            return jsonResponse({ error: '購読先アカウントの所有権を検証できませんでした' }, 403, headers);
+          }
+          const userJson = (await userResp.json().catch(() => null)) as any;
+          const rawAuthUid = userJson?.fields?.authUid?.stringValue || '';
+          const rawAuthUids = Array.isArray(userJson?.fields?.authUids?.arrayValue?.values)
+            ? userJson.fields.authUids.arrayValue.values.map((v: any) => String(v?.stringValue || ''))
+            : [];
+          const ownsTarget = rawAuthUid === decodedToken.uid || rawAuthUids.includes(decodedToken.uid);
+          if (!ownsTarget) {
             return jsonResponse({ error: '他ユーザー宛てPushでは購読先のサーバー検証が必要です' }, 403, headers);
           }
         }
@@ -1063,23 +1081,38 @@ export default {
           return jsonResponse({ error: '古いメッセージに対するPush送信は許可されていません' }, 403, headers);
         }
 
+        let resolvedRoomName = 'プライベートルーム';
         if (safeRoomId.startsWith('dm_')) {
-          const dmParticipants = Array.isArray(msgDoc.participants) ? msgDoc.participants : [];
           const expectedDmA = `dm_${cleanSenderId}_${cleanTargetId}`;
           const expectedDmB = `dm_${cleanTargetId}_${cleanSenderId}`;
+          const dmParticipants = Array.isArray(msgDoc.participants) ? msgDoc.participants.map((p: any) => String(p || '')) : [];
+          const dmParticipantUids = Array.isArray(msgDoc.participantUids) ? msgDoc.participantUids : [];
+          const senderLinked = dmParticipantUids.some((uid: any) => typeof uid === 'string' && userDocMatchesUid(senderDoc, uid));
+          const targetLinked = dmParticipantUids.some((uid: any) => typeof uid === 'string' && userDocMatchesUid(targetPublicDoc, uid));
           const isDmMatch =
-            (dmParticipants.includes(cleanSenderId) && dmParticipants.includes(cleanTargetId)) ||
-            safeRoomId === expectedDmA ||
-            safeRoomId === expectedDmB;
+            cleanSenderId !== cleanTargetId &&
+            (safeRoomId === expectedDmA || safeRoomId === expectedDmB) &&
+            dmParticipants.length === 2 &&
+            dmParticipants.includes(cleanSenderId) &&
+            dmParticipants.includes(cleanTargetId) &&
+            senderLinked &&
+            targetLinked;
           if (!isDmMatch) {
             return jsonResponse({ error: '対象ユーザーはこのDMの参加者ではありません' }, 403, headers);
           }
         } else if (safeRoomId.startsWith('pri_')) {
           const priRoomDoc = await fetchFirestoreDoc(sa, appId, 'rooms', safeRoomId).catch(() => null);
           const members = Array.isArray(priRoomDoc?.members) ? priRoomDoc.members : [];
+          const memberUids = Array.isArray(priRoomDoc?.memberUids) ? priRoomDoc.memberUids : [];
           const creator = typeof priRoomDoc?.creator === 'string' ? priRoomDoc.creator : '';
-          const senderAuthorized = members.includes(cleanSenderId) || creator === cleanSenderId;
-          const targetAuthorized = members.includes(cleanTargetId) || creator === cleanTargetId;
+          const senderAuthorized =
+            members.includes(cleanSenderId) ||
+            creator === cleanSenderId ||
+            memberUids.some((uid: any) => typeof uid === 'string' && userDocMatchesUid(senderDoc, uid));
+          const targetAuthorized =
+            members.includes(cleanTargetId) ||
+            creator === cleanTargetId ||
+            memberUids.some((uid: any) => typeof uid === 'string' && userDocMatchesUid(targetPublicDoc, uid));
           if (!priRoomDoc || !senderAuthorized || !targetAuthorized) {
             return jsonResponse(
               { error: '送信者または受信者がプライベートルームのメンバーではありません' },
@@ -1087,7 +1120,79 @@ export default {
               headers
             );
           }
+          if (typeof priRoomDoc?.name === 'string' && priRoomDoc.name.trim()) {
+            resolvedRoomName = stripControlChars(priRoomDoc.name, 60) || 'プライベートルーム';
+          }
+        } else {
+          const rawMsgText = typeof msgDoc.t === 'string' ? msgDoc.t : '';
+          if (rawMsgText.startsWith('e2ee:v1:')) {
+            return jsonResponse({ error: '公開ルームの暗号化メッセージからのメンション通知は許可されていません' }, 403, headers);
+          }
+          const mentionRegex = /@([a-zA-Z0-9_\-]{1,48})/g;
+          const mentioned = new Set<string>();
+          let match: RegExpExecArray | null;
+          while ((match = mentionRegex.exec(rawMsgText)) !== null) {
+            if (match[1]) mentioned.add(match[1]);
+            if (mentioned.size >= 30) break;
+          }
+          if (!mentioned.has(cleanTargetId)) {
+            return jsonResponse({ error: '公開ルームの通知はメンション対象ユーザーのみ許可されています' }, 403, headers);
+          }
         }
+
+        const isDmRoom = safeRoomId.startsWith('dm_');
+        const isPriRoom = safeRoomId.startsWith('pri_');
+        const rawText = typeof msgDoc.t === 'string' ? msgDoc.t : '';
+        const rawImg = typeof msgDoc.img === 'string' ? msgDoc.img : '';
+        const isEncrypted = rawText.startsWith('e2ee:v1:') || rawImg.startsWith('e2ee:v1:');
+        const isSticker = msgDoc.isSticker === true;
+        const senderLabel = msgDoc.isAnonymous === true ? '匿名' : `@${cleanSenderId}`;
+
+        const serverTitle = isDmRoom
+          ? `💬 ${senderLabel} (DM)`
+          : isPriRoom
+            ? `🔒 ${resolvedRoomName}`
+            : `🔔 ${senderLabel} からのメンション`;
+
+        let serverBody = '新着メッセージがあります';
+        if (isDmRoom || isPriRoom || isEncrypted) {
+          serverBody = isSticker
+            ? '🔒 スタンプが届きました'
+            : isDmRoom
+              ? '🔒 新着のダイレクトメッセージが届きました'
+              : '🔒 新着メッセージが届きました';
+          if (isPriRoom) {
+            serverBody = `${senderLabel}: ${serverBody}`;
+          }
+        } else if (isSticker) {
+          serverBody = 'スタンプを送信しました';
+        } else if (rawText.trim()) {
+          serverBody = stripControlChars(rawText, 180) || '新着メッセージがあります';
+        } else if (rawImg) {
+          serverBody = '画像を送信しました';
+        }
+
+        const canAttachCipher =
+          (isDmRoom || isPriRoom) &&
+          rawText.startsWith('e2ee:v1:') &&
+          rawText.length <= 1600;
+
+        notificationPayload = JSON.stringify({
+          title: stripControlChars(serverTitle, 100) || 'Wasechat',
+          body: stripControlChars(serverBody, 300) || '新着メッセージがあります',
+          tag: `msg_${cleanMessageId}`,
+          url: `/?room=${encodeURIComponent(safeRoomId)}`,
+          roomId: safeRoomId,
+          ...(canAttachCipher
+            ? {
+                cipherText: rawText,
+                senderLabel,
+                isEncrypted: true,
+                isSticker,
+                isPrivateRoom: isPriRoom,
+              }
+            : {}),
+        });
       }
 
       const rawPushSub = mergedTargetDoc.pushSubscription;

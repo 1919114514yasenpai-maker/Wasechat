@@ -1,12 +1,10 @@
 import React, { Suspense } from 'react';
 import Icon from '../common/Icon';
 import { confirmDialog } from '../../lib/ui/appDialog';
-import { SecureVideo } from '../common/SecureVideo';
 import { UserLabel, isSingleEmoji } from '../common/UserIdentity';
 import { AppThemeStyles } from '../../lib/constants/themeStyles';
 import { estimateDataUrlKb } from '../../lib/media/imageCompress';
 import { sanitizeImageSrc, sanitizeMessageText } from '../../lib/security/quantumCrypto';
-import { sanitizeVideoSrc } from '../../lib/media/videoCompress';
 import { detectPolicyViolation } from '../../lib/security/policyViolationDetector';
 import {
   resolveCardFrame,
@@ -403,44 +401,27 @@ export const TweetCard: React.FC<TweetCardProps> = ({
         )}
         {sanitizeImageSrc(t.img) && (() => {
           const safeImg = sanitizeImageSrc(t.img)!;
-          const safeVid = sanitizeVideoSrc(safeImg);
           const isRevealed = !lowDataMode || !!revealedImageIds[t.id];
-          const kb = safeVid ? null : estimateDataUrlKb(safeImg);
+          const kb = estimateDataUrlKb(safeImg);
           return isRevealed ? (
-            safeVid ? (
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className={`w-full overflow-hidden rounded-xl border ${styles.borderMain} bg-black mb-4 flex items-center justify-center`}
-              >
-                <SecureVideo
-                  src={safeVid}
-                  tweetId={t.id}
-                  controls
-                  playsInline
-                  preload={lowDataMode ? 'none' : 'metadata'}
-                  className="w-full max-h-[420px] rounded-xl bg-black"
-                />
+            <div
+              onClick={(e) => {
+                e.stopPropagation();
+                onZoomImage(safeImg);
+              }}
+              className={`w-full overflow-hidden rounded-xl border ${styles.borderMain} bg-black/5 mb-4 max-h-[380px] flex items-center justify-center cursor-zoom-in group/zoom relative`}
+            >
+              <img
+                src={safeImg}
+                loading="lazy"
+                decoding="async"
+                className="w-full h-auto max-h-[380px] object-contain rounded-xl transition duration-300 group-hover/zoom:scale-[1.01]"
+                referrerPolicy="no-referrer"
+              />
+              <div className="absolute top-3 right-3 bg-black/60 backdrop-blur-xs text-white p-2 rounded-full opacity-0 group-hover/zoom:opacity-100 transition duration-200 pointer-events-none shadow-md">
+                <Icon name="Maximize2" size={14} />
               </div>
-            ) : (
-              <div
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onZoomImage(safeImg);
-                }}
-                className={`w-full overflow-hidden rounded-xl border ${styles.borderMain} bg-black/5 mb-4 max-h-[380px] flex items-center justify-center cursor-zoom-in group/zoom relative`}
-              >
-                <img
-                  src={safeImg}
-                  loading="lazy"
-                  decoding="async"
-                  className="w-full h-auto max-h-[380px] object-contain rounded-xl transition duration-300 group-hover/zoom:scale-[1.01]"
-                  referrerPolicy="no-referrer"
-                />
-                <div className="absolute top-3 right-3 bg-black/60 backdrop-blur-xs text-white p-2 rounded-full opacity-0 group-hover/zoom:opacity-100 transition duration-200 pointer-events-none shadow-md">
-                  <Icon name="Maximize2" size={14} />
-                </div>
-              </div>
-            )
+            </div>
           ) : (
             <button
               type="button"
@@ -450,8 +431,8 @@ export const TweetCard: React.FC<TweetCardProps> = ({
               }}
               className={`w-full mb-4 px-4 py-3 rounded-xl border ${styles.borderMain} ${styles.bgCardInner} hover:border-purple-400 text-xs font-black flex items-center justify-center gap-2 text-slate-600 dark:text-slate-300 cursor-pointer transition`}
             >
-              <Icon name={safeVid ? 'Play' : 'Image'} size={15} className="text-purple-500" />
-              <span>{safeVid ? '動画を再生（通信節約中）' : `画像を表示（通信節約中${kb ? `・約${kb}KB` : ''}）`}</span>
+              <Icon name="Image" size={15} className="text-purple-500" />
+              <span>{`画像を表示（通信節約中${kb ? `・約${kb}KB` : ''}）`}</span>
             </button>
           );
         })()}

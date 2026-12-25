@@ -158,7 +158,7 @@ export const PollEmbedCard: React.FC<PollEmbedCardProps> = ({
           </span>
           <span>·</span>
           {poll.isAnonymous ? (
-            <span>匿名集計</span>
+            <span>作成者名非表示</span>
           ) : (
             <button
               type="button"
@@ -562,7 +562,7 @@ export const PollComposerModal: React.FC<PollModalProps> = ({
               onChange={(e) => setIsAnonymous(e.target.checked)}
               className="w-4 h-4 accent-purple-600 rounded"
             />
-            <span>作成者名を非表示（匿名アンケート）にする</span>
+            <span>作成者名を非表示にする（投票UIDは重複防止のため記録）</span>
           </label>
 
           <button

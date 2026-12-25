@@ -174,6 +174,127 @@ function sanitizeNotificationUrl(rawUrl, fallbackRoomId) {
   }
 }
 
+const PUSH_KEYS_DB_NAME = 'wasechat_push_keys_v1';
+const PUSH_KEYS_DB_VERSION = 1;
+const PUSH_KEYS_STORE = 'room_keys';
+const E2EE_TEXT_PREFIX = 'e2ee:v1:';
+
+function openPushKeysDbSw() {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (db) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(db);
+    };
+    const timer = setTimeout(() => finish(null), 2000);
+    try {
+      const req = indexedDB.open(PUSH_KEYS_DB_NAME, PUSH_KEYS_DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(PUSH_KEYS_STORE)) {
+          db.createObjectStore(PUSH_KEYS_STORE);
+        }
+      };
+      req.onsuccess = () => finish(req.result);
+      req.onerror = () => finish(null);
+      req.onblocked = () => finish(null);
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+async function readPushRoomKeysSw(roomId) {
+  const db = await openPushKeysDbSw();
+  if (!db) return [];
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(PUSH_KEYS_STORE, 'readonly');
+      const req = tx.objectStore(PUSH_KEYS_STORE).get(roomId);
+      req.onsuccess = () => {
+        const rec = req.result;
+        resolve(Array.isArray(rec && rec.keys) ? rec.keys : []);
+      };
+      req.onerror = () => resolve([]);
+      tx.oncomplete = () => {
+        try { db.close(); } catch {}
+      };
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+function base64UrlToBytesSw(b64u) {
+  let b64 = String(b64u || '').replace(/-/g, '+').replace(/_/g, '/');
+  while (b64.length % 4) b64 += '=';
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function formatDecryptedPushBody(rawPlain, isSticker, isPrivateRoom, senderLabel) {
+  let text = '';
+  if (isSticker) {
+    text = 'スタンプを送信しました';
+  } else {
+    const cleaned = String(rawPlain || '').replace(/[\u0000-\u001F\u007F]/g, ' ').trim();
+    if (!cleaned) {
+      text = '画像を送信しました';
+    } else if (cleaned === '__custom_sticker__') {
+      text = 'スタンプを送信しました';
+    } else {
+      text = cleaned.length > 140 ? cleaned.slice(0, 140) + '…' : cleaned;
+    }
+  }
+  if (isPrivateRoom && senderLabel) {
+    return String(senderLabel).slice(0, 50) + ': ' + text;
+  }
+  return text;
+}
+
+async function tryDecryptPushCipher(data, roomId) {
+  if (!roomId || (!roomId.startsWith('dm_') && !roomId.startsWith('pri_'))) return null;
+  const cipherText = typeof data.cipherText === 'string' ? data.cipherText : '';
+  if (!cipherText || !cipherText.startsWith(E2EE_TEXT_PREFIX)) return null;
+  if (typeof crypto === 'undefined' || !crypto.subtle) return null;
+  const keys = await readPushRoomKeysSw(roomId);
+  if (!keys.length) return null;
+  const rest = cipherText.slice(E2EE_TEXT_PREFIX.length);
+  const sep = rest.indexOf(':');
+  if (sep <= 0) return null;
+  let iv;
+  let ct;
+  try {
+    iv = base64UrlToBytesSw(rest.slice(0, sep));
+    ct = base64UrlToBytesSw(rest.slice(sep + 1));
+  } catch {
+    return null;
+  }
+  const aad = new TextEncoder().encode(roomId);
+  for (let i = 0; i < keys.length; i++) {
+    try {
+      const plainBuf = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: iv, additionalData: aad },
+        keys[i],
+        ct
+      );
+      const plain = new TextDecoder().decode(plainBuf);
+      return formatDecryptedPushBody(
+        plain,
+        data.isSticker === true,
+        data.isPrivateRoom === true || roomId.startsWith('pri_'),
+        typeof data.senderLabel === 'string' ? data.senderLabel : ''
+      );
+    } catch {}
+  }
+  return null;
+}
+
 self.addEventListener('push', (event) => {
   let data = { title: 'Wasechat', body: '新着通知があります！', url: '/' };
   if (event.data) {
@@ -194,27 +315,33 @@ self.addEventListener('push', (event) => {
   const rawRoomId = sanitizeRoomId(data.roomId);
   const targetUrl = sanitizeNotificationUrl(data.url, rawRoomId);
 
-  const options = {
-    body: data.body,
-    icon: iconUrl,
-    badge: iconUrl,
-    tag: stableTag,
-    renotify: false,
-    data: {
-      dateOfArrival: Date.now(),
-      url: targetUrl,
-      roomId: rawRoomId
-    }
-  };
-
   event.waitUntil(
     (async () => {
+      let resolvedBody = data.body;
+      try {
+        const decryptedBody = await tryDecryptPushCipher(data, rawRoomId);
+        if (decryptedBody) resolvedBody = decryptedBody;
+      } catch {}
+
+      const options = {
+        body: resolvedBody,
+        icon: iconUrl,
+        badge: iconUrl,
+        tag: stableTag,
+        renotify: false,
+        data: {
+          dateOfArrival: Date.now(),
+          url: targetUrl,
+          roomId: rawRoomId
+        }
+      };
+
       try {
         await self.registration.showNotification(data.title, options);
       } catch (err) {
         console.error("Safely caught showNotification error, retrying with minimalist configuration:", err);
         await self.registration.showNotification(data.title, {
-          body: data.body,
+          body: resolvedBody,
           icon: iconUrl,
           tag: stableTag,
           data: {
