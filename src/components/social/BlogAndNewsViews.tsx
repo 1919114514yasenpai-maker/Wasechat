@@ -18,6 +18,7 @@ import {
   type ShopFrameItem,
 } from '../../lib/social/creatorEconomy';
 import { isUserBlocked, type BlockedUsersMap } from '../../lib/social/blockHelpers';
+import { useI18n } from '../../lib/i18n/useI18n';
 
 export interface BlogWriteViewProps {
   styles: any;
@@ -78,6 +79,7 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
   blogChallengeTag = null,
   setBlogChallengeTag,
 }) => {
+  const { t, locale } = useI18n();
   const [showDraftsPanel, setShowDraftsPanel] = useState(false);
   const weeklyChallenge = useMemo(() => getCurrentWeeklyChallenge(), []);
   const unlockedFrames = useMemo(() => {
@@ -106,10 +108,10 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
       <div className="max-w-2xl mx-auto space-y-4">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <h2 className="text-xl font-black flex items-center gap-2">
-            <Icon name="Edit3" /> 発信する（記事を書く）
+            <Icon name="Edit3" /> {t('blog.writeTitle')}
             {editingDraftId && (
               <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500">
-                下書き編集中
+                {t('blog.editingDraft')}
               </span>
             )}
           </h2>
@@ -121,7 +123,7 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
                 className="px-3 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-600 dark:text-sky-300 text-xs font-black flex items-center gap-1.5 border-0 cursor-pointer transition"
               >
                 <Icon name="Clock" size={13} />
-                予約一覧 ({pendingBlogScheduleCount})
+                {t('blog.scheduledList', { count: pendingBlogScheduleCount })}
               </button>
             )}
             <button
@@ -134,7 +136,7 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
               }`}
             >
               <Icon name="FileText" size={13} />
-              下書き ({blogDrafts.length})
+              {t('blog.draftsCount', { count: blogDrafts.length })}
             </button>
           </div>
         </div>
@@ -143,7 +145,7 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
           <div className="p-3.5 rounded-2xl border border-amber-500/35 bg-amber-500/10 flex items-center justify-between gap-3 flex-wrap">
             <div className="text-xs font-bold text-amber-700 dark:text-amber-300 flex items-center gap-2">
               <Icon name="RefreshCw" size={14} />
-              書きかけの自動保存データがあります
+              {t('blog.autosaveFound')}
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -151,7 +153,7 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
                 onClick={onRestoreAutosave}
                 className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-black border-0 cursor-pointer transition"
               >
-                復元する
+                {t('blog.restoreBtn')}
               </button>
               {onDiscardAutosave && (
                 <button
@@ -159,7 +161,7 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
                   onClick={onDiscardAutosave}
                   className="px-2.5 py-1.5 rounded-xl bg-transparent hover:bg-black/10 dark:hover:bg-white/10 text-[11px] font-bold text-slate-500 border-0 cursor-pointer"
                 >
-                  破棄
+                  {t('blog.discardBtn')}
                 </button>
               )}
             </div>
@@ -170,7 +172,7 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
           <div className={`${styles.bgCard} p-4 rounded-3xl border ${styles.borderMain} space-y-2.5 animate-fadeIn`}>
             <div className="flex items-center justify-between">
               <span className="text-xs font-black text-purple-600 dark:text-purple-400 flex items-center gap-1.5">
-                <Icon name="FileText" size={14} /> 保存済みの下書き一覧
+                <Icon name="FileText" size={14} /> {t('blog.savedDraftsTitle')}
               </span>
               <button
                 type="button"
@@ -182,7 +184,7 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
             </div>
             {blogDrafts.length === 0 ? (
               <div className="py-6 text-center text-xs text-slate-400 font-bold">
-                保存された下書きはありません
+                {t('blog.noSavedDrafts')}
               </div>
             ) : (
               <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
@@ -200,7 +202,7 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           <span className="font-black text-xs truncate">
-                            {draft.title.trim() || '（無題の下書き）'}
+                            {draft.title.trim() || t('blog.untitledDraft')}
                           </span>
                           {draft.listName && (
                             <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-500 shrink-0">
@@ -209,10 +211,10 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
                           )}
                         </div>
                         <p className="text-[11px] text-slate-400 truncate mt-0.5">
-                          {draft.content.trim() || '本文なし'}
+                          {draft.content.trim() || t('blog.noBody')}
                         </p>
                         <div className="text-[9px] text-slate-400 font-mono mt-1">
-                          更新: {new Date(draft.updatedAt).toLocaleString('ja-JP')} ・ {draft.content.length.toLocaleString()}文字
+                          {t('blog.updatedLabel', { date: new Date(draft.updatedAt).toLocaleString(locale), chars: draft.content.length.toLocaleString(locale) })}
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -224,13 +226,13 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
                           }}
                           className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-black border-0 cursor-pointer transition"
                         >
-                          開く
+                          {t('common.open')}
                         </button>
                         <button
                           type="button"
                           onClick={() => onDeleteDraft(draft.id)}
                           className="p-1.5 rounded-xl text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 bg-transparent border-0 cursor-pointer transition"
-                          title="下書きを削除"
+                          title={t('blog.deleteDraftTitle')}
                         >
                           <Icon name="Trash2" size={14} />
                         </button>
@@ -250,14 +252,14 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
           <input
             value={blogTitleInput}
             onChange={(e) => setBlogTitleInput(e.target.value)}
-            placeholder="タイトルを入力してください"
+            placeholder={t('blog.titlePlaceholder')}
             maxLength={120}
             className={`w-full p-4 text-lg font-bold rounded-2xl ${styles.bgInput} outline-none border focus:border-purple-500`}
           />
           <input
             value={blogListInput}
             onChange={(e) => setBlogListInput(e.target.value)}
-            placeholder="リスト名・シリーズ名（任意）"
+            placeholder={t('blog.listPlaceholder')}
             maxLength={64}
             className={`w-full p-3 text-sm font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-purple-500`}
           />
@@ -265,7 +267,7 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
             <textarea
               value={blogContentInput}
               onChange={(e) => setBlogContentInput(e.target.value)}
-              placeholder="内容を自由に書きましょう (最大30,000文字 ・ 自動一時保存対応)"
+              placeholder={t('blog.bodyPlaceholder')}
               className={`w-full p-4 min-h-[340px] text-sm leading-relaxed rounded-2xl ${styles.bgInput} outline-none border focus:border-purple-500 resize-none font-medium`}
             />
             <div className={`absolute bottom-3 right-4 text-[10px] font-mono ${isOverLimit ? 'text-red-500' : 'text-slate-400'}`}>
@@ -282,7 +284,7 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
             <div className={`p-3.5 rounded-2xl border ${styles.borderMain} ${theme === 'dark' ? 'bg-slate-900/50' : 'bg-slate-50'} space-y-2.5`}>
               {setBlogChallengeTag && (
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className={`text-[11px] font-bold ${styles.textMuted}`}>今週のお題参加</span>
+                  <span className={`text-[11px] font-bold ${styles.textMuted}`}>{t('blog.weeklyTopicJoin')}</span>
                   <button
                     type="button"
                     onClick={() =>
@@ -302,7 +304,7 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
               )}
               {setBlogFrameId && (
                 <div className="space-y-1.5">
-                  <div className={`text-[11px] font-bold ${styles.textMuted}`}>カードフレーム装飾（0KB CSS）</div>
+                  <div className={`text-[11px] font-bold ${styles.textMuted}`}>{t('blog.cardFrameLabel')}</div>
                   <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                     <button
                       type="button"
@@ -313,7 +315,7 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
                           : `${styles.bgCard} ${styles.borderMain}`
                       }`}
                     >
-                      標準
+                      {t('blog.standardFrame')}
                     </button>
                     {unlockedFrames.map((f) => {
                       const active = blogFrameId === f.id;
@@ -353,7 +355,7 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
                 <span className={`p-1.5 rounded-lg ${isScheduleMode ? 'bg-sky-500 text-white' : 'bg-slate-500/15 text-slate-400'}`}>
                   <Icon name="Clock" size={14} />
                 </span>
-                <span>日時を指定して予約投稿する</span>
+                <span>{t('blog.scheduleToggle')}</span>
               </button>
               <button
                 type="button"
@@ -393,7 +395,7 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
                 />
                 {!isScheduleValid && (
                   <p className="text-[10px] font-bold text-rose-500">
-                    現在時刻より未来の日時を指定してください
+                    {t('blog.scheduleFutureError')}
                   </p>
                 )}
               </div>
@@ -408,7 +410,7 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
               className={`sm:w-44 py-3.5 px-4 rounded-2xl text-xs font-black border ${styles.borderMain} ${styles.bgInput} hover:border-purple-500 flex items-center justify-center gap-1.5 cursor-pointer transition disabled:opacity-40`}
             >
               <Icon name="Save" size={15} />
-              {editingDraftId ? '下書きを更新' : '下書き保存'}
+              {editingDraftId ? t('blog.updateDraft') : t('blog.saveDraft')}
             </button>
             {hasContent && (
               <button
@@ -416,7 +418,7 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
                 onClick={onClearComposer}
                 className="sm:w-auto py-3.5 px-4 rounded-2xl text-xs font-bold text-slate-400 hover:text-rose-500 bg-transparent border border-slate-500/20 cursor-pointer transition"
               >
-                新規に戻す
+                {t('blog.resetToNew')}
               </button>
             )}
             {isScheduleMode ? (
@@ -429,7 +431,7 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
                 className="flex-1 py-3.5 bg-sky-600 hover:bg-sky-700 text-white rounded-2xl font-black shadow-lg shadow-sky-500/20 transition-all active:scale-95 disabled:opacity-50 disabled:active:scale-100 border-0 cursor-pointer flex items-center justify-center gap-2 text-sm"
               >
                 <Icon name="Clock" size={16} />
-                指定日時に予約投稿する
+                {t('blog.submitScheduled')}
               </button>
             ) : (
               <button
@@ -438,7 +440,7 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
                 disabled={isOverLimit}
                 className="flex-1 py-3.5 bg-purple-600 hover:bg-purple-750 text-white rounded-2xl font-black shadow-lg shadow-purple-500/20 transition-all active:scale-95 disabled:opacity-50 disabled:active:scale-100 border-0 cursor-pointer text-sm"
               >
-                ブログを投稿する
+                {t('blog.submitPublish')}
               </button>
             )}
           </div>
@@ -525,6 +527,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
   onOpenUserProfile,
   blockedUsers,
 }) => {
+  const { t, locale } = useI18n();
   const visibleBlogs = useMemo(
     () =>
       blogs.filter((b) => {
@@ -606,7 +609,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
                   ? 'border-purple-500 bg-purple-500/15 text-purple-600 dark:text-purple-300'
                   : `${styles.bgCardInner} ${styles.borderMain} hover:border-purple-400`
               }`}
-              title={disp.packName || 'スタンプリアクション'}
+              title={disp.packName || t('blog.stickerReactionTitle')}
             >
               {disp.imageUrl && !lowDataMode ? (
                 <img src={disp.imageUrl} alt="" className="w-4 h-4 object-contain rounded" loading="lazy" />
@@ -626,7 +629,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
             }}
             className={`min-h-[30px] px-2.5 rounded-xl border ${styles.borderMain} ${styles.bgCardInner} hover:border-purple-500 text-[11px] font-bold cursor-pointer flex items-center gap-1 ${styles.textMuted}`}
           >
-            <Icon name="Smile" size={13} /> スタンプ
+            <Icon name="Smile" size={13} /> {t('blog.stickerBtn')}
           </button>
         )}
       </div>
@@ -642,7 +645,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
               onClick={() => setSelectedBlog(null)}
               className="min-h-[40px] flex items-center gap-1.5 text-xs font-black text-purple-600 hover:opacity-70 bg-transparent border-0 cursor-pointer"
             >
-              <Icon name="ArrowLeft" size={14} /> 一覧に戻る
+              <Icon name="ArrowLeft" size={14} /> {t('blog.backToList')}
             </button>
             <div
               className={`${styles.bgCard} p-6 sm:p-8 rounded-3xl border ${styles.borderMain} shadow-sm space-y-6`}
@@ -652,7 +655,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
                 <div className="flex items-center gap-2 flex-wrap">
                   {liveSelectedBlog.listName && (
                     <span className="text-[11px] font-black text-purple-600 dark:text-purple-300">
-                      リスト: {liveSelectedBlog.listName}
+                      {t('blog.listLabel', { name: liveSelectedBlog.listName })}
                     </span>
                   )}
                   {liveSelectedBlog.challengeTag && (
@@ -675,14 +678,14 @@ export const BlogView: React.FC<BlogViewProps> = ({
                     {renderAvatar(liveSelectedBlog.u, 'w-6 h-6 text-[8px]')}
                     <span>@{liveSelectedBlog.u}</span>
                     <span>•</span>
-                    <span>{new Date(liveSelectedBlog.time).toLocaleString('ja-JP')}</span>
+                    <span>{new Date(liveSelectedBlog.time).toLocaleString(locale)}</span>
                   </button>
                   <div className="flex items-center gap-2">
                     {loginUser && loginUser.id === liveSelectedBlog.u && (
-                      <button onClick={() => openEditBlog(liveSelectedBlog)} className="px-3 py-1.5 bg-purple-500/10 text-purple-600 dark:text-purple-400 hover:bg-purple-600 hover:text-white rounded-xl text-[11px] font-black transition border-0 cursor-pointer" title="ブログを編集">編集</button>
+                      <button onClick={() => openEditBlog(liveSelectedBlog)} className="px-3 py-1.5 bg-purple-500/10 text-purple-600 dark:text-purple-400 hover:bg-purple-600 hover:text-white rounded-xl text-[11px] font-black transition border-0 cursor-pointer" title={t('blog.editTitle')}>{t('blog.editBtn')}</button>
                     )}
                     {((loginUser && loginUser.id === liveSelectedBlog.u) || isAdmin) && (
-                      <button onClick={() => handleDeleteBlog(liveSelectedBlog.id)} className="px-3 py-1.5 bg-rose-500/10 text-rose-500 hover:bg-rose-500 hover:text-white rounded-xl text-[11px] font-black transition border-0 cursor-pointer" title="ブログをFirestoreから完全削除">削除</button>
+                      <button onClick={() => handleDeleteBlog(liveSelectedBlog.id)} className="px-3 py-1.5 bg-rose-500/10 text-rose-500 hover:bg-rose-500 hover:text-white rounded-xl text-[11px] font-black transition border-0 cursor-pointer" title={t('blog.deleteTitle')}>{t('blog.deleteBtn')}</button>
                     )}
                   </div>
                 </div>
@@ -700,13 +703,13 @@ export const BlogView: React.FC<BlogViewProps> = ({
                     onClick={() => handleLikeBlog(liveSelectedBlog.id, liveSelectedBlog.likes)}
                     className={`min-h-[36px] flex items-center gap-1.5 transition-colors hover:text-pink-400 bg-transparent py-1 border-0 cursor-pointer ${liveSelectedBlog.likes && loginUser && liveSelectedBlog.likes[loginUser.id] ? 'text-pink-500' : ''}`}
                   >
-                    <Icon name="Heart" size={15} className={liveSelectedBlog.likes && loginUser && liveSelectedBlog.likes[loginUser.id] ? 'fill-current' : ''} /> いいね <span className="tabular-nums">{Object.keys(liveSelectedBlog.likes || {}).length}</span>
+                    <Icon name="Heart" size={15} className={liveSelectedBlog.likes && loginUser && liveSelectedBlog.likes[loginUser.id] ? 'fill-current' : ''} /> {t('blog.likeBtn')} <span className="tabular-nums">{Object.keys(liveSelectedBlog.likes || {}).length}</span>
                   </button>
                   <span className="flex items-center gap-1.5 py-1 tabular-nums">
-                    <Icon name="MessageSquare" size={15} /> コメント {liveSelectedBlog.comments?.length || 0}
+                    <Icon name="MessageSquare" size={15} /> {t('blog.commentCountLabel', { count: liveSelectedBlog.comments?.length || 0 })}
                   </span>
                   <button onClick={() => onShareBlogToTweet(liveSelectedBlog)} className="min-h-[36px] flex items-center gap-1.5 transition-colors hover:text-emerald-500 bg-transparent py-1 border-0 cursor-pointer">
-                    <Icon name="Repeat" size={15} /> シェア
+                    <Icon name="Repeat" size={15} /> {t('blog.shareBtn')}
                   </button>
                 </div>
                 {onOpenCheerSheet && (
@@ -716,7 +719,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
                     className="min-h-[38px] px-3.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-300 text-xs font-black border-0 cursor-pointer flex items-center gap-1.5 tabular-nums"
                   >
                     <Icon name="Coins" size={14} />
-                    <span>エール{(liveSelectedBlog.cheerTotal || 0) > 0 ? ` (${liveSelectedBlog.cheerTotal})` : ''}</span>
+                    <span>{t('blog.cheerBtn')}{(liveSelectedBlog.cheerTotal || 0) > 0 ? ` (${liveSelectedBlog.cheerTotal})` : ''}</span>
                   </button>
                 )}
               </div>
@@ -728,7 +731,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
                   );
                   return (
                     <>
-                      <h3 className="font-black text-sm">コメント ({visibleComments.length})</h3>
+                      <h3 className="font-black text-sm">{t('blog.commentsHeading', { count: visibleComments.length })}</h3>
                       <div className="space-y-3">
                         {visibleComments.map((c: any) => (
                           <div key={c.id} className="flex gap-3 text-sm group/blogcomment">
@@ -737,12 +740,12 @@ export const BlogView: React.FC<BlogViewProps> = ({
                               <div className={`p-3 rounded-2xl ${styles.bgInput} inline-block`}>
                                 <div className="font-bold text-[10px] text-slate-500 mb-1 flex items-center gap-2">
                                   <span>@{c.u}</span>
-                                  {c.time && <span className="text-[9px] text-slate-400 font-normal">{new Date(c.time).toLocaleString('ja-JP')}</span>}
+                                  {c.time && <span className="text-[9px] text-slate-400 font-normal">{new Date(c.time).toLocaleString(locale)}</span>}
                                 </div>
                                 <div className="font-medium whitespace-pre-wrap">{c.text}</div>
                               </div>
                               {(loginUser?.id === c.u || loginUser?.id === liveSelectedBlog.u || isAdmin) && (
-                                <button onClick={() => handleDeleteBlogComment(liveSelectedBlog.id, liveSelectedBlog.comments, c.id)} className="p-1.5 text-slate-400 hover:text-rose-500 opacity-0 group-hover/blogcomment:opacity-100 transition-opacity bg-transparent border-0 cursor-pointer" title="コメントを完全削除">
+                                <button onClick={() => handleDeleteBlogComment(liveSelectedBlog.id, liveSelectedBlog.comments, c.id)} className="p-1.5 text-slate-400 hover:text-rose-500 opacity-0 group-hover/blogcomment:opacity-100 transition-opacity bg-transparent border-0 cursor-pointer" title={t('blog.deleteCommentTitle')}>
                                   <Icon name="Trash2" size={14} />
                                 </button>
                               )}
@@ -755,8 +758,8 @@ export const BlogView: React.FC<BlogViewProps> = ({
                 })()}
                 {loginUser && (
                   <div className="flex gap-2 mt-4">
-                    <input value={blogCommentInput} onChange={(e) => setBlogCommentInput(e.target.value)} placeholder="コメントを追加..." className={`flex-1 p-3 text-xs rounded-xl ${styles.bgInput} outline-none border focus:border-purple-500`} />
-                    <button onClick={() => handleAddBlogComment(liveSelectedBlog.id, liveSelectedBlog.comments)} className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-black">送信</button>
+                    <input value={blogCommentInput} onChange={(e) => setBlogCommentInput(e.target.value)} placeholder={t('blog.addCommentPlaceholder')} className={`flex-1 p-3 text-xs rounded-xl ${styles.bgInput} outline-none border focus:border-purple-500`} />
+                    <button onClick={() => handleAddBlogComment(liveSelectedBlog.id, liveSelectedBlog.comments)} className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-black">{t('blog.sendBtn')}</button>
                   </div>
                 )}
               </div>
@@ -765,7 +768,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
         ) : (
           <div className="space-y-6">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <h2 className="text-xl font-black flex items-center gap-2"><Icon name="BookOpen" /> 発信する</h2>
+              <h2 className="text-xl font-black flex items-center gap-2"><Icon name="BookOpen" /> {t('blog.hubTitle')}</h2>
               <div className="flex items-center gap-2">
                 {scheduledCount > 0 && onOpenScheduledModal && (
                   <button
@@ -774,7 +777,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
                     className="px-3 py-2 bg-sky-500/15 hover:bg-sky-500/25 text-sky-600 dark:text-sky-300 rounded-xl text-xs font-black flex items-center gap-1.5 border-0 cursor-pointer transition"
                   >
                     <Icon name="Clock" size={14} />
-                    予約 ({scheduledCount})
+                    {t('blog.scheduledShort', { count: scheduledCount })}
                   </button>
                 )}
                 {draftCount > 0 && (
@@ -784,12 +787,12 @@ export const BlogView: React.FC<BlogViewProps> = ({
                     className="px-3 py-2 bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-300 rounded-xl text-xs font-black flex items-center gap-1.5 border-0 cursor-pointer transition"
                   >
                     <Icon name="FileText" size={14} />
-                    下書き ({draftCount})
+                    {t('blog.draftsCount', { count: draftCount })}
                   </button>
                 )}
                 <button onClick={onWriteBlog} className="p-2.5 bg-purple-600/10 text-purple-600 rounded-xl hover:bg-purple-600/20 transition-colors border-0 cursor-pointer flex items-center gap-1.5 text-xs font-black">
                   <Icon name="Edit3" size={18} />
-                  <span className="hidden sm:inline">発信する</span>
+                  <span className="hidden sm:inline">{t('blog.hubTitle')}</span>
                 </button>
               </div>
             </div>
@@ -802,7 +805,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
               >
                 <div className="min-w-0 flex-1">
                   <div className="text-[11px] font-black text-purple-600 dark:text-purple-300 flex items-center gap-1 mb-0.5">
-                    <Icon name="Sparkles" size={13} /> スポットライト記事 · 推薦 @{activeBlogSpotlight.spot.sponsorId}
+                    <Icon name="Sparkles" size={13} /> {t('blog.spotlightArticle', { sponsor: activeBlogSpotlight.spot.sponsorId })}
                   </div>
                   <div className="font-black text-sm truncate">{activeBlogSpotlight.blog.title}</div>
                   <div className={`text-[11px] ${styles.textMuted} truncate`}>@{activeBlogSpotlight.blog.u}</div>
@@ -814,18 +817,18 @@ export const BlogView: React.FC<BlogViewProps> = ({
             <div className="flex flex-col sm:flex-row gap-4">
               <div className="flex p-1 bg-slate-100 dark:bg-slate-800/50 rounded-xl">
                 {[
-                  { id: 'latest', label: '最新' },
-                  { id: 'recommended', label: 'おすすめ' },
-                  { id: 'lists', label: 'リスト' }
-                ].map((t) => (
-                  <button key={t.id} onClick={() => { setBlogTab(t.id as any); setSelectedBlogList(''); }} className={`px-4 py-2 text-xs font-black rounded-lg transition ${blogTab === t.id ? 'bg-white dark:bg-slate-700 shadow-sm text-purple-600 dark:text-purple-400' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}>
-                    {t.label}
+                  { id: 'latest', label: t('blog.tabLatest') },
+                  { id: 'recommended', label: t('blog.tabRecommended') },
+                  { id: 'lists', label: t('blog.tabLists') }
+                ].map((tabItem) => (
+                  <button key={tabItem.id} onClick={() => { setBlogTab(tabItem.id as any); setSelectedBlogList(''); }} className={`px-4 py-2 text-xs font-black rounded-lg transition ${blogTab === tabItem.id ? 'bg-white dark:bg-slate-700 shadow-sm text-purple-600 dark:text-purple-400' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}>
+                    {tabItem.label}
                   </button>
                 ))}
               </div>
               <div className="relative flex-1">
                 <Icon name="Search" size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input value={blogSearchQuery} onChange={(e) => setBlogSearchQuery(e.target.value)} placeholder="ブログを検索..." className={`w-full pl-9 pr-4 py-2.5 text-xs font-bold rounded-xl ${styles.bgInput} border focus:border-purple-500 outline-none`} />
+                <input value={blogSearchQuery} onChange={(e) => setBlogSearchQuery(e.target.value)} placeholder={t('blog.searchPlaceholder')} className={`w-full pl-9 pr-4 py-2.5 text-xs font-bold rounded-xl ${styles.bgInput} border focus:border-purple-500 outline-none`} />
               </div>
             </div>
 
@@ -834,7 +837,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
                 {uniqueLists.map((listName: any) => (
                   <div key={listName} onClick={() => setSelectedBlogList(listName)} className={`${styles.bgCard} p-5 rounded-2xl border ${styles.borderMain} hover:border-purple-400 cursor-pointer transition-all flex items-center justify-between group`}>
                     <div className="font-black text-sm group-hover:text-purple-600 transition-colors flex items-center gap-2"><Icon name="List" size={16} /> {listName}</div>
-                    <div className="text-[10px] text-slate-500 font-bold bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-full">{visibleBlogs.filter((b) => b.listName === listName).length}件</div>
+                    <div className="text-[10px] text-slate-500 font-bold bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-full">{t('blog.itemCount', { count: visibleBlogs.filter((b) => b.listName === listName).length })}</div>
                   </div>
                 ))}
               </div>
@@ -842,13 +845,13 @@ export const BlogView: React.FC<BlogViewProps> = ({
               <div className="space-y-4">
                 {selectedBlogList && (
                   <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
-                    <h3 className="font-black text-sm text-purple-600">リスト: {selectedBlogList}</h3>
-                    <button onClick={() => setSelectedBlogList('')} className="text-[10px] text-slate-500 font-bold hover:text-slate-700 bg-transparent border-0 cursor-pointer">← リスト一覧へ</button>
+                    <h3 className="font-black text-sm text-purple-600">{t('blog.listLabel', { name: selectedBlogList })}</h3>
+                    <button onClick={() => setSelectedBlogList('')} className="text-[10px] text-slate-500 font-bold hover:text-slate-700 bg-transparent border-0 cursor-pointer">{t('blog.backToLists')}</button>
                   </div>
                 )}
                 <div className="grid gap-4 sm:grid-cols-2">
                   {filteredBlogs.length === 0 ? (
-                    <div className="sm:col-span-2 py-20 text-center text-slate-400 font-black text-sm">ブログがありません</div>
+                    <div className="sm:col-span-2 py-20 text-center text-slate-400 font-black text-sm">{t('blog.noBlogs')}</div>
                   ) : (
                     filteredBlogs.map((blog) => (
                       <div
@@ -868,7 +871,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
                             <span className="truncate max-w-[80px]">@{blog.u}</span>
                           </div>
                           <div className="flex items-center gap-3">
-                            <span className="text-[9px] text-slate-400 font-mono">{new Date(blog.time).toLocaleDateString('ja-JP')}</span>
+                            <span className="text-[9px] text-slate-400 font-mono">{new Date(blog.time).toLocaleDateString(locale)}</span>
                           </div>
                         </div>
                         {renderStickerStrip(blog, true)}
@@ -892,7 +895,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
                                 onOpenCheerSheet(blog);
                               }}
                               className="flex items-center gap-1 text-amber-500 hover:text-amber-600 bg-transparent py-1 border-0 cursor-pointer font-black tabular-nums"
-                              title="コインで応援・スポットライト"
+                              title={t('blog.cheerTitle')}
                             >
                               <Icon name="Coins" size={14} />
                               {(blog.cheerTotal || 0) > 0 && <span>{blog.cheerTotal}</span>}
@@ -930,49 +933,52 @@ export const NewsView: React.FC<NewsViewProps> = ({
   onOpenAdminSettings,
   onConfirmDeleteNews,
   renderTextWithLinksAndTags,
-}) => (
-  <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-0 md:pb-0 w-full relative min-h-0">
-    <div className="max-w-3xl mx-auto w-full flex-1 flex flex-col overflow-hidden">
-      <div className="flex items-center justify-between mb-4 shrink-0">
-        <h3 className="text-base font-black flex items-center gap-2 text-purple-600 dark:text-purple-400">
-          <Icon name="Megaphone" size={20} /> 公式ニュース
-        </h3>
-        {isAdmin && (
-          <button onClick={onOpenAdminSettings} className="text-xs bg-purple-600 hover:bg-purple-750 text-white font-extrabold px-3 py-1.5 rounded-xl shadow flex items-center gap-1 select-none">
-            <Icon name="Plus" size={12} /> ニュース管理・投稿
-          </button>
-        )}
-      </div>
+}) => {
+  const { t, locale } = useI18n();
+  return (
+    <div className="flex-1 flex flex-col overflow-hidden animate-fadeIn p-4 md:p-6 pb-0 md:pb-0 w-full relative min-h-0">
+      <div className="max-w-3xl mx-auto w-full flex-1 flex flex-col overflow-hidden">
+        <div className="flex items-center justify-between mb-4 shrink-0">
+          <h3 className="text-base font-black flex items-center gap-2 text-purple-600 dark:text-purple-400">
+            <Icon name="Megaphone" size={20} /> {t('news.title')}
+          </h3>
+          {isAdmin && (
+            <button onClick={onOpenAdminSettings} className="text-xs bg-purple-600 hover:bg-purple-750 text-white font-extrabold px-3 py-1.5 rounded-xl shadow flex items-center gap-1 select-none">
+              <Icon name="Plus" size={12} /> {t('news.manageBtn')}
+            </button>
+          )}
+        </div>
 
-      <div className="flex-1 overflow-y-auto space-y-4 pr-1">
-        {newsList.filter((n: any) => !deletedDocIds.includes(n.id)).length === 0 ? (
-          <div className="text-center py-20 text-slate-400 text-xs">公式ニュースはありません。</div>
-        ) : (
-          newsList.filter((n: any) => !deletedDocIds.includes(n.id)).map((news: any) => (
-            <div key={news.id} className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 shadow-sm transition hover:shadow-md animate-fadeIn relative`}>
-              {isAdmin && (
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onConfirmDeleteNews(news);
-                  }}
-                  className="absolute top-4 right-4 text-slate-400 hover:text-red-500 bg-transparent p-1"
-                >
-                  <Icon name="Trash2" size={14} />
-                </button>
-              )}
-              <div className="flex items-center gap-2 mb-2 select-none">
-                <span className="text-[9px] font-black text-amber-500 bg-amber-500/10 px-2 py-0.5 rounded-full uppercase tracking-wider">運営アナウンス</span>
-                <span className={`text-[10px] ${styles.textMuted}`}>{new Date(news.time).toLocaleString('ja-JP')}</span>
+        <div className="flex-1 overflow-y-auto space-y-4 pr-1">
+          {newsList.filter((n: any) => !deletedDocIds.includes(n.id)).length === 0 ? (
+            <div className="text-center py-20 text-slate-400 text-xs">{t('news.empty')}</div>
+          ) : (
+            newsList.filter((n: any) => !deletedDocIds.includes(n.id)).map((news: any) => (
+              <div key={news.id} className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl p-5 shadow-sm transition hover:shadow-md animate-fadeIn relative`}>
+                {isAdmin && (
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onConfirmDeleteNews(news);
+                    }}
+                    className="absolute top-4 right-4 text-slate-400 hover:text-red-500 bg-transparent p-1"
+                  >
+                    <Icon name="Trash2" size={14} />
+                  </button>
+                )}
+                <div className="flex items-center gap-2 mb-2 select-none">
+                  <span className="text-[9px] font-black text-amber-500 bg-amber-500/10 px-2 py-0.5 rounded-full uppercase tracking-wider">{t('news.officialBadge')}</span>
+                  <span className={`text-[10px] ${styles.textMuted}`}>{new Date(news.time).toLocaleString(locale)}</span>
+                </div>
+                <h4 className="font-extrabold text-sm md:text-base mb-2 select-text">{news.title}</h4>
+                <p className="text-xs md:text-sm whitespace-pre-wrap leading-relaxed select-text text-slate-700 dark:text-slate-300">
+                  {renderTextWithLinksAndTags(news.content)}
+                </p>
               </div>
-              <h4 className="font-extrabold text-sm md:text-base mb-2 select-text">{news.title}</h4>
-              <p className="text-xs md:text-sm whitespace-pre-wrap leading-relaxed select-text text-slate-700 dark:text-slate-300">
-                {renderTextWithLinksAndTags(news.content)}
-              </p>
-            </div>
-          ))
-        )}
+            ))
+          )}
+        </div>
       </div>
     </div>
-  </div>
-);
+  );
+};

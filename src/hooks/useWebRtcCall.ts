@@ -4,6 +4,7 @@ import { getDocRef } from '../lib/firebase/refs';
 import {
   CALL_MAX_PRIVATE_PEERS,
   CALL_RING_TIMEOUT_MS,
+  CALL_SIGNAL_TIMEOUT_MS,
   CallMode,
   CallPeerPresence,
   CallQualityMetrics,
@@ -22,10 +23,13 @@ import {
   isIncomingCallFresh,
   isValidIceCandidatePayload,
   isValidSdpPayload,
+  normalizeCallRecord,
   preferHighQualityOpusInSdp,
   shouldCreateOfferDeterministically,
+  withSignalingTimeout,
 } from '../lib/chat/webrtcHelpers';
 import { isUserBlocked, type BlockedUsersMap } from '../lib/social/blockHelpers';
+import { translate } from '../lib/i18n';
 
 export type CallPhase =
   | 'idle'
@@ -70,6 +74,7 @@ export interface UseWebRtcCallResult {
   isSpeakerMuted: boolean;
   isMinimized: boolean;
   isLocalSpeaking: boolean;
+  isPreparingMedia: boolean;
   facingMode: 'user' | 'environment';
   callDurationMs: number;
   quality: CallQualityMetrics;
@@ -105,13 +110,15 @@ interface RtdbRoomCallPointer {
   updatedAt: number;
 }
 
-const DEFAULT_QUALITY: CallQualityMetrics = {
-  level: 'unknown',
-  label: '計測中',
-  rttMs: null,
-  packetLossPct: null,
-  kbps: null,
-};
+function getDefaultQuality(): CallQualityMetrics {
+  return {
+    level: 'unknown',
+    label: translate('call.qualityMeasuring'),
+    rttMs: null,
+    packetLossPct: null,
+    kbps: null,
+  };
+}
 
 const PRIVATE_CALL_STALE_MS = 2 * 60 * 60 * 1000;
 const PURGE_DELAY_MS = 350;
@@ -123,33 +130,6 @@ function toUidMap(uids: string[]): Record<string, true> {
     if (clean) map[clean] = true;
   });
   return map;
-}
-
-function normalizeRtdbCall(callId: string, raw: any): WebRtcCallRecord | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const participantUids = raw.participants && typeof raw.participants === 'object'
-    ? Object.keys(raw.participants)
-    : Array.isArray(raw.participantUids)
-      ? raw.participantUids
-      : [];
-  return {
-    id: raw.id || callId,
-    roomId: String(raw.roomId || ''),
-    mode: raw.mode === 'video' ? 'video' : 'audio',
-    scope: raw.scope === 'private' ? 'private' : 'dm',
-    callerId: String(raw.callerId || ''),
-    callerUid: String(raw.callerUid || ''),
-    calleeId: String(raw.calleeId || ''),
-    calleeUid: String(raw.calleeUid || ''),
-    participantUids,
-    status: raw.status || 'ringing',
-    activePeers: raw.activePeers && typeof raw.activePeers === 'object' ? raw.activePeers : {},
-    createdAt: Number(raw.createdAt) || 0,
-    updatedAt: Number(raw.updatedAt) || Number(raw.createdAt) || 0,
-    answeredAt: typeof raw.answeredAt === 'number' ? raw.answeredAt : undefined,
-    endedAt: typeof raw.endedAt === 'number' ? raw.endedAt : undefined,
-    endedBy: typeof raw.endedBy === 'string' ? raw.endedBy : undefined,
-  };
 }
 
 function attachSpeakingMonitor(
@@ -225,9 +205,10 @@ export function useWebRtcCall({
   const [isSpeakerMuted, setIsSpeakerMuted] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
   const [isLocalSpeaking, setIsLocalSpeaking] = useState(false);
+  const [isPreparingMedia, setIsPreparingMedia] = useState(false);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [callDurationMs, setCallDurationMs] = useState(0);
-  const [quality, setQuality] = useState<CallQualityMetrics>(DEFAULT_QUALITY);
+  const [quality, setQuality] = useState<CallQualityMetrics>(() => getDefaultQuality());
   const [endReasonText, setEndReasonText] = useState('');
 
   const activeCallRef = useRef<WebRtcCallRecord | null>(null);
@@ -260,6 +241,9 @@ export function useWebRtcCall({
   const isScreenSharingRef = useRef(false);
   const facingModeRef = useRef<'user' | 'environment'>('user');
 
+  const callAttemptTokenRef = useRef<number>(0);
+  const hasSeenRemoteCallDocRef = useRef<boolean>(false);
+
   useEffect(() => { activeCallRef.current = activeCall; }, [activeCall]);
   useEffect(() => { callPhaseRef.current = callPhase; }, [callPhase]);
   useEffect(() => { localStreamRef.current = localStream; }, [localStream]);
@@ -290,6 +274,7 @@ export function useWebRtcCall({
   }, []);
 
   const purgeRtdbInboxForUids = useCallback(async (callId: string, uids: string[]) => {
+    if (!rtdb) return;
     await Promise.all(
       uids
         .filter(Boolean)
@@ -298,7 +283,8 @@ export function useWebRtcCall({
   }, []);
 
   const purgeRtdbCallCompletely = useCallback(
-    async (call: WebRtcCallRecord) => {
+    async (call: Pick<WebRtcCallRecord, 'id' | 'scope' | 'roomId' | 'participantUids'>) => {
+      if (!rtdb) return;
       if (call.scope === 'dm') {
         await purgeRtdbInboxForUids(call.id, call.participantUids || []);
       } else if (call.roomId) {
@@ -309,6 +295,8 @@ export function useWebRtcCall({
     },
     [purgeRtdbInboxForUids]
   );
+
+
 
   const syncRemotePeersState = useCallback((callOverride?: WebRtcCallRecord | null) => {
     const call = callOverride ?? activeCallRef.current;
@@ -378,6 +366,8 @@ export function useWebRtcCall({
   const releaseAllResources = useCallback(() => {
     if (isCleaningUpRef.current) return;
     isCleaningUpRef.current = true;
+    callAttemptTokenRef.current += 1;
+    hasSeenRemoteCallDocRef.current = false;
     try {
       stopRingtone();
       cancelAllDisconnectHandlers();
@@ -446,8 +436,9 @@ export function useWebRtcCall({
       setRemotePeers([]);
       setIsScreenSharing(false);
       setIsLocalSpeaking(false);
+      setIsPreparingMedia(false);
       setIsMinimized(false);
-      setQuality(DEFAULT_QUALITY);
+      setQuality(getDefaultQuality());
       connectedAtRef.current = 0;
     } finally {
       isCleaningUpRef.current = false;
@@ -470,6 +461,18 @@ export function useWebRtcCall({
     }, 1800);
   }, []);
 
+  const resetCallOverlayImmediately = useCallback(() => {
+    if (endBannerTimeoutRef.current !== null) {
+      window.clearTimeout(endBannerTimeoutRef.current);
+      endBannerTimeoutRef.current = null;
+    }
+    setCallPhase('idle');
+    setActiveCall(null);
+    activeCallRef.current = null;
+    setEndReasonText('');
+    setCallDurationMs(0);
+  }, []);
+
   const sendSignal = useCallback(
     async (
       callId: string,
@@ -480,7 +483,7 @@ export function useWebRtcCall({
       if (!currentFbUid || !loginUser?.id || !targetUid) return;
       const prefix = type === 'offer' ? 'off' : type === 'answer' ? 'ans' : 'ice';
       const sigId = generateSignalId(prefix);
-      const docData: Record<string, any> = {
+      const docData: WebRtcSignalRecord = {
         id: sigId,
         type,
         senderUid: currentFbUid,
@@ -500,8 +503,14 @@ export function useWebRtcCall({
         if (!isValidSdpPayload(payload.sdp)) return;
         docData.sdp = payload.sdp;
       }
+
+      if (!rtdb) return;
       try {
-        await rtdbOps.set(`webrtc/signals/${callId}/${targetUid}/${sigId}`, docData);
+        await withSignalingTimeout(
+          rtdbOps.set(`webrtc/signals/${callId}/${targetUid}/${sigId}`, docData),
+          CALL_SIGNAL_TIMEOUT_MS,
+          'RTDB signal send'
+        );
       } catch (err) {
         console.warn('WebRTC RTDB signal send warning:', err);
       }
@@ -512,7 +521,7 @@ export function useWebRtcCall({
   const updateMyPeerPresence = useCallback(
     async (partial: Partial<CallPeerPresence>) => {
       const call = activeCallRef.current;
-      if (!call || !loginUser?.id || !currentFbUid) return;
+      if (!call || !rtdb || !loginUser?.id || !currentFbUid) return;
       if (isCallTerminalStatus(call.status)) return;
       const prevMine = call.activePeers?.[loginUser.id];
       const nextMine: CallPeerPresence = {
@@ -524,10 +533,14 @@ export function useWebRtcCall({
         screenSharing: partial.screenSharing ?? isScreenSharingRef.current,
       };
       try {
-        await rtdbOps.update(`webrtc/calls/${call.id}`, {
-          [`activePeers/${loginUser.id}`]: nextMine,
-          updatedAt: Date.now(),
-        });
+        await withSignalingTimeout(
+          rtdbOps.update(`webrtc/calls/${call.id}`, {
+            [`activePeers/${loginUser.id}`]: nextMine,
+            updatedAt: Date.now(),
+          }),
+          CALL_SIGNAL_TIMEOUT_MS,
+          'RTDB presence update'
+        );
       } catch {}
     },
     [currentFbUid, loginUser?.id]
@@ -536,7 +549,7 @@ export function useWebRtcCall({
   const acquireLocalMedia = useCallback(
     async (mode: CallMode, targetFacing: 'user' | 'environment' = 'user'): Promise<MediaStream | null> => {
       if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-        showToast('このブラウザは音声・ビデオ通話に対応していません');
+        showToast(translate('call.errUnsupported'));
         return null;
       }
       try {
@@ -565,16 +578,16 @@ export function useWebRtcCall({
             localSpeakingCleanupRef.current = attachSpeakingMonitor(audioStream, (speaking) => {
               setIsLocalSpeaking(speaking && isMicEnabledRef.current);
             });
-            showToast('カメラが使用できないため、音声通話で接続しました');
+            showToast(translate('call.errCameraFallback'));
             return audioStream;
           } catch {}
         }
         const msg =
           err?.name === 'NotAllowedError'
-            ? 'マイク・カメラの使用が許可されていません。ブラウザ設定をご確認ください'
+            ? translate('call.errDenied')
             : err?.name === 'NotFoundError'
-              ? 'マイクまたはカメラが見つかりませんでした'
-              : '通話デバイスの取得に失敗しました';
+              ? translate('call.errNotFound')
+              : translate('call.errMediaFailed');
         showToast(msg);
         return null;
       }
@@ -793,7 +806,6 @@ export function useWebRtcCall({
       if (sig.targetUid !== currentFbUid) return;
       processedSignalIdsRef.current.add(sig.id);
 
-      const signalPath = `webrtc/signals/${callId}/${currentFbUid}/${sig.id}`;
       const pc = ensurePeerConnection(callId, sig.senderUid);
       try {
         if (sig.type === 'offer' && sig.sdp) {
@@ -834,103 +846,131 @@ export function useWebRtcCall({
       } catch (err) {
         console.warn('WebRTC RTDB signal handle warning:', err);
       } finally {
-        void rtdbOps.remove(signalPath).catch(() => {});
+        if (rtdb) {
+          void rtdbOps.remove(`webrtc/signals/${callId}/${currentFbUid}/${sig.id}`).catch(() => {});
+        }
       }
     },
     [currentFbUid, ensurePeerConnection, flushPendingCandidates, sendSignal, tuneSenderQuality]
+  );
+
+  const processCallSnapshotData = useCallback(
+    (callId: string, data: WebRtcCallRecord) => {
+      hasSeenRemoteCallDocRef.current = true;
+      setActiveCall(data);
+      activeCallRef.current = data;
+
+      if (isCallTerminalStatus(data.status)) {
+        const reasonMap: Record<string, string> = {
+          rejected: translate('call.reasonRejected'),
+          missed: translate('call.reasonMissed'),
+          busy: translate('call.reasonBusy'),
+          ended: translate('call.reasonEnded'),
+        };
+        releaseAllResources();
+        void purgeRtdbCallCompletely(data);
+        showEndedBriefly(reasonMap[data.status] || translate('call.reasonEnded'));
+        return;
+      }
+
+      syncRemotePeersState(data);
+
+      if (data.scope === 'dm') {
+        if (data.status === 'accepted') {
+          const peerId = data.callerId === loginUser?.id ? data.calleeId : data.callerId;
+          if (peerId && !data.activePeers?.[peerId]) {
+            releaseAllResources();
+            void purgeRtdbCallCompletely(data);
+            showEndedBriefly(translate('call.reasonDisconnected'));
+            return;
+          }
+          if (data.callerUid === currentFbUid) {
+            stopRingtone();
+            if (ringTimeoutRef.current !== null) {
+              window.clearTimeout(ringTimeoutRef.current);
+              ringTimeoutRef.current = null;
+            }
+            setCallPhase((prev) => (prev === 'connected' ? prev : 'connecting'));
+            const targetUid = data.activePeers?.[data.calleeId]?.uid || data.calleeUid;
+            if (targetUid && !initiatedOffersRef.current.has(targetUid)) {
+              initiatedOffersRef.current.add(targetUid);
+              void createAndSendOffer(callId, targetUid);
+            }
+          }
+        }
+      } else if (data.scope === 'private') {
+        const allActiveEntries = Object.values(data.activePeers || {}).filter((p) => p && p.uid);
+        if (allActiveEntries.length >= 2) {
+          cancelDisconnectPath(`webrtc/room_calls/${data.roomId}`);
+          cancelDisconnectPath(`webrtc/calls/${data.id}`);
+          cancelDisconnectPath(`webrtc/signals/${data.id}`);
+        } else if (allActiveEntries.length === 1 && allActiveEntries[0].uid === currentFbUid) {
+          registerDisconnectRemove(`webrtc/room_calls/${data.roomId}`);
+          registerDisconnectRemove(`webrtc/calls/${data.id}`);
+          registerDisconnectRemove(`webrtc/signals/${data.id}`);
+        }
+
+        const activePeerEntries = allActiveEntries.filter((p) => p.uid !== currentFbUid);
+        const activeUidSet = new Set(activePeerEntries.map((p) => p.uid));
+        peerConnectionsRef.current.forEach((_pc, uid) => {
+          if (!activeUidSet.has(uid)) {
+            closeSinglePeer(uid);
+          }
+        });
+        for (const peer of activePeerEntries) {
+          if (!initiatedOffersRef.current.has(peer.uid) && shouldCreateOfferDeterministically(currentFbUid, peer.uid)) {
+            initiatedOffersRef.current.add(peer.uid);
+            void createAndSendOffer(callId, peer.uid);
+          }
+        }
+        if (activePeerEntries.length === 0) {
+          setCallPhase((prev) => (prev === 'idle' || prev === 'ended' ? prev : 'connecting'));
+        }
+      }
+    },
+    [
+      cancelDisconnectPath,
+      closeSinglePeer,
+      createAndSendOffer,
+      currentFbUid,
+      loginUser?.id,
+      purgeRtdbCallCompletely,
+      registerDisconnectRemove,
+      releaseAllResources,
+      showEndedBriefly,
+      stopRingtone,
+      syncRemotePeersState,
+    ]
   );
 
   const attachCallListeners = useCallback(
     (callId: string) => {
       if (activeCallDocUnsubRef.current) activeCallDocUnsubRef.current();
       if (activeSignalsUnsubRef.current) activeSignalsUnsubRef.current();
+      if (!rtdb) return;
+
+      hasSeenRemoteCallDocRef.current = false;
 
       activeCallDocUnsubRef.current = rtdbOps.onValue(
         `webrtc/calls/${callId}`,
         (snap: any) => {
           if (!snap.exists()) {
+            if (!hasSeenRemoteCallDocRef.current) return;
             const prev = activeCallRef.current;
             releaseAllResources();
             if (prev?.scope === 'dm') {
               void purgeRtdbInboxForUids(prev.id, prev.participantUids || []);
             }
-            showEndedBriefly('通話が終了しました');
+            showEndedBriefly(translate('call.reasonEnded'));
             return;
           }
-          const data = normalizeRtdbCall(callId, snap.val());
+          const data = normalizeCallRecord(callId, snap.val());
           if (!data) return;
-          setActiveCall(data);
-          activeCallRef.current = data;
-
-          if (isCallTerminalStatus(data.status)) {
-            const reasonMap: Record<string, string> = {
-              rejected: '応答が拒否されました',
-              missed: '応答がありませんでした',
-              busy: '相手は通話中です',
-              ended: '通話が終了しました',
-            };
-            releaseAllResources();
-            void purgeRtdbCallCompletely(data);
-            showEndedBriefly(reasonMap[data.status] || '通話が終了しました');
-            return;
-          }
-
-          syncRemotePeersState(data);
-
-          if (data.scope === 'dm') {
-            if (data.status === 'accepted') {
-              const peerId = data.callerId === loginUser?.id ? data.calleeId : data.callerId;
-              if (peerId && !data.activePeers?.[peerId]) {
-                releaseAllResources();
-                void purgeRtdbCallCompletely(data);
-                showEndedBriefly('相手との接続が切れました');
-                return;
-              }
-              if (data.callerUid === currentFbUid) {
-                stopRingtone();
-                if (ringTimeoutRef.current !== null) {
-                  window.clearTimeout(ringTimeoutRef.current);
-                  ringTimeoutRef.current = null;
-                }
-                setCallPhase((prev) => (prev === 'connected' ? prev : 'connecting'));
-                const targetUid = data.activePeers?.[data.calleeId]?.uid || data.calleeUid;
-                if (targetUid && !initiatedOffersRef.current.has(targetUid)) {
-                  initiatedOffersRef.current.add(targetUid);
-                  void createAndSendOffer(callId, targetUid);
-                }
-              }
-            }
-          } else if (data.scope === 'private') {
-            const allActiveEntries = Object.values(data.activePeers || {}).filter((p) => p && p.uid);
-            if (allActiveEntries.length >= 2) {
-              cancelDisconnectPath(`webrtc/room_calls/${data.roomId}`);
-              cancelDisconnectPath(`webrtc/calls/${data.id}`);
-              cancelDisconnectPath(`webrtc/signals/${data.id}`);
-            } else if (allActiveEntries.length === 1 && allActiveEntries[0].uid === currentFbUid) {
-              registerDisconnectRemove(`webrtc/room_calls/${data.roomId}`);
-              registerDisconnectRemove(`webrtc/calls/${data.id}`);
-              registerDisconnectRemove(`webrtc/signals/${data.id}`);
-            }
-
-            const activePeerEntries = allActiveEntries.filter((p) => p.uid !== currentFbUid);
-            const activeUidSet = new Set(activePeerEntries.map((p) => p.uid));
-            peerConnectionsRef.current.forEach((_pc, uid) => {
-              if (!activeUidSet.has(uid)) {
-                closeSinglePeer(uid);
-              }
-            });
-            for (const peer of activePeerEntries) {
-              if (!initiatedOffersRef.current.has(peer.uid) && shouldCreateOfferDeterministically(currentFbUid, peer.uid)) {
-                initiatedOffersRef.current.add(peer.uid);
-                void createAndSendOffer(callId, peer.uid);
-              }
-            }
-            if (activePeerEntries.length === 0) {
-              setCallPhase((prev) => (prev === 'idle' || prev === 'ended' ? prev : 'connecting'));
-            }
-          }
+          processCallSnapshotData(callId, data);
         },
-        () => {}
+        (err: any) => {
+          console.warn('WebRTC RTDB call listener warning:', err);
+        }
       );
 
       activeSignalsUnsubRef.current = rtdbOps.onChildAdded(
@@ -941,92 +981,152 @@ export function useWebRtcCall({
           const sig = { id: snap.key || val.id, ...val } as WebRtcSignalRecord;
           void handleIncomingSignal(callId, sig);
         },
-        () => {}
+        (err: any) => {
+          console.warn('WebRTC RTDB signal listener warning:', err);
+        }
       );
     },
     [
-      cancelDisconnectPath,
-      closeSinglePeer,
-      createAndSendOffer,
       currentFbUid,
       handleIncomingSignal,
-      loginUser?.id,
-      purgeRtdbCallCompletely,
+      processCallSnapshotData,
       purgeRtdbInboxForUids,
-      registerDisconnectRemove,
       releaseAllResources,
       showEndedBriefly,
-      stopRingtone,
-      syncRemotePeersState,
     ]
   );
 
   const endCurrentCall = useCallback(
     async (reason: 'ended' | 'missed' = 'ended') => {
       const call = activeCallRef.current;
+      const wasStillPreparing = !hasSeenRemoteCallDocRef.current && call?.callerUid === currentFbUid;
+
       releaseAllResources();
       if (!call) {
-        setCallPhase('idle');
+        resetCallOverlayImmediately();
+        return;
+      }
+
+      if (wasStillPreparing) {
+        void purgeRtdbCallCompletely(call);
+        resetCallOverlayImmediately();
         return;
       }
 
       const now = Date.now();
-      try {
-        if (call.scope === 'dm') {
-          await purgeRtdbInboxForUids(call.id, call.participantUids || []);
-          await rtdbOps.update(`webrtc/calls/${call.id}`, {
-            status: reason,
-            endedAt: now,
-            endedBy: loginUser?.id || '',
-            updatedAt: now,
-          });
-          window.setTimeout(() => {
-            void purgeRtdbCallCompletely(call);
-          }, PURGE_DELAY_MS);
-        } else {
-          const nextPeers = { ...(call.activePeers || {}) };
-          if (loginUser?.id) delete nextPeers[loginUser.id];
-          const remaining = Object.keys(nextPeers).length;
-          if (remaining === 0) {
-            await purgeRtdbCallCompletely(call);
+      if (rtdb) {
+        try {
+          if (call.scope === 'dm') {
+            await purgeRtdbInboxForUids(call.id, call.participantUids || []);
+            await withSignalingTimeout(
+              rtdbOps.update(`webrtc/calls/${call.id}`, {
+                status: reason,
+                endedAt: now,
+                endedBy: loginUser?.id || '',
+                updatedAt: now,
+              }),
+              CALL_SIGNAL_TIMEOUT_MS,
+              'RTDB end call'
+            ).catch(() => {});
+            window.setTimeout(() => {
+              void purgeRtdbCallCompletely(call);
+            }, PURGE_DELAY_MS);
           } else {
-            await rtdbOps.remove(`webrtc/calls/${call.id}/activePeers/${loginUser?.id || ''}`).catch(() => {});
-            await rtdbOps.remove(`webrtc/signals/${call.id}/${currentFbUid}`).catch(() => {});
-            await rtdbOps.update(`webrtc/room_calls/${call.roomId}`, {
-              peerCount: remaining,
-              updatedAt: now,
-            }).catch(() => {});
-            await rtdbOps.update(`webrtc/calls/${call.id}`, {
-              updatedAt: now,
-            }).catch(() => {});
+            const nextPeers = { ...(call.activePeers || {}) };
+            if (loginUser?.id) delete nextPeers[loginUser.id];
+            const remaining = Object.keys(nextPeers).length;
+            if (remaining === 0) {
+              await purgeRtdbCallCompletely(call);
+            } else {
+              await rtdbOps.remove(`webrtc/calls/${call.id}/activePeers/${loginUser?.id || ''}`).catch(() => {});
+              await rtdbOps.remove(`webrtc/signals/${call.id}/${currentFbUid}`).catch(() => {});
+              await rtdbOps.update(`webrtc/room_calls/${call.roomId}`, {
+                peerCount: remaining,
+                updatedAt: now,
+              }).catch(() => {});
+              await rtdbOps.update(`webrtc/calls/${call.id}`, {
+                updatedAt: now,
+              }).catch(() => {});
+            }
           }
-        }
-      } catch {}
+        } catch {}
+      }
 
-      showEndedBriefly(reason === 'missed' ? '応答がありませんでした' : '通話を終了しました');
+      showEndedBriefly(reason === 'missed' ? translate('call.reasonMissed') : translate('call.reasonUserEnded'));
     },
-    [currentFbUid, loginUser?.id, purgeRtdbCallCompletely, purgeRtdbInboxForUids, releaseAllResources, showEndedBriefly]
+    [
+      currentFbUid,
+      loginUser?.id,
+      purgeRtdbCallCompletely,
+      purgeRtdbInboxForUids,
+      releaseAllResources,
+      resetCallOverlayImmediately,
+      showEndedBriefly,
+    ]
   );
 
   const startDmCall = useCallback(
     async (roomId: string, mode: CallMode) => {
-      if (!enabled || !rtdb || !loginUser?.id || !currentFbUid || !hasActiveFirebaseOwnership) {
-        showToast('通話を利用するにはログインが必要です');
+      if (!enabled || !loginUser?.id || !currentFbUid || !hasActiveFirebaseOwnership) {
+        showToast(translate('call.errLoginRequired'));
+        return;
+      }
+      if (!rtdb) {
+        showToast(translate('call.errSignalingUnavailable'));
         return;
       }
       if (callPhaseRef.current !== 'idle') {
-        showToast('現在ほかの通話中です');
+        showToast(translate('call.errAlreadyInCall'));
         return;
       }
       const peerId = resolveDmPeerId(roomId, loginUser.id);
       if (!peerId) {
-        showToast('通話相手を特定できませんでした');
+        showToast(translate('call.errPeerUnknown'));
         return;
       }
       if (isUserBlocked(blockedUsers, peerId, loginUser.id)) {
-        showToast('ブロック中のユーザーには発信できません');
+        showToast(translate('call.errBlocked'));
         return;
       }
+
+      const attemptToken = ++callAttemptTokenRef.current;
+      const now = Date.now();
+      const callId = generateCallId();
+      const initialCall: WebRtcCallRecord = {
+        id: callId,
+        roomId,
+        mode,
+        scope: 'dm',
+        callerId: loginUser.id,
+        callerUid: currentFbUid,
+        calleeId: peerId,
+        calleeUid: '',
+        participantUids: [currentFbUid],
+        status: 'ringing',
+        activePeers: {
+          [loginUser.id]: {
+            uid: currentFbUid,
+            userId: loginUser.id,
+            joinedAt: now,
+            audioEnabled: true,
+            videoEnabled: mode === 'video',
+            screenSharing: false,
+          },
+        },
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      // Immediately transition UI to the call screen so the user gets instant feedback
+      setEndReasonText('');
+      setActiveCall(initialCall);
+      activeCallRef.current = initialCall;
+      setCallPhase('calling');
+      setFacingMode('user');
+      setIsMinimized(false);
+      setIsMicEnabled(true);
+      setIsCameraEnabled(mode === 'video');
+      setIsPreparingMedia(true);
 
       let peerDoc = dbUsers?.[peerId];
       if (!peerDoc) {
@@ -1035,14 +1135,31 @@ export function useWebRtcCall({
           if (snap.exists()) peerDoc = snap.data();
         } catch {}
       }
+      if (callAttemptTokenRef.current !== attemptToken) return;
+
       const peerUid = extractPreferredPeerUid(peerDoc);
       if (!peerUid) {
-        showToast('相手が通話に対応したアカウント状態ではありません');
+        releaseAllResources();
+        resetCallOverlayImmediately();
+        showToast(translate('call.errPeerNotReady'));
         return;
       }
 
       const stream = await acquireLocalMedia(mode, 'user');
-      if (!stream) return;
+      if (callAttemptTokenRef.current !== attemptToken) {
+        if (stream) {
+          stream.getTracks().forEach((t) => {
+            try { t.stop(); } catch {}
+          });
+        }
+        return;
+      }
+      setIsPreparingMedia(false);
+      if (!stream) {
+        releaseAllResources();
+        resetCallOverlayImmediately();
+        return;
+      }
 
       const myAllUids = extractAllKnownUserUids(dbUsers?.[loginUser.id]);
       const peerAllUids = extractAllKnownUserUids(peerDoc);
@@ -1051,15 +1168,14 @@ export function useWebRtcCall({
       ).slice(0, 12);
       const calleeUids = Array.from(new Set([peerUid, ...peerAllUids].filter((u) => u && u !== currentFbUid)));
 
-      const now = Date.now();
-      const callId = generateCallId();
+      const callCreatedAt = Date.now();
       const actualVideo = stream.getVideoTracks().length > 0;
       const resolvedMode: CallMode = actualVideo ? 'video' : 'audio';
       const activePeers: Record<string, CallPeerPresence> = {
         [loginUser.id]: {
           uid: currentFbUid,
           userId: loginUser.id,
-          joinedAt: now,
+          joinedAt: callCreatedAt,
           audioEnabled: true,
           videoEnabled: actualVideo,
           screenSharing: false,
@@ -1078,8 +1194,8 @@ export function useWebRtcCall({
         participants: toUidMap(participantUids),
         status: 'ringing',
         activePeers,
-        createdAt: now,
-        updatedAt: now,
+        createdAt: callCreatedAt,
+        updatedAt: callCreatedAt,
       };
 
       const newCall: WebRtcCallRecord = {
@@ -1094,49 +1210,71 @@ export function useWebRtcCall({
         participantUids,
         status: 'ringing',
         activePeers,
-        createdAt: now,
-        updatedAt: now,
+        createdAt: callCreatedAt,
+        updatedAt: callCreatedAt,
       };
 
-      try {
-        await rtdbOps.set(`webrtc/calls/${callId}`, rtdbCallPayload);
-        registerDisconnectRemove(`webrtc/calls/${callId}`);
-        registerDisconnectRemove(`webrtc/signals/${callId}`);
+      let rtdbOk = false;
+      let lastErr: any = null;
 
+      try {
+        await withSignalingTimeout(
+          rtdbOps.set(`webrtc/calls/${callId}`, rtdbCallPayload),
+          CALL_SIGNAL_TIMEOUT_MS,
+          'RTDB call create'
+        );
         const inboxEntry: RtdbInboxEntry = {
           id: callId,
           roomId,
           callerId: loginUser.id,
           callerUid: currentFbUid,
           mode: resolvedMode,
-          createdAt: now,
+          createdAt: callCreatedAt,
         };
         await Promise.all(
           calleeUids.map(async (uid) => {
             const path = `webrtc/inbox/${uid}/${callId}`;
-            await rtdbOps.set(path, inboxEntry);
+            await withSignalingTimeout(rtdbOps.set(path, inboxEntry), CALL_SIGNAL_TIMEOUT_MS, 'RTDB inbox write');
             registerDisconnectRemove(path);
           })
         );
-
-        setActiveCall(newCall);
-        activeCallRef.current = newCall;
-        setCallPhase('calling');
-        setFacingMode('user');
-        setIsMinimized(false);
-        ringtoneRef.current.start('outgoing');
-        attachCallListeners(callId);
-
-        ringTimeoutRef.current = window.setTimeout(() => {
-          if (callPhaseRef.current === 'calling') {
-            void endCurrentCall('missed');
-          }
-        }, CALL_RING_TIMEOUT_MS);
-      } catch (err: any) {
-        await purgeRtdbCallCompletely(newCall);
-        releaseAllResources();
-        showToast(`発信に失敗しました: ${err?.message || '権限エラー'}`);
+        registerDisconnectRemove(`webrtc/calls/${callId}`);
+        registerDisconnectRemove(`webrtc/signals/${callId}`);
+        rtdbOk = true;
+      } catch (err) {
+        lastErr = err;
+        console.warn('WebRTC RTDB DM call create error:', err);
+        void purgeRtdbCallCompletely(newCall);
       }
+
+      if (callAttemptTokenRef.current !== attemptToken) {
+        if (rtdbOk) {
+          void purgeRtdbCallCompletely(newCall);
+        }
+        return;
+      }
+
+      if (!rtdbOk) {
+        releaseAllResources();
+        resetCallOverlayImmediately();
+        showToast(
+          translate('call.errStartFailed', {
+            reason: lastErr?.message || translate('call.errPermissionFallback'),
+          })
+        );
+        return;
+      }
+
+      setActiveCall(newCall);
+      activeCallRef.current = newCall;
+      ringtoneRef.current.start('outgoing');
+      attachCallListeners(callId);
+
+      ringTimeoutRef.current = window.setTimeout(() => {
+        if (callPhaseRef.current === 'calling') {
+          void endCurrentCall('missed');
+        }
+      }, CALL_RING_TIMEOUT_MS);
     },
     [
       acquireLocalMedia,
@@ -1151,6 +1289,7 @@ export function useWebRtcCall({
       purgeRtdbCallCompletely,
       registerDisconnectRemove,
       releaseAllResources,
+      resetCallOverlayImmediately,
       resolveDmPeerId,
       showToast,
     ]
@@ -1158,12 +1297,16 @@ export function useWebRtcCall({
 
   const startOrJoinPrivateRoomCall = useCallback(
     async (roomId: string, mode: CallMode) => {
-      if (!enabled || !rtdb || !loginUser?.id || !currentFbUid || !hasActiveFirebaseOwnership) {
-        showToast('通話を利用するにはログインが必要です');
+      if (!enabled || !loginUser?.id || !currentFbUid || !hasActiveFirebaseOwnership) {
+        showToast(translate('call.errLoginRequired'));
+        return;
+      }
+      if (!rtdb) {
+        showToast(translate('call.errSignalingUnavailable'));
         return;
       }
       if (callPhaseRef.current !== 'idle') {
-        showToast('現在ほかの通話中です');
+        showToast(translate('call.errAlreadyInCall'));
         return;
       }
 
@@ -1171,17 +1314,60 @@ export function useWebRtcCall({
       if (existingCall && existingCall.status === 'active') {
         const peerCount = Object.keys(existingCall.activePeers || {}).length;
         if (peerCount >= CALL_MAX_PRIVATE_PEERS) {
-          showToast(`ルーム通話の最大人数（${CALL_MAX_PRIVATE_PEERS}人）に達しています`);
+          showToast(translate('call.errMaxPeers', { max: CALL_MAX_PRIVATE_PEERS }));
           return;
         }
-        const stream = await acquireLocalMedia(mode, 'user');
-        if (!stream) return;
-        const actualVideo = stream.getVideoTracks().length > 0;
+
+        const attemptToken = ++callAttemptTokenRef.current;
         const now = Date.now();
-        const myPresence: CallPeerPresence = {
+        const myOptimisticPresence: CallPeerPresence = {
           uid: currentFbUid,
           userId: loginUser.id,
           joinedAt: now,
+          audioEnabled: true,
+          videoEnabled: mode === 'video',
+          screenSharing: false,
+        };
+        const optimisticJoined = {
+          ...existingCall,
+          activePeers: {
+            ...(existingCall.activePeers || {}),
+            [loginUser.id]: myOptimisticPresence,
+          },
+        };
+
+        setEndReasonText('');
+        setActiveCall(optimisticJoined);
+        activeCallRef.current = optimisticJoined;
+        setCallPhase('connecting');
+        setFacingMode('user');
+        setIsMinimized(false);
+        setIsMicEnabled(true);
+        setIsCameraEnabled(mode === 'video');
+        setIsPreparingMedia(true);
+
+        const stream = await acquireLocalMedia(mode, 'user');
+        if (callAttemptTokenRef.current !== attemptToken) {
+          if (stream) {
+            stream.getTracks().forEach((t) => {
+              try { t.stop(); } catch {}
+            });
+          }
+          return;
+        }
+        setIsPreparingMedia(false);
+        if (!stream) {
+          releaseAllResources();
+          resetCallOverlayImmediately();
+          return;
+        }
+
+        const actualVideo = stream.getVideoTracks().length > 0;
+        const joinedAt = Date.now();
+        const myPresence: CallPeerPresence = {
+          uid: currentFbUid,
+          userId: loginUser.id,
+          joinedAt,
           audioEnabled: true,
           videoEnabled: actualVideo,
           screenSharing: false,
@@ -1191,27 +1377,79 @@ export function useWebRtcCall({
           [loginUser.id]: myPresence,
         };
         try {
-          await rtdbOps.update(`webrtc/calls/${existingCall.id}`, {
-            [`activePeers/${loginUser.id}`]: myPresence,
-            updatedAt: now,
-          });
-          await rtdbOps.update(`webrtc/room_calls/${roomId}`, {
-            peerCount: Object.keys(nextPeers).length,
-            updatedAt: now,
-          });
+          await withSignalingTimeout(
+            rtdbOps.update(`webrtc/calls/${existingCall.id}`, {
+              [`activePeers/${loginUser.id}`]: myPresence,
+              updatedAt: joinedAt,
+            }),
+            CALL_SIGNAL_TIMEOUT_MS,
+            'RTDB room join'
+          );
+          await withSignalingTimeout(
+            rtdbOps.update(`webrtc/room_calls/${roomId}`, {
+              peerCount: Object.keys(nextPeers).length,
+              updatedAt: joinedAt,
+            }),
+            CALL_SIGNAL_TIMEOUT_MS,
+            'RTDB room pointer update'
+          );
           registerDisconnectRemove(`webrtc/calls/${existingCall.id}/activePeers/${loginUser.id}`);
           registerDisconnectRemove(`webrtc/signals/${existingCall.id}/${currentFbUid}`);
-          setActiveCall({ ...existingCall, activePeers: nextPeers });
-          activeCallRef.current = { ...existingCall, activePeers: nextPeers };
-          setCallPhase('connecting');
-          setIsMinimized(false);
+
+          if (callAttemptTokenRef.current !== attemptToken) return;
+          const joinedRecord = { ...existingCall, activePeers: nextPeers, updatedAt: joinedAt };
+          setActiveCall(joinedRecord);
+          activeCallRef.current = joinedRecord;
           attachCallListeners(existingCall.id);
         } catch (err: any) {
           releaseAllResources();
-          showToast(`ルーム通話への参加に失敗しました: ${err?.message || '権限エラー'}`);
+          resetCallOverlayImmediately();
+          showToast(
+            translate('call.errJoinFailed', {
+              reason: err?.message || translate('call.errPermissionFallback'),
+            })
+          );
         }
         return;
       }
+
+      const attemptToken = ++callAttemptTokenRef.current;
+      const initialNow = Date.now();
+      const callId = generateCallId();
+      const initialPresence: CallPeerPresence = {
+        uid: currentFbUid,
+        userId: loginUser.id,
+        joinedAt: initialNow,
+        audioEnabled: true,
+        videoEnabled: mode === 'video',
+        screenSharing: false,
+      };
+      const initialCall: WebRtcCallRecord = {
+        id: callId,
+        roomId,
+        mode,
+        scope: 'private',
+        callerId: loginUser.id,
+        callerUid: currentFbUid,
+        calleeId: '',
+        calleeUid: '',
+        participantUids: [currentFbUid],
+        status: 'active',
+        activePeers: { [loginUser.id]: initialPresence },
+        createdAt: initialNow,
+        updatedAt: initialNow,
+      };
+
+      // Immediately open the call screen
+      setEndReasonText('');
+      setActiveCall(initialCall);
+      activeCallRef.current = initialCall;
+      setCallPhase('connecting');
+      setFacingMode('user');
+      setIsMinimized(false);
+      setIsMicEnabled(true);
+      setIsCameraEnabled(mode === 'video');
+      setIsPreparingMedia(true);
 
       let roomMemberUids: string[] = [currentFbUid];
       try {
@@ -1225,12 +1463,25 @@ export function useWebRtcCall({
           }
         }
       } catch {}
+      if (callAttemptTokenRef.current !== attemptToken) return;
 
       const stream = await acquireLocalMedia(mode, 'user');
-      if (!stream) return;
+      if (callAttemptTokenRef.current !== attemptToken) {
+        if (stream) {
+          stream.getTracks().forEach((t) => {
+            try { t.stop(); } catch {}
+          });
+        }
+        return;
+      }
+      setIsPreparingMedia(false);
+      if (!stream) {
+        releaseAllResources();
+        resetCallOverlayImmediately();
+        return;
+      }
 
       const now = Date.now();
-      const callId = generateCallId();
       const actualVideo = stream.getVideoTracks().length > 0;
       const resolvedMode: CallMode = actualVideo ? 'video' : 'audio';
       const uidMap = toUidMap(roomMemberUids);
@@ -1258,47 +1509,74 @@ export function useWebRtcCall({
         updatedAt: now,
       };
 
+      let rtdbOk = false;
+      let lastErr: any = null;
+
       try {
-        await rtdbOps.set(`webrtc/calls/${callId}`, {
-          id: callId,
-          roomId,
-          mode: resolvedMode,
-          scope: 'private',
-          callerId: loginUser.id,
-          callerUid: currentFbUid,
-          calleeId: '',
-          calleeUid: '',
-          participants: uidMap,
-          status: 'active',
-          activePeers: { [loginUser.id]: myPresence },
-          createdAt: now,
-          updatedAt: now,
-        });
-        await rtdbOps.set(`webrtc/room_calls/${roomId}`, {
-          callId,
-          mode: resolvedMode,
-          starterUid: currentFbUid,
-          allowedUids: uidMap,
-          peerCount: 1,
-          updatedAt: now,
-        });
+        await withSignalingTimeout(
+          rtdbOps.set(`webrtc/calls/${callId}`, {
+            id: callId,
+            roomId,
+            mode: resolvedMode,
+            scope: 'private',
+            callerId: loginUser.id,
+            callerUid: currentFbUid,
+            calleeId: '',
+            calleeUid: '',
+            participants: uidMap,
+            status: 'active',
+            activePeers: { [loginUser.id]: myPresence },
+            createdAt: now,
+            updatedAt: now,
+          }),
+          CALL_SIGNAL_TIMEOUT_MS,
+          'RTDB private call create'
+        );
+        await withSignalingTimeout(
+          rtdbOps.set(`webrtc/room_calls/${roomId}`, {
+            callId,
+            mode: resolvedMode,
+            starterUid: currentFbUid,
+            allowedUids: uidMap,
+            peerCount: 1,
+            updatedAt: now,
+          }),
+          CALL_SIGNAL_TIMEOUT_MS,
+          'RTDB room pointer create'
+        );
         registerDisconnectRemove(`webrtc/calls/${callId}/activePeers/${loginUser.id}`);
         registerDisconnectRemove(`webrtc/signals/${callId}/${currentFbUid}`);
         registerDisconnectRemove(`webrtc/room_calls/${roomId}`);
         registerDisconnectRemove(`webrtc/calls/${callId}`);
         registerDisconnectRemove(`webrtc/signals/${callId}`);
-
-        setActiveCall(newCall);
-        activeCallRef.current = newCall;
-        setCallPhase('connecting');
-        setFacingMode('user');
-        setIsMinimized(false);
-        attachCallListeners(callId);
-      } catch (err: any) {
-        await purgeRtdbCallCompletely(newCall);
-        releaseAllResources();
-        showToast(`ルーム通話の開始に失敗しました: ${err?.message || '権限エラー'}`);
+        rtdbOk = true;
+      } catch (err) {
+        lastErr = err;
+        console.warn('WebRTC RTDB private call create error:', err);
+        void purgeRtdbCallCompletely(newCall);
       }
+
+      if (callAttemptTokenRef.current !== attemptToken) {
+        if (rtdbOk) {
+          void purgeRtdbCallCompletely(newCall);
+        }
+        return;
+      }
+
+      if (!rtdbOk) {
+        releaseAllResources();
+        resetCallOverlayImmediately();
+        showToast(
+          translate('call.errPrivateStartFailed', {
+            reason: lastErr?.message || translate('call.errPermissionFallback'),
+          })
+        );
+        return;
+      }
+
+      setActiveCall(newCall);
+      activeCallRef.current = newCall;
+      attachCallListeners(callId);
     },
     [
       acquireLocalMedia,
@@ -1310,6 +1588,7 @@ export function useWebRtcCall({
       purgeRtdbCallCompletely,
       registerDisconnectRemove,
       releaseAllResources,
+      resetCallOverlayImmediately,
       roomActiveCalls,
       showToast,
     ]
@@ -1318,14 +1597,39 @@ export function useWebRtcCall({
   const acceptIncomingCall = useCallback(
     async (modeOverride?: CallMode) => {
       const target = incomingCall;
-      if (!target || !loginUser?.id || !currentFbUid) return;
+      if (!target || !rtdb || !loginUser?.id || !currentFbUid) return;
+
+      const attemptToken = ++callAttemptTokenRef.current;
+      const requestedMode = modeOverride ?? target.mode;
+
       stopRingtone();
       setIncomingCall(null);
-      await rtdbOps.remove(`webrtc/inbox/${currentFbUid}/${target.id}`).catch(() => {});
+      setEndReasonText('');
+      setActiveCall(target);
+      activeCallRef.current = target;
+      setCallPhase('connecting');
+      setFacingMode('user');
+      setIsMinimized(false);
+      setIsMicEnabled(true);
+      setIsCameraEnabled(requestedMode === 'video');
+      setIsPreparingMedia(true);
 
-      const requestedMode = modeOverride ?? target.mode;
+      void rtdbOps.remove(`webrtc/inbox/${currentFbUid}/${target.id}`).catch(() => {});
+
       const stream = await acquireLocalMedia(requestedMode, 'user');
+      if (callAttemptTokenRef.current !== attemptToken) {
+        if (stream) {
+          stream.getTracks().forEach((t) => {
+            try { t.stop(); } catch {}
+          });
+        }
+        return;
+      }
+      setIsPreparingMedia(false);
+
       if (!stream) {
+        releaseAllResources();
+        resetCallOverlayImmediately();
         try {
           await rtdbOps.update(`webrtc/calls/${target.id}`, {
             status: 'rejected',
@@ -1356,25 +1660,32 @@ export function useWebRtcCall({
       };
 
       try {
-        await rtdbOps.update(`webrtc/calls/${target.id}`, {
-          status: 'accepted',
-          [`activePeers/${loginUser.id}`]: myPresence,
-          answeredAt: now,
-          updatedAt: now,
-        });
+        await withSignalingTimeout(
+          rtdbOps.update(`webrtc/calls/${target.id}`, {
+            status: 'accepted',
+            [`activePeers/${loginUser.id}`]: myPresence,
+            answeredAt: now,
+            updatedAt: now,
+          }),
+          CALL_SIGNAL_TIMEOUT_MS,
+          'RTDB accept call'
+        );
         registerDisconnectRemove(`webrtc/calls/${target.id}/activePeers/${loginUser.id}`);
         registerDisconnectRemove(`webrtc/signals/${target.id}/${currentFbUid}`);
 
+        if (callAttemptTokenRef.current !== attemptToken) return;
         const acceptedCall = { ...target, status: 'accepted' as const, activePeers: nextPeers, answeredAt: now };
         setActiveCall(acceptedCall);
         activeCallRef.current = acceptedCall;
-        setCallPhase('connecting');
-        setFacingMode('user');
-        setIsMinimized(false);
         attachCallListeners(target.id);
       } catch (err: any) {
         releaseAllResources();
-        showToast(`通話への応答に失敗しました: ${err?.message || '権限エラー'}`);
+        resetCallOverlayImmediately();
+        showToast(
+          translate('call.errAcceptFailed', {
+            reason: err?.message || translate('call.errPermissionFallback'),
+          })
+        );
       }
     },
     [
@@ -1386,6 +1697,7 @@ export function useWebRtcCall({
       purgeRtdbCallCompletely,
       registerDisconnectRemove,
       releaseAllResources,
+      resetCallOverlayImmediately,
       showToast,
       stopRingtone,
     ]
@@ -1395,7 +1707,7 @@ export function useWebRtcCall({
     const target = incomingCall;
     stopRingtone();
     setIncomingCall(null);
-    if (!target) return;
+    if (!target || !rtdb) return;
     dismissedCallIdsRef.current.add(target.id);
     try {
       await rtdbOps.remove(`webrtc/inbox/${currentFbUid}/${target.id}`).catch(() => {});
@@ -1476,7 +1788,7 @@ export function useWebRtcCall({
 
       void updateMyPeerPresence({ videoEnabled: true, screenSharing: false });
     } catch {
-      showToast('カメラの起動に失敗しました');
+      showToast(translate('call.errCamStart'));
     }
   }, [createAndSendOffer, showToast, updateMyPeerPresence]);
 
@@ -1511,7 +1823,7 @@ export function useWebRtcCall({
         if (videoSender) void videoSender.replaceTrack(newTrack);
       });
     } catch {
-      showToast('カメラの切り替えに対応していない端末です');
+      showToast(translate('call.errCamSwitch'));
     }
   }, [showToast]);
 
@@ -1553,7 +1865,7 @@ export function useWebRtcCall({
       return;
     }
     if (typeof navigator === 'undefined' || !(navigator.mediaDevices as any)?.getDisplayMedia) {
-      showToast('この端末・ブラウザは画面共有に対応していません');
+      showToast(translate('call.errScreenUnsupported'));
       return;
     }
     const stream = localStreamRef.current;
@@ -1595,7 +1907,7 @@ export function useWebRtcCall({
       void updateMyPeerPresence({ screenSharing: true, videoEnabled: true });
     } catch (err: any) {
       if (err?.name !== 'NotAllowedError') {
-        showToast('画面共有の開始に失敗しました');
+        showToast(translate('call.errScreenFailed'));
       }
     }
   }, [createAndSendOffer, showToast, stopScreenShareInternal, updateMyPeerPresence]);
@@ -1608,8 +1920,10 @@ export function useWebRtcCall({
     setIsMinimized((prev) => !prev);
   }, []);
 
+  // RTDB incoming DM call listener
   useEffect(() => {
     if (!enabled || !rtdb || !currentFbUid || !loginUser?.id || !hasActiveFirebaseOwnership) {
+      stopRingtone();
       setIncomingCall(null);
       return;
     }
@@ -1621,7 +1935,9 @@ export function useWebRtcCall({
         if (!val || typeof val !== 'object') {
           if (callPhaseRef.current === 'idle') {
             setIncomingCall((prev) => {
-              if (prev) stopRingtone();
+              if (prev) {
+                stopRingtone();
+              }
               return null;
             });
           }
@@ -1684,7 +2000,11 @@ export function useWebRtcCall({
         }
 
         try {
-          const callSnap = await rtdbOps.get(`webrtc/calls/${latestFresh.id}`);
+          const callSnap = await withSignalingTimeout(
+            rtdbOps.get(`webrtc/calls/${latestFresh.id}`),
+            CALL_SIGNAL_TIMEOUT_MS,
+            'RTDB incoming call get'
+          );
           if (!callSnap.exists()) {
             void rtdbOps.remove(`webrtc/inbox/${currentFbUid}/${latestFresh.id}`).catch(() => {});
             if (callPhaseRef.current === 'idle') {
@@ -1693,7 +2013,7 @@ export function useWebRtcCall({
             }
             return;
           }
-          const call = normalizeRtdbCall(latestFresh.id, callSnap.val());
+          const call = normalizeCallRecord(latestFresh.id, callSnap.val());
           if (!call || !isIncomingCallFresh(call, Date.now())) {
             void rtdbOps.remove(`webrtc/inbox/${currentFbUid}/${latestFresh.id}`).catch(() => {});
             if (call && isCallTerminalStatus(call.status)) {
@@ -1714,16 +2034,29 @@ export function useWebRtcCall({
               return call;
             });
           }
-        } catch {}
+        } catch (err) {
+          console.warn('WebRTC RTDB incoming call fetch warning:', err);
+        }
       },
-      () => {}
+      (err: any) => {
+        console.warn('WebRTC RTDB inbox listener warning:', err);
+      }
     );
 
     return () => {
       unsub();
     };
-  }, [blockedUsers, currentFbUid, enabled, hasActiveFirebaseOwnership, loginUser?.id, purgeRtdbCallCompletely, stopRingtone]);
+  }, [
+    blockedUsers,
+    currentFbUid,
+    enabled,
+    hasActiveFirebaseOwnership,
+    loginUser?.id,
+    purgeRtdbCallCompletely,
+    stopRingtone,
+  ]);
 
+  // RTDB private room active call listener
   useEffect(() => {
     if (
       !enabled ||
@@ -1758,13 +2091,17 @@ export function useWebRtcCall({
         }
 
         try {
-          const callSnap = await rtdbOps.get(`webrtc/calls/${ptr.callId}`);
+          const callSnap = await withSignalingTimeout(
+            rtdbOps.get(`webrtc/calls/${ptr.callId}`),
+            CALL_SIGNAL_TIMEOUT_MS,
+            'RTDB room call get'
+          );
           if (!callSnap.exists()) {
             void rtdbOps.remove(`webrtc/room_calls/${activeRoomId}`).catch(() => {});
             setRoomActiveCalls({});
             return;
           }
-          const call = normalizeRtdbCall(ptr.callId, callSnap.val());
+          const call = normalizeCallRecord(ptr.callId, callSnap.val());
           if (!call || call.status !== 'active' || Object.keys(call.activePeers || {}).length === 0) {
             void rtdbOps.remove(`webrtc/room_calls/${activeRoomId}`).catch(() => {});
             if (call) void purgeRtdbCallCompletely(call);
@@ -1772,11 +2109,13 @@ export function useWebRtcCall({
             return;
           }
           setRoomActiveCalls({ [activeRoomId]: call });
-        } catch {
+        } catch (err) {
+          console.warn('WebRTC RTDB room call fetch warning:', err);
           setRoomActiveCalls({});
         }
       },
-      () => {
+      (err: any) => {
+        console.warn('WebRTC RTDB room call listener warning:', err);
         setRoomActiveCalls({});
       }
     );
@@ -1784,12 +2123,18 @@ export function useWebRtcCall({
     return () => {
       unsub();
     };
-  }, [activeRoomId, currentFbUid, enabled, hasActiveFirebaseOwnership, purgeRtdbCallCompletely]);
+  }, [
+    activeRoomId,
+    currentFbUid,
+    enabled,
+    hasActiveFirebaseOwnership,
+    purgeRtdbCallCompletely,
+  ]);
 
   useEffect(() => {
     const handleUnload = () => {
       const call = activeCallRef.current;
-      if (call) {
+      if (call && rtdb) {
         if (call.scope === 'dm') {
           void purgeRtdbCallCompletely(call);
         } else if (loginUser?.id) {
@@ -1828,6 +2173,7 @@ export function useWebRtcCall({
     isSpeakerMuted,
     isMinimized,
     isLocalSpeaking,
+    isPreparingMedia,
     facingMode,
     callDurationMs,
     quality,

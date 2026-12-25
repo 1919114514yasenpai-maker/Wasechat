@@ -11,8 +11,10 @@ import {
   isCallTerminalStatus,
   isCallableRoomId,
   isIncomingCallFresh,
+  normalizeCallRecord,
   preferHighQualityOpusInSdp,
   shouldCreateOfferDeterministically,
+  withSignalingTimeout,
 } from './webrtcHelpers';
 
 describe('webrtcHelpers', () => {
@@ -47,7 +49,7 @@ describe('webrtcHelpers', () => {
     expect(fallback.video).toBe(false);
   });
 
-  test('generateCallId and generateSignalId produce valid Firestore IDs', () => {
+  test('generateCallId and generateSignalId produce valid RTDB/signaling IDs', () => {
     const callId = generateCallId();
     const offId = generateSignalId('off');
     const iceId = generateSignalId('ice');
@@ -111,5 +113,27 @@ describe('webrtcHelpers', () => {
     expect(isCallableRoomId('public')).toBe(false);
     expect(extractPreferredPeerUid({ authUid: 'uid1', authUids: ['uid2'] })).toBe('uid1');
     expect(extractAllKnownUserUids({ authUid: 'uid1', authUids: ['uid1', 'uid2'] })).toEqual(['uid1', 'uid2']);
+  });
+
+  test('withSignalingTimeout resolves quick promises and rejects hanging ones', async () => {
+    await expect(withSignalingTimeout(Promise.resolve('ok'), 200, 'fast')).resolves.toBe('ok');
+    await expect(withSignalingTimeout(new Promise(() => {}), 25, 'hang')).rejects.toThrow(/timed out/i);
+  });
+
+  test('normalizeCallRecord handles RTDB participants map', () => {
+    const rtdbNormalized = normalizeCallRecord('call_rtdb_1', {
+      roomId: 'dm_alice_bob',
+      mode: 'video',
+      scope: 'dm',
+      callerId: 'alice',
+      callerUid: 'u1',
+      calleeId: 'bob',
+      calleeUid: 'u2',
+      participants: { u1: true, u2: true },
+      status: 'ringing',
+      createdAt: 1000,
+    });
+    expect(rtdbNormalized?.participantUids).toEqual(['u1', 'u2']);
+    expect(rtdbNormalized?.mode).toBe('video');
   });
 });

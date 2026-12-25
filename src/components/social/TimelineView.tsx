@@ -14,6 +14,7 @@ import {
 import type { BookmarkItem, BookmarkListItem } from '../../lib/social/bookmarkHelpers';
 import { isUserBlocked, type BlockedUsersMap } from '../../lib/social/blockHelpers';
 import { lazyWithRetry } from '../../lib/network/lazyWithRetry';
+import { useI18n } from '../../lib/i18n/useI18n';
 
 const ReelsView = lazyWithRetry(() => import('./ReelsView'));
 
@@ -142,6 +143,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
   renderTweetCard,
   blockedUsers,
 }) => {
+  const { t, locale } = useI18n();
   return (
     <div className="flex-1 flex flex-col overflow-hidden relative min-h-0 w-full">
       {timelineTab !== 'bookmarks' && (
@@ -160,7 +162,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
               style={timelineTab === 'all' ? getCustomInlineStyle('primaryBorder') : {}}
             >
               <Icon name="Globe" size={12} />
-              すべて
+              {t('timeline.all')}
             </button>
             <button
               onClick={() => setTimelineTab('recommended')}
@@ -172,7 +174,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
               style={timelineTab === 'recommended' ? getCustomInlineStyle('primaryBorder') : {}}
             >
               <Icon name="Sparkles" size={12} />
-              おすすめ
+              {t('timeline.recommended')}
             </button>
             <button
               onClick={() => setTimelineTab('following')}
@@ -184,7 +186,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
               style={timelineTab === 'following' ? getCustomInlineStyle('primaryBorder') : {}}
             >
               <Icon name="Heart" size={12} />
-              フォロー中 ({myFollowingList.length})
+              {t('timeline.followingCount', { count: myFollowingList.length })}
             </button>
             <button
               onClick={() => setTimelineTab('media')}
@@ -196,7 +198,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
               style={timelineTab === 'media' ? getCustomInlineStyle('primaryBorder') : {}}
             >
               <Icon name="Image" size={12} />
-              画像リール
+              {t('timeline.mediaReels')}
             </button>
           </div>
         </div>
@@ -204,7 +206,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
 
       {timelineTab === 'media' ? (
         <Suspense
-          fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">リールを読み込み中...</div>}
+          fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">{t('timeline.loadingReels')}</div>}
         >
           <ReelsView
             tweets={tweets}
@@ -244,8 +246,8 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                   onChange={(e) => setTimelineSearchQuery(e.target.value)}
                   placeholder={
                     timelineTab === 'bookmarks'
-                      ? '保存した投稿・トーク・メモを検索...'
-                      : 'キーワード、タグ、または @ユーザーID で検索...'
+                      ? t('timeline.searchBookmarks')
+                      : t('timeline.searchPosts')
                   }
                   className={`w-full pl-9 pr-8 py-2 text-[16px] sm:text-xs font-bold rounded-xl outline-none border transition-all ${styles.bgInput} focus:border-purple-500`}
                 />
@@ -253,7 +255,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                   <button
                     onClick={() => setTimelineSearchQuery('')}
                     className="absolute right-2.5 text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer p-1"
-                    title="クリア"
+                    title={t('common.clear')}
                   >
                     <Icon name="X" size={12} />
                   </button>
@@ -263,7 +265,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                 visibility={getUserTimelineVisibility(activeUserAuthRecord)}
                 size={12}
                 showLabel
-                labelPrefix="既定: "
+                labelPrefix={t('timeline.defaultPrefix')}
                 onClick={() => setIsPrivacyModalOpen(true)}
               />
             </div>
@@ -280,7 +282,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                   }`}
                 >
                   <Icon name="AlertTriangle" size={14} className="inline mr-1" />
-                  データベース接続エラーが発生しています：投稿の取得に失敗しました。
+                  {t('timeline.dbError')}
                   <br />
                   <span className="opacity-80 text-[10px] mt-1 block font-medium">{firebaseError}</span>
                 </div>
@@ -292,7 +294,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                 >
                   <div className="flex items-center gap-2 min-w-0 text-xs font-bold">
                     <Icon name="Bookmark" size={15} className="text-amber-500 fill-current shrink-0" />
-                    <span className="truncate">保存しました。まとめリストに整理しますか？</span>
+                    <span className="truncate">{t('timeline.bookmarkSavedPrompt')}</span>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
@@ -304,13 +306,13 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                       }}
                       className="min-h-[34px] px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-black border-0 cursor-pointer"
                     >
-                      リスト整理
+                      {t('timeline.organize')}
                     </button>
                     <button
                       type="button"
                       onClick={() => setRecentSavedBookmark(null)}
                       className="p-1.5 text-slate-400 hover:text-slate-600 bg-transparent border-0 cursor-pointer"
-                      aria-label="閉じる"
+                      aria-label={t('common.close')}
                     >
                       <Icon name="X" size={14} />
                     </button>
@@ -350,10 +352,10 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                     <div className="space-y-3.5 animate-fadeIn">
                       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
                         {[
-                          { id: 'all', label: `すべて (${bookmarks.length})` },
-                          { id: 'tweets', label: `投稿 (${bookmarks.filter((b) => b.targetType === 'tweet').length})` },
-                          { id: 'messages', label: `トーク (${bookmarks.filter((b) => b.targetType === 'message').length})` },
-                          { id: 'unassigned', label: '未分類' },
+                          { id: 'all', label: t('timeline.bookmarksAll', { count: bookmarks.length }) },
+                          { id: 'tweets', label: t('timeline.bookmarksTweets', { count: bookmarks.filter((b) => b.targetType === 'tweet').length }) },
+                          { id: 'messages', label: t('timeline.bookmarksMessages', { count: bookmarks.filter((b) => b.targetType === 'message').length }) },
+                          { id: 'unassigned', label: t('timeline.bookmarksUnassigned') },
                         ].map((chip) => (
                           <button
                             key={chip.id}
@@ -399,7 +401,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                           }}
                           className="min-h-[38px] px-3 rounded-xl text-xs font-black shrink-0 border border-dashed border-purple-500/60 text-purple-600 dark:text-purple-300 bg-transparent hover:bg-purple-500/10 cursor-pointer flex items-center gap-1"
                         >
-                          <Icon name="FolderPlus" size={14} /> 新規リスト
+                          <Icon name="FolderPlus" size={14} /> {t('timeline.newList')}
                         </button>
                       </div>
 
@@ -414,7 +416,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                               <span className="truncate">{activeListObj.name}</span>
                             </div>
                             <div className={`text-[11px] ${styles.textMuted} mt-1`}>
-                              {filteredBookmarks.length}件
+                              {t('timeline.itemCount', { count: filteredBookmarks.length })}
                               {activeListObj.description ? ` · ${activeListObj.description}` : ''}
                             </div>
                           </div>
@@ -427,7 +429,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                               }}
                               className={`min-h-[38px] px-3 rounded-xl border ${styles.borderMain} ${styles.bgCardInner} text-xs font-bold cursor-pointer flex items-center gap-1`}
                             >
-                              <Icon name="Edit3" size={13} /> 編集
+                              <Icon name="Edit3" size={13} /> {t('timeline.edit')}
                             </button>
                             <button
                               type="button"
@@ -436,7 +438,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                               className="min-h-[38px] px-3 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-black border-0 cursor-pointer flex items-center gap-1 disabled:opacity-40"
                               style={getCustomInlineStyle('primary')}
                             >
-                              <Icon name="Share2" size={13} /> トークへ共有
+                              <Icon name="Share2" size={13} /> {t('timeline.shareToChat')}
                             </button>
                           </div>
                         </div>
@@ -446,7 +448,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                         <div className={`${styles.bgCard} border ${styles.borderMain} rounded-2xl py-12 px-6 text-center space-y-3`}>
                           <div className="text-3xl opacity-80">🔖</div>
                           <div className="font-black text-sm">
-                            {bookmarks.length === 0 ? 'まだブックマークがありません' : '一致する保存アイテムがありません'}
+                            {bookmarks.length === 0 ? t('timeline.noBookmarks') : t('timeline.noMatchingBookmarks')}
                           </div>
                           <button
                             type="button"
@@ -454,7 +456,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                             className="min-h-[40px] px-4 rounded-xl bg-purple-600 text-white text-xs font-black border-0 cursor-pointer"
                             style={getCustomInlineStyle('primary')}
                           >
-                            投稿を見にいく
+                            {t('timeline.browsePosts')}
                           </button>
                         </div>
                       ) : (
@@ -482,14 +484,14 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                                   <div className="min-w-0">
                                     <div className="flex items-center gap-1.5 flex-wrap">
                                       <UserLabel
-                                        userId={isAnonBm ? '匿名' : bm.authorId}
+                                        userId={isAnonBm ? t('timeline.anonUser') : bm.authorId}
                                         textClassName="font-bold text-sm text-slate-800 dark:text-white"
                                       />
                                     </div>
                                     <div className={`text-[11px] ${styles.textMuted} mt-0.5 font-medium truncate`}>
-                                      {bm.targetType === 'tweet' ? 'タイムライン投稿' : bm.roomName || 'トークメッセージ'}
+                                      {bm.targetType === 'tweet' ? t('timeline.timelinePost') : bm.roomName || t('timeline.chatMessageFallback')}
                                       {' · '}
-                                      {new Date(bm.sourceTime || bm.createdAt).toLocaleString('ja-JP')}
+                                      {new Date(bm.sourceTime || bm.createdAt).toLocaleString(locale)}
                                     </div>
                                   </div>
                                 </div>
@@ -498,7 +500,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                                   onClick={() => setBookmarkPickerTarget(bm)}
                                   className="min-h-[36px] px-2.5 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 text-[11px] font-black border-0 cursor-pointer shrink-0 flex items-center gap-1"
                                 >
-                                  <Icon name="Folder" size={13} /> リスト整理
+                                  <Icon name="Folder" size={13} /> {t('timeline.organize')}
                                 </button>
                               </div>
 
@@ -525,13 +527,13 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
 
                               {bm.note && (
                                 <div className={`text-xs ${styles.textMuted} pl-3 border-l-2 border-purple-500/60 leading-relaxed`}>
-                                  メモ: {bm.note}
+                                  {t('timeline.memoLabel', { note: bm.note })}
                                 </div>
                               )}
 
                               {listLabels.length > 0 && (
                                 <div className={`text-[11px] font-medium ${styles.textMuted}`}>
-                                  まとめ: {listLabels.join(' · ')}
+                                  {t('timeline.listSummaryLabel', { lists: listLabels.join(' · ') })}
                                 </div>
                               )}
 
@@ -547,7 +549,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                                         isLiveLiked ? 'text-pink-500' : 'hover:text-pink-400'
                                       }`}
                                     >
-                                      <Icon name="Heart" size={14} className={isLiveLiked ? 'fill-current' : ''} /> いいね ({liveLikes.length})
+                                      <Icon name="Heart" size={14} className={isLiveLiked ? 'fill-current' : ''} /> {t('timeline.likeCount', { count: liveLikes.length })}
                                     </button>
                                   )}
                                   {bm.targetType === 'message' && bm.roomId && (
@@ -555,22 +557,22 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                                       type="button"
                                       onClick={() => {
                                         setRoom(bm.roomId!);
-                                        showToast(`${bm.roomName || 'トーク'}を開きました`);
+                                        showToast(t('timeline.openedChatToast', { room: bm.roomName || t('timeline.chatMessageFallback') }));
                                       }}
                                       className="flex items-center gap-1 bg-transparent border-0 cursor-pointer py-1 hover:text-purple-500"
                                     >
-                                      <Icon name="MessageCircle" size={14} /> トークへ移動
+                                      <Icon name="MessageCircle" size={14} /> {t('timeline.goToChat')}
                                     </button>
                                   )}
                                   <button
                                     type="button"
                                     onClick={() => {
                                       navigator.clipboard.writeText(liveTweet?.t || bm.previewText || '');
-                                      showToast('テキストをコピーしました');
+                                      showToast(t('timeline.copiedTextToast'));
                                     }}
                                     className="flex items-center gap-1 bg-transparent border-0 cursor-pointer py-1 hover:text-purple-500"
                                   >
-                                    <Icon name="Copy" size={14} /> コピー
+                                    <Icon name="Copy" size={14} /> {t('common.copy')}
                                   </button>
                                 </div>
 
@@ -579,7 +581,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                                   onClick={() => handleRemoveBookmark(bm.id)}
                                   className="flex items-center gap-1 bg-transparent border-0 cursor-pointer py-1 text-rose-500 hover:underline"
                                 >
-                                  <Icon name="Trash2" size={13} /> 解除
+                                  <Icon name="Trash2" size={13} /> {t('timeline.removeBookmark')}
                                 </button>
                               </div>
                             </div>
@@ -602,7 +604,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                         <div className="min-w-0 flex-1">
                           <div className="text-[11px] font-black text-purple-600 dark:text-purple-400 flex items-center gap-1.5">
                             <span>{weeklyChallenge.icon}</span>
-                            <span>今週のお題</span>
+                            <span>{t('timeline.weeklyChallenge')}</span>
                             <button
                               type="button"
                               onClick={() => {
@@ -629,7 +631,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                             className="min-h-[36px] px-3 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-black border-0 cursor-pointer transition"
                             style={getCustomInlineStyle('primary')}
                           >
-                            参加する
+                            {t('timeline.participate')}
                           </button>
                           <button
                             type="button"
@@ -637,7 +639,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                             className={`min-h-[36px] px-3 rounded-xl border ${styles.borderMain} ${styles.bgCardInner} hover:border-amber-500 text-[11px] font-black cursor-pointer flex items-center gap-1.5 tabular-nums transition`}
                           >
                             <Icon name="Trophy" size={13} className="text-amber-500" />
-                            <span>ミッション</span>
+                            <span>{t('timeline.missions')}</span>
                             {badgeCount > 0 && (
                               <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-white text-[10px] font-black inline-flex items-center justify-center">
                                 {badgeCount}
@@ -654,11 +656,11 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                       <div className="flex items-center justify-between gap-2 mb-2 px-1 text-[11px] font-black text-amber-600 dark:text-amber-400">
                         <span className="flex items-center gap-1.5">
                           <Icon name="Sparkles" size={13} />
-                          注目スポットライト · @{activeTweetSpotlight.spot.sponsorId} が推薦
+                          {t('timeline.spotlightBadge', { sponsor: activeTweetSpotlight.spot.sponsorId })}
                         </span>
                         <span className="tabular-nums text-[10px] opacity-80">
                           〜
-                          {new Date(activeTweetSpotlight.spot.expiresAt).toLocaleTimeString('ja-JP', {
+                          {new Date(activeTweetSpotlight.spot.expiresAt).toLocaleTimeString(locale, {
                             hour: '2-digit',
                             minute: '2-digit',
                           })}
@@ -710,14 +712,14 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                                 setIsStoryFormOpen(true);
                               }}
                               className="absolute bottom-0 right-0 bg-purple-600 hover:bg-purple-700 text-white rounded-full p-0.5 border border-white text-[9px] font-bold shadow-sm cursor-pointer"
-                              title="ストーリーを追加"
-                              aria-label="ストーリーを追加"
+                              title={t('timeline.addStory')}
+                              aria-label={t('timeline.addStory')}
                             >
                               <Icon name="Plus" size={10} />
                             </button>
                           </div>
                           <span className="text-[10px] font-bold mt-1 text-slate-500 dark:text-slate-400">
-                            {hasMyStory ? 'マイストーリー' : 'ストーリー'}
+                            {hasMyStory ? t('timeline.myStory') : t('timeline.story')}
                           </span>
                         </div>
 
@@ -749,28 +751,28 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
 
                   {pinnedTweetId &&
                     (() => {
-                      const t = tweets.find((x) => x.id === pinnedTweetId);
+                      const tItem = tweets.find((x) => x.id === pinnedTweetId);
                       if (
-                        !t ||
-                        (!t.isAnonymous && isUserBlocked(blockedUsers, t.u, loginUser?.id)) ||
-                        !canViewTweet(t, loginUser?.id, dbUsers) ||
-                        (timelineTab === 'following' && !(t.u === loginUser.id || myFollowingList.includes(t.u)))
+                        !tItem ||
+                        (!tItem.isAnonymous && isUserBlocked(blockedUsers, tItem.u, loginUser?.id)) ||
+                        !canViewTweet(tItem, loginUser?.id, dbUsers) ||
+                        (timelineTab === 'following' && !(tItem.u === loginUser.id || myFollowingList.includes(tItem.u)))
                       ) {
                         return null;
                       }
                       if (
                         selectedHashTag &&
-                        !(t.t && t.t.includes(selectedHashTag)) &&
-                        !(t.challengeTag && `#${t.challengeTag}` === selectedHashTag)
+                        !(tItem.t && tItem.t.includes(selectedHashTag)) &&
+                        !(tItem.challengeTag && `#${tItem.challengeTag}` === selectedHashTag)
                       ) {
                         return null;
                       }
-                      return <div className="border-b pb-1 border-slate-200 dark:border-slate-800/60">{renderTweetCard(t, true)}</div>;
+                      return <div className="border-b pb-1 border-slate-200 dark:border-slate-800/60">{renderTweetCard(tItem, true)}</div>;
                     })()}
 
-                  {filteredTweets.filter((t) => t.id !== pinnedTweetId).map((t) => renderTweetCard(t, false))}
+                  {filteredTweets.filter((tw) => tw.id !== pinnedTweetId).map((tw) => renderTweetCard(tw, false))}
 
-                  {filteredTweets.length === 0 && <div className="text-center py-16 text-xs text-slate-400">投稿がありません。</div>}
+                  {filteredTweets.length === 0 && <div className="text-center py-16 text-xs text-slate-400">{t('timeline.noPosts')}</div>}
 
                   {tweets.length >= (lowDataMode ? 10 : 20) + timelineLimitBoost && (
                     <div className="flex justify-center pt-2 pb-4">
@@ -779,7 +781,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                         onClick={() => setTimelineLimitBoost((prev) => prev + 20)}
                         className={`px-5 py-2.5 rounded-2xl border ${styles.borderMain} ${styles.bgCard} hover:border-purple-500 text-xs font-black text-purple-600 dark:text-purple-400 cursor-pointer transition shadow-sm`}
                       >
-                        過去の投稿をもっと読み込む（+20件）
+                        {t('timeline.loadMore')}
                       </button>
                     </div>
                   )}
@@ -792,7 +794,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                 if (el) el.scrollTo({ top: 0, behavior: 'smooth' });
               }}
               className="fixed bottom-20 right-6 md:right-8 p-3 rounded-full bg-purple-600 hover:bg-purple-700 text-white shadow-lg cursor-pointer border-0 z-50 transition hover:-translate-y-1"
-              title="トップに戻る"
+              title={t('timeline.backToTop')}
             >
               <Icon name="ArrowUp" size={20} />
             </button>

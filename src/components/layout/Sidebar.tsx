@@ -2,6 +2,8 @@ import React from 'react';
 import Icon from '../common/Icon';
 import OfficialBadge, { isOfficialUserVerified } from '../common/OfficialBadge';
 import { safeStorage } from '../../lib/storage/storage';
+import { useI18n } from '../../lib/i18n/useI18n';
+import type { TranslationKey } from '../../lib/i18n';
 
 export interface SidebarProps {
   theme: string;
@@ -42,12 +44,12 @@ export interface SidebarProps {
   handleLogout: () => void;
 }
 
-const NAV_ITEMS = [
-  { i: 'timeline', n: 'Sparkles', l: '見つける' },
-  { i: 'blog_view', n: 'BookOpen', l: '発信する' },
-  { i: 'news', n: 'Megaphone', l: '公式ニュース' },
-  { i: 'shop', n: 'Store', l: '着せ替え・スタンプ' },
-  { i: 'settings_page', n: 'Settings', l: '設定' },
+const NAV_ITEMS: Array<{ i: string; n: string; labelKey: TranslationKey }> = [
+  { i: 'timeline', n: 'Sparkles', labelKey: 'nav.discover' },
+  { i: 'blog_view', n: 'BookOpen', labelKey: 'nav.publish' },
+  { i: 'news', n: 'Megaphone', labelKey: 'nav.news' },
+  { i: 'shop', n: 'Store', labelKey: 'nav.shop' },
+  { i: 'settings_page', n: 'Settings', labelKey: 'nav.settings' },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -88,6 +90,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   renderAvatarBox,
   handleLogout,
 }) => {
+  const { t } = useI18n();
   const isDark = theme === 'dark';
   const linkTextTheme = isDark ? 'text-white' : 'text-slate-700 bg-transparent';
   const textMutedTheme = isDark ? 'text-purple-400' : 'text-purple-600';
@@ -111,7 +114,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               safeStorage.setItem('wase_sidebar_collapsed', 'false');
             }}
             className="p-2.5 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-xl text-white shadow-md hover:scale-105 transition cursor-pointer mb-2"
-            title="メニューを展開する"
+            title={t('nav.expandMenu')}
           >
             <Icon name="PanelLeftOpen" size={20} />
           </button>
@@ -126,7 +129,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${
               isTalksHubActive ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg
             }`}
-            title={isOfficialAccount ? 'つながる' : 'つながる（DM・個室・公開・スレッド）'}
+            title={isOfficialAccount ? t('nav.connect') : t('nav.connectHintFull')}
           >
             <Icon name="MessageSquare" size={18} />
             {renderUnreadBadge(unreadTalksHub, 'absolute -top-1 -right-1')}
@@ -151,7 +154,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${
                   isActive ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg
                 }`}
-                title={m.l}
+                title={t(m.labelKey)}
               >
                 <Icon name={m.n} size={18} />
               </button>
@@ -164,7 +167,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               setIsMobileSidebarOpen(false);
             }}
             className={`p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`}
-            title="QRで友達追加・マイQR"
+            title={t('nav.qrFriendsTitle')}
           >
             <Icon name="QrCode" size={18} />
           </button>
@@ -174,7 +177,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               setIsMobileSidebarOpen(false);
             }}
             className={`relative p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`}
-            title="お題・ミッション"
+            title={t('nav.missions')}
           >
             <Icon name="Trophy" size={18} />
             {missionBadgeCount > 0 && (
@@ -195,7 +198,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 ? activeBg + ' text-amber-500 dark:text-amber-400'
                 : linkTextTheme + ' ' + hoverBg
             }`}
-            title="ブックマーク"
+            title={t('nav.bookmarks')}
           >
             <Icon name="Bookmark" size={18} />
             {bookmarksCount > 0 && (
@@ -210,7 +213,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               setIsMobileSidebarOpen(false);
             }}
             className={`p-2.5 rounded-xl flex items-center justify-center transition ${linkTextTheme} ${hoverBg}`}
-            title="アプリをシェア"
+            title={t('nav.shareApp')}
           >
             <Icon name="Share2" size={18} />
           </button>
@@ -223,7 +226,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className={`p-2.5 rounded-xl flex items-center justify-center transition ${
                 room === 'admin_settings' ? activeBg : linkTextTheme + ' ' + hoverBg
               }`}
-              title="管理者設定"
+              title={t('nav.adminSettings')}
             >
               <Icon name="Shield" size={18} />
             </button>
@@ -236,7 +239,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className={`p-2.5 rounded-xl flex items-center justify-center border transition ${hoverBg} ${borderOutline} ${
               isDark ? 'text-white' : 'text-slate-800'
             }`}
-            title={theme === 'dark' ? 'ライトへ' : 'ダークへ'}
+            title={theme === 'dark' ? t('nav.toLight') : t('nav.toDark')}
           >
             <Icon name={theme === 'dark' ? 'Sun' : 'Moon'} size={16} />
           </button>
@@ -251,7 +254,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               safeStorage.setItem('wase_sidebar_collapsed', 'false');
             }}
             className="p-2 text-slate-400 hover:text-purple-500 transition cursor-pointer"
-            title="メニューを展開"
+            title={t('nav.expandMenu')}
           >
             <Icon name="ChevronRight" size={18} />
           </button>
@@ -276,7 +279,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               safeStorage.setItem('wase_sidebar_collapsed', 'true');
             }}
             className="hidden md:flex p-1.5 text-slate-400 hover:text-purple-500 hover:bg-purple-600/10 rounded-xl transition cursor-pointer"
-            title="メニューを畳む"
+            title={t('nav.collapseMenu')}
           >
             <Icon name="PanelLeftClose" size={18} />
           </button>
@@ -291,10 +294,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           }}
           aria-expanded={!isMenuSectionCollapsed}
           className={`w-full flex items-center justify-between px-2 py-1.5 rounded-lg transition cursor-pointer bg-transparent border-0 mb-1 ${hoverBg}`}
-          title={isMenuSectionCollapsed ? 'メニューを展開' : 'メニューを畳む'}
+          title={isMenuSectionCollapsed ? t('nav.expandMenu') : t('nav.collapseMenu')}
         >
           <span className="flex items-center gap-2">
-            <span className={`${textMutedTheme} text-[11px] font-black uppercase tracking-wide`}>メニュー</span>
+            <span className={`${textMutedTheme} text-[11px] font-black uppercase tracking-wide`}>{t('nav.menu')}</span>
             {isMenuSectionCollapsed && renderUnreadBadge(unreadTalksHub)}
           </span>
           <Icon
@@ -324,8 +327,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span className="flex items-center gap-2.5 min-w-0 truncate">
                 <Icon name="MessageSquare" className="shrink-0" />
                 <span className="truncate">
-                  つながる
-                  {!isOfficialAccount && <span className="ml-1 text-[9.5px] font-bold opacity-65">（DM・個室・公開・スレ）</span>}
+                  {t('nav.connect')}
+                  {!isOfficialAccount && (
+                    <span className="ml-1 text-[9.5px] font-bold opacity-65">{t('nav.connectHint')}</span>
+                  )}
                 </span>
               </span>
               {renderUnreadBadge(unreadTalksHub)}
@@ -351,7 +356,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     isActive ? activeBg + ' text-purple-600 dark:text-white' : linkTextTheme + ' ' + hoverBg
                   }`}
                 >
-                  <Icon name={m.n} /> {m.l}
+                  <Icon name={m.n} /> {t(m.labelKey)}
                 </button>
               );
             })}
@@ -364,7 +369,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 }}
                 className="w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black text-white bg-blue-500 hover:bg-blue-600 shadow-sm mt-2"
               >
-                <Icon name="Send" /> フォロワーに一斉DM
+                <Icon name="Send" /> {t('nav.broadcastDm')}
               </button>
             )}
           </div>
@@ -380,10 +385,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }}
             aria-expanded={!isPrivateSectionCollapsed}
             className={`w-full flex items-center justify-between px-2 py-1.5 rounded-lg transition cursor-pointer bg-transparent border-0 mb-1 ${hoverBg}`}
-            title={isPrivateSectionCollapsed ? 'その他を展開' : 'その他を畳む'}
+            title={isPrivateSectionCollapsed ? t('nav.expandSection') : t('nav.collapseSection')}
           >
             <span className="flex items-center gap-2">
-              <span className={`${textMutedTheme} text-[11px] font-black uppercase tracking-wide`}>その他・ツール</span>
+              <span className={`${textMutedTheme} text-[11px] font-black uppercase tracking-wide`}>
+                {t('nav.othersTools')}
+              </span>
             </span>
             <Icon
               name="ChevronRight"
@@ -405,7 +412,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 }}
                 className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${linkTextTheme} ${hoverBg}`}
               >
-                <Icon name="QrCode" /> QRで友達追加
+                <Icon name="QrCode" /> {t('nav.qrFriends')}
               </button>
 
               <button
@@ -416,7 +423,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className={`w-full p-3 rounded-xl flex items-center justify-between gap-3 transition text-left text-xs font-black ${linkTextTheme} ${hoverBg}`}
               >
                 <span className="flex items-center gap-2.5 truncate">
-                  <Icon name="Trophy" className="text-amber-500" /> お題・ミッション
+                  <Icon name="Trophy" className="text-amber-500" /> {t('nav.missions')}
                 </span>
                 {missionBadgeCount > 0 && (
                   <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black tabular-nums">
@@ -439,7 +446,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 }`}
               >
                 <span className="flex items-center gap-2.5 truncate">
-                  <Icon name="Bookmark" /> ブックマーク
+                  <Icon name="Bookmark" /> {t('nav.bookmarks')}
                 </span>
                 {bookmarksCount > 0 && (
                   <span className="px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[10px] font-black tabular-nums">
@@ -455,7 +462,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 }}
                 className={`w-full p-3 rounded-xl flex gap-3 transition text-left text-xs font-black ${linkTextTheme} ${hoverBg}`}
               >
-                <Icon name="Share2" /> アプリをシェア
+                <Icon name="Share2" /> {t('nav.shareApp')}
               </button>
 
               {isAdmin && (
@@ -468,7 +475,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     room === 'admin_settings' ? activeBg : linkTextTheme + ' ' + hoverBg
                   }`}
                 >
-                  <Icon name="Shield" /> 管理者設定
+                  <Icon name="Shield" /> {t('nav.adminSettings')}
                 </button>
               )}
             </div>
@@ -485,7 +492,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             } shadow-sm cursor-pointer`}
           >
             <Icon name={theme === 'dark' ? 'Sun' : 'Moon'} size={13} />
-            {theme === 'dark' ? 'ライト' : 'ダーク'}
+            {theme === 'dark' ? t('nav.light') : t('nav.dark')}
           </button>
           <button
             onClick={toggleLowDataMode}
@@ -494,10 +501,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-500 dark:text-emerald-300'
                 : `${hoverBg} ${borderOutline} ${isDark ? 'text-white' : 'text-slate-800'}`
             }`}
-            title="通信制限時に画像を遅延読込・通信量を削減します"
+            title={t('nav.lowDataTitle')}
           >
             <Icon name="Zap" size={13} />
-            {lowDataMode ? '軽量ON' : '軽量OFF'}
+            {lowDataMode ? t('nav.lowDataOn') : t('nav.lowDataOff')}
           </button>
         </div>
         {activeCustomTheme && (
@@ -509,14 +516,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className="w-full p-2 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 rounded-xl text-[10px] font-black transition flex items-center justify-center gap-1 mb-1"
           >
             <Icon name="Palette" size={12} />
-            着せ替え解除
+            {t('nav.removeCustomTheme')}
           </button>
         )}
         <button
           onClick={() => setIsCookieModalOpen(true)}
           className="w-full p-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded-xl text-[10px] font-black transition flex items-center justify-center gap-1.5 border border-amber-500/20 cursor-pointer mb-1"
         >
-          <span className="text-xs">🍪</span> Cookie設定・状態
+          <span className="text-xs">🍪</span> {t('nav.cookieSettings')}
         </button>
         <div
           onClick={() => setProfileTarget(loginUser.id)}
@@ -538,7 +545,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               handleLogout();
             }}
             className={`p-2 transition ${isDark ? 'text-white/75 hover:text-red-500' : 'text-slate-500 hover:text-red-550'}`}
-            title="ログアウト"
+            title={t('nav.logout')}
           >
             <Icon name="LogOut" size={16} />
           </button>

@@ -1,6 +1,7 @@
 import React from 'react';
 import Icon from '../common/Icon';
 import { AppThemeStyles } from '../../lib/constants/themeStyles';
+import { useI18n } from '../../lib/i18n/useI18n';
 
 export interface MobileBottomNavProps {
   room: string;
@@ -29,6 +30,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   styles,
   getCustomInlineStyle,
 }) => {
+  const { t } = useI18n();
   const isMobileTalksActive =
     room === 'messages' || room === 'public_rooms' || room === 'private_rooms' || room === 'thread_rooms';
 
@@ -40,7 +42,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
           onClick={() => setIsTweetFormOpen(true)}
           className="md:hidden fixed right-4 bottom-[calc(4.25rem+env(safe-area-inset-bottom,0px))] z-40 w-12 h-12 rounded-full bg-[#7c3aed] text-white flex items-center justify-center shadow-lg shadow-purple-500/30 active:scale-95 transition border-0 cursor-pointer"
           style={getCustomInlineStyle('primary')}
-          aria-label="投稿を作成"
+          aria-label={t('nav.createPost')}
         >
           <Icon name="Plus" size={24} />
         </button>
@@ -66,7 +68,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               }`}
             >
               <Icon name="Sparkles" size={20} />
-              <span className="text-[10px] leading-tight">見つける</span>
+              <span className="text-[10px] leading-tight">{t('nav.discover')}</span>
             </button>
 
             <button
@@ -89,7 +91,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                   </span>
                 )}
               </div>
-              <span className="text-[10px] leading-tight">つながる</span>
+              <span className="text-[10px] leading-tight">{t('nav.connect')}</span>
             </button>
 
             <button
@@ -105,7 +107,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               }`}
             >
               <Icon name="BookOpen" size={20} />
-              <span className="text-[10px] leading-tight">発信する</span>
+              <span className="text-[10px] leading-tight">{t('nav.publish')}</span>
             </button>
 
             <button
@@ -121,17 +123,17 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               }`}
             >
               <Icon name="Settings" size={20} />
-              <span className="text-[10px] leading-tight">設定</span>
+              <span className="text-[10px] leading-tight">{t('nav.settings')}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setIsMobileSidebarOpen(true)}
               className="flex flex-col items-center justify-center gap-0.5 h-full bg-transparent border-0 cursor-pointer text-slate-500 dark:text-slate-400 font-medium"
-              aria-label="メニューを開く"
+              aria-label={t('nav.openMenu')}
             >
               <Icon name="Menu" size={20} />
-              <span className="text-[10px] leading-tight">メニュー</span>
+              <span className="text-[10px] leading-tight">{t('nav.menu')}</span>
             </button>
           </div>
         </nav>

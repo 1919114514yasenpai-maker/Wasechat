@@ -3,6 +3,7 @@ import Icon from '../common/Icon';
 import {
   TimelineLockBadge,
   TIMELINE_VISIBILITY_OPTIONS,
+  getTimelineVisibilityMeta,
   getUserTimelineVisibility,
   type TimelineVisibility,
 } from '../../lib/social/timelinePrivacyHelpers';
@@ -30,6 +31,9 @@ import {
 } from '../../lib/security/sessionManager';
 import { confirmDialog } from '../../lib/ui/appDialog';
 import SafetyFaqSection from './SafetyFaqSection';
+import { LanguageSelector } from '../common/LanguageSelector';
+import { useI18n } from '../../lib/i18n/useI18n';
+import type { TranslationKey } from '../../lib/i18n';
 
 const GoogleIcon = ({ size = 18 }: { size?: number }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" className="shrink-0">
@@ -203,6 +207,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   onRevokeSession,
   onRevokeAllOtherSessions,
 }) => {
+  const { t, locale } = useI18n();
   const blockedIds = React.useMemo(() => getBlockedUserIds(blockedUsersMap), [blockedUsersMap]);
   const [activeSettingsTab, setActiveSettingsTab] = React.useState<'general' | 'notifications' | 'faq'>(initialTab);
   const currentAppVersion = getAppVersionLabel();
@@ -239,7 +244,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   const cardInner = (
     <>
         <div className={`flex justify-between items-center border-b pb-3 mb-4 shrink-0 ${styles.borderMain}`}>
-          <h3 className="font-extrabold text-base sm:text-lg flex items-center gap-2"><Icon name="Settings" /> アプリ設定</h3>
+          <h3 className="font-extrabold text-base sm:text-lg flex items-center gap-2"><Icon name="Settings" /> {t('settings.modalTitle')}</h3>
           {!isPageMode && (
             <button onClick={onClose} className="text-slate-400 hover:text-red-500 bg-transparent border-0 cursor-pointer"><Icon name="X" /></button>
           )}
@@ -255,7 +260,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                 : 'bg-transparent text-slate-500 dark:text-slate-300 hover:text-purple-500'
             }`}
           >
-            <Icon name="Settings" size={14} /> <span className="truncate">基本・セキュリティ</span>
+            <Icon name="Settings" size={14} /> <span className="truncate">{t('settings.tabGeneral')}</span>
           </button>
           {notificationTestSection && (
             <button
@@ -267,7 +272,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                   : 'bg-transparent text-slate-500 dark:text-slate-300 hover:text-purple-500'
               }`}
             >
-              <Icon name="BellRing" size={14} /> <span className="truncate">通知テスト・連携</span>
+              <Icon name="BellRing" size={14} /> <span className="truncate">{t('settings.tabNotifications')}</span>
             </button>
           )}
           <button
@@ -279,7 +284,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                 : 'bg-transparent text-slate-500 dark:text-slate-300 hover:text-emerald-500'
             }`}
           >
-            <Icon name="HelpCircle" size={14} /> <span className="truncate">安全機能・FAQ</span>
+            <Icon name="HelpCircle" size={14} /> <span className="truncate">{t('settings.tabFaq')}</span>
           </button>
         </div>
 
@@ -302,30 +307,32 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
             />
           ) : (
             <>
+          <LanguageSelector variant="settings" theme={theme} />
+
           <div className="p-4 bg-purple-500/10 border border-purple-500/20 rounded-2xl flex flex-col items-center text-center space-y-2">
             <div className="w-12 h-12 bg-purple-600 rounded-full flex items-center justify-center text-white mb-1">
               <Icon name="Share2" size={24} />
             </div>
-            <h4 className="font-black text-sm text-purple-600 dark:text-purple-400">アプリをみんなにシェアしよう！</h4>
+            <h4 className="font-black text-sm text-purple-600 dark:text-purple-400">{t('settings.shareHeading')}</h4>
             <button onClick={handleShareApp} className="px-6 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-full text-xs font-black shadow-lg cursor-pointer border-0 flex items-center gap-1.5 transition">
-              <Icon name="Share" size={14} /> シェアしてボーナスをGET
+              <Icon name="Share" size={14} /> {t('settings.shareButton')}
             </button>
           </div>
 
           <div className="space-y-2">
             <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
               <span className="flex items-center gap-2 mb-3 text-blue-500">
-                <Icon name="Bell" size={16} /> 通知（ポップアップ）表示時間
+                <Icon name="Bell" size={16} /> {t('settings.notifDurationLabel')}
               </span>
               <select
                 value={notificationDuration}
                 onChange={(e) => onChangeNotificationDuration(parseInt(e.target.value, 10))}
                 className={`w-full p-2.5 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-blue-500 appearance-none`}
               >
-                <option value={1500}>1.5秒 (短い)</option>
-                <option value={3000}>3秒 (標準)</option>
-                <option value={5000}>5秒 (長い)</option>
-                <option value={10000}>10秒 (とても長い)</option>
+                <option value={1500}>{t('settings.durShort')}</option>
+                <option value={3000}>{t('settings.durNormal')}</option>
+                <option value={5000}>{t('settings.durLong')}</option>
+                <option value={10000}>{t('settings.durVeryLong')}</option>
               </select>
             </div>
 
@@ -333,7 +340,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
               <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
                 <div className="flex items-center justify-between gap-2 mb-3">
                   <span className="flex items-center gap-2 text-amber-500">
-                    <Icon name="Lock" size={16} /> 鍵垢・タイムライン公開範囲
+                    <Icon name="Lock" size={16} /> {t('settings.timelineVisibilityLabel')}
                   </span>
                   <TimelineLockBadge visibility={getUserTimelineVisibility(activeUserAuthRecord)} size={11} showLabel />
                 </div>
@@ -341,6 +348,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                   {TIMELINE_VISIBILITY_OPTIONS.map((opt) => {
                     const currentVis = getUserTimelineVisibility(activeUserAuthRecord);
                     const isSelected = currentVis === opt.id;
+                    const visMeta = getTimelineVisibilityMeta(opt.id);
                     return (
                       <button
                         key={opt.id}
@@ -358,7 +366,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                         <div className="flex items-center gap-2 min-w-0">
                           <Icon name={opt.icon} size={14} />
                           <div className="min-w-0">
-                            <div className="text-xs font-black truncate">{opt.label}</div>
+                            <div className="text-xs font-black truncate">{visMeta.label}</div>
                           </div>
                         </div>
                         {isSelected && <Icon name="Check" size={14} />}
@@ -374,10 +382,10 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <span className="flex items-center gap-2 text-cyan-500">
-                      <Icon name="EyeOff" size={16} /> 最終アクティブ時刻を記録しない
+                      <Icon name="EyeOff" size={16} /> {t('settings.hideLastActiveLabel')}
                     </span>
                     <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                      ONにすると、オンライン状況（lastActive）の送信を停止し、既存の記録も消去してメタデータを最小化します。
+                      {t('settings.hideLastActiveDesc')}
                     </p>
                   </div>
                   <button
@@ -404,23 +412,23 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
               <div className={`w-full p-4 rounded-2xl flex flex-col gap-3 text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="flex items-center gap-2 text-indigo-500">
-                    <Icon name="ShieldCheck" size={16} /> アクティブセッション管理
+                    <Icon name="ShieldCheck" size={16} /> {t('session.title')}
                   </span>
                   <span className="text-[11px] font-bold text-slate-400 tabular-nums">
-                    {sessionsLoading ? '同期中...' : `${activeSessions.length}台`}
+                    {sessionsLoading ? t('session.syncing') : t('session.deviceCount', { count: activeSessions.length })}
                   </span>
                 </div>
                 <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 leading-relaxed">
-                  このアカウントにログイン中の端末・ブラウザをリアルタイムで表示します。不審なセッションや使い終わった端末をここから切断すると、対象端末は即座にログアウトされます。
+                  {t('session.description')}
                 </p>
 
                 {sessionsLoading && activeSessions.length === 0 ? (
                   <div className="text-[11px] font-bold text-slate-400 py-3 text-center">
-                    セッション情報をリアルタイム取得中...
+                    {t('session.loadingRealtime')}
                   </div>
                 ) : activeSessions.length === 0 ? (
                   <div className="text-[11px] font-bold text-slate-400 py-3 text-center">
-                    現在表示できるセッションがありません
+                    {t('session.empty')}
                   </div>
                 ) : (
                   <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
@@ -459,13 +467,16 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                                 <span className="truncate">{sess.deviceLabel}</span>
                                 {isCurrent && (
                                   <span className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 shrink-0">
-                                    · この端末
+                                    {t('session.thisDevice')}
                                   </span>
                                 )}
                               </div>
                               <div className="text-[10px] font-semibold text-slate-400 truncate mt-0.5 tabular-nums">
                                 {channelLabel}
-                                {sess.appVersion ? ` (${sess.appVersion})` : ''} · 最終同期: {formatSessionRelativeTime(sess.lastActiveAt || sess.createdAt)}
+                                {sess.appVersion ? ` (${sess.appVersion})` : ''} ·{' '}
+                                {t('session.lastSynced', {
+                                  time: formatSessionRelativeTime(sess.lastActiveAt || sess.createdAt),
+                                })}
                               </div>
                             </div>
                           </div>
@@ -476,10 +487,10 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                               disabled={isRevokingThis || isRevokingAllOthers}
                               onClick={async () => {
                                 const ok = await confirmDialog({
-                                  title: 'セッションを切断',
-                                  message: `「${sess.deviceLabel}」のセッションを切断してログアウトさせますか？`,
-                                  confirmLabel: '切断する',
-                                  cancelLabel: 'キャンセル',
+                                  title: t('session.revokeTitle'),
+                                  message: t('session.revokeConfirm', { device: sess.deviceLabel }),
+                                  confirmLabel: t('session.revokeAction'),
+                                  cancelLabel: t('common.cancel'),
                                   danger: true,
                                 });
                                 if (ok) {
@@ -489,7 +500,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                               className="min-h-[36px] px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500 text-rose-600 dark:text-rose-300 hover:text-white text-[11px] font-black border-0 cursor-pointer shrink-0 flex items-center gap-1 transition disabled:opacity-40"
                             >
                               <Icon name="LogOut" size={13} />
-                              <span>{isRevokingThis ? '切断中' : '切断'}</span>
+                              <span>{isRevokingThis ? t('session.revokingBtn') : t('session.revokeBtn')}</span>
                             </button>
                           )}
                         </div>
@@ -504,10 +515,10 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                     disabled={isRevokingAllOthers || Boolean(revokingSessionId)}
                     onClick={async () => {
                       const ok = await confirmDialog({
-                        title: '他のセッションを一括切断',
-                        message: `現在使用中のこの端末を除く ${otherSessionsCount} 件のセッションをすべて切断・ログアウトしますか？`,
-                        confirmLabel: 'すべて切断する',
-                        cancelLabel: 'キャンセル',
+                        title: t('session.revokeAllTitle'),
+                        message: t('session.revokeAllConfirm', { count: otherSessionsCount }),
+                        confirmLabel: t('session.revokeAllAction'),
+                        cancelLabel: t('common.cancel'),
                         danger: true,
                       });
                       if (ok) {
@@ -519,8 +530,8 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                     <Icon name="LogOut" size={14} />
                     <span>
                       {isRevokingAllOthers
-                        ? '切断処理中...'
-                        : `他のすべてのセッションを切断 (${otherSessionsCount}件)`}
+                        ? t('session.revokingAll')
+                        : t('session.revokeAllButton', { count: otherSessionsCount })}
                     </span>
                   </button>
                 )}
@@ -530,28 +541,28 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
             <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
               <div className="flex items-center justify-between gap-2 mb-2">
                 <span className="flex items-center gap-2 text-emerald-500">
-                  <Icon name="Mail" size={16} /> メールアドレス・アカウント連携
+                  <Icon name="Mail" size={16} /> {t('settings.accountLinkLabel')}
                 </span>
                 <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${needsSessionSync ? 'bg-amber-500/20 text-amber-500' : 'bg-emerald-500/20 text-emerald-500'}`}>
-                  {needsSessionSync ? '⚠️ 端末未連携' : '✅ 権限有効'}
+                  {needsSessionSync ? t('settings.sessionPending') : t('settings.sessionValid')}
                 </span>
               </div>
 
               <div className="text-[11px] font-bold space-y-1.5 mb-3 text-slate-500 dark:text-slate-300">
                 <div className="flex items-center justify-between gap-2">
-                  <span>登録メール:</span>
+                  <span>{t('settings.registeredEmail')}</span>
                   <span className="font-mono text-slate-700 dark:text-slate-100 truncate max-w-[200px]">
-                    {registeredEmail || '未登録'}
+                    {registeredEmail || t('settings.noneRegistered')}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span>現在の認証状態:</span>
+                  <span>{t('settings.authState')}</span>
                   <span className="text-[10px] font-mono">
                     {currentUser?.providerData?.some((p: any) => p.providerId === 'google.com')
-                      ? 'Google連携中'
+                      ? t('settings.authGoogle')
                       : hasEmailProvider
-                        ? (currentUser?.emailVerified ? 'メール認証済み' : 'メール連携中（未確認）')
-                        : 'パスキー / 匿名セッション'}
+                        ? (currentUser?.emailVerified ? t('settings.authEmailVerified') : t('settings.authEmailUnverified'))
+                        : t('settings.authPasskeyAnon')}
                   </span>
                 </div>
               </div>
@@ -573,14 +584,14 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                   type="email"
                   value={settingsEmailInput}
                   onChange={(e) => setSettingsEmailInput(e.target.value)}
-                  placeholder="追加・連携するメールアドレス (name@example.com)"
+                  placeholder={t('settings.emailPlaceholder')}
                   className={`w-full p-2.5 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-emerald-500`}
                 />
                 <input
                   type="password"
                   value={settingsEmailPassInput}
                   onChange={(e) => setSettingsEmailPassInput(e.target.value)}
-                  placeholder="パスワード（新規設定または既存の6文字以上）"
+                  placeholder={t('settings.passPlaceholder')}
                   className={`w-full p-2.5 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-emerald-500`}
                 />
                 <button
@@ -589,7 +600,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                   disabled={isPending || !settingsEmailInput.trim() || settingsEmailPassInput.length < 6}
                   className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white rounded-xl text-xs font-black cursor-pointer border-0 transition"
                 >
-                  {isPending ? "連携処理中..." : (hasEmailProvider ? "メールアドレスを再連携・更新する" : "メールアドレスを追加・連携する")}
+                  {isPending ? t('settings.linking') : (hasEmailProvider ? t('settings.updateEmail') : t('settings.linkEmail'))}
                 </button>
 
                 <button
@@ -599,7 +610,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                   className="w-full py-2.5 bg-white hover:bg-slate-50 text-slate-800 dark:bg-slate-900 dark:hover:bg-slate-700 dark:text-white rounded-xl text-xs font-black border border-slate-200 dark:border-slate-700 flex items-center justify-center gap-2 cursor-pointer transition"
                 >
                   <GoogleIcon size={15} />
-                  {isPending ? "連携処理中..." : "Googleアカウントと連携 / 再認証する"}
+                  {isPending ? t('settings.linking') : t('settings.linkGoogleBtn')}
                 </button>
 
                 {currentUser && currentUser.email && !currentUser.emailVerified && (
@@ -608,7 +619,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                     onClick={onSendVerifyEmail}
                     className="w-full py-1.5 text-[11px] font-bold text-indigo-500 hover:underline bg-transparent border-0 cursor-pointer"
                   >
-                    確認メールを再送する ({currentUser.email})
+                    {t('settings.resendVerify', { email: currentUser.email })}
                   </button>
                 )}
               </div>
@@ -616,11 +627,11 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
 
             <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
               <span className="flex items-center gap-2 mb-3 text-rose-500">
-                <Icon name="Key" size={16} /> パスワード復元（秘密の質問）設定
+                <Icon name="Key" size={16} /> {t('settings.secretQTitle')}
               </span>
               {savedSecretQuestionLabel && (
                 <div className="mb-3 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-bold text-emerald-600 dark:text-emerald-300">
-                  設定済みの質問: 「{savedSecretQuestionLabel}」
+                  {t('settings.secretQSaved', { question: savedSecretQuestionLabel })}
                 </div>
               )}
               <div className="space-y-2">
@@ -629,7 +640,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                   maxLength={150}
                   value={settingsSecretQuestion}
                   onChange={(e) => setSettingsSecretQuestion(e.target.value)}
-                  placeholder="秘密の質問（例：好きな食べ物や思い出の場所は？）"
+                  placeholder={t('settings.secretQPlaceholder')}
                   className={`w-full p-2.5 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-purple-500`}
                 />
                 <div className="relative flex items-center">
@@ -638,14 +649,14 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                     autoComplete="off"
                     value={settingsSecretAnswer}
                     onChange={(e) => setSettingsSecretAnswer(e.target.value)}
-                    placeholder="秘密の回答（文字を見ながら入力できます）"
+                    placeholder={t('settings.secretAPlaceholder')}
                     className={`w-full p-2.5 pr-9 text-xs font-bold rounded-xl ${styles.bgInput} outline-none border focus:border-purple-500`}
                   />
                   <button
                     type="button"
                     onClick={() => setShowSettingsSecretAnswer((v) => !v)}
                     className="absolute right-2.5 text-slate-400 hover:text-purple-500 bg-transparent border-0 cursor-pointer p-1"
-                    title={showSettingsSecretAnswer ? "回答を隠す" : "回答を表示する"}
+                    title={showSettingsSecretAnswer ? t('settings.hideAnswer') : t('settings.showAnswer')}
                   >
                     <Icon name={showSettingsSecretAnswer ? "EyeOff" : "Eye"} size={14} />
                   </button>
@@ -656,14 +667,14 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                   disabled={isPending || !settingsSecretQuestion.trim() || !settingsSecretAnswer.trim()}
                   className="w-full py-2 bg-rose-500 hover:bg-rose-600 disabled:opacity-50 text-white rounded-xl text-xs font-bold cursor-pointer border-0 mt-1"
                 >
-                  {isPending ? "保存中..." : "設定を保存する"}
+                  {isPending ? t('common.saving') : t('settings.saveSettings')}
                 </button>
               </div>
             </div>
 
             <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
               <span className="flex items-center gap-2 mb-2 text-indigo-500">
-                <Icon name="Key" size={16} /> パスキー（Cloudflare FIDO2 + ML-DSA-65 耐量子）
+                <Icon name="Key" size={16} /> {t('settings.passkeyTitle')}
               </span>
               <div className="flex flex-wrap gap-1.5 mb-3 text-[9px] font-mono">
                 <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">ML-DSA-65</span>
@@ -673,27 +684,27 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
 
               {savedPasskeys.length > 0 && (
                 <div className="mb-3 space-y-2">
-                  <span className="text-[10px] font-black text-slate-400 uppercase">登録済みのパスキー</span>
+                  <span className="text-[10px] font-black text-slate-400 uppercase">{t('settings.registeredPasskeys')}</span>
                   {savedPasskeys.map((pk) => (
                     <div key={pk.id} className="flex items-center justify-between p-2.5 rounded-xl bg-purple-500/10 border border-purple-500/20 text-xs">
                       <div className="flex items-center gap-2 truncate">
                         <span className="p-1 bg-purple-600 text-white rounded-lg"><Icon name="Key" size={12} /></span>
                         <div className="truncate">
                           <div className="font-extrabold truncate flex items-center gap-1.5">
-                            <span className="truncate">{pk.label || "端末パスキー"}</span>
+                            <span className="truncate">{pk.label || t('settings.devicePasskey')}</span>
                             {pk.pqPublicKey && hasLocalPqPasskeyIdentity(pk.id) && (
                               <span className="text-[8px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-500 shrink-0">ML-DSA-65</span>
                             )}
                           </div>
                           <div className="text-[9px] text-slate-400 font-mono truncate">
-                            {new Date(pk.createdAt).toLocaleString('ja-JP')}{pk.issuer ? ` ・ ${pk.issuer}` : ''}
+                            {new Date(pk.createdAt).toLocaleString(locale)}{pk.issuer ? ` ・ ${pk.issuer}` : ''}
                           </div>
                         </div>
                       </div>
                       <button
                         onClick={() => handleDeletePasskey(pk.id)}
                         className="p-1 text-slate-400 hover:text-rose-500 bg-transparent border-0 cursor-pointer"
-                        title="削除"
+                        title={t('common.delete')}
                       >
                         <Icon name="Trash2" size={14} />
                       </button>
@@ -703,12 +714,12 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
               )}
 
               <div className="mb-3">
-                <span className="text-[10px] font-black text-slate-400 uppercase block mb-1.5">パスキーの保存先方式</span>
+                <span className="text-[10px] font-black text-slate-400 uppercase block mb-1.5">{t('settings.storageMethod')}</span>
                 <div className="grid grid-cols-3 gap-1.5">
                   {([
-                    { id: 'all' as PasskeyAttachmentMode, label: '保存先を選ぶ', desc: '推奨・標準' },
-                    { id: 'cross-platform' as PasskeyAttachmentMode, label: 'スマホ/外部キー', desc: 'Chrome非保存' },
-                    { id: 'platform' as PasskeyAttachmentMode, label: 'この端末のみ', desc: '生体/端末PW' }
+                    { id: 'all' as PasskeyAttachmentMode, label: t('settings.storageAll'), desc: t('settings.storageAllDesc') },
+                    { id: 'cross-platform' as PasskeyAttachmentMode, label: t('settings.storageCross'), desc: t('settings.storageCrossDesc') },
+                    { id: 'platform' as PasskeyAttachmentMode, label: t('settings.storagePlatform'), desc: t('settings.storagePlatformDesc') }
                   ]).map((opt) => {
                     const active = passkeyAttachmentMode === opt.id;
                     return (
@@ -738,16 +749,16 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                 className="w-full py-2.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white rounded-xl text-xs font-black shadow-md flex items-center justify-center gap-2 cursor-pointer transition border-0"
               >
                 <Icon name="Key" size={14} />
-                {isPending ? "認証器を待機中..." : "新しいパスキーを発行・登録する"}
+                {isPending ? t('settings.waitingAuthenticator') : t('settings.issuePasskey')}
               </button>
             </div>
 
             <div className={`w-full p-4 rounded-2xl flex flex-col justify-between text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
               <span className="flex items-center gap-2 mb-2 text-purple-500">
-                <Icon name="Palette" size={16} /> 着せ替え（所有済み）
+                <Icon name="Palette" size={16} /> {t('settings.themesOwned')}
               </span>
               <div className="flex flex-wrap gap-2 mt-1">
-                {availableThemes.filter((t) => loginUser?.unlockedThemes?.[t.id]).map((themeItem: any) => {
+                {availableThemes.filter((tItem) => loginUser?.unlockedThemes?.[tItem.id]).map((themeItem: any) => {
                   const isApplied = activeCustomTheme?.id === themeItem.id;
                   return (
                     <button
@@ -761,32 +772,32 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                   );
                 })}
                 {Object.keys(loginUser?.unlockedThemes || {}).length === 0 && (
-                  <span className="text-xs text-slate-400 font-bold">所有している着せ替えはありません。</span>
+                  <span className="text-xs text-slate-400 font-bold">{t('settings.noThemesOwned')}</span>
                 )}
               </div>
             </div>
 
             <button onClick={toggleTheme} className={`w-full p-3.5 rounded-2xl flex justify-between items-center text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200'} cursor-pointer`}>
               <span className="flex items-center gap-2">
-                <Icon name={theme === "dark" ? "Sun" : "Moon"} size={16} /> 外観テーマの変更
+                <Icon name={theme === "dark" ? "Sun" : "Moon"} size={16} /> {t('settings.themeChange')}
               </span>
-              <span className="text-xs text-slate-400">{theme === 'dark' ? 'ダークモード' : 'ライトモード'}</span>
+              <span className="text-xs text-slate-400">{theme === 'dark' ? t('settings.darkMode') : t('settings.lightMode')}</span>
             </button>
 
             <button onClick={toggleLowDataMode} className={`w-full p-3.5 rounded-2xl flex justify-between items-center text-sm font-black border transition ${lowDataMode ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-300' : theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200'} cursor-pointer`}>
               <span className="flex items-center gap-2">
-                <Icon name="Zap" size={16} /> 軽量・通信節約モード
+                <Icon name="Zap" size={16} /> {t('settings.lowDataLabel')}
               </span>
-              <span className={`text-xs font-black ${lowDataMode ? 'text-emerald-500' : 'text-slate-400'}`}>{lowDataMode ? 'ON（通信量削減中）' : 'OFF'}</span>
+              <span className={`text-xs font-black ${lowDataMode ? 'text-emerald-500' : 'text-slate-400'}`}>{lowDataMode ? t('settings.lowDataActive') : 'OFF'}</span>
             </button>
 
             <div className={`w-full p-3.5 rounded-2xl border space-y-2.5 ${theme === 'dark' ? 'bg-emerald-950/20 border-emerald-800/40' : 'bg-emerald-50/70 border-emerald-200'}`}>
               <div className="flex items-center justify-between gap-2">
                 <span className="flex items-center gap-2 text-sm font-black text-emerald-700 dark:text-emerald-300">
-                  <Icon name="ShieldCheck" size={16} /> E2EE秘密鍵・ゼロ知識保護管理
+                  <Icon name="ShieldCheck" size={16} /> {t('settings.e2eeTitle')}
                 </span>
                 <span className="text-[10px] font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                  {myE2eeKeyPair?.pubB64 ? `ID:${myE2eeKeyPair.pubB64.slice(0, 8)}` : '未生成'}
+                  {myE2eeKeyPair?.pubB64 ? `ID:${myE2eeKeyPair.pubB64.slice(0, 8)}` : t('settings.notGenerated')}
                 </span>
               </div>
 
@@ -800,18 +811,18 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                       : (theme === 'dark' ? 'bg-slate-900/60 border-slate-700 text-slate-300' : 'bg-white border-slate-200 text-slate-600')
               }`}>
                 {e2eeAutoSyncStatus === 'local_only'
-                  ? '🛡️ 端末内のみ保管（完全ゼロ知識）：秘密鍵はこの端末内のみに保存されており、クラウドには送信されません。アプリのソースコードを読まれても解読不可能です。'
+                  ? t('settings.e2eeLocalOnly')
                   : e2eeAutoSyncStatus === 'zero_knowledge_synced'
-                    ? '☁️ ゼロ知識バックアップ済み：あなた専用のパスフレーズ（PBKDF2 21万回＋AES-256-GCM）で暗号化されています。パスフレーズはアプリ内にもサーバーにも保存されません。'
+                    ? t('settings.e2eeZeroKnowledge')
                     : e2eeAutoSyncStatus === 'legacy_auto_detected'
-                      ? '⚠️ 旧方式の自動同期鍵がクラウドに残っています：コード解析による復号リスクを完全に防ぐため、下のボタンでクラウドの旧鍵を削除するか独自パスフレーズで再暗号化してください。'
+                      ? t('settings.e2eeLegacy')
                       : e2eeAutoSyncStatus === 'syncing'
-                        ? '⏳ クラウド上の鍵状態を確認しています...'
+                        ? t('settings.e2eeSyncing')
                         : e2eeAutoSyncStatus === 'rules_pending'
-                          ? '⚠️ Firestoreのセキュリティルール反映待ちです（秘密鍵はこの端末内のみで安全に利用されています）'
+                          ? t('settings.e2eeRulesPending')
                           : e2eeAutoSyncStatus === 'needs_passphrase'
-                            ? '🔑 別端末のゼロ知識バックアップがクラウドにあります。ご自身で設定したパスフレーズを入力して復元してください。'
-                            : '🛡️ 秘密鍵はこの端末内のみで生成・管理されます。他端末と共有したい場合のみ独自パスフレーズでゼロ知識バックアップできます。'}
+                            ? t('settings.e2eeNeedsPass')
+                            : t('settings.e2eeDefault')}
               </div>
 
               {e2eeAutoSyncStatus === 'legacy_auto_detected' && e2eeCloudVault && (
@@ -822,7 +833,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                   className="w-full py-2 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-xs font-black border-0 cursor-pointer transition flex items-center justify-center gap-1.5"
                 >
                   <Icon name="Trash2" size={14} />
-                  {e2eeVaultBusy ? '削除中...' : '今すぐクラウドの旧鍵を削除（端末内のみ保管）'}
+                  {e2eeVaultBusy ? t('banner.deleting') : t('settings.deleteOldKeyNow')}
                 </button>
               )}
 
@@ -833,7 +844,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                 className={`w-full py-1.5 px-3 rounded-xl text-[11px] font-black border cursor-pointer transition flex items-center justify-center gap-1.5 ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-emerald-300 hover:bg-slate-700' : 'bg-white border-emerald-200 text-emerald-700 hover:bg-emerald-50'}`}
               >
                 <Icon name="RefreshCw" size={13} />
-                {e2eeVaultBusy ? '確認中...' : 'クラウドの鍵状態を再確認する'}
+                {e2eeVaultBusy ? t('settings.checking') : t('settings.recheckCloudKey')}
               </button>
 
               <details
@@ -841,7 +852,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                 open={e2eeAutoSyncStatus === 'needs_passphrase' || e2eeAutoSyncStatus === 'legacy_auto_detected'}
               >
                 <summary className="text-[11px] font-bold text-slate-500 dark:text-slate-400 cursor-pointer select-none">
-                  機種変更・複数端末の引き継ぎ設定（独自パスフレーズ / 手動コード）
+                  {t('settings.migrationSummary')}
                 </summary>
                 <div className="mt-2.5 space-y-2.5">
                   <form
@@ -867,7 +878,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                     />
                     <div className="flex items-center justify-between gap-2">
                       <label className="text-[10.5px] font-extrabold text-slate-600 dark:text-slate-300">
-                        あなた専用の復元パスフレーズ（8文字以上）
+                        {t('settings.passphraseLabel')}
                       </label>
                       <button
                         type="button"
@@ -875,15 +886,15 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                           const gen = generateRecoveryPassphrase();
                           setE2eeVaultPassphrase(gen);
                           setShowE2eeVaultPass(true);
-                          handleCopyE2eeText(gen, 'ゼロ知識リカバリーパスフレーズ');
+                          handleCopyE2eeText(gen, t('settings.randomCopyLabel'));
                         }}
                         className="text-[10px] font-black text-purple-600 dark:text-purple-400 hover:underline bg-transparent border-0 p-0 cursor-pointer shrink-0"
                       >
-                        ランダム生成＆コピー
+                        {t('settings.randomCopy')}
                       </button>
                     </div>
                     <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
-                      ※ 端末のパスワードマネージャー（iCloudキーチェーン / Google等）に保存すると次回もFace ID等で自動入力できます。
+                      {t('settings.passphraseManagerHint')}
                     </p>
                     <div className="flex gap-1.5">
                       <input
@@ -892,7 +903,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                         autoComplete={e2eeAutoSyncStatus === 'needs_passphrase' ? 'current-password' : 'new-password'}
                         value={e2eeVaultPassphrase}
                         onChange={(e) => setE2eeVaultPassphrase(e.target.value)}
-                        placeholder="自分だけの合言葉・パスフレーズを入力..."
+                        placeholder={t('settings.passphrasePlaceholder')}
                         className={`flex-1 min-w-0 px-3 py-1.5 rounded-xl text-xs font-mono border outline-none ${theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'}`}
                       />
                       <button
@@ -900,7 +911,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                         onClick={() => setShowE2eeVaultPass((v) => !v)}
                         className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border cursor-pointer shrink-0 ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-200 text-slate-700'}`}
                       >
-                        {showE2eeVaultPass ? '隠す' : '表示'}
+                        {showE2eeVaultPass ? t('settings.hide') : t('settings.show')}
                       </button>
                     </div>
                     <div className="grid grid-cols-2 gap-1.5">
@@ -910,7 +921,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                         onClick={handleBackupKeyVaultToCloud}
                         className="py-1.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-[11px] font-black border-0 cursor-pointer transition"
                       >
-                        ゼロ知識パスで保存
+                        {t('settings.backupZeroKnowledge')}
                       </button>
                       <button
                         type="button"
@@ -918,7 +929,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                         onClick={handleRestoreKeyVaultFromCloud}
                         className="py-1.5 px-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 text-white text-[11px] font-black border-0 cursor-pointer transition"
                       >
-                        独自パスで復元
+                        {t('settings.restoreWithPass')}
                       </button>
                     </div>
                   </form>
@@ -930,14 +941,14 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                       className={`w-full py-1.5 px-3 rounded-xl text-[11px] font-black border cursor-pointer transition flex items-center justify-center gap-1.5 ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-emerald-300 hover:bg-slate-700' : 'bg-white border-emerald-200 text-emerald-700 hover:bg-emerald-50'}`}
                     >
                       <Icon name="Copy" size={13} />
-                      オフライン手動鍵コードをコピー
+                      {t('settings.copyManualCode')}
                     </button>
                     <div className="flex gap-1.5">
                       <input
                         type="password"
                         value={e2eeBackupImportInput}
                         onChange={(e) => setE2eeBackupImportInput(e.target.value)}
-                        placeholder="手動鍵コードを貼り付け..."
+                        placeholder={t('settings.pasteManualCode')}
                         className={`flex-1 min-w-0 px-3 py-1.5 rounded-xl text-xs border outline-none ${theme === 'dark' ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'}`}
                       />
                       <button
@@ -946,7 +957,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                         onClick={handleImportE2eeBackup}
                         className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 text-white text-xs font-black border-0 cursor-pointer shrink-0 transition"
                       >
-                        復元
+                        {t('settings.restore')}
                       </button>
                     </div>
                   </div>
@@ -959,7 +970,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                         onClick={handleDeleteKeyVaultFromCloud}
                         className="text-[10.5px] font-bold text-rose-500 hover:underline bg-transparent border-0 p-0 cursor-pointer"
                       >
-                        クラウド上のバックアップ鍵を削除
+                        {t('settings.deleteCloudBackup')}
                       </button>
                     </div>
                   )}
@@ -972,16 +983,18 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-sm font-black">
                     <Icon name="Ban" size={16} className="text-rose-500" />
-                    <span>ブロック中のユーザー管理</span>
+                    <span>{t('settings.blockedUsersTitle')}</span>
                   </div>
-                  <span className="text-[11px] font-black text-slate-400 tabular-nums">{blockedIds.length}人</span>
+                  <span className="text-[11px] font-black text-slate-400 tabular-nums">
+                    {t('settings.blockedCount', { count: blockedIds.length })}
+                  </span>
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  LINEのブロックと同様に、相手からのタイムライン投稿・DMメッセージ・メンション通知などをあなたの画面でのみ非表示にします（相手のアカウント自体は停止されません）。
+                  {t('settings.blockedDesc')}
                 </p>
                 {blockedIds.length === 0 ? (
                   <div className="text-[11px] font-bold text-slate-400 py-2 text-center">
-                    現在ブロック中のユーザーはいません
+                    {t('settings.noBlockedUsers')}
                   </div>
                 ) : (
                   <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
@@ -998,7 +1011,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                             <div className="text-xs font-black truncate">@{bUid}</div>
                             {entry?.blockedAt && (
                               <div className="text-[10px] text-slate-400 font-bold">
-                                {new Date(entry.blockedAt).toLocaleDateString('ja-JP')} にブロック
+                                {t('settings.blockedOn', { date: new Date(entry.blockedAt).toLocaleDateString(locale) })}
                               </div>
                             )}
                           </div>
@@ -1007,7 +1020,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                             onClick={() => onUnblockUser(bUid)}
                             className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-600 dark:text-emerald-300 hover:text-white text-[11px] font-black border-0 cursor-pointer shrink-0 transition"
                           >
-                            ブロック解除
+                            {t('settings.unblock')}
                           </button>
                         </div>
                       );
@@ -1019,21 +1032,21 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
 
             <button onClick={onOpenProfile} className={`w-full p-3.5 rounded-2xl flex justify-between items-center text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200'} cursor-pointer`}>
               <span className="flex items-center gap-2">
-                <Icon name="User" size={16} /> アカウントを確認・プロフィール編集
+                <Icon name="User" size={16} /> {t('settings.editProfile')}
               </span>
               <Icon name="ChevronRight" size={16} className="text-slate-400" />
             </button>
 
             <button onClick={() => setActiveSettingsTab('faq')} className={`w-full p-3.5 rounded-2xl flex justify-between items-center text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-emerald-400 hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-emerald-700 hover:bg-slate-200'} cursor-pointer`}>
               <span className="flex items-center gap-2">
-                <Icon name="HelpCircle" size={16} /> 安全機能・利用ガイドライン FAQ
+                <Icon name="HelpCircle" size={16} /> {t('settings.faqButton')}
               </span>
               <Icon name="ChevronRight" size={16} className="text-slate-400" />
             </button>
 
             <button onClick={onOpenBugReport} className={`w-full p-3.5 rounded-2xl flex justify-between items-center text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-rose-400 hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-rose-500 hover:bg-slate-200'} cursor-pointer`}>
               <span className="flex items-center gap-2">
-                <Icon name="Bug" size={16} /> バグ・不具合を報告する
+                <Icon name="Bug" size={16} /> {t('settings.bugReport')}
               </span>
               <Icon name="ChevronRight" size={16} className="text-slate-400" />
             </button>
@@ -1041,14 +1054,14 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
             <div className={`w-full p-4 rounded-2xl flex flex-col gap-3 text-sm font-black border ${theme === 'dark' ? 'bg-slate-800/70 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
               <div className="flex items-center justify-between gap-2">
                 <span className="flex items-center gap-2 text-purple-500 dark:text-purple-400">
-                  <Icon name="Info" size={16} /> アプリバージョン
+                  <Icon name="Info" size={16} /> {t('settings.appVersionTitle')}
                 </span>
                 <span className={`text-[10px] font-mono px-2.5 py-0.5 rounded-full ${onBetaEntry ? 'bg-purple-500/20 text-purple-500 dark:text-purple-300' : 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-300'}`}>
-                  {onBetaEntry ? 'Beta版' : 'LTS（標準）'}
+                  {onBetaEntry ? t('settings.betaLabel') : t('settings.ltsLabel')}
                 </span>
               </div>
               <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-300">
-                <span>現在のバージョン</span>
+                <span>{t('settings.currentVersion')}</span>
                 <span className="font-mono font-black text-slate-800 dark:text-white">
                   Wasechat {currentAppVersion}
                 </span>
@@ -1068,7 +1081,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                       : `${styles.bgInput} ${styles.borderMain} text-slate-600 dark:text-slate-300 hover:border-emerald-400 cursor-pointer`
                   }`}
                 >
-                  <span className="text-[11px]">LTS安定版</span>
+                  <span className="text-[11px]">{t('settings.ltsStable')}</span>
                   <span className="text-[9px] opacity-80">{APP_VERSION_LTS} (/)</span>
                 </button>
                 <button
@@ -1085,14 +1098,14 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                       : `${styles.bgInput} ${styles.borderMain} text-slate-600 dark:text-slate-300 hover:border-purple-400 cursor-pointer`
                   }`}
                 >
-                  <span className="text-[11px]">Beta版</span>
+                  <span className="text-[11px]">{t('settings.betaLabel')}</span>
                   <span className="text-[9px] opacity-80">{APP_VERSION_BETA} (/beta.html)</span>
                 </button>
               </div>
               <div className="pt-1 border-t border-slate-200/70 dark:border-slate-700/70 space-y-1.5">
                 <div className="flex items-center justify-between text-[10px] font-bold text-slate-500 dark:text-slate-400">
-                  <span>Beta先行機能</span>
-                  <span className="font-mono">{betaOnlyFeatures.length}件</span>
+                  <span>{t('settings.betaOnlyFeatures')}</span>
+                  <span className="font-mono">{t('settings.featureCount', { count: betaOnlyFeatures.length })}</span>
                 </div>
                 {betaOnlyFeatures.length > 0 ? (
                   <ul className="space-y-1">
@@ -1101,7 +1114,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                         key={feature.id}
                         className="flex items-center justify-between gap-2 text-[10px] font-bold text-slate-600 dark:text-slate-300"
                       >
-                        <span className="truncate">{feature.label}</span>
+                        <span className="truncate">{t(`betaFeature.${feature.id}` as TranslationKey)}</span>
                         <span className="font-mono text-[9px] px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-600 dark:text-purple-300 shrink-0">
                           {feature.sinceVersion}
                         </span>
@@ -1110,7 +1123,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                   </ul>
                 ) : (
                   <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 leading-relaxed">
-                    新機能は {APP_VERSION_BETA} のように第4桁を上げて /beta.html に先行追加され、安定後にLTSへ反映されます。
+                    {t('settings.betaChannelNote', { version: APP_VERSION_BETA })}
                   </p>
                 )}
               </div>
@@ -1123,7 +1136,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
               onClick={(e) => { e.preventDefault(); onOpenPolicyDoc('terms'); }}
               className="text-[#7c3aed] dark:text-purple-400 hover:underline hover:opacity-90 cursor-pointer"
             >
-              利用規約
+              {t('login.termsLink')}
             </a>
             <span className="text-slate-300 dark:text-slate-700">|</span>
             <a
@@ -1131,7 +1144,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
               onClick={(e) => { e.preventDefault(); onOpenPolicyDoc('privacy'); }}
               className="text-[#7c3aed] dark:text-purple-400 hover:underline hover:opacity-90 cursor-pointer"
             >
-              プライバシーポリシー
+              {t('login.privacyLink')}
             </a>
           </div>
             </>

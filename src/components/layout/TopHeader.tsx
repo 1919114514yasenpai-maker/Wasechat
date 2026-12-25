@@ -3,6 +3,7 @@ import Icon from '../common/Icon';
 import { safeStorage } from '../../lib/storage/storage';
 import { AppThemeStyles } from '../../lib/constants/themeStyles';
 import { isRoomMutedForUser, type MutedRoomsMap } from '../../lib/chat/roomHelpers';
+import { useI18n } from '../../lib/i18n/useI18n';
 
 export interface TopHeaderProps {
   styles: AppThemeStyles;
@@ -81,26 +82,27 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onStartAudioCall,
   onStartVideoCall,
 }) => {
+  const { t } = useI18n();
   const titleText =
     room === 'timeline'
       ? timelineTab === 'bookmarks'
-        ? 'ブックマーク'
-        : '見つける'
+        ? t('nav.bookmarks')
+        : t('nav.discover')
       : room === 'messages' || room === 'public_rooms' || room === 'thread_rooms' || room === 'private_rooms'
-      ? 'つながる'
+      ? t('nav.connect')
       : room === 'reels'
-      ? '見つける'
+      ? t('nav.discover')
       : room === 'blog_view'
-      ? '発信する'
+      ? t('nav.publish')
       : room === 'settings_page' || room === 'notification_test'
-      ? '設定'
+      ? t('nav.settings')
       : room === 'shop'
-      ? 'ショップ'
+      ? t('nav.shopTitle')
       : room === 'news'
-      ? '公式ニュース'
+      ? t('nav.news')
       : room === 'sticker_maker'
-      ? '自作スタンプスタジオ'
-      : resolveRoomDisplayName(room) || publicRooms[room] || threadRooms[room] || 'トークルーム';
+      ? t('nav.stickerStudio')
+      : resolveRoomDisplayName(room) || publicRooms[room] || threadRooms[room] || t('nav.talkRoom');
 
   const isMuted = isRoomMutedForUser(effectiveMutedRooms, room, muteClockTick);
 
@@ -118,8 +120,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               safeStorage.setItem('wase_sidebar_collapsed', String(next));
             }}
             className="hidden md:flex p-2 rounded-xl border border-purple-500/30 hover:bg-purple-600/10 text-purple-600 dark:text-purple-300 transition items-center justify-center font-bold shrink-0 cursor-pointer"
-            aria-label={isDesktopSidebarCollapsed ? 'メニューを展開' : 'メニューを畳む'}
-            title={isDesktopSidebarCollapsed ? 'メニューを展開' : 'メニューを畳む'}
+            aria-label={isDesktopSidebarCollapsed ? t('nav.expandMenu') : t('nav.collapseMenu')}
+            title={isDesktopSidebarCollapsed ? t('nav.expandMenu') : t('nav.collapseMenu')}
           >
             <Icon name={isDesktopSidebarCollapsed ? 'PanelLeftOpen' : 'PanelLeftClose'} size={18} />
           </button>
@@ -134,8 +136,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 setRoom('messages');
               }}
               className="p-1.5 sm:p-2 rounded-xl border border-purple-500/40 bg-purple-600/15 hover:bg-purple-600/25 text-purple-600 dark:text-purple-300 transition flex items-center justify-center font-bold shrink-0 cursor-pointer"
-              aria-label="一覧に戻る"
-              title="一覧に戻る"
+              aria-label={t('header.backToList')}
+              title={t('header.backToList')}
             >
               <Icon name="ArrowLeft" size={17} />
             </button>
@@ -147,7 +149,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               isChatRoom ? 'hidden' : 'md:hidden flex'
             } p-1.5 sm:p-2 rounded-xl border border-purple-500 bg-[#7c3aed] hover:bg-purple-700 text-white transition shadow-md items-center justify-center font-bold shrink-0`}
             style={getCustomInlineStyle('primary')}
-            aria-label="メニュー"
+            aria-label={t('nav.menu')}
           >
             <Icon name="Menu" size={17} />
           </button>
@@ -164,8 +166,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     type="button"
                     onClick={onStartAudioCall}
                     className="p-1.5 sm:p-2 relative bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 rounded-xl cursor-pointer transition shrink-0 flex items-center justify-center"
-                    title="音声通話を開始"
-                    aria-label="音声通話を開始"
+                    title={t('header.startAudioCall')}
+                    aria-label={t('header.startAudioCall')}
                   >
                     <Icon name="Phone" size={16} />
                   </button>
@@ -173,8 +175,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     type="button"
                     onClick={onStartVideoCall}
                     className="p-1.5 sm:p-2 relative bg-purple-500/10 hover:bg-purple-500/20 text-purple-600 dark:text-purple-400 border border-purple-500/25 rounded-xl cursor-pointer transition shrink-0 flex items-center justify-center"
-                    title="ビデオ通話を開始"
-                    aria-label="ビデオ通話を開始"
+                    title={t('header.startVideoCall')}
+                    aria-label={t('header.startVideoCall')}
                   >
                     <Icon name="Video" size={16} />
                   </button>
@@ -188,10 +190,15 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   className="px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 cursor-pointer transition flex items-center gap-1 sm:gap-1.5 shrink-0"
                   title={
                     currentRoomMembersInfo.isPrivate
-                      ? `メンバー (${currentRoomMembersInfo.allMemberIds.length}人 / 接続中 ${currentRoomMembersInfo.connectedUserIds.length}人)`
-                      : `現在接続中 (${currentRoomMembersInfo.connectedUserIds.length}人)`
+                      ? t('header.roomMembersPrivate', {
+                          total: currentRoomMembersInfo.allMemberIds.length,
+                          online: currentRoomMembersInfo.connectedUserIds.length,
+                        })
+                      : t('header.roomMembersPublic', {
+                          online: currentRoomMembersInfo.connectedUserIds.length,
+                        })
                   }
-                  aria-label="メンバー一覧を開く"
+                  aria-label={t('header.openMembers')}
                 >
                   <span className="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
                   <Icon name="Users" size={14} />
@@ -211,8 +218,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     ? 'text-purple-600 dark:text-purple-400'
                     : 'text-slate-500 hover:text-purple-500'
                 }`}
-                title="メッセージを検索"
-                aria-label="メッセージを検索"
+                title={t('header.searchMessages')}
+                aria-label={t('header.searchMessages')}
               >
                 <Icon name="Search" size={18} />
               </button>
@@ -223,8 +230,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 className={`p-1.5 sm:p-2 relative bg-transparent border-0 cursor-pointer transition shrink-0 ${
                   isMuted ? 'text-rose-500 hover:text-rose-600' : 'text-slate-500 hover:text-purple-500'
                 }`}
-                title={isMuted ? 'ルーム設定（通知ミュート中）' : 'ルーム設定'}
-                aria-label="ルーム設定"
+                title={isMuted ? t('header.roomSettingsMuted') : t('header.roomSettings')}
+                aria-label={t('header.roomSettings')}
               >
                 <Icon name={isMuted ? 'BellOff' : 'Settings'} size={18} />
               </button>
@@ -233,8 +240,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 type="button"
                 onClick={() => setIsRoomBookmarksOpen(true)}
                 className="p-1.5 sm:p-2 relative bg-transparent border-0 cursor-pointer text-slate-500 hover:text-amber-500 transition shrink-0"
-                title="このトークの保存済み・まとめ"
-                aria-label="このトークの保存済み・まとめ"
+                title={t('header.roomBookmarks')}
+                aria-label={t('header.roomBookmarks')}
               >
                 <Icon name="Bookmark" size={18} />
                 {roomBookmarkCount > 0 && (
@@ -251,8 +258,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               type="button"
               onClick={() => setIsScheduledModalOpen(true)}
               className="p-1.5 sm:p-2 relative bg-transparent border-0 cursor-pointer text-sky-500 hover:text-sky-600 transition shrink-0"
-              aria-label="予約投稿・予約送信一覧"
-              title={`予約中 (${scheduledPostsCount}件)`}
+              aria-label={t('header.scheduledList')}
+              title={t('header.scheduledTitle', { count: scheduledPostsCount })}
             >
               <Icon name="Clock" size={18} />
               <span className="absolute -top-0.5 -right-0.5 min-w-[15px] h-4 px-1 rounded-full bg-sky-500 text-white text-[9px] font-black flex items-center justify-center tabular-nums">
@@ -265,8 +272,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             type="button"
             onClick={() => setNotificationsOpen(true)}
             className="p-1.5 sm:p-2 relative bg-transparent border-0 cursor-pointer text-slate-500 hover:text-purple-500 transition shrink-0"
-            aria-label="通知ボックスを開く"
-            title="通知ボックス"
+            aria-label={t('header.openInbox')}
+            title={t('header.inboxTitle')}
           >
             <Icon name="Bell" size={19} />
             {unreadInboxCount > 0 && (
@@ -284,7 +291,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             style={getCustomInlineStyle('primary')}
           >
             <Icon name="Plus" size={15} />
-            <span className="hidden sm:inline">投稿する</span>
+            <span className="hidden sm:inline">{t('nav.post')}</span>
           </button>
 
           <div

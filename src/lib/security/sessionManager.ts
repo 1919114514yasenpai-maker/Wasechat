@@ -1,4 +1,5 @@
 import { getAppVersionLabel, getReleaseChannel, type ReleaseChannel } from '../constants/appVersion';
+import { getCurrentLocale, translate } from '../i18n';
 
 export interface SessionStorageLike {
   getItem: (key: string) => string | null;
@@ -279,18 +280,18 @@ export function normalizeAndSortSessions(
 }
 
 export function formatSessionRelativeTime(ts: number, now: number = Date.now()): string {
-  if (!Number.isFinite(ts) || ts <= 0) return '日時不明';
+  if (!Number.isFinite(ts) || ts <= 0) return translate('session.unknownTime');
   const diff = Math.max(0, now - ts);
-  if (diff < 60 * 1000) return 'たった今';
+  if (diff < 60 * 1000) return translate('session.justNow');
   const mins = Math.floor(diff / (60 * 1000));
-  if (mins < 60) return `${mins}分前`;
+  if (mins < 60) return translate('session.minsAgo', { count: mins });
   const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}時間前`;
+  if (hours < 24) return translate('session.hoursAgo', { count: hours });
   const days = Math.floor(hours / 24);
-  if (days === 1) return '昨日';
-  if (days < 7) return `${days}日前`;
+  if (days === 1) return translate('session.yesterday');
+  if (days < 7) return translate('session.daysAgo', { count: days });
   try {
-    return new Date(ts).toLocaleString('ja-JP', {
+    return new Date(ts).toLocaleString(getCurrentLocale(), {
       month: 'numeric',
       day: 'numeric',
       hour: '2-digit',

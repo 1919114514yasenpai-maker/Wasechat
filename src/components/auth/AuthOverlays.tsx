@@ -2,6 +2,7 @@ import React, { Suspense } from 'react';
 import { safeStorage } from '../../lib/storage/storage';
 import type { AppThemeStyles } from '../../lib/constants/themeStyles';
 import { lazyWithRetry } from '../../lib/network/lazyWithRetry';
+import { useI18n } from '../../lib/i18n/useI18n';
 
 const PolicyModal = lazyWithRetry(() => import('./AuthModals').then((m) => ({ default: m.PolicyModal })));
 const ResetPassModal = lazyWithRetry(() => import('./AuthModals').then((m) => ({ default: m.ResetPassModal })));
@@ -133,6 +134,7 @@ export const AuthOverlays: React.FC<AuthOverlaysProps> = ({
   isCookieModalOpen,
   setIsCookieModalOpen,
 }) => {
+  const { t } = useI18n();
   return (
     <>
       {activePolicyDoc && (
@@ -229,7 +231,7 @@ export const AuthOverlays: React.FC<AuthOverlaysProps> = ({
             <div className="text-2xl p-1 shrink-0">🍪</div>
             <div className="text-xs space-y-1">
               <h4 className="font-extrabold text-amber-300 flex items-center gap-1.5">
-                <span>Cookieの使用について</span>
+                <span>{t('cookie.noticeTitle')}</span>
                 <span className="text-[9px] bg-amber-500/20 text-amber-400 px-1.5 py-0.5 rounded font-mono">Lax/Secure</span>
               </h4>
             </div>
@@ -239,17 +241,17 @@ export const AuthOverlays: React.FC<AuthOverlaysProps> = ({
               onClick={() => setIsCookieModalOpen(true)}
               className="px-3 py-1.5 text-[11px] font-bold text-slate-400 hover:text-white bg-transparent border-0 cursor-pointer transition"
             >
-              Cookie設定
+              {t('cookie.settingsBtn')}
             </button>
             <button
               onClick={() => {
                 safeStorage.setItem('wase_cookie_consent', 'accepted');
                 setIsCookieConsentAccepted(true);
-                showToast('Cookieの使用に同意しました 🍪');
+                showToast(t('cookie.consentToast'));
               }}
               className="px-4 py-1.5 text-xs font-black bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 rounded-xl shadow cursor-pointer border-0 transition"
             >
-              同意して利用する
+              {t('cookie.consentBtn')}
             </button>
           </div>
         </div>

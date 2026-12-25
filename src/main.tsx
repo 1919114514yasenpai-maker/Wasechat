@@ -7,6 +7,8 @@ import {
   purgePwaCaches,
   triggerSingleChunkRecoveryReload,
 } from './lib/network/lazyWithRetry';
+import { translate } from './lib/i18n';
+import { I18nProvider } from './lib/i18n/useI18n';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -63,13 +65,13 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, Error
             <div className="text-3xl">{this.state.isChunkError ? '🔄' : '🛠️'}</div>
             <h2 className="text-lg font-bold text-white">
               {this.state.isChunkError
-                ? '新しいバージョンへの更新または読み込み中断を検知しました'
-                : '画面の表示中に問題が発生しました'}
+                ? translate('error.boundaryChunkTitle')
+                : translate('error.boundaryErrorTitle')}
             </h2>
             <p className="text-xs text-slate-300 leading-relaxed">
               {this.state.isChunkError
-                ? '最新の画面モジュールを再取得するため、再読み込みまたはキャッシュのリセットをお試しください。'
-                : '一時的な読み込みエラーの可能性があります。再読み込みをお試しください。改善しない場合はローカルキャッシュの初期化を行ってください。'}
+                ? translate('error.boundaryChunkDesc')
+                : translate('error.boundaryErrorDesc')}
             </p>
             {this.state.errorMessage && (
               <div className="text-[11px] text-slate-400 bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2 break-words">
@@ -82,14 +84,14 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, Error
                 onClick={this.handleReload}
                 className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm border-0 cursor-pointer"
               >
-                再読み込み
+                {translate('error.reload')}
               </button>
               <button
                 type="button"
                 onClick={() => void this.handleResetCachesAndReload()}
                 className="w-full py-2 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs border-0 cursor-pointer"
               >
-                キャッシュをリセットして再起動
+                {translate('error.resetCacheReload')}
               </button>
             </div>
           </div>
@@ -115,8 +117,10 @@ if (typeof window !== 'undefined') {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
+    <I18nProvider>
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
+    </I18nProvider>
   </StrictMode>
 );

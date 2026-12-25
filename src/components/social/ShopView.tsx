@@ -10,6 +10,7 @@ import {
   sanitizeFrameColor,
   type ShopFrameItem,
 } from '../../lib/social/creatorEconomy';
+import { useI18n } from '../../lib/i18n/useI18n';
 
 export interface ShopViewProps {
   appId: string;
@@ -75,6 +76,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
   setIsPending,
   showToast,
 }) => {
+  const { t, locale } = useI18n();
   const [searchQuery, setSearchQuery] = useState('');
   const [sortMode, setSortMode] = useState<SortMode>('popular');
 
@@ -150,14 +152,14 @@ export const ShopView: React.FC<ShopViewProps> = ({
           onClick={() => onOpenCreator(creator)}
           className={`text-[11px] font-bold ${styles.textMuted} hover:text-purple-500 transition bg-transparent border-0 p-0 cursor-pointer flex items-center gap-1 truncate mb-2 text-left`}
         >
-          <span>制作: @{creator}</span>
+          <span>{t('shop.creatorPrefix', { creator })}</span>
           <Icon name="ChevronRight" size={12} className="opacity-70 shrink-0" />
         </button>
       );
     }
     return (
       <div className="text-[11px] font-bold text-slate-400 mb-2 truncate">
-        作: {renderUserLabel(creator)}
+        {t('shop.creatorShortPrefix')} {renderUserLabel(creator)}
       </div>
     );
   };
@@ -181,9 +183,9 @@ export const ShopView: React.FC<ShopViewProps> = ({
               <div className="min-w-0">
                 <h4 className="font-black text-sm truncate">{frame.name}</h4>
                 <div className="text-[11px] text-amber-500 font-extrabold flex items-center gap-1.5 tabular-nums">
-                  <span>{frame.price === 0 ? '無料解放' : `${frame.price} コイン`}</span>
+                  <span>{frame.price === 0 ? t('shop.free') : t('shop.coins', { price: frame.price })}</span>
                   {typeof frame.salesCount === 'number' && frame.salesCount > 0 && (
-                    <span className={styles.textMuted}>· {frame.salesCount}件利用</span>
+                    <span className={styles.textMuted}>{t('shop.usageCount', { count: frame.salesCount })}</span>
                   )}
                 </div>
               </div>
@@ -195,27 +197,27 @@ export const ShopView: React.FC<ShopViewProps> = ({
                   onClick={() => onInspectItem('frame', frame)}
                   className={`min-h-[34px] px-2.5 rounded-xl border ${styles.borderMain} ${styles.bgCardInner} hover:border-purple-500 text-[11px] font-bold cursor-pointer`}
                 >
-                  詳細
+                  {t('shop.details')}
                 </button>
               )}
               {(isCreator || isAdmin) && frame.creator && (
                 <button
                   type="button"
                   onClick={async () => {
-                    if (await confirmDialog({ title: '公開停止', message: 'このフレームの公開を停止しますか？', confirmLabel: '停止する', danger: true })) {
+                    if (await confirmDialog({ title: t('shop.unpublish'), message: t('shop.unpublishConfirm'), confirmLabel: t('shop.stopAction'), danger: true })) {
                       try {
                         setIsPending(true);
                         await fb.del(getDocRef('shop_frames', frame.id));
-                        showToast('フレームの公開を停止しました');
+                        showToast(t('shop.unpublishedToast'));
                       } catch (e: any) {
-                        showToast('公開停止エラー: ' + (e?.message || '権限不足'));
+                        showToast(t('shop.unpublishError', { reason: e?.message || '' }));
                       } finally {
                         setIsPending(false);
                       }
                     }
                   }}
                   className="min-h-[34px] min-w-[34px] flex items-center justify-center text-rose-500 hover:bg-rose-500/10 rounded-lg bg-transparent border-0 cursor-pointer transition"
-                  title="公開停止"
+                  title={t('shop.unpublish')}
                 >
                   <Icon name="Trash2" size={14} />
                 </button>
@@ -234,7 +236,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
               <span className="opacity-75">0KB CSS</span>
             </div>
             <p className="text-[11px] opacity-80 leading-snug line-clamp-1">
-              タイムライン投稿やブログ記事に美しく映える装飾枠です
+              {t('shop.frameSampleText')}
             </p>
           </div>
         </div>
@@ -250,7 +252,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
                   : `${styles.bgCardInner} ${styles.borderMain} hover:border-purple-500`
               }`}
             >
-              {isTweetActive ? '✓ 投稿枠を解除' : '投稿枠に設定'}
+              {isTweetActive ? t('shop.clearTweetFrame') : t('shop.setTweetFrame')}
             </button>
             <button
               type="button"
@@ -261,7 +263,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
                   : `${styles.bgCardInner} ${styles.borderMain} hover:border-purple-500`
               }`}
             >
-              {isBlogActive ? '✓ ブログ枠を解除' : 'ブログ枠に設定'}
+              {isBlogActive ? t('shop.clearBlogFrame') : t('shop.setBlogFrame')}
             </button>
           </div>
         ) : (
@@ -270,7 +272,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
             onClick={() => onBuyFrame?.(frame)}
             className="w-full min-h-[42px] mt-1 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 select-none border-0 cursor-pointer tabular-nums"
           >
-            <Icon name="Coins" size={14} /> {frame.price} コインで獲得
+            <Icon name="Coins" size={14} /> {t('shop.unlockForCoins', { price: frame.price })}
           </button>
         )}
       </div>
@@ -301,9 +303,9 @@ export const ShopView: React.FC<ShopViewProps> = ({
               <div className="min-w-0">
                 <h4 className="font-bold text-sm truncate">{pack.name}</h4>
                 <div className="text-[11px] text-amber-500 font-extrabold flex items-center gap-1.5 tabular-nums">
-                  <span>{pack.price === 0 ? '無料' : `🪙 ${pack.price} コイン`}</span>
+                  <span>{pack.price === 0 ? t('shop.freeLabel') : t('shop.coinsEmoji', { price: pack.price })}</span>
                   {typeof pack.salesCount === 'number' && pack.salesCount > 0 && (
-                    <span className={styles.textMuted}>· {pack.salesCount}件獲得</span>
+                    <span className={styles.textMuted}>{t('shop.acquiredCount', { count: pack.salesCount })}</span>
                   )}
                 </div>
               </div>
@@ -315,14 +317,14 @@ export const ShopView: React.FC<ShopViewProps> = ({
                   onClick={() => onInspectItem('sticker', pack)}
                   className={`min-h-[34px] px-2.5 rounded-xl border ${styles.borderMain} ${styles.bgCardInner} hover:border-purple-500 text-[11px] font-bold cursor-pointer`}
                 >
-                  詳細
+                  {t('shop.details')}
                 </button>
               )}
               {(isCreator || isAdmin) && pack.creator && (
                 <button
                   type="button"
                   onClick={async () => {
-                    if (await confirmDialog({ title: '公開停止', message: '公開を停止しますか？', confirmLabel: '停止する', danger: true })) {
+                    if (await confirmDialog({ title: t('shop.unpublish'), message: t('shop.unpublishSimpleConfirm'), confirmLabel: t('shop.stopAction'), danger: true })) {
                       try {
                         setIsPending(true);
                         await fb.del(getDocRef('shop_stickers', pack.id));
@@ -330,21 +332,21 @@ export const ShopView: React.FC<ShopViewProps> = ({
                         try {
                           await fb.upd(getDocRef('stamp_applications', rawId), { status: 'cancelled' });
                         } catch {}
-                        showToast('公開を停止しました');
+                        showToast(t('shop.unpublishedSimpleToast'));
                       } catch (e: any) {
                         let msg = e?.message || String(e);
                         try {
                           const p = JSON.parse(msg);
                           if (p?.error) msg = p.error;
                         } catch {}
-                        showToast('公開停止エラー: ' + msg);
+                        showToast(t('shop.unpublishError', { reason: msg }));
                       } finally {
                         setIsPending(false);
                       }
                     }
                   }}
                   className="min-h-[34px] min-w-[34px] flex items-center justify-center text-rose-500 hover:bg-rose-500/10 rounded-lg bg-transparent border-0 cursor-pointer transition"
-                  title="公開停止"
+                  title={t('shop.unpublish')}
                 >
                   <Icon name="Trash2" size={14} />
                 </button>
@@ -379,7 +381,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
             onClick={() => onInspectItem?.('sticker', pack)}
             className="w-full min-h-[42px] mt-4 bg-purple-500/10 text-purple-600 dark:text-purple-300 border border-purple-500/20 rounded-xl text-xs font-black select-none cursor-pointer"
           >
-            解放済み（プレビュー）
+            {t('shop.unlockedPreview')}
           </button>
         ) : (
           <button
@@ -387,7 +389,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
             onClick={() => handleBuySticker(pack.id, pack.price)}
             className="w-full min-h-[42px] mt-4 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 select-none border-0 cursor-pointer tabular-nums"
           >
-            <Icon name="Coins" size={14} /> {pack.price} コインで獲得
+            <Icon name="Coins" size={14} /> {t('shop.unlockForCoins', { price: pack.price })}
           </button>
         )}
       </div>
@@ -421,9 +423,9 @@ export const ShopView: React.FC<ShopViewProps> = ({
               <div className="min-w-0">
                 <h4 className="font-bold text-sm truncate">{themeItem.name}</h4>
                 <div className="text-[11px] text-amber-500 font-extrabold flex items-center gap-1.5 tabular-nums">
-                  <span>🪙 {themeItem.price} コイン</span>
+                  <span>{t('shop.coinsEmoji', { price: themeItem.price })}</span>
                   {typeof themeItem.salesCount === 'number' && themeItem.salesCount > 0 && (
-                    <span className={styles.textMuted}>· {themeItem.salesCount}件獲得</span>
+                    <span className={styles.textMuted}>{t('shop.acquiredCount', { count: themeItem.salesCount })}</span>
                   )}
                 </div>
               </div>
@@ -435,14 +437,14 @@ export const ShopView: React.FC<ShopViewProps> = ({
                   onClick={() => onInspectItem('theme', themeItem)}
                   className={`min-h-[34px] px-2.5 rounded-xl border ${styles.borderMain} ${styles.bgCardInner} hover:border-purple-500 text-[11px] font-bold cursor-pointer`}
                 >
-                  詳細
+                  {t('shop.details')}
                 </button>
               )}
               {(isCreator || isAdmin) && themeItem.creator && (
                 <button
                   type="button"
                   onClick={async () => {
-                    if (await confirmDialog({ title: '公開停止', message: '公開を停止しますか？', confirmLabel: '停止する', danger: true })) {
+                    if (await confirmDialog({ title: t('shop.unpublish'), message: t('shop.unpublishSimpleConfirm'), confirmLabel: t('shop.stopAction'), danger: true })) {
                       try {
                         setIsPending(true);
                         await fb.del(getDocRef('shop_themes', themeItem.id));
@@ -450,21 +452,21 @@ export const ShopView: React.FC<ShopViewProps> = ({
                         try {
                           await fb.upd(getDocRef('stamp_applications', rawId), { status: 'cancelled' });
                         } catch {}
-                        showToast('公開を停止しました');
+                        showToast(t('shop.unpublishedSimpleToast'));
                       } catch (e: any) {
                         let msg = e?.message || String(e);
                         try {
                           const p = JSON.parse(msg);
                           if (p?.error) msg = p.error;
                         } catch {}
-                        showToast('公開停止エラー: ' + msg);
+                        showToast(t('shop.unpublishError', { reason: msg }));
                       } finally {
                         setIsPending(false);
                       }
                     }
                   }}
                   className="min-h-[34px] min-w-[34px] flex items-center justify-center text-rose-500 hover:bg-rose-500/10 rounded-lg bg-transparent border-0 cursor-pointer transition"
-                  title="公開停止"
+                  title={t('shop.unpublish')}
                 >
                   <Icon name="Trash2" size={14} />
                 </button>
@@ -487,7 +489,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
             className="w-full min-h-[42px] mt-3 bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 rounded-xl text-xs font-black cursor-not-allowed flex items-center justify-center gap-1 select-none"
             disabled
           >
-            <Icon name="Check" size={14} /> 適用中
+            <Icon name="Check" size={14} /> {t('shop.applied')}
           </button>
         ) : isUnlocked ? (
           <button
@@ -495,7 +497,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
             onClick={() => onApplyCustomTheme(themeItem)}
             className="w-full min-h-[42px] mt-3 bg-[#7c3aed] hover:bg-[#6d28d9] text-white rounded-xl text-xs font-black flex items-center justify-center gap-1 select-none border-0 cursor-pointer"
           >
-            <Icon name="Paintbrush" size={13} /> テーマを適用
+            <Icon name="Paintbrush" size={13} /> {t('shop.applyTheme')}
           </button>
         ) : (
           <button
@@ -503,7 +505,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
             onClick={() => handleBuyTheme(themeItem.id, themeItem.price, themeItem)}
             className="w-full min-h-[42px] mt-3 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1 select-none border-0 cursor-pointer tabular-nums"
           >
-            <Icon name="Coins" size={13} /> {themeItem.price} コインで獲得＆適用
+            <Icon name="Coins" size={13} /> {t('shop.buyAndApplyTheme', { price: themeItem.price })}
           </button>
         )}
       </div>
@@ -516,10 +518,10 @@ export const ShopView: React.FC<ShopViewProps> = ({
         <div className="flex items-start sm:items-center justify-between mb-3 shrink-0 flex-wrap gap-3">
           <div>
             <h3 className="text-base font-black flex items-center gap-2 text-purple-600 dark:text-purple-400">
-              <Icon name="Store" size={20} /> クリエイターショップ
+              <Icon name="Store" size={20} /> {t('shop.title')}
             </h3>
             <p className={`text-xs ${styles.textMuted} mt-0.5 font-bold tabular-nums`}>
-              所持コイン: 🪙 {(loginUser?.coins || 0).toLocaleString()} 枚
+              {t('shop.ownedCoins', { coins: (loginUser?.coins || 0).toLocaleString(locale) })}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -529,7 +531,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
                 onClick={onOpenMissions}
                 className="min-h-[40px] px-3 rounded-xl text-xs font-black bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-300 border-0 cursor-pointer flex items-center gap-1.5 transition"
               >
-                <Icon name="Trophy" size={14} /> ミッション
+                <Icon name="Trophy" size={14} /> {t('shop.missions')}
               </button>
             )}
             {onOpenFrameCreator && (
@@ -538,7 +540,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
                 onClick={onOpenFrameCreator}
                 className={`min-h-[40px] px-3 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${styles.bgCard} border ${styles.borderMain} hover:border-purple-500 cursor-pointer`}
               >
-                <Icon name="Layout" size={14} /> フレーム出品
+                <Icon name="Layout" size={14} /> {t('shop.listFrame')}
               </button>
             )}
             <button
@@ -546,7 +548,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
               onClick={onOpenStickerMaker}
               className={`min-h-[40px] px-3 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${styles.bgCard} border ${styles.borderMain} hover:border-purple-500 cursor-pointer`}
             >
-              <Icon name="PlusCircle" size={14} /> スタンプ制作
+              <Icon name="PlusCircle" size={14} /> {t('shop.makeSticker')}
             </button>
           </div>
         </div>
@@ -554,25 +556,25 @@ export const ShopView: React.FC<ShopViewProps> = ({
         <div className="space-y-2.5 mb-4 shrink-0">
           <div className="grid grid-cols-4 gap-1.5">
             {[
-              { id: 'featured', label: '注目・人気', icon: 'Sparkles' },
-              { id: 'stickers', label: 'スタンプ', icon: 'Smile' },
-              { id: 'frames', label: 'フレーム', icon: 'Layout' },
-              { id: 'themes', label: 'きせかえ', icon: 'Palette' },
-            ].map((t) => {
-              const active = shopTab === t.id;
+              { id: 'featured', label: t('shop.tabFeatured'), icon: 'Sparkles' },
+              { id: 'stickers', label: t('shop.tabStickers'), icon: 'Smile' },
+              { id: 'frames', label: t('shop.tabFrames'), icon: 'Layout' },
+              { id: 'themes', label: t('shop.tabThemes'), icon: 'Palette' },
+            ].map((tabItem) => {
+              const active = shopTab === tabItem.id;
               return (
                 <button
-                  key={t.id}
+                  key={tabItem.id}
                   type="button"
-                  onClick={() => setShopTab(t.id)}
+                  onClick={() => setShopTab(tabItem.id)}
                   className={`min-h-[42px] px-2 rounded-xl text-xs font-black transition flex items-center justify-center gap-1.5 cursor-pointer border ${
                     active
                       ? 'bg-purple-600 border-purple-600 text-white shadow-sm'
                       : `${styles.bgCard} ${styles.borderMain} hover:border-purple-400`
                   }`}
                 >
-                  <Icon name={t.icon} size={13} />
-                  <span className="truncate">{t.label}</span>
+                  <Icon name={tabItem.icon} size={13} />
+                  <span className="truncate">{tabItem.label}</span>
                 </button>
               );
             })}
@@ -585,7 +587,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="作品名・@クリエイターIDで検索..."
+                placeholder={t('shop.searchPlaceholder')}
                 className={`w-full pl-9 pr-3 py-2 rounded-xl text-xs font-bold border outline-none ${styles.bgInput} focus:border-purple-500`}
               />
             </div>
@@ -593,12 +595,12 @@ export const ShopView: React.FC<ShopViewProps> = ({
               value={sortMode}
               onChange={(e) => setSortMode(e.target.value as SortMode)}
               className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold border outline-none cursor-pointer ${styles.bgInput}`}
-              aria-label="並び替え"
+              aria-label={t('shop.sortAria')}
             >
-              <option value="popular">人気順</option>
-              <option value="newest">新着順</option>
-              <option value="price_asc">価格が安い順</option>
-              <option value="price_desc">価格が高い順</option>
+              <option value="popular">{t('shop.sortPopular')}</option>
+              <option value="newest">{t('shop.sortNewest')}</option>
+              <option value="price_asc">{t('shop.sortPriceAsc')}</option>
+              <option value="price_desc">{t('shop.sortPriceDesc')}</option>
             </select>
             {onToggleLowDataMode && (
               <button
@@ -611,7 +613,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
                 }`}
               >
                 <Icon name="Zap" size={13} />
-                <span>{lowDataMode ? '省通信中' : '省通信'}</span>
+                <span>{lowDataMode ? t('shop.lowDataActive') : t('shop.lowData')}</span>
               </button>
             )}
           </div>
@@ -621,7 +623,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
           {shopTab === 'featured' && (
             <div className="space-y-4">
               {featuredEntries.length === 0 ? (
-                <div className="py-16 text-center text-xs text-slate-400 font-bold">一致するショップ作品がありません</div>
+                <div className="py-16 text-center text-xs text-slate-400 font-bold">{t('shop.noMatchingItems')}</div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   {featuredEntries.map((entry) =>
@@ -647,7 +649,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
                         <div>
                           <h4 className="font-bold text-sm">{pack.name}</h4>
                           <span className="text-[11px] text-emerald-500 font-extrabold flex items-center gap-0.5">
-                            <Icon name="Check" size={11} /> 無料解放中
+                            <Icon name="Check" size={11} /> {t('shop.freeUnlockedBadge')}
                           </span>
                         </div>
                       </div>
@@ -668,7 +670,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
                       className="w-full min-h-[40px] mt-4 bg-slate-500/10 text-slate-400 border border-transparent rounded-xl text-xs font-black cursor-not-allowed select-none"
                       disabled
                     >
-                      すべて解放されています
+                      {t('shop.allUnlocked')}
                     </button>
                   </div>
                 ))}
@@ -681,7 +683,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {sortedFrames.length === 0 ? (
                 <div className="sm:col-span-2 py-16 text-center text-xs text-slate-400 font-bold">
-                  該当するカードフレームが見つかりません
+                  {t('shop.noFramesFound')}
                 </div>
               ) : (
                 sortedFrames.map((frame) => renderFrameCard(frame))
@@ -693,7 +695,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {sortedThemes.length === 0 ? (
                 <div className="sm:col-span-2 py-16 text-center text-xs text-slate-400 font-bold">
-                  該当するきせかえテーマが見つかりません
+                  {t('shop.noThemesFound')}
                 </div>
               ) : (
                 sortedThemes.map((themeItem: any) => renderThemeCard(themeItem))

@@ -31,6 +31,7 @@ import { useSessionManager } from './hooks/useSessionManager';
 import { useCreatorEconomy } from './hooks/useCreatorEconomy';
 import { useGlobalErrorHandlers } from './hooks/useGlobalErrorHandlers';
 import { useWebRtcCall } from './hooks/useWebRtcCall';
+import WebRtcCallOverlay from './components/chat/modals/WebRtcCallOverlay';
 import {
   QA_QUESTION_DOC_PREFIX,
   formatQaBugPayload,
@@ -61,7 +62,6 @@ const AuthOverlays = lazyWithRetry(() => import('./components/auth/AuthOverlays'
 const AppModals = lazyWithRetry(() => import('./components/layout/AppModals'));
 const TimelineView = lazyWithRetry(() => import('./components/social/TimelineView'));
 const ChatRoomView = lazyWithRetry(() => import('./components/chat/ChatRoomView'));
-const WebRtcCallOverlay = lazyWithRetry(() => import('./components/chat/modals/WebRtcCallOverlay'));
 import {
   hashNewInput,
 } from './lib/security/passwordHash';
@@ -216,6 +216,7 @@ import AccountBanners from './components/layout/AccountBanners';
 import MobileBottomNav from './components/layout/MobileBottomNav';
 import TweetCard from './components/social/TweetCard';
 import MaintenanceScreen, { type MaintenanceConfig } from './components/common/MaintenanceScreen';
+import { useI18n } from './lib/i18n/useI18n';
 
 const detectInitialLowDataMode = (): boolean => {
   try {
@@ -229,6 +230,7 @@ const detectInitialLowDataMode = (): boolean => {
 };
 
 export default function App() {
+  const { t } = useI18n();
   const [isDbReady, setIsDbReady] = useState(false);
   const [bootTier2Ready, setBootTier2Ready] = useState(false);
   const [initialLoadSettled, setInitialLoadSettled] = useState(false);
@@ -7768,13 +7770,13 @@ export default function App() {
 
         {maintenanceConfig.enabled && isAdmin && (
           <div className="bg-amber-500 text-slate-950 px-4 py-1.5 text-[11px] font-black flex flex-wrap items-center justify-between gap-2 shrink-0 z-40">
-            <span>🟠 メンテナンスモード中：管理者以外のユーザーはアクセスできません</span>
+            <span>{t('banner.maintenanceBanner')}</span>
             <button
               type="button"
               onClick={() => setRoom('admin_settings')}
               className="px-2.5 py-0.5 rounded-lg bg-slate-950 text-amber-300 text-[10px] font-black border-0 cursor-pointer"
             >
-              管理パネルで解除
+              {t('banner.manageInAdmin')}
             </button>
           </div>
         )}
@@ -7802,7 +7804,7 @@ export default function App() {
 
         <div className="flex-1 overflow-hidden relative min-h-0 w-full flex flex-col">
           {room === 'timeline' && (
-            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">タイムラインを読み込み中...</div>}>
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">{t('loading.timeline')}</div>}>
             <TimelineView
               theme={theme}
               styles={styles}
@@ -7869,7 +7871,7 @@ export default function App() {
           )}
 
           {room === 'reels' && (
-            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">リールを読み込み中...</div>}>
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">{t('loading.reels')}</div>}>
               <ReelsView
                 tweets={tweets}
                 deletedDocIds={deletedDocIds}
@@ -7892,7 +7894,7 @@ export default function App() {
           )}
 
           {isChatRoom && (
-            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">チャットを読み込み中...</div>}>
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">{t('loading.chat')}</div>}>
             <ChatRoomView
               room={room}
               setRoom={setRoom}
@@ -8016,7 +8018,7 @@ export default function App() {
           )}
 
           {room === 'blog_write' && (
-            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">読み込み中...</div>}>
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">{t('common.loading')}</div>}>
               <BlogWriteView
                 styles={styles}
                 theme={theme}
@@ -8050,7 +8052,7 @@ export default function App() {
           )}
 
           {room === 'blog_view' && (
-            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">ブログを読み込み中...</div>}>
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">{t('loading.blog')}</div>}>
               <BlogView
                 theme={theme}
                 styles={styles}
@@ -8104,7 +8106,7 @@ export default function App() {
           )}
 
           {room === 'news' && (
-            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">ニュースを読み込み中...</div>}>
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">{t('loading.news')}</div>}>
               <NewsView
                 styles={styles}
                 isAdmin={isAdmin}
@@ -8118,7 +8120,7 @@ export default function App() {
           )}
 
           {room === 'shop' && (
-            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">ショップを読み込み中...</div>}>
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">{t('loading.shop')}</div>}>
               <ShopView
                 appId={appId}
                 styles={styles}
@@ -8158,7 +8160,7 @@ export default function App() {
           )}
 
           {room === 'sticker_maker' && (
-            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">スタンプスタジオを読み込み中...</div>}>
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">{t('loading.stickerMaker')}</div>}>
               <WaseStickerMaker
                 loginUser={loginUser}
                 setLoginUser={setLoginUser}
@@ -8175,7 +8177,7 @@ export default function App() {
           )}
 
           {(room === 'settings_page' || room === 'notification_test') && (
-            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">設定を読み込み中...</div>}>
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">{t('loading.settings')}</div>}>
               <AppSettingsModal
                 mode="page"
                 initialTab={room === 'notification_test' ? 'notifications' : settingsInitialTab}
@@ -8187,7 +8189,7 @@ export default function App() {
           )}
 
           {(room === 'messages' || room === 'public_rooms' || room === 'private_rooms' || room === 'thread_rooms') && (
-            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">トーク一覧を読み込み中...</div>}>
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">{t('loading.talks')}</div>}>
               <TalksHubView
                 room={room}
                 setRoom={setRoom}
@@ -8251,7 +8253,7 @@ export default function App() {
           )}
 
           {room === 'admin_settings' && isAdmin && (
-            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">管理者パネルを読み込み中...</div>}>
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center p-12 text-xs font-bold text-slate-400">{t('loading.admin')}</div>}>
               <AdminControlPanel
                 appId={appId}
                 adminUsers={ADMIN_USERS}
@@ -8795,38 +8797,37 @@ export default function App() {
       </Suspense>
 
       {webrtcCallsBetaEnabled && (webrtcCall.callPhase !== 'idle' || Boolean(webrtcCall.incomingCall)) && (
-        <Suspense fallback={null}>
-          <WebRtcCallOverlay
-            callPhase={webrtcCall.callPhase}
-            activeCall={webrtcCall.activeCall}
-            incomingCall={webrtcCall.incomingCall}
-            localStream={webrtcCall.localStream}
-            remotePeers={webrtcCall.remotePeers}
-            myUserId={loginUser?.id || ''}
-            dbUsers={dbUsers}
-            resolveRoomDisplayName={resolveRoomDisplayName}
-            renderAvatarBox={renderAvatarBox}
-            isMicEnabled={webrtcCall.isMicEnabled}
-            isCameraEnabled={webrtcCall.isCameraEnabled}
-            isScreenSharing={webrtcCall.isScreenSharing}
-            isSpeakerMuted={webrtcCall.isSpeakerMuted}
-            isMinimized={webrtcCall.isMinimized}
-            isLocalSpeaking={webrtcCall.isLocalSpeaking}
-            facingMode={webrtcCall.facingMode}
-            callDurationMs={webrtcCall.callDurationMs}
-            quality={webrtcCall.quality}
-            endReasonText={webrtcCall.endReasonText}
-            onAcceptIncoming={(modeOverride) => { void webrtcCall.acceptIncomingCall(modeOverride); }}
-            onRejectIncoming={() => { void webrtcCall.rejectIncomingCall(); }}
-            onEndCall={() => { void webrtcCall.endCurrentCall('ended'); }}
-            onToggleMic={webrtcCall.toggleMic}
-            onToggleCamera={() => { void webrtcCall.toggleCamera(); }}
-            onSwitchCamera={() => { void webrtcCall.switchCamera(); }}
-            onToggleScreenShare={() => { void webrtcCall.toggleScreenShare(); }}
-            onToggleSpeakerMuted={webrtcCall.toggleSpeakerMuted}
-            onToggleMinimized={webrtcCall.toggleMinimized}
-          />
-        </Suspense>
+        <WebRtcCallOverlay
+          callPhase={webrtcCall.callPhase}
+          activeCall={webrtcCall.activeCall}
+          incomingCall={webrtcCall.incomingCall}
+          localStream={webrtcCall.localStream}
+          remotePeers={webrtcCall.remotePeers}
+          myUserId={loginUser?.id || ''}
+          dbUsers={dbUsers}
+          resolveRoomDisplayName={resolveRoomDisplayName}
+          renderAvatarBox={renderAvatarBox}
+          isMicEnabled={webrtcCall.isMicEnabled}
+          isCameraEnabled={webrtcCall.isCameraEnabled}
+          isScreenSharing={webrtcCall.isScreenSharing}
+          isSpeakerMuted={webrtcCall.isSpeakerMuted}
+          isMinimized={webrtcCall.isMinimized}
+          isLocalSpeaking={webrtcCall.isLocalSpeaking}
+          isPreparingMedia={webrtcCall.isPreparingMedia}
+          facingMode={webrtcCall.facingMode}
+          callDurationMs={webrtcCall.callDurationMs}
+          quality={webrtcCall.quality}
+          endReasonText={webrtcCall.endReasonText}
+          onAcceptIncoming={(modeOverride) => { void webrtcCall.acceptIncomingCall(modeOverride); }}
+          onRejectIncoming={() => { void webrtcCall.rejectIncomingCall(); }}
+          onEndCall={() => { void webrtcCall.endCurrentCall('ended'); }}
+          onToggleMic={webrtcCall.toggleMic}
+          onToggleCamera={() => { void webrtcCall.toggleCamera(); }}
+          onSwitchCamera={() => { void webrtcCall.switchCamera(); }}
+          onToggleScreenShare={() => { void webrtcCall.toggleScreenShare(); }}
+          onToggleSpeakerMuted={webrtcCall.toggleSpeakerMuted}
+          onToggleMinimized={webrtcCall.toggleMinimized}
+        />
       )}
 
       <AppDialogHost styles={styles} theme={theme} />

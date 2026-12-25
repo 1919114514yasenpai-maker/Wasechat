@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import Icon from '../common/Icon';
 import OfficialBadge, { isOfficialUserVerified } from '../common/OfficialBadge';
 import { isUserBlocked, type BlockedUsersMap } from '../../lib/social/blockHelpers';
+import { useI18n } from '../../lib/i18n/useI18n';
 
 export interface TalksHubViewProps {
   room: string;
@@ -122,6 +123,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
   onOpenE2eeRestore,
   blockedUsers = {},
 }) => {
+  const { t } = useI18n();
   const isOfficialUser = Boolean(loginUser && dbUsers[loginUser.id]?.isOfficial);
   const activeTalksTab: 'dm' | 'private' | 'public' | 'thread' = isOfficialUser
     ? 'dm'
@@ -192,12 +194,12 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
       : 'Users';
   const headerTitle =
     activeTalksTab === 'private'
-      ? 'プライベートルーム'
+      ? t('talks.privateRooms')
       : activeTalksTab === 'public'
-      ? '公開チャット'
+      ? t('talks.publicChats')
       : activeTalksTab === 'thread'
-      ? '公開スレッド'
-      : 'つながる';
+      ? t('talks.publicThreads')
+      : t('talks.hubTitle');
 
   const hiddenFriendsArr = myFriendsArr.filter((fId) => {
     const dmRoomId = 'dm_' + [loginUser.id, fId].sort().join('_');
@@ -228,25 +230,25 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                   onClick={onOpenScheduledModal}
                   className="px-2.5 py-1.5 bg-sky-500/15 hover:bg-sky-500/25 text-sky-600 dark:text-sky-300 rounded-xl text-[11px] font-black border-0 cursor-pointer flex items-center gap-1 transition"
                 >
-                  <Icon name="Clock" size={12} /> 予約 ({pendingScheduledMessageCount})
+                  <Icon name="Clock" size={12} /> {t('talks.scheduledCount', { count: pendingScheduledMessageCount })}
                 </button>
               )}
               {activeTalksTab === 'public' && (
                 <button
                   type="button"
-                  onClick={() => { setRoom('public'); showToast('メイン公開チャットに入室しました！'); }}
+                  onClick={() => { setRoom('public'); showToast(t('talks.enteredMainPublic')); }}
                   className="px-3 py-1.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white rounded-xl text-[11px] font-black shadow-sm border-0 cursor-pointer flex items-center gap-1 shrink-0"
                 >
-                  <Icon name="MessageSquare" size={12} /> メインに入室
+                  <Icon name="MessageSquare" size={12} /> {t('talks.enterMainPublic')}
                 </button>
               )}
               {activeTalksTab === 'thread' && (
                 <button
                   type="button"
-                  onClick={() => { setRoom('public_24h'); showToast('メインスレッドに入室しました！'); }}
+                  onClick={() => { setRoom('public_24h'); showToast(t('talks.enteredMainThread')); }}
                   className="px-3 py-1.5 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-white rounded-xl text-[11px] font-black shadow-sm border-0 cursor-pointer flex items-center gap-1 shrink-0"
                 >
-                  <Icon name="Flame" size={12} /> メインに入室
+                  <Icon name="Flame" size={12} /> {t('talks.enterMainPublic')}
                 </button>
               )}
             </div>
@@ -255,17 +257,17 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
           {!isOfficialUser && (
             <div className={`grid grid-cols-4 gap-0.5 p-1 rounded-xl border ${styles.borderMain} ${styles.bgInput} mb-3 shrink-0`}>
               {[
-                { id: 'dm' as const, icon: 'MessageSquare', label: 'DM', unread: dmUnreadTotal },
-                { id: 'private' as const, icon: 'Lock', label: '個室', unread: privateUnreadTotal },
-                { id: 'public' as const, icon: 'Globe', label: '公開', unread: publicUnreadTotal },
-                { id: 'thread' as const, icon: 'Flame', label: 'スレッド', unread: threadUnreadTotal },
-              ].map((t) => {
-                const isActive = activeTalksTab === t.id;
+                { id: 'dm' as const, icon: 'MessageSquare', label: t('talks.tabDm'), unread: dmUnreadTotal },
+                { id: 'private' as const, icon: 'Lock', label: t('talks.tabPrivate'), unread: privateUnreadTotal },
+                { id: 'public' as const, icon: 'Globe', label: t('talks.tabPublic'), unread: publicUnreadTotal },
+                { id: 'thread' as const, icon: 'Flame', label: t('talks.tabThread'), unread: threadUnreadTotal },
+              ].map((tabItem) => {
+                const isActive = activeTalksTab === tabItem.id;
                 return (
                   <button
-                    key={t.id}
+                    key={tabItem.id}
                     type="button"
-                    onClick={() => { setTalksHubTab(t.id); if (room !== 'messages') setRoom('messages'); }}
+                    onClick={() => { setTalksHubTab(tabItem.id); if (room !== 'messages') setRoom('messages'); }}
                     className={`py-1.5 px-1 rounded-lg text-[10px] font-black transition border-0 cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap ${
                       isActive
                         ? 'bg-purple-600 text-white shadow-sm'
@@ -273,11 +275,11 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                     }`}
                     style={isActive ? getCustomInlineStyle('primary') : undefined}
                   >
-                    <Icon name={t.icon} size={11} />
-                    <span>{t.label}</span>
-                    {t.unread > 0 && (
+                    <Icon name={tabItem.icon} size={11} />
+                    <span>{tabItem.label}</span>
+                    {tabItem.unread > 0 && (
                       <span className={`px-1 rounded-full text-[9px] font-black leading-tight ${isActive ? 'bg-white/25 text-white' : 'bg-rose-500 text-white'}`}>
-                        {t.unread > 99 ? '99+' : t.unread}
+                        {tabItem.unread > 99 ? '99+' : tabItem.unread}
                       </span>
                     )}
                   </button>
@@ -293,7 +295,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                   <div className="flex items-center gap-2 min-w-0">
                     <Icon name="Key" size={14} className="text-amber-500 shrink-0" />
                     <span className="font-bold text-amber-800 dark:text-amber-200 text-[11px] leading-snug">
-                      別端末のE2EE鍵バックアップが未復元のため一部DMを復号できません
+                      {t('talks.e2eeRestoreNotice')}
                     </span>
                   </div>
                   <button
@@ -301,14 +303,14 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                     onClick={onOpenE2eeRestore}
                     className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-black border-0 cursor-pointer shrink-0 transition"
                   >
-                    鍵を復元
+                    {t('talks.restoreKey')}
                   </button>
                 </div>
               )}
               <div className="mb-3 space-y-2">
                 <div className="flex gap-1.5">
-                  <input value={friendIdInput} onChange={(e) => setFriendIdInput(e.target.value)} placeholder="相手のID..." className={`flex-1 p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-purple-500`} onKeyDown={(e) => { if (e.key === 'Enter') handleAddFriend(); }} />
-                  <button onClick={handleAddFriend} className="px-3 bg-purple-600 hover:bg-purple-750 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0" style={getCustomInlineStyle('primary')}>追加</button>
+                  <input value={friendIdInput} onChange={(e) => setFriendIdInput(e.target.value)} placeholder={t('talks.peerIdPlaceholder')} className={`flex-1 p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-purple-500`} onKeyDown={(e) => { if (e.key === 'Enter') handleAddFriend(); }} />
+                  <button onClick={handleAddFriend} className="px-3 bg-purple-600 hover:bg-purple-750 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0" style={getCustomInlineStyle('primary')}>{t('talks.add')}</button>
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
@@ -317,7 +319,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                     className={`py-2 px-2.5 rounded-xl border ${styles.borderMain} ${styles.bgInput} hover:border-purple-500 text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition`}
                   >
                     <Icon name="QrCode" size={14} className="text-purple-500" />
-                    マイQR
+                    {t('talks.myQr')}
                   </button>
                   <button
                     type="button"
@@ -325,13 +327,13 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                     className="py-2 px-2.5 rounded-xl bg-purple-600/15 hover:bg-purple-600/25 border border-purple-500/30 text-purple-600 dark:text-purple-300 text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition"
                   >
                     <Icon name="ScanLine" size={14} />
-                    QR読取
+                    {t('talks.scanQr')}
                   </button>
                 </div>
 
                 {friendIdInput.trim().length > 0 && (
                   <div className={`mt-2 p-2 rounded-xl border ${styles.borderMain} max-h-40 overflow-y-auto space-y-1.5 ${styles.bgCardInner} text-xs`}>
-                    <div className="text-[9px] font-black text-slate-400 uppercase px-1 mb-1 flex items-center gap-1"><Icon name="Search" size={10} /> ユーザーの検索結果</div>
+                    <div className="text-[9px] font-black text-slate-400 uppercase px-1 mb-1 flex items-center gap-1"><Icon name="Search" size={10} /> {t('talks.userSearchResults')}</div>
                     {matchedUsers.map((u: any) => {
                       const isAlreadyFriend = myFriendsSet.has(u.id);
                       return (
@@ -343,11 +345,11 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                                 <span className="truncate">@{u.id}</span>
                                 {u.isOfficial && <OfficialBadge verified={isOfficialUserVerified(u)} size={12} />}
                               </div>
-                              <div className="text-[9px] opacity-70 truncate">{u.name || 'ユーザー'}</div>
+                              <div className="text-[9px] opacity-70 truncate">{u.name || t('talks.userFallback')}</div>
                             </div>
                           </div>
                           {isAlreadyFriend ? (
-                            <span className="text-[10px] text-emerald-500 font-bold px-1 select-none shrink-0">友達</span>
+                            <span className="text-[10px] text-emerald-500 font-bold px-1 select-none shrink-0">{t('talks.friendBadge')}</span>
                           ) : (
                             <button
                               onClick={async (e) => {
@@ -356,14 +358,14 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                               }}
                               className="px-2 py-1 bg-purple-600 text-white font-extrabold rounded-lg text-[9px] border-0 cursor-pointer shrink-0"
                             >
-                              追加
+                              {t('talks.add')}
                             </button>
                           )}
                         </div>
                       );
                     })}
                     {matchedUsers.length === 0 && (
-                      <div className="text-center py-2 text-[10px] text-slate-400">該当するユーザーはいません</div>
+                      <div className="text-center py-2 text-[10px] text-slate-400">{t('talks.noMatchingUsers')}</div>
                     )}
                   </div>
                 )}
@@ -381,7 +383,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                           : 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
                       }`}
                     >
-                      トーク ({visibleFriendsArr.length})
+                      {t('talks.talksCount', { count: visibleFriendsArr.length })}
                     </button>
                     <button
                       type="button"
@@ -393,17 +395,17 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                       }`}
                     >
                       <Icon name="EyeOff" size={11} />
-                      非表示 ({hiddenFriendsArr.length})
+                      {t('talks.hiddenCount', { count: hiddenFriendsArr.length })}
                     </button>
                   </div>
                 </div>
 
                 {myFriendsArr.length === 0 ? (
-                  <div className="text-center py-10 text-[10px] text-slate-500 italic">まだ友達がいません。IDを入力して検索・追加しましょう！</div>
+                  <div className="text-center py-10 text-[10px] text-slate-500 italic">{t('talks.noFriendsYet')}</div>
                 ) : targetList.length === 0 ? (
                   <div className="text-center py-10 px-3 space-y-2">
                     <p className="text-[11px] font-bold text-slate-400">
-                      {showHiddenDms ? '非表示のトークはありません' : '表示中のトークはありません'}
+                      {showHiddenDms ? t('talks.noHiddenTalks') : t('talks.noVisibleTalks')}
                     </p>
                     {!showHiddenDms && hiddenFriendsArr.length > 0 && (
                       <button
@@ -411,7 +413,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                         onClick={() => setShowHiddenDms(true)}
                         className="px-3 py-1.5 rounded-xl bg-slate-500/10 hover:bg-slate-500/20 text-[10px] font-black text-slate-500 dark:text-slate-300 border-0 cursor-pointer transition"
                       >
-                        非表示リスト ({hiddenFriendsArr.length}) を見る
+                        {t('talks.viewHiddenList', { count: hiddenFriendsArr.length })}
                       </button>
                     )}
                   </div>
@@ -426,21 +428,21 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                     const latestMsg = latestMsgByRoom.get(dmRoomId);
                     const isFriendBlocked = isUserBlocked(blockedUsers, fId, loginUser?.id);
                     const previewText = isFriendBlocked
-                      ? 'ブロック中（タップして解除可能）'
+                      ? t('talks.blockedPreview')
                       : latestMsg
                       ? (() => {
                           const dt = getDisplayMessageText(latestMsg);
-                          if (dt && dt.startsWith('__custom_emoji__')) return 'オリジナル絵文字';
-                          if (dt === '__custom_sticker__' || latestMsg.isSticker) return 'スタンプ';
+                          if (dt && dt.startsWith('__custom_emoji__')) return t('talks.customEmoji');
+                          if (dt === '__custom_sticker__' || latestMsg.isSticker) return t('talks.sticker');
                           if (dt) return dt;
                           if (latestMsg.img) {
-                            return '画像';
+                            return t('talks.image');
                           }
-                          return 'メッセージ';
+                          return t('talks.message');
                         })()
                       : clearedAt > 0
-                      ? '履歴削除済み（タップで再開）'
-                      : 'トークルームに入室';
+                      ? t('talks.clearedHistory')
+                      : t('talks.enterRoom');
                     const friendDisplayName = `@${fId}`;
 
                     return (
@@ -450,7 +452,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                         onClick={() => {
                           if (isHiddenNow) handleUnhideRoom(dmRoomId, friendDisplayName);
                           setRoom(dmRoomId);
-                          showToast(`@${fId} との個別チャットに入室しました！`);
+                          showToast(t('talks.enteredDmToast', { id: fId }));
                         }}
                         onContextMenu={(e) => {
                           e.preventDefault();
@@ -471,7 +473,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                               {renderUserLabel(fId, 'font-extrabold text-xs')}
                               {isFriendBlocked && (
                                 <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 text-rose-500 text-[9px] font-black shrink-0">
-                                  ブロック中
+                                  {t('talks.blockedBadge')}
                                 </span>
                               )}
                             </div>
@@ -488,9 +490,9 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                                   handleUnhideRoom(dmRoomId, friendDisplayName);
                                 }}
                                 className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-300 text-[10px] font-black border-0 cursor-pointer transition"
-                                title="再表示"
+                                title={t('talks.unhide')}
                               >
-                                再表示
+                                {t('talks.unhide')}
                               </button>
                               <button
                                 type="button"
@@ -499,7 +501,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                                   setChatDeleteConfirmTarget({ roomId: dmRoomId, name: friendDisplayName });
                                 }}
                                 className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 bg-transparent border-0 cursor-pointer transition"
-                                title="トークを削除（自分のみ）"
+                                title={t('talks.deleteSelfTitle')}
                               >
                                 <Icon name="Trash2" size={13} />
                               </button>
@@ -518,8 +520,8 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                                   });
                                 }}
                                 className="px-1.5 py-1 rounded-lg text-slate-400 hover:text-purple-500 hover:bg-purple-500/10 bg-transparent border-0 cursor-pointer text-xs font-black leading-none transition"
-                                title="非表示・削除メニュー"
-                                aria-label="トーク操作メニュー"
+                                title={t('talks.menuTitle')}
+                                aria-label={t('talks.menuAria')}
                               >
                                 ⋯
                               </button>
@@ -538,12 +540,12 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
             <>
               <div className="space-y-3 mb-3 border-b pb-3 border-slate-200 dark:border-slate-800">
                 <div className="space-y-1.5 select-none">
-                  <span className="text-[10px] font-black text-purple-500 uppercase block">🔑 IDで入室</span>
+                  <span className="text-[10px] font-black text-purple-500 uppercase block">{t('talks.joinByIdTitle')}</span>
                   <div className="flex gap-1.5">
                     <input
                       value={joinPrivateId}
                       onChange={(e) => setJoinPrivateId(e.target.value)}
-                      placeholder="部屋のIDまたは名前..."
+                      placeholder={t('talks.roomIdOrNamePlaceholder')}
                       className={`flex-1 p-2 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-purple-500`}
                       onKeyDown={(e) => { if (e.key === 'Enter') handleJoinPrivateRoom(); }}
                     />
@@ -553,26 +555,26 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                       className="px-3 bg-purple-600 hover:bg-purple-750 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0 shrink-0"
                       style={getCustomInlineStyle('primary')}
                     >
-                      入室
+                      {t('talks.enter')}
                     </button>
                   </div>
                   <input
                     type="password"
                     value={joinPrivatePass}
                     onChange={(e) => setJoinPrivatePass(e.target.value)}
-                    placeholder="合い言葉（設定されている場合）"
+                    placeholder={t('talks.passcodeJoinPlaceholder')}
                     className={`w-full p-2 ${styles.bgInput} rounded-xl text-[11px] font-bold outline-none border focus:border-purple-500`}
                     onKeyDown={(e) => { if (e.key === 'Enter') handleJoinPrivateRoom(); }}
                   />
                 </div>
 
                 <div className="space-y-1.5 select-none">
-                  <span className="text-[10px] font-black text-teal-500 uppercase block">＋ 新規部屋作成</span>
+                  <span className="text-[10px] font-black text-teal-500 uppercase block">{t('talks.createPrivateTitle')}</span>
                   <div className="flex gap-1.5">
                     <input
                       value={newPrivateName}
                       onChange={(e) => setNewPrivateName(e.target.value)}
-                      placeholder="新規部屋の名前..."
+                      placeholder={t('talks.newPrivateNamePlaceholder')}
                       className={`flex-1 p-2 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-teal-500`}
                       onKeyDown={(e) => { if (e.key === 'Enter') handleCreatePrivateRoom(); }}
                     />
@@ -581,14 +583,14 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                       disabled={isPending}
                       className="px-3 bg-teal-600 hover:bg-teal-700 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0 shrink-0"
                     >
-                      作成
+                      {t('talks.create')}
                     </button>
                   </div>
                   <input
                     type="password"
                     value={newPrivatePass}
                     onChange={(e) => setNewPrivatePass(e.target.value)}
-                    placeholder="合い言葉（任意・SHA3-512暗号保護）"
+                    placeholder={t('talks.passcodeNewPlaceholder')}
                     className={`w-full p-2 ${styles.bgInput} rounded-xl text-[11px] font-bold outline-none border focus:border-teal-500`}
                     onKeyDown={(e) => { if (e.key === 'Enter') handleCreatePrivateRoom(); }}
                   />
@@ -606,7 +608,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                         : 'bg-transparent text-slate-500 dark:text-slate-400'
                     }`}
                   >
-                    参加中 ({visiblePriRooms.length})
+                    {t('talks.joinedCount', { count: visiblePriRooms.length })}
                   </button>
                   <button
                     type="button"
@@ -618,15 +620,15 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                     }`}
                   >
                     <Icon name="EyeOff" size={11} />
-                    非表示 ({hiddenPriRooms.length})
+                    {t('talks.hiddenCount', { count: hiddenPriRooms.length })}
                   </button>
                 </div>
 
                 {joinedPrivateRooms.length === 0 ? (
-                  <div className="text-center py-8 text-[10px] text-slate-500 italic">加入済みの部屋はありません。上のフォームからID入力または新規作成して入室しましょう！</div>
+                  <div className="text-center py-8 text-[10px] text-slate-500 italic">{t('talks.noJoinedRooms')}</div>
                 ) : targetPriList.length === 0 ? (
                   <div className="text-center py-8 text-[11px] font-bold text-slate-400">
-                    {showHiddenPrivateRooms ? '非表示のルームはありません' : '表示中のルームはありません'}
+                    {showHiddenPrivateRooms ? t('talks.noHiddenRooms') : t('talks.noVisibleRooms')}
                   </div>
                 ) : (
                   targetPriList.map((priId) => {
@@ -644,7 +646,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                         onClick={() => {
                           if (isHiddenNow) handleUnhideRoom(priId, rName);
                           setRoom(priId);
-                          showToast(`「${rName}」に入室しました`);
+                          showToast(t('talks.enteredRoomToast', { name: rName }));
                         }}
                         onContextMenu={(e) => {
                           e.preventDefault();
@@ -666,12 +668,12 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                               <span className="font-extrabold text-xs truncate">{rName}</span>
                               {isGroupAdmin && (
                                 <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[9px] font-black shrink-0">
-                                  管理者
+                                  {t('talks.adminBadge')}
                                 </span>
                               )}
                             </div>
                             <p className={`truncate text-[9px] ${styles.textMuted} mt-0.5`}>
-                              {clearedRooms[priId] ? '履歴削除済み（タップで再開）' : '暗号化ルームに入室'}
+                              {clearedRooms[priId] ? t('talks.clearedHistory') : t('talks.encryptedRoomDesc')}
                             </p>
                           </div>
                         </div>
@@ -686,7 +688,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                                 }}
                                 className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-300 text-[10px] font-black border-0 cursor-pointer transition"
                               >
-                                再表示
+                                {t('talks.unhide')}
                               </button>
                               <button
                                 type="button"
@@ -695,7 +697,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                                   setChatDeleteConfirmTarget({ roomId: priId, name: rName });
                                 }}
                                 className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 bg-transparent border-0 cursor-pointer transition"
-                                title="トークを削除（自分のみ）"
+                                title={t('talks.deleteSelfTitle')}
                               >
                                 <Icon name="Trash2" size={13} />
                               </button>
@@ -716,7 +718,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                                   });
                                 }}
                                 className="px-1.5 py-1 text-slate-400 hover:text-purple-500 transition rounded-lg hover:bg-purple-500/10 bg-transparent border-0 cursor-pointer text-xs font-black leading-none shrink-0"
-                                title="非表示・削除メニュー"
+                                title={t('talks.menuTitle')}
                               >
                                 ⋯
                               </button>
@@ -739,13 +741,13 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                 <div className="space-y-3 mb-3 border-b pb-3 border-slate-200 dark:border-slate-800">
                   <div className="space-y-1 select-none">
                     <span className="text-[10px] font-black text-teal-500 uppercase block">
-                      {isThread ? '＋ 新規スレッド作成' : '＋ 新規部屋作成'}
+                      {isThread ? t('talks.createThreadTitle') : t('talks.createPublicTitle')}
                     </span>
                     <div className="flex gap-1.5">
                       <input
                         value={newRoomNameInput}
                         onChange={(e) => setNewRoomNameInput(e.target.value)}
-                        placeholder={isThread ? 'スレッドの名前を入力...' : '部屋の名前を入力...'}
+                        placeholder={isThread ? t('talks.threadNamePlaceholder') : t('talks.publicNamePlaceholder')}
                         className={`flex-1 p-2 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-teal-500`}
                         onKeyDown={async (e) => {
                           if (e.key === 'Enter') {
@@ -759,7 +761,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                         disabled={isPending}
                         className="px-3 bg-teal-600 hover:bg-teal-700 text-white font-extrabold rounded-xl text-xs select-none shadow-sm cursor-pointer border-0 shrink-0"
                       >
-                        作成
+                        {t('talks.create')}
                       </button>
                     </div>
                   </div>
@@ -769,7 +771,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                     <input
                       value={roomSearchQuery}
                       onChange={(e) => setRoomSearchQuery(e.target.value)}
-                      placeholder={isThread ? 'スレッドを検索...' : '部屋を検索...'}
+                      placeholder={isThread ? t('talks.searchThreadPlaceholder') : t('talks.searchPublicPlaceholder')}
                       className={`w-full pl-8 pr-7 py-1.5 text-xs font-bold rounded-xl outline-none border transition-all ${styles.bgInput} focus:border-purple-500`}
                     />
                     {roomSearchQuery && (
@@ -785,7 +787,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
 
                 <div className="flex-1 overflow-y-auto space-y-2 pr-1 pb-2">
                   <span className={`text-[10px] font-black ${styles.textMuted} uppercase px-1 mb-1 block select-none`}>
-                    {isThread ? '公開スレッド一覧' : '公開チャット部屋一覧'}
+                    {isThread ? t('talks.threadListTitle') : t('talks.publicListTitle')}
                   </span>
                   {Object.keys(roomDict)
                     .filter((key) => (roomDict[key] || '').toLowerCase().includes(roomSearchQuery.toLowerCase()))
@@ -799,7 +801,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                         <div
                           key={key}
                           className={`w-full p-2.5 rounded-xl border flex items-center justify-between transition cursor-pointer select-none ${isCurrentActive ? 'bg-purple-600/20 text-purple-300 border-purple-500' : `${styles.bgCard} border ${styles.borderMain} hover:border-purple-300`}`}
-                          onClick={() => { setRoom(key); showToast(`「${rName}」に入室しました`); }}
+                          onClick={() => { setRoom(key); showToast(t('talks.enteredRoomToast', { name: rName })); }}
                         >
                           <div className="flex items-center gap-2 min-w-0 flex-1">
                             <span className={`p-1.5 rounded-lg shrink-0 ${isThread ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400' : 'bg-purple-500/10 text-purple-600 dark:text-purple-400'}`}>
@@ -815,17 +817,17 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                                 )}
                               </div>
                               <p className={`truncate text-[9px] ${styles.textMuted} mt-0.5`}>
-                                {isThread ? 'スレッドに入室' : '公開チャットに入室'}
+                                {isThread ? t('talks.enterThreadDesc') : t('talks.enterPublicDesc')}
                               </p>
                             </div>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0 ml-1">
                             {renderUnreadBadge(unread)}
                             <button
-                              onClick={(e) => { e.stopPropagation(); setRoom(key); showToast(`「${rName}」に入室しました`); }}
+                              onClick={(e) => { e.stopPropagation(); setRoom(key); showToast(t('talks.enteredRoomToast', { name: rName })); }}
                               className="px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-lg text-[10px] transition border-0 cursor-pointer shrink-0"
                             >
-                              入室
+                              {t('talks.enter')}
                             </button>
                           </div>
                         </div>

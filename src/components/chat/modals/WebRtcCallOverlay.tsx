@@ -7,6 +7,7 @@ import {
   formatCallDuration,
 } from '../../../lib/chat/webrtcHelpers';
 import type { CallPhase, RemotePeerMedia } from '../../../hooks/useWebRtcCall';
+import { useI18n } from '../../../lib/i18n/useI18n';
 
 export interface WebRtcCallOverlayProps {
   callPhase: CallPhase;
@@ -28,6 +29,7 @@ export interface WebRtcCallOverlayProps {
   callDurationMs: number;
   quality: CallQualityMetrics;
   endReasonText: string;
+  isPreparingMedia?: boolean;
   onAcceptIncoming: (modeOverride?: CallMode) => void;
   onRejectIncoming: () => void;
   onEndCall: () => void;
@@ -109,6 +111,7 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
   callDurationMs,
   quality,
   endReasonText,
+  isPreparingMedia = false,
   onAcceptIncoming,
   onRejectIncoming,
   onEndCall,
@@ -119,10 +122,11 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
   onToggleSpeakerMuted,
   onToggleMinimized,
 }) => {
+  const { t } = useI18n();
   if (callPhase === 'idle' && !incomingCall) return null;
 
   const peerDisplayName = (uid: string) => {
-    if (!uid) return '通話相手';
+    if (!uid) return t('call.peerFallback');
     return dbUsers?.[uid]?.name || `@${uid}`;
   };
 
@@ -135,7 +139,7 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
           <div className="relative z-10 flex flex-col items-center">
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-[11px] font-black mb-5">
               <Icon name={isVideo ? 'Video' : 'PhoneIncoming'} size={13} />
-              <span>{isVideo ? 'ビデオ通話の着信' : '音声通話の着信'}</span>
+              <span>{isVideo ? t('call.incomingVideo') : t('call.incomingAudio')}</span>
             </div>
 
             <div className="relative mb-4">
@@ -151,7 +155,7 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
             <p className="text-xs text-slate-400 font-bold mt-1">@{incomingCall.callerId}</p>
             <div className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-400 mt-2.5">
               <Icon name="Lock" size={11} className="text-emerald-400" />
-              <span>DTLS-SRTP 暗号化通話</span>
+              <span>{t('call.dtlsEncrypted')}</span>
             </div>
 
             <div className="flex items-center justify-center gap-5 mt-7 w-full">
@@ -163,7 +167,7 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
                 <span className="w-14 h-14 rounded-full bg-rose-500 hover:bg-rose-600 text-white flex items-center justify-center shadow-lg shadow-rose-500/30 transition transform group-hover:scale-105">
                   <Icon name="PhoneOff" size={24} />
                 </span>
-                <span className="text-[11px] font-bold text-slate-300">拒否</span>
+                <span className="text-[11px] font-bold text-slate-300">{t('call.reject')}</span>
               </button>
 
               {isVideo && (
@@ -175,7 +179,7 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
                   <span className="w-14 h-14 rounded-full bg-sky-500 hover:bg-sky-600 text-white flex items-center justify-center shadow-lg shadow-sky-500/30 transition transform group-hover:scale-105">
                     <Icon name="Phone" size={22} />
                   </span>
-                  <span className="text-[11px] font-bold text-slate-300">音声のみ</span>
+                  <span className="text-[11px] font-bold text-slate-300">{t('call.audioOnly')}</span>
                 </button>
               )}
 
@@ -187,7 +191,7 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
                 <span className="w-14 h-14 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white flex items-center justify-center shadow-lg shadow-emerald-500/35 transition transform group-hover:scale-105 animate-pulse">
                   <Icon name={isVideo ? 'Video' : 'Phone'} size={24} />
                 </span>
-                <span className="text-[11px] font-bold text-slate-300">応答</span>
+                <span className="text-[11px] font-bold text-slate-300">{t('call.accept')}</span>
               </button>
             </div>
           </div>
@@ -203,19 +207,21 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
   const titleLabel = activeCall
     ? activeCall.scope === 'dm'
       ? peerDisplayName(activeCall.callerId === myUserId ? activeCall.calleeId : activeCall.callerId)
-      : resolveRoomDisplayName(activeCall.roomId) || 'プライベートルーム通話'
-    : '通話';
+      : resolveRoomDisplayName(activeCall.roomId) || t('call.privateRoomCall')
+    : t('call.callFallback');
 
   const statusText =
-    callPhase === 'calling'
-      ? '呼び出し中...'
-      : callPhase === 'connecting'
-        ? '接続しています...'
-        : callPhase === 'connected'
-          ? formatCallDuration(callDurationMs)
-          : callPhase === 'ended'
-            ? endReasonText || '通話が終了しました'
-            : '';
+    isPreparingMedia && (callPhase === 'calling' || callPhase === 'connecting')
+      ? t('call.preparingMedia')
+      : callPhase === 'calling'
+        ? t('call.calling')
+        : callPhase === 'connecting'
+          ? t('call.connecting')
+          : callPhase === 'connected'
+            ? formatCallDuration(callDurationMs)
+            : callPhase === 'ended'
+              ? endReasonText || t('call.ended')
+              : '';
 
   if (isMinimized && callPhase !== 'ended') {
     const primaryPeer = remotePeers[0];
@@ -228,7 +234,7 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
               type="button"
               onClick={onToggleMinimized}
               className="relative w-11 h-11 rounded-xl overflow-hidden bg-slate-800 border-0 p-0 cursor-pointer shrink-0 flex items-center justify-center"
-              title="通話画面を最大化"
+              title={t('call.maximize')}
             >
               {primaryPeer && primaryPeer.videoEnabled ? (
                 <StreamVideo stream={primaryPeer.stream} muted className="w-full h-full object-cover" />
@@ -256,7 +262,7 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
               className={`w-8 h-8 rounded-full border-0 cursor-pointer flex items-center justify-center transition ${
                 isMicEnabled ? 'bg-white/15 hover:bg-white/25 text-white' : 'bg-rose-500 text-white'
               }`}
-              title={isMicEnabled ? 'ミュート' : 'ミュート解除'}
+              title={isMicEnabled ? t('call.mute') : t('call.unmute')}
             >
               <Icon name={isMicEnabled ? 'Mic' : 'MicOff'} size={14} />
             </button>
@@ -264,7 +270,7 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
               type="button"
               onClick={onToggleMinimized}
               className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white border-0 cursor-pointer flex items-center justify-center transition"
-              title="通話画面を戻す"
+              title={t('call.restoreScreen')}
             >
               <Icon name="Maximize2" size={13} />
             </button>
@@ -272,7 +278,7 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
               type="button"
               onClick={onEndCall}
               className="w-8 h-8 rounded-full bg-rose-500 hover:bg-rose-600 text-white border-0 cursor-pointer flex items-center justify-center transition"
-              title="通話を終了"
+              title={t('call.endCall')}
             >
               <Icon name="PhoneOff" size={14} />
             </button>
@@ -317,10 +323,12 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
                 )}`}
                 title={
                   quality.rttMs !== null
-                    ? `RTT ${quality.rttMs}ms / パケットロス ${quality.packetLossPct ?? 0}%${
-                        quality.kbps !== null ? ` / ${quality.kbps}kbps` : ''
-                      }`
-                    : '接続品質を計測中'
+                    ? t('call.qualityTooltip', {
+                        rtt: quality.rttMs,
+                        loss: quality.packetLossPct ?? 0,
+                        kbps: quality.kbps !== null ? ` / ${quality.kbps}kbps` : '',
+                      })
+                    : t('call.qualityMeasuringTitle')
                 }
               >
                 <Icon name="Signal" size={10} />
@@ -337,8 +345,8 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
               type="button"
               onClick={onToggleMinimized}
               className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white border border-white/10 cursor-pointer flex items-center justify-center transition"
-              title="画面を縮小してチャットを続ける"
-              aria-label="画面を縮小"
+              title={t('call.minimizeTitle')}
+              aria-label={t('call.minimizeAria')}
             >
               <Icon name="Minimize2" size={16} />
             </button>
@@ -365,7 +373,7 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
             <div className="text-xs font-bold text-slate-400 mt-1.5">{statusText}</div>
             {activeCall?.scope === 'private' && callPhase !== 'ended' && (
               <div className="text-[11px] font-bold text-purple-300 mt-2">
-                他のメンバーが通話に参加すると自動的に接続されます
+                {t('call.waitingPrivatePeers')}
               </div>
             )}
           </div>
@@ -434,12 +442,12 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
                       {!peer.audioEnabled ? (
                         <>
                           <Icon name="MicOff" size={13} className="text-rose-400" />
-                          <span className="text-rose-300">マイクミュート中</span>
+                          <span className="text-rose-300">{t('call.peerMuted')}</span>
                         </>
                       ) : peer.isSpeaking ? (
-                        <span className="text-emerald-300">通話中（音声を検出）</span>
+                        <span className="text-emerald-300">{t('call.peerSpeaking')}</span>
                       ) : (
-                        <span>音声通話中</span>
+                        <span>{t('call.peerAudioCall')}</span>
                       )}
                     </div>
                   </div>
@@ -450,7 +458,7 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
                     {!peer.audioEnabled && <Icon name="MicOff" size={12} className="text-rose-400" />}
                     <span>{peerDisplayName(peer.userId)}</span>
                     {peer.screenSharing && (
-                      <span className="text-[10px] font-black text-sky-300 ml-1">画面共有中</span>
+                      <span className="text-[10px] font-black text-sky-300 ml-1">{t('call.screenSharingBadge')}</span>
                     )}
                   </div>
                 )}
@@ -475,12 +483,12 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
             ) : (
               <div className="w-full h-full flex flex-col items-center justify-center bg-slate-800/90 gap-1.5">
                 {renderAvatarBox(myUserId, false, 'w-11 h-11 sm:w-14 sm:h-14 text-base font-black')}
-                <span className="text-[9px] font-bold text-slate-400">カメラオフ</span>
+                <span className="text-[9px] font-bold text-slate-400">{t('call.cameraOff')}</span>
               </div>
             )}
             <div className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded-full bg-black/60 text-[9px] font-black flex items-center gap-1">
               {!isMicEnabled && <Icon name="MicOff" size={9} className="text-rose-400" />}
-              <span>{isScreenSharing ? '共有中' : 'あなた'}</span>
+              <span>{isScreenSharing ? t('call.sharingBadge') : t('call.youBadge')}</span>
             </div>
           </div>
         )}
@@ -495,8 +503,8 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
               className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full border-0 cursor-pointer flex items-center justify-center transition ${
                 isMicEnabled ? 'bg-white/15 hover:bg-white/25 text-white' : 'bg-rose-500 hover:bg-rose-600 text-white'
               }`}
-              title={isMicEnabled ? 'マイクをミュート' : 'マイクをオン'}
-              aria-label={isMicEnabled ? 'マイクをミュート' : 'マイクをオン'}
+              title={isMicEnabled ? t('call.micMute') : t('call.micUnmute')}
+              aria-label={isMicEnabled ? t('call.micMute') : t('call.micUnmute')}
             >
               <Icon name={isMicEnabled ? 'Mic' : 'MicOff'} size={20} />
             </button>
@@ -509,8 +517,8 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
                   ? 'bg-white/15 hover:bg-white/25 text-white'
                   : 'bg-white/10 hover:bg-white/20 text-slate-300'
               }`}
-              title={isCameraEnabled ? 'カメラをオフ' : 'カメラをオン'}
-              aria-label={isCameraEnabled ? 'カメラをオフ' : 'カメラをオン'}
+              title={isCameraEnabled ? t('call.camOff') : t('call.camOn')}
+              aria-label={isCameraEnabled ? t('call.camOff') : t('call.camOn')}
             >
               <Icon name={isCameraEnabled ? 'Video' : 'VideoOff'} size={20} />
             </button>
@@ -520,8 +528,8 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
                 type="button"
                 onClick={onSwitchCamera}
                 className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-white/10 hover:bg-white/20 text-white border-0 cursor-pointer flex items-center justify-center transition"
-                title="カメラ切替（前面 / 背面）"
-                aria-label="カメラ切替"
+                title={t('call.switchCamera')}
+                aria-label={t('call.switchCameraAria')}
               >
                 <Icon name="SwitchCamera" size={18} />
               </button>
@@ -533,8 +541,8 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
               className={`hidden sm:flex w-11 h-11 rounded-full border-0 cursor-pointer items-center justify-center transition ${
                 isScreenSharing ? 'bg-sky-500 hover:bg-sky-600 text-white' : 'bg-white/10 hover:bg-white/20 text-white'
               }`}
-              title={isScreenSharing ? '画面共有を停止' : '画面を共有'}
-              aria-label={isScreenSharing ? '画面共有を停止' : '画面を共有'}
+              title={isScreenSharing ? t('call.stopScreenShare') : t('call.startScreenShare')}
+              aria-label={isScreenSharing ? t('call.stopScreenShare') : t('call.startScreenShare')}
             >
               <Icon name={isScreenSharing ? 'MonitorOff' : 'Monitor'} size={18} />
             </button>
@@ -545,8 +553,8 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
               className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full border-0 cursor-pointer flex items-center justify-center transition ${
                 isSpeakerMuted ? 'bg-amber-500 text-slate-950' : 'bg-white/10 hover:bg-white/20 text-white'
               }`}
-              title={isSpeakerMuted ? '相手の音声をオン' : '相手の音声をミュート'}
-              aria-label={isSpeakerMuted ? '相手の音声をオン' : '相手の音声をミュート'}
+              title={isSpeakerMuted ? t('call.speakerUnmute') : t('call.speakerMute')}
+              aria-label={isSpeakerMuted ? t('call.speakerUnmute') : t('call.speakerMute')}
             >
               <Icon name={isSpeakerMuted ? 'VolumeX' : 'Volume2'} size={18} />
             </button>
@@ -555,8 +563,8 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
               type="button"
               onClick={onEndCall}
               className="w-13 h-11 sm:w-14 sm:h-12 rounded-full bg-rose-500 hover:bg-rose-600 text-white border-0 cursor-pointer flex items-center justify-center shadow-lg shadow-rose-500/35 transition ml-1"
-              title="通話を終了"
-              aria-label="通話を終了"
+              title={t('call.endCall')}
+              aria-label={t('call.endCall')}
             >
               <Icon name="PhoneOff" size={21} />
             </button>

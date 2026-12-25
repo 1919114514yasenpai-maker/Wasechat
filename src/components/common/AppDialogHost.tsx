@@ -6,6 +6,7 @@ import {
   subscribeAppDialogs,
   type AppDialogRequest,
 } from '../../lib/ui/appDialog';
+import { useI18n } from '../../lib/i18n/useI18n';
 
 export interface AppDialogHostProps {
   styles: any;
@@ -13,6 +14,7 @@ export interface AppDialogHostProps {
 }
 
 const AppDialogHost: React.FC<AppDialogHostProps> = ({ styles, theme }) => {
+  const { t } = useI18n();
   const [queue, setQueue] = useState<AppDialogRequest[]>([]);
   const [inputValue, setInputValue] = useState('');
   const [copied, setCopied] = useState(false);
@@ -58,12 +60,12 @@ const AppDialogHost: React.FC<AppDialogHostProps> = ({ styles, theme }) => {
   const defaultTitle =
     current.title ||
     (current.kind === 'confirm'
-      ? '確認'
+      ? t('dialog.confirmTitle')
       : current.kind === 'prompt'
       ? current.readOnly
-        ? '内容をコピー'
-        : '入力'
-      : 'お知らせ');
+        ? t('dialog.copyTitle')
+        : t('dialog.inputTitle')
+      : t('dialog.alertTitle'));
 
   const handleCancel = () => {
     if (current.kind === 'confirm') resolveAppDialog(current.id, false);
@@ -117,7 +119,7 @@ const AppDialogHost: React.FC<AppDialogHostProps> = ({ styles, theme }) => {
             type="button"
             onClick={handleCancel}
             className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 bg-transparent border-0 cursor-pointer"
-            aria-label="閉じる"
+            aria-label={t('common.close')}
           >
             <Icon name="X" size={16} />
           </button>
@@ -156,7 +158,7 @@ const AppDialogHost: React.FC<AppDialogHostProps> = ({ styles, theme }) => {
                   className="px-3 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-black border-0 cursor-pointer shrink-0 flex items-center gap-1 transition"
                 >
                   <Icon name={copied ? 'Check' : 'Copy'} size={13} />
-                  <span>{copied ? '完了' : 'コピー'}</span>
+                  <span>{copied ? t('common.copied') : t('common.copy')}</span>
                 </button>
               )}
             </div>
@@ -173,7 +175,7 @@ const AppDialogHost: React.FC<AppDialogHostProps> = ({ styles, theme }) => {
                     : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
                 }`}
               >
-                {current.cancelLabel || 'キャンセル'}
+                {current.cancelLabel || t('common.cancel')}
               </button>
             )}
             <button
@@ -181,7 +183,8 @@ const AppDialogHost: React.FC<AppDialogHostProps> = ({ styles, theme }) => {
               type="submit"
               className={`px-4 py-2.5 rounded-xl text-xs font-black border-0 cursor-pointer transition active:scale-[0.98] ${confirmBtnClass}`}
             >
-              {current.confirmLabel || (current.readOnly ? '閉じる' : current.danger ? '実行する' : 'OK')}
+              {current.confirmLabel ||
+                (current.readOnly ? t('common.close') : current.danger ? t('common.execute') : t('common.ok'))}
             </button>
           </div>
         </form>

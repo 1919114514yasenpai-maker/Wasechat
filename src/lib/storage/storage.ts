@@ -5,6 +5,7 @@ const COOKIE_SYNC_KEYS = [
   'wase_login_user',
   'wase_device_seal_v1',
   'wasechat_theme',
+  'wasechat_language',
   'wase_cookie_consent',
   'wase_policy_terms',
   'wase_policy_privacy'

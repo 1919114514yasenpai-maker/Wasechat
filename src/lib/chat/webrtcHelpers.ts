@@ -1,3 +1,5 @@
+import { translate } from '../i18n';
+
 export type CallMode = 'audio' | 'video';
 export type CallScope = 'dm' | 'private';
 export type CallStatus =
@@ -65,6 +67,56 @@ export const CALL_STALE_RINGING_MS = 60_000;
 export const CALL_MAX_PRIVATE_PEERS = 6;
 export const CALL_MAX_SDP_LENGTH = 24_000;
 export const CALL_MAX_CANDIDATE_LENGTH = 2_000;
+export const CALL_SIGNAL_TIMEOUT_MS = 4_000;
+
+export function withSignalingTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs = CALL_SIGNAL_TIMEOUT_MS,
+  label = 'Signaling operation'
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`${label} timed out after ${timeoutMs}ms`);
+      (err as any).code = 'SIGNALING_TIMEOUT';
+      reject(err);
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  });
+}
+
+export function normalizeCallRecord(callId: string, raw: any): WebRtcCallRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const participantUids =
+    raw.participants && typeof raw.participants === 'object'
+      ? Object.keys(raw.participants)
+      : Array.isArray(raw.participantUids)
+        ? raw.participantUids.filter((u: unknown): u is string => typeof u === 'string' && u.trim().length > 0)
+        : [];
+  return {
+    id: raw.id || callId,
+    roomId: String(raw.roomId || ''),
+    mode: raw.mode === 'video' ? 'video' : 'audio',
+    scope: raw.scope === 'private' ? 'private' : 'dm',
+    callerId: String(raw.callerId || ''),
+    callerUid: String(raw.callerUid || ''),
+    calleeId: String(raw.calleeId || ''),
+    calleeUid: String(raw.calleeUid || ''),
+    participantUids,
+    status: raw.status || 'ringing',
+    activePeers: raw.activePeers && typeof raw.activePeers === 'object' ? raw.activePeers : {},
+    createdAt: Number(raw.createdAt) || 0,
+    updatedAt: Number(raw.updatedAt) || Number(raw.createdAt) || 0,
+    answeredAt: typeof raw.answeredAt === 'number' ? raw.answeredAt : undefined,
+    endedAt: typeof raw.endedAt === 'number' ? raw.endedAt : undefined,
+    endedBy: typeof raw.endedBy === 'string' ? raw.endedBy : undefined,
+  };
+}
 
 export const DEFAULT_STUN_SERVERS: RTCIceServer[] = [
   { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
@@ -240,22 +292,22 @@ export function classifyCallQuality(params: {
       : null;
 
   if (rttMs === null && packetLossPct === null) {
-    return { level: 'unknown', label: '計測中', rttMs, packetLossPct, kbps };
+    return { level: 'unknown', label: translate('call.qualityMeasuring'), rttMs, packetLossPct, kbps };
   }
 
   const rtt = rttMs ?? 0;
   const loss = packetLossPct ?? 0;
 
   if (rtt <= 80 && loss <= 1) {
-    return { level: 'excellent', label: '最高品質', rttMs, packetLossPct, kbps };
+    return { level: 'excellent', label: translate('call.qualityExcellent'), rttMs, packetLossPct, kbps };
   }
   if (rtt <= 180 && loss <= 3) {
-    return { level: 'good', label: '良好', rttMs, packetLossPct, kbps };
+    return { level: 'good', label: translate('call.qualityGood'), rttMs, packetLossPct, kbps };
   }
   if (rtt <= 350 && loss <= 7) {
-    return { level: 'fair', label: 'やや不安定', rttMs, packetLossPct, kbps };
+    return { level: 'fair', label: translate('call.qualityFair'), rttMs, packetLossPct, kbps };
   }
-  return { level: 'poor', label: '低品質', rttMs, packetLossPct, kbps };
+  return { level: 'poor', label: translate('call.qualityPoor'), rttMs, packetLossPct, kbps };
 }
 
 export function isCallableRoomId(roomId?: string | null): boolean {

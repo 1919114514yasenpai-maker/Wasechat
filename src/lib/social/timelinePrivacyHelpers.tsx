@@ -1,5 +1,7 @@
 import React from 'react';
 import { Icon } from '../../components/common/Icon';
+import { translate } from '../i18n';
+import { useI18n } from '../i18n/useI18n';
 
 export type TimelineVisibility = 'public' | 'mutual' | 'followers' | 'following';
 
@@ -64,10 +66,39 @@ export function isLockedAccount(userRecord: any): boolean {
 }
 
 export function getTimelineVisibilityMeta(visibility: TimelineVisibility): TimelineVisibilityOption {
-  return (
+  const base =
     TIMELINE_VISIBILITY_OPTIONS.find((opt) => opt.id === visibility) ||
-    TIMELINE_VISIBILITY_OPTIONS[0]
-  );
+    TIMELINE_VISIBILITY_OPTIONS[0];
+  switch (base.id) {
+    case 'mutual':
+      return {
+        ...base,
+        label: translate('visibility.mutualLabel'),
+        shortLabel: translate('visibility.mutualShort'),
+        description: translate('visibility.mutualDesc'),
+      };
+    case 'followers':
+      return {
+        ...base,
+        label: translate('visibility.followersLabel'),
+        shortLabel: translate('visibility.followersShort'),
+        description: translate('visibility.followersDesc'),
+      };
+    case 'following':
+      return {
+        ...base,
+        label: translate('visibility.followingLabel'),
+        shortLabel: translate('visibility.followingShort'),
+        description: translate('visibility.followingDesc'),
+      };
+    default:
+      return {
+        ...base,
+        label: translate('visibility.publicLabel'),
+        shortLabel: translate('visibility.publicShort'),
+        description: translate('visibility.publicDesc'),
+      };
+  }
 }
 
 export function getFollowerIds(userId: string, dbUsers: Record<string, any> | null | undefined): string[] {
@@ -164,19 +195,20 @@ export const TimelineLockBadge: React.FC<TimelineLockBadgeProps> = ({
   labelPrefix,
   onClick,
 }) => {
+  const { t } = useI18n();
   if (visibility === 'public' && !showLabel) return null;
   const meta = getTimelineVisibilityMeta(visibility);
   const labelText = meta.isLocked
     ? labelPrefix
       ? `${labelPrefix}${meta.shortLabel}`
-      : `鍵: ${meta.shortLabel}`
-    : '全体公開';
+      : t('visibility.lockedPrefix', { short: meta.shortLabel })
+    : t('visibility.publicShort');
 
   if (!showLabel) {
     return (
       <span
         className="inline-flex items-center justify-center text-amber-500 shrink-0 align-middle"
-        title={`限定公開（${meta.shortLabel}）`}
+        title={t('visibility.limitedTitle', { short: meta.shortLabel })}
       >
         <Icon name="Lock" size={size} />
       </span>
@@ -187,7 +219,7 @@ export const TimelineLockBadge: React.FC<TimelineLockBadgeProps> = ({
   return (
     <Tag
       {...(onClick ? { type: 'button' as const, onClick } : {})}
-      title={onClick ? `${meta.description}（タップで変更）` : meta.description}
+      title={onClick ? t('visibility.tapToChange', { desc: meta.description }) : meta.description}
       className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black border transition shrink-0 ${
         meta.isLocked
           ? 'bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400'
