@@ -2,7 +2,7 @@
 
 **Wasechat** は、暗号化ペアチャット、公開タイムライン、スタンプショップや着せ替え機能を備えたコミュニケーションSNSです。
 
-![Version](https://img.shields.io/badge/version-1.0.2-7c3aed)
+![Version](https://img.shields.io/badge/version-1.0.3-7c3aed)
 ![License](https://img.shields.io/badge/license-PolyForm_Noncommercial_1.0.0-orange)
 ![Node](https://img.shields.io/badge/node-%3E%3D20-339933)
 
@@ -10,10 +10,10 @@
 
 ## 主な機能
 
-- **暗号化チャット & ルーム**: 1対1・グループでのメッセージ、画像・動画・スタンプ送受信、リアクション、メンション
+- **暗号化チャット & 通話**: E2EEペアチャット・プライベートルーム、消滅メッセージ、安全番号QR照合、WebRTC音声・ビデオ通話（最大6人）
 - **タイムライン・ブログ**: 公開／限定投稿、コメント、ブックマーク、下書き・予約投稿
 - **ショップ & カスタマイズ**: スタンプ・テーマ・カードフレームの作成・購入・着せ替え
-- **通知・認証**: パスキー（WebAuthn）ログイン、Web Push 通知、QRコード共有
+- **通知・認証・プライバシー**: パスキー（WebAuthn）ログイン、Web Push 通知、QRコード共有、最終アクティブ時刻の非記録
 
 ---
 

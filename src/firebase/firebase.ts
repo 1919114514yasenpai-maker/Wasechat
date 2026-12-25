@@ -24,6 +24,7 @@ import {
 } from "firebase/auth";
 import { initializeAppCheck, ReCaptchaEnterpriseProvider, getToken, type AppCheck } from "firebase/app-check";
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, addDoc, getDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, limit, limitToLast, documentId, getDocFromServer, increment, where, getDocs, deleteField, arrayUnion, runTransaction, serverTimestamp, writeBatch } from "firebase/firestore";
+import { getDatabase, ref as rtdbRef, set as rtdbSet, update as rtdbUpdate, get as rtdbGet, remove as rtdbRemove, onValue as rtdbOnValue, onChildAdded as rtdbOnChildAdded, onDisconnect as rtdbOnDisconnect, type Database } from "firebase/database";
 
 declare const __FIREBASE_APPLET_CONFIG__: Record<string, string> | undefined;
 
@@ -126,6 +127,66 @@ export const db = (() => {
     );
   }
 })();
+
+export const rtdb: Database | null = (() => {
+  try {
+    return getDatabase(app, firebaseConfig.databaseURL);
+  } catch (err) {
+    console.warn("Firebase Realtime Database initialization skipped:", err);
+    return null;
+  }
+})();
+
+export const rtdbOps = {
+  ref: (path: string) => {
+    if (!rtdb) throw new Error("Realtime Database is not initialized");
+    return rtdbRef(rtdb, path);
+  },
+  set: async (path: string, data: any) => {
+    if (!rtdb) throw new Error("Realtime Database is not initialized");
+    return await rtdbSet(rtdbRef(rtdb, path), data);
+  },
+  update: async (path: string, data: Record<string, any>) => {
+    if (!rtdb) throw new Error("Realtime Database is not initialized");
+    return await rtdbUpdate(rtdbRef(rtdb, path), data);
+  },
+  get: async (path: string) => {
+    if (!rtdb) throw new Error("Realtime Database is not initialized");
+    return await rtdbGet(rtdbRef(rtdb, path));
+  },
+  remove: async (path: string) => {
+    if (!rtdb) return;
+    return await rtdbRemove(rtdbRef(rtdb, path));
+  },
+  onValue: (
+    path: string,
+    onNext: (snap: any) => void,
+    onError?: (err: any) => void
+  ) => {
+    if (!rtdb) return () => {};
+    return rtdbOnValue(rtdbRef(rtdb, path), onNext, onError);
+  },
+  onChildAdded: (
+    path: string,
+    onNext: (snap: any) => void,
+    onError?: (err: any) => void
+  ) => {
+    if (!rtdb) return () => {};
+    return rtdbOnChildAdded(rtdbRef(rtdb, path), onNext, onError);
+  },
+  onDisconnectRemove: async (path: string) => {
+    if (!rtdb) return;
+    try {
+      await rtdbOnDisconnect(rtdbRef(rtdb, path)).remove();
+    } catch {}
+  },
+  cancelOnDisconnect: async (path: string) => {
+    if (!rtdb) return;
+    try {
+      await rtdbOnDisconnect(rtdbRef(rtdb, path)).cancel();
+    } catch {}
+  },
+};
 
 export async function testConnection(): Promise<{ ok: boolean; latencyMs: number | null; offline?: boolean }> {
   const started = typeof performance !== 'undefined' ? performance.now() : Date.now();

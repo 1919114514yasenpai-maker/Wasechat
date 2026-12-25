@@ -162,6 +162,10 @@ export interface ChatRoomViewProps {
   canSendMessages?: boolean;
   canInviteMembers?: boolean;
   canPinMessages?: boolean;
+  canCallPrivateRoom?: boolean;
+  activePrivateRoomCallPeerCount?: number;
+  onStartPrivateAudioCall?: () => void;
+  onStartPrivateVideoCall?: () => void;
 }
 
 export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
@@ -272,6 +276,10 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   canSendMessages = true,
   canInviteMembers = true,
   canPinMessages = true,
+  canCallPrivateRoom = false,
+  activePrivateRoomCallPeerCount = 0,
+  onStartPrivateAudioCall,
+  onStartPrivateVideoCall,
 }) => {
   const [readReceiptModalMsg, setReadReceiptModalMsg] = React.useState<any | null>(null);
   const [isMsgTimerMenuOpen, setIsMsgTimerMenuOpen] = React.useState(false);
@@ -298,6 +306,30 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {canCallPrivateRoom && onStartPrivateAudioCall && onStartPrivateVideoCall && (
+              <>
+                <button
+                  type="button"
+                  onClick={onStartPrivateAudioCall}
+                  className="p-1.5 sm:px-2.5 sm:py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 rounded-lg text-[11px] font-black border-0 cursor-pointer transition-colors flex items-center gap-1 shrink-0"
+                  title="音声通話を開始・参加"
+                  aria-label="音声通話を開始・参加"
+                >
+                  <Icon name="Phone" size={13} />
+                  <span className="hidden sm:inline">通話</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onStartPrivateVideoCall}
+                  className="p-1.5 sm:px-2.5 sm:py-1.5 bg-purple-500/15 hover:bg-purple-500/25 text-purple-700 dark:text-purple-300 rounded-lg text-[11px] font-black border-0 cursor-pointer transition-colors flex items-center gap-1 shrink-0"
+                  title="ビデオ通話を開始・参加"
+                  aria-label="ビデオ通話を開始・参加"
+                >
+                  <Icon name="Video" size={13} />
+                  <span className="hidden sm:inline">ビデオ</span>
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={() => setIsRoomMembersOpen(true)}
@@ -317,6 +349,40 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
               >
                 <Icon name="UserPlus" size={12} className="inline mr-1" />
                 招待
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {room.startsWith('pri_') && canCallPrivateRoom && activePrivateRoomCallPeerCount > 0 && (
+        <div className="bg-emerald-500/15 border-b border-emerald-500/30 px-3 sm:px-4 py-2 flex items-center justify-between gap-2 text-xs font-bold text-emerald-700 dark:text-emerald-300 shrink-0 z-20 animate-fadeIn">
+          <span className="flex items-center gap-1.5 min-w-0">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+            <Icon name="PhoneCall" size={13} className="shrink-0" />
+            <span className="truncate">
+              ルーム通話中（{activePrivateRoomCallPeerCount}人参加中）
+            </span>
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onStartPrivateAudioCall && (
+              <button
+                type="button"
+                onClick={onStartPrivateAudioCall}
+                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black border-0 cursor-pointer transition flex items-center gap-1"
+              >
+                <Icon name="Phone" size={11} />
+                <span>音声で参加</span>
+              </button>
+            )}
+            {onStartPrivateVideoCall && (
+              <button
+                type="button"
+                onClick={onStartPrivateVideoCall}
+                className="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-black border-0 cursor-pointer transition flex items-center gap-1"
+              >
+                <Icon name="Video" size={11} />
+                <span>ビデオ</span>
               </button>
             )}
           </div>

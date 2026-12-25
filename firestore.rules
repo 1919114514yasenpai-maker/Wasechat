@@ -1624,6 +1624,138 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(notifId) && (existing().recipientUid == request.auth.uid || ownsCustomId(appId, existing().recipientId));
       }
 
+      match /webrtc_calls/{callId} {
+
+        function isValidCall(data) {
+          return data.keys().hasAll([
+                   'id', 'roomId', 'mode', 'scope', 'callerId', 'callerUid',
+                   'calleeId', 'calleeUid', 'participantUids', 'status', 'createdAt', 'updatedAt'
+                 ]) &&
+                 data.keys().hasOnly([
+                   'id', 'roomId', 'mode', 'scope', 'callerId', 'callerUid',
+                   'calleeId', 'calleeUid', 'participantUids', 'status', 'activePeers',
+                   'createdAt', 'updatedAt', 'answeredAt', 'endedAt', 'endedBy'
+                 ]) &&
+                 data.id is string && data.id.size() >= 8 && data.id.size() <= 128 && data.id.matches('^call_[a-zA-Z0-9_\\-]+$') &&
+                 data.roomId is string && data.roomId.size() >= 4 && data.roomId.size() <= 128 && data.roomId.matches('^(dm|pri)_[a-zA-Z0-9_\\-]+$') &&
+                 data.mode in ['audio', 'video'] &&
+                 data.scope in ['dm', 'private'] &&
+                 data.callerId is string && data.callerId.size() >= 1 && data.callerId.size() <= 48 && data.callerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+                 data.callerUid is string && data.callerUid.size() >= 1 && data.callerUid.size() <= 128 &&
+                 data.calleeId is string && data.calleeId.size() <= 48 &&
+                 data.calleeUid is string && data.calleeUid.size() <= 128 &&
+                 data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 200 &&
+                 data.participantUids[0] is string &&
+                 data.status in ['ringing', 'accepted', 'active', 'rejected', 'ended', 'missed', 'busy'] &&
+                 (!('activePeers' in data) || (data.activePeers is map && data.activePeers.size() <= 12)) &&
+                 data.createdAt is number && data.createdAt > 0 &&
+                 data.updatedAt is number && data.updatedAt >= data.createdAt &&
+                 (!('answeredAt' in data) || (data.answeredAt is number && data.answeredAt >= 0)) &&
+                 (!('endedAt' in data) || (data.endedAt is number && data.endedAt >= 0)) &&
+                 (!('endedBy' in data) || (data.endedBy is string && data.endedBy.size() <= 48));
+        }
+
+        function canAccessCallDoc(data) {
+          return request.auth.uid in data.participantUids ||
+                 (data.scope == 'private' && isPrivateRoomMember(appId, data.roomId)) ||
+                 isAdmin(appId);
+        }
+
+        allow get: if isSignedIn() && isValidId(callId) && (resource == null || canAccessCallDoc(existing()));
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.participantUids || isAdmin(appId));
+        allow create: if isSignedIn() &&
+                         isValidId(callId) &&
+                         isValidCall(incoming()) &&
+                         incoming().id == callId &&
+                         incoming().callerUid == request.auth.uid &&
+                         ownsCustomId(appId, incoming().callerId) &&
+                         !isBannedUser(appId, incoming().callerId) &&
+                         request.auth.uid in incoming().participantUids &&
+                         incoming().createdAt <= request.time.toMillis() + 300000 &&
+                         (
+                           (incoming().scope == 'dm' &&
+                            incoming().roomId.matches('^dm_.*') &&
+                            incoming().status == 'ringing' &&
+                            incoming().calleeId.size() >= 1 &&
+                            incoming().calleeId.matches('^[a-zA-Z0-9_\\-]+$') &&
+                            incoming().calleeUid.size() >= 1 &&
+                            incoming().calleeUid in incoming().participantUids &&
+                            incoming().participantUids.size() >= 2 &&
+                            incoming().participantUids.size() <= 12 &&
+                            (incoming().roomId == 'dm_' + incoming().callerId + '_' + incoming().calleeId ||
+                             incoming().roomId == 'dm_' + incoming().calleeId + '_' + incoming().callerId)) ||
+                           (incoming().scope == 'private' &&
+                            incoming().roomId.matches('^pri_.*') &&
+                            incoming().status == 'active' &&
+                            isPrivateRoomMember(appId, incoming().roomId))
+                         );
+        allow update: if isSignedIn() &&
+                         isValidId(callId) &&
+                         isValidCall(incoming()) &&
+                         canAccessCallDoc(existing()) &&
+                         incoming().id == existing().id &&
+                         incoming().roomId == existing().roomId &&
+                         incoming().scope == existing().scope &&
+                         incoming().callerId == existing().callerId &&
+                         incoming().callerUid == existing().callerUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           (existing().scope == 'dm' &&
+                            incoming().calleeId == existing().calleeId &&
+                            incoming().calleeUid == existing().calleeUid &&
+                            incoming().participantUids == existing().participantUids &&
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'status', 'activePeers', 'mode', 'updatedAt', 'answeredAt', 'endedAt', 'endedBy'
+                            ])) ||
+                           (existing().scope == 'private' &&
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'status', 'activePeers', 'participantUids', 'mode', 'updatedAt', 'answeredAt', 'endedAt', 'endedBy'
+                            ]))
+                         );
+        allow delete: if isSignedIn() && isValidId(callId) && (request.auth.uid in existing().participantUids || isAdmin(appId));
+
+        match /signals/{signalId} {
+
+          function isValidSignal(data) {
+            return data.keys().hasAll(['id', 'type', 'senderUid', 'senderId', 'targetUid', 'createdAt']) &&
+                   data.keys().hasOnly([
+                     'id', 'type', 'senderUid', 'senderId', 'targetUid',
+                     'sdp', 'candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt'
+                   ]) &&
+                   data.id is string && data.id.size() >= 8 && data.id.size() <= 128 && data.id.matches('^sig_[a-zA-Z0-9_\\-]+$') &&
+                   data.type in ['offer', 'answer', 'candidate'] &&
+                   data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+                   data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 48 && data.senderId.matches('^[a-zA-Z0-9_\\-]+$') &&
+                   data.targetUid is string && data.targetUid.size() >= 1 && data.targetUid.size() <= 128 &&
+                   (!('sdp' in data) || (data.sdp is string && data.sdp.size() <= 24000)) &&
+                   (!('candidate' in data) || (data.candidate is string && data.candidate.size() <= 2000)) &&
+                   (!('sdpMid' in data) || data.sdpMid == null || (data.sdpMid is string && data.sdpMid.size() <= 64)) &&
+                   (!('sdpMLineIndex' in data) || data.sdpMLineIndex == null || (data.sdpMLineIndex is int && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 16)) &&
+                   data.createdAt is number && data.createdAt > 0;
+          }
+
+          function canAccessParentCall() {
+            return exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/webrtc_calls/$(callId)) && (
+              request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/webrtc_calls/$(callId)).data.participantUids ||
+              (get(/databases/$(database)/documents/artifacts/$(appId)/public/data/webrtc_calls/$(callId)).data.scope == 'private' &&
+               isPrivateRoomMember(appId, get(/databases/$(database)/documents/artifacts/$(appId)/public/data/webrtc_calls/$(callId)).data.roomId)) ||
+              isAdmin(appId)
+            );
+          }
+
+          allow get, list: if isSignedIn() && canAccessParentCall();
+          allow create: if isSignedIn() &&
+                           isValidId(signalId) &&
+                           isValidSignal(incoming()) &&
+                           incoming().id == signalId &&
+                           incoming().senderUid == request.auth.uid &&
+                           ownsCustomId(appId, incoming().senderId) &&
+                           canAccessParentCall();
+          allow update: if false;
+          allow delete: if isSignedIn() && isValidId(signalId) && canAccessParentCall();
+        }
+      }
+
       match /{collectionName}/{docId} {
 
         function isValidMySticker(data, docId) {

@@ -29,6 +29,7 @@ import { usePushNotifications } from './hooks/usePushNotifications';
 import { useAuthHandlers } from './hooks/useAuthHandlers';
 import { useCreatorEconomy } from './hooks/useCreatorEconomy';
 import { useGlobalErrorHandlers } from './hooks/useGlobalErrorHandlers';
+import { useWebRtcCall } from './hooks/useWebRtcCall';
 import {
   QA_QUESTION_DOC_PREFIX,
   formatQaBugPayload,
@@ -59,6 +60,7 @@ const AuthOverlays = lazyWithRetry(() => import('./components/auth/AuthOverlays'
 const AppModals = lazyWithRetry(() => import('./components/layout/AppModals'));
 const TimelineView = lazyWithRetry(() => import('./components/social/TimelineView'));
 const ChatRoomView = lazyWithRetry(() => import('./components/chat/ChatRoomView'));
+const WebRtcCallOverlay = lazyWithRetry(() => import('./components/chat/modals/WebRtcCallOverlay'));
 import {
   hashNewInput,
 } from './lib/security/passwordHash';
@@ -1266,6 +1268,7 @@ export default function App() {
 
   const hideLastActiveBetaEnabled = isBetaFeatureEnabled('privacy_hide_last_active');
   const disappearingBetaEnabled = isBetaFeatureEnabled('disappearing_messages');
+  const webrtcCallsBetaEnabled = isBetaFeatureEnabled('webrtc_calls');
   const hideLastActive = Boolean(hideLastActiveBetaEnabled && loginUser?.hideLastActive);
   const [dmDisappearingMap, setDmDisappearingMap] = useState<Record<string, number>>({});
   const [isSavingDisappearing, setIsSavingDisappearing] = useState(false);
@@ -1600,6 +1603,18 @@ export default function App() {
     if (body.endsWith('_' + myId)) return body.slice(0, -(myId.length + 1));
     return '';
   };
+
+  const webrtcCall = useWebRtcCall({
+    enabled: webrtcCallsBetaEnabled,
+    activeRoomId: room,
+    loginUser,
+    currentFbUid,
+    hasActiveFirebaseOwnership,
+    dbUsers,
+    blockedUsers,
+    resolveDmPeerId,
+    showToast,
+  });
 
   const {
     currentRoomSafetyNumber,
@@ -7795,6 +7810,13 @@ export default function App() {
           loginUser={loginUser}
           setProfileTarget={setProfileTarget}
           renderAvatarBox={renderAvatarBox}
+          canCallDm={(() => {
+            if (!webrtcCallsBetaEnabled || !room.startsWith('dm_') || !loginUser?.id) return false;
+            const peer = resolveDmPeerId(room, loginUser.id);
+            return Boolean(peer && !isUserBlocked(blockedUsers, peer, loginUser.id));
+          })()}
+          onStartAudioCall={() => { void webrtcCall.startDmCall(room, 'audio'); }}
+          onStartVideoCall={() => { void webrtcCall.startDmCall(room, 'video'); }}
         />
 
         {maintenanceConfig.enabled && isAdmin && (
@@ -8036,6 +8058,12 @@ export default function App() {
               canSendMessages={room.startsWith('pri_') ? getRoomPermissionsForUser(room).sendMessages : true}
               canInviteMembers={room.startsWith('pri_') ? getRoomPermissionsForUser(room).inviteMembers : true}
               canPinMessages={room.startsWith('pri_') ? getRoomPermissionsForUser(room).pinMessages : true}
+              canCallPrivateRoom={Boolean(webrtcCallsBetaEnabled && room.startsWith('pri_') && room !== 'private_rooms')}
+              activePrivateRoomCallPeerCount={
+                room.startsWith('pri_') ? Object.keys(webrtcCall.roomActiveCalls[room]?.activePeers || {}).length : 0
+              }
+              onStartPrivateAudioCall={() => { void webrtcCall.startOrJoinPrivateRoomCall(room, 'audio'); }}
+              onStartPrivateVideoCall={() => { void webrtcCall.startOrJoinPrivateRoomCall(room, 'video'); }}
             />
             </Suspense>
           )}
@@ -8818,6 +8846,41 @@ export default function App() {
       <Suspense fallback={null}>
         <AuthOverlays {...authOverlaysProps} />
       </Suspense>
+
+      {webrtcCallsBetaEnabled && (webrtcCall.callPhase !== 'idle' || Boolean(webrtcCall.incomingCall)) && (
+        <Suspense fallback={null}>
+          <WebRtcCallOverlay
+            callPhase={webrtcCall.callPhase}
+            activeCall={webrtcCall.activeCall}
+            incomingCall={webrtcCall.incomingCall}
+            localStream={webrtcCall.localStream}
+            remotePeers={webrtcCall.remotePeers}
+            myUserId={loginUser?.id || ''}
+            dbUsers={dbUsers}
+            resolveRoomDisplayName={resolveRoomDisplayName}
+            renderAvatarBox={renderAvatarBox}
+            isMicEnabled={webrtcCall.isMicEnabled}
+            isCameraEnabled={webrtcCall.isCameraEnabled}
+            isScreenSharing={webrtcCall.isScreenSharing}
+            isSpeakerMuted={webrtcCall.isSpeakerMuted}
+            isMinimized={webrtcCall.isMinimized}
+            isLocalSpeaking={webrtcCall.isLocalSpeaking}
+            facingMode={webrtcCall.facingMode}
+            callDurationMs={webrtcCall.callDurationMs}
+            quality={webrtcCall.quality}
+            endReasonText={webrtcCall.endReasonText}
+            onAcceptIncoming={(modeOverride) => { void webrtcCall.acceptIncomingCall(modeOverride); }}
+            onRejectIncoming={() => { void webrtcCall.rejectIncomingCall(); }}
+            onEndCall={() => { void webrtcCall.endCurrentCall('ended'); }}
+            onToggleMic={webrtcCall.toggleMic}
+            onToggleCamera={() => { void webrtcCall.toggleCamera(); }}
+            onSwitchCamera={() => { void webrtcCall.switchCamera(); }}
+            onToggleScreenShare={() => { void webrtcCall.toggleScreenShare(); }}
+            onToggleSpeakerMuted={webrtcCall.toggleSpeakerMuted}
+            onToggleMinimized={webrtcCall.toggleMinimized}
+          />
+        </Suspense>
+      )}
 
       <AppDialogHost styles={styles} theme={theme} />
     </div>

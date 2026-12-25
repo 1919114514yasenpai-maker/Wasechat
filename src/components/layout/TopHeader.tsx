@@ -40,6 +40,9 @@ export interface TopHeaderProps {
   loginUser: any;
   setProfileTarget: (uid: string) => void;
   renderAvatarBox: (uid: string, isAnon: boolean, sizeClass?: string) => React.ReactNode;
+  canCallDm?: boolean;
+  onStartAudioCall?: () => void;
+  onStartVideoCall?: () => void;
 }
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
@@ -74,6 +77,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   loginUser,
   setProfileTarget,
   renderAvatarBox,
+  canCallDm = false,
+  onStartAudioCall,
+  onStartVideoCall,
 }) => {
   const titleText =
     room === 'timeline'
@@ -152,6 +158,29 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         <div className="flex items-center gap-0.5 sm:gap-2 md:gap-3 shrink-0">
           {isChatRoom && (
             <>
+              {canCallDm && room.startsWith('dm_') && onStartAudioCall && onStartVideoCall && (
+                <>
+                  <button
+                    type="button"
+                    onClick={onStartAudioCall}
+                    className="p-1.5 sm:p-2 relative bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 rounded-xl cursor-pointer transition shrink-0 flex items-center justify-center"
+                    title="音声通話を開始"
+                    aria-label="音声通話を開始"
+                  >
+                    <Icon name="Phone" size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onStartVideoCall}
+                    className="p-1.5 sm:p-2 relative bg-purple-500/10 hover:bg-purple-500/20 text-purple-600 dark:text-purple-400 border border-purple-500/25 rounded-xl cursor-pointer transition shrink-0 flex items-center justify-center"
+                    title="ビデオ通話を開始"
+                    aria-label="ビデオ通話を開始"
+                  >
+                    <Icon name="Video" size={16} />
+                  </button>
+                </>
+              )}
+
               {!room.startsWith('dm_') && (
                 <button
                   type="button"
