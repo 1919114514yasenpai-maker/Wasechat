@@ -37,6 +37,7 @@ const ML_DSA_65_SIG_BYTES = 3309;
 const DEFAULT_TRUSTED_ORIGINS = [
   'https://wasechat-c6d1f.web.app',
   'https://wasechat-c6d1f.firebaseapp.com',
+  'https://wasechat.abrdns.com',
   'https://ais-dev-6ojzjvjuc57edlq5kzxhjo-*.run.app',
   'https://ais-pre-6ojzjvjuc57edlq5kzxhjo-*.run.app',
   'http://localhost:3000',

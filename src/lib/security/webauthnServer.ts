@@ -35,6 +35,7 @@ export function isAllowedWebAuthnOrigin(origin: string): boolean {
       return (
         parsed.hostname === 'wasechat-c6d1f.web.app' ||
         parsed.hostname === 'wasechat-c6d1f.firebaseapp.com' ||
+        parsed.hostname === 'wasechat.abrdns.com' ||
         TRUSTED_RUN_APP_HOST_REGEX.test(parsed.hostname)
       );
     }

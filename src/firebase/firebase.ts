@@ -36,7 +36,7 @@ const env = (typeof import.meta !== "undefined" ? (import.meta as any).env : und
 
 const isWasechatFirebaseHost =
   typeof window !== "undefined" &&
-  /^(wasechat-c6d1f\.web\.app|wasechat-c6d1f\.firebaseapp\.com)$/i.test(window.location.hostname);
+  /^(wasechat-c6d1f\.web\.app|wasechat-c6d1f\.firebaseapp\.com|wasechat\.abrdns\.com)$/i.test(window.location.hostname);
 
 const firebaseConfig = {
   apiKey: env.VITE_FIREBASE_API_KEY || appletConfig.apiKey || "AIzaSyCK8yqjpDPz1J-yRusOWTNOy9Ve9NFj8uI",
