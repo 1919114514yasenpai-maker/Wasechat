@@ -306,7 +306,7 @@ service cloud.firestore {
         function isValidUserPrivate(data) {
           return data.keys().size() >= 1 &&
                  data.keys().hasOnly([
-                   'id', 'email', 'pushSubscription', 'passkeys', 'lastReadTimes', 'mutedRooms', 'blockedUsers', 'updatedAt'
+                   'id', 'email', 'pushSubscription', 'passkeys', 'lastReadTimes', 'mutedRooms', 'blockedUsers', 'hideLastActive', 'updatedAt'
                  ]) &&
                  (!('id' in data) || (data.id is string && data.id.size() <= 48 && data.id.matches('^[a-zA-Z0-9_\\-]+$'))) &&
                  (!('email' in data) || (data.email is string && data.email.size() <= 128)) &&
@@ -315,6 +315,7 @@ service cloud.firestore {
                  (!('lastReadTimes' in data) || (data.lastReadTimes is map && data.lastReadTimes.size() <= 500)) &&
                  (!('mutedRooms' in data) || (data.mutedRooms is map && data.mutedRooms.size() <= 200)) &&
                  (!('blockedUsers' in data) || (data.blockedUsers is map && data.blockedUsers.size() <= 500)) &&
+                 (!('hideLastActive' in data) || data.hideLastActive is bool) &&
                  (!('updatedAt' in data) || (data.updatedAt is number && data.updatedAt >= 0));
         }
         allow get: if isSignedIn() && isValidId(userId) && (
@@ -341,11 +342,11 @@ service cloud.firestore {
           isAdmin(appId) ||
           (ownsCustomId(appId, userId) && (
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'id', 'pushSubscription', 'passkeys', 'lastReadTimes', 'mutedRooms', 'blockedUsers', 'updatedAt'
+              'id', 'pushSubscription', 'passkeys', 'lastReadTimes', 'mutedRooms', 'blockedUsers', 'hideLastActive', 'updatedAt'
             ]) ||
             (!('email' in existing()) &&
              incoming().diff(existing()).affectedKeys().hasOnly([
-               'id', 'email', 'pushSubscription', 'passkeys', 'lastReadTimes', 'mutedRooms', 'blockedUsers', 'updatedAt'
+               'id', 'email', 'pushSubscription', 'passkeys', 'lastReadTimes', 'mutedRooms', 'blockedUsers', 'hideLastActive', 'updatedAt'
              ]) &&
              'email' in incoming() &&
              (incoming().email == '' ||
@@ -414,7 +415,7 @@ service cloud.firestore {
 
         function isValidMessage(data) {
           return data.keys().hasAll(['id', 'u', 't', 'time', 'roomId']) &&
-                 data.keys().hasOnly(['id', 'u', 't', 'time', 'roomId', 'img', 'isSticker', 'isAnonymous', 'reactions', 'readBy', 'participants', 'participantUids', 'pollId', 'giftId', 'isPinned', 'editedAt']) &&
+                 data.keys().hasOnly(['id', 'u', 't', 'time', 'roomId', 'img', 'isSticker', 'isAnonymous', 'reactions', 'readBy', 'participants', 'participantUids', 'pollId', 'giftId', 'isPinned', 'editedAt', 'expiresAt']) &&
                  data.id is string && data.id.size() <= 128 && data.id.matches('^msg_[a-zA-Z0-9_\\-]+$') &&
                  data.u is string && data.u.size() >= 1 && data.u.size() <= 48 && data.u.matches('^[a-zA-Z0-9_\\-]+$') &&
                  data.t is string && data.t.size() <= 1000 &&
@@ -430,7 +431,8 @@ service cloud.firestore {
                  (!('participantUids' in data) || (data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 200 && data.participantUids[0] is string)) &&
                  (!('pollId' in data) || (data.pollId is string && data.pollId.size() <= 128 && data.pollId.matches('^poll_[a-zA-Z0-9_\\-]+$'))) &&
                  (!('giftId' in data) || (data.giftId is string && data.giftId.size() <= 128 && data.giftId.matches('^gift_[a-zA-Z0-9_\\-]+$'))) &&
-                 (!('editedAt' in data) || (data.editedAt is number && data.editedAt >= 0));
+                 (!('editedAt' in data) || (data.editedAt is number && data.editedAt >= 0)) &&
+                 (!('expiresAt' in data) || (data.expiresAt is number && data.expiresAt > 0 && data.expiresAt <= data.time + 2592060000));
         }
         allow get: if isSignedIn() && isValidId(msgId) && (
           resource == null ||
@@ -486,7 +488,7 @@ service cloud.firestore {
         allow update: if isSignedIn() && isValidId(msgId) && isValidMessage(incoming()) && (
           isAdmin(appId) ||
           (ownsCustomId(appId, existing().u) &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['t', 'editedAt']) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['t', 'editedAt', 'expiresAt']) &&
            incoming().id == existing().id &&
            incoming().u == existing().u &&
            incoming().roomId == existing().roomId &&
@@ -525,6 +527,21 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(msgId) && (
           ownsCustomId(appId, existing().u) ||
           isAdmin(appId) ||
+          ('expiresAt' in existing() &&
+           existing().expiresAt is number &&
+           existing().expiresAt > 0 &&
+           existing().expiresAt <= request.time.toMillis() + 5000 &&
+           (
+             (existing().roomId.matches('^dm_.*') &&
+              'participantUids' in existing() &&
+              existing().participantUids is list &&
+              request.auth.uid in existing().participantUids) ||
+             (existing().roomId.matches('^pri_.*') &&
+              (isPrivateRoomMember(appId, existing().roomId) ||
+               ('participantUids' in existing() &&
+                existing().participantUids is list &&
+                request.auth.uid in existing().participantUids)))
+           )) ||
           (existing().roomId.matches('^pri_.*') &&
            exists(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)) && (
              hasRoomPermInData(appId, get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data, 'deleteOthersMessages') ||
@@ -678,7 +695,8 @@ service cloud.firestore {
           return data.keys().hasAll(['name']) &&
                  data.keys().hasOnly([
                    'id', 'name', 'isPrivate', 'isThread', 'creator', 'members', 'memberUids',
-                   'passHash', 'time', 'groupRoles', 'customRoles', 'roomBans', 'permUids', 'readOnlyUids'
+                   'passHash', 'time', 'groupRoles', 'customRoles', 'roomBans', 'permUids', 'readOnlyUids',
+                   'disappearingTtlMs', 'disappearingUpdatedBy', 'disappearingUpdatedAt'
                  ]) &&
                  data.name is string && data.name.size() >= 1 && data.name.size() <= 64 &&
                  (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
@@ -693,6 +711,9 @@ service cloud.firestore {
                  (!('roomBans' in data) || (data.roomBans is map && data.roomBans.size() <= 200)) &&
                  (!('permUids' in data) || (data.permUids is map && data.permUids.size() <= 10)) &&
                  (!('readOnlyUids' in data) || (data.readOnlyUids is list && data.readOnlyUids.size() <= 200)) &&
+                 (!('disappearingTtlMs' in data) || (data.disappearingTtlMs is number && data.disappearingTtlMs >= 0 && data.disappearingTtlMs <= 2592000000)) &&
+                 (!('disappearingUpdatedBy' in data) || (data.disappearingUpdatedBy is string && data.disappearingUpdatedBy.size() <= 48)) &&
+                 (!('disappearingUpdatedAt' in data) || (data.disappearingUpdatedAt is number && data.disappearingUpdatedAt >= 0)) &&
                  (!('time' in data) || data.time is number);
         }
         allow get: if isSignedIn() && isValidId(roomId) && (resource == null || isReadableRoom(appId, existing()));
@@ -743,7 +764,7 @@ service cloud.firestore {
                   existing().permUids.editRoomSettings.hasAll(incoming().permUids.editRoomSettings))
                )))
            ))) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['name', 'passHash']) &&
+          (incoming().diff(existing()).affectedKeys().hasOnly(['name', 'passHash', 'disappearingTtlMs', 'disappearingUpdatedBy', 'disappearingUpdatedAt']) &&
            hasRoomPermInData(appId, existing(), 'editRoomSettings')) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['members', 'memberUids']) &&
            'memberUids' in existing() &&
@@ -764,6 +785,51 @@ service cloud.firestore {
            existing().memberUids.size() == 1 &&
            request.auth.uid in existing().memberUids)
         );
+      }
+
+      match /dm_settings/{roomId} {
+
+        function isValidDmSettings(data) {
+          return data.keys().hasAll(['roomId', 'participants', 'participantUids', 'disappearingTtlMs', 'updatedBy', 'updatedAt']) &&
+                 data.keys().hasOnly(['roomId', 'participants', 'participantUids', 'disappearingTtlMs', 'updatedBy', 'updatedAt']) &&
+                 data.roomId is string && data.roomId.size() >= 4 && data.roomId.size() <= 128 && data.roomId.matches('^dm_.*') &&
+                 data.participants is list && data.participants.size() == 2 &&
+                 data.participants[0] is string && data.participants[1] is string &&
+                 data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 20 &&
+                 data.participantUids[0] is string &&
+                 data.disappearingTtlMs is number && data.disappearingTtlMs >= 0 && data.disappearingTtlMs <= 2592000000 &&
+                 data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 48 &&
+                 data.updatedAt is number && data.updatedAt >= 0;
+        }
+        allow get: if isSignedIn() && isValidId(roomId) && (
+          resource == null ||
+          ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids) ||
+          isAdmin(appId)
+        );
+        allow list: if isSignedIn() && (
+          request.auth.uid in resource.data.participantUids ||
+          isAdmin(appId)
+        );
+        allow create: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         roomId.matches('^dm_.*') &&
+                         isValidDmSettings(incoming()) &&
+                         incoming().roomId == roomId &&
+                         request.auth.uid in incoming().participantUids &&
+                         ownsCustomId(appId, incoming().updatedBy) &&
+                         incoming().updatedBy in incoming().participants &&
+                         (roomId == 'dm_' + incoming().participants[0] + '_' + incoming().participants[1] ||
+                          roomId == 'dm_' + incoming().participants[1] + '_' + incoming().participants[0]);
+        allow update: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidDmSettings(incoming()) &&
+                         incoming().roomId == existing().roomId &&
+                         incoming().participants == existing().participants &&
+                         request.auth.uid in existing().participantUids &&
+                         ownsCustomId(appId, incoming().updatedBy) &&
+                         incoming().updatedBy in existing().participants &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['disappearingTtlMs', 'updatedBy', 'updatedAt']);
+        allow delete: if isAdmin(appId) && isValidId(roomId);
       }
 
       match /friends/{docId} {

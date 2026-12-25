@@ -29,6 +29,14 @@ import {
   getMessageReadEntries,
   type ReadReceiptEntry,
 } from '../../lib/chat/readReceiptHelpers';
+import {
+  DISAPPEARING_TIMER_OPTIONS,
+  formatDisappearingRemaining,
+  formatDisappearingTtlLabel,
+  isDisappearingEligibleRoom,
+} from '../../lib/chat/disappearingMessages';
+import type { PeerKeyTrustStatus } from '../../lib/security/safetyVerification';
+import { isBetaFeatureEnabled } from '../../lib/constants/appVersion';
 import { lazyWithRetry } from '../../lib/network/lazyWithRetry';
 
 const PollEmbedCard = lazyWithRetry(() => import('./modals/PollsGiftsModals').then((m) => ({ default: m.PollEmbedCard })));
@@ -72,6 +80,11 @@ export interface ChatRoomViewProps {
     statusText: string;
   };
   currentRoomSafetyNumber: string | null;
+  currentPeerTrustStatus?: PeerKeyTrustStatus;
+  activeDisappearingTtlMs?: number;
+  msgDisappearingOverrideMs?: number | null;
+  setMsgDisappearingOverrideMs?: (ttlMs: number | null) => void;
+  disappearingClockTick?: number;
   e2eeAutoSyncStatus: string;
   activeRoomHasUndecryptable: boolean;
   setIsSettingsOpen: (v: boolean) => void;
@@ -177,6 +190,11 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   onUnpinRoomMsg,
   currentRoomE2eeState,
   currentRoomSafetyNumber,
+  currentPeerTrustStatus = 'none',
+  activeDisappearingTtlMs = 0,
+  msgDisappearingOverrideMs = null,
+  setMsgDisappearingOverrideMs,
+  disappearingClockTick,
   e2eeAutoSyncStatus,
   activeRoomHasUndecryptable,
   setIsSettingsOpen,
@@ -256,6 +274,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   canPinMessages = true,
 }) => {
   const [readReceiptModalMsg, setReadReceiptModalMsg] = React.useState<any | null>(null);
+  const [isMsgTimerMenuOpen, setIsMsgTimerMenuOpen] = React.useState(false);
   const liveReadReceiptMsg = readReceiptModalMsg
     ? visibleRoomMsgs.find((item) => item?.id === readReceiptModalMsg.id) || readReceiptModalMsg
     : null;
@@ -374,53 +393,85 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
         </div>
       )}
 
-      {currentRoomE2eeState.eligible && (
-        <div
-          className={`w-full border-b px-2.5 sm:px-4 py-1 flex items-center justify-between gap-2 text-[11px] font-bold shrink-0 z-20 transition ${
-            currentRoomE2eeState.active
-              ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-700 dark:text-emerald-300'
-              : 'bg-slate-500/10 border-slate-500/15 text-slate-500 dark:text-slate-400'
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() => setIsRoomSettingsOpen(true)}
-            className="flex-1 min-w-0 py-0.5 flex items-center justify-between gap-2 bg-transparent border-0 cursor-pointer text-left text-inherit"
+      {currentRoomE2eeState.eligible && (() => {
+        const safetyQrEnabled = isBetaFeatureEnabled('safety_qr_verify');
+        const disappearingEnabled = isBetaFeatureEnabled('disappearing_messages');
+        const isKeyChanged = safetyQrEnabled && currentRoomE2eeState.mode === 'dm' && currentPeerTrustStatus === 'key_changed';
+        const isVerified = safetyQrEnabled && currentRoomE2eeState.mode === 'dm' && currentPeerTrustStatus === 'verified';
+        return (
+          <div
+            className={`w-full border-b px-2.5 sm:px-4 py-1 flex items-center justify-between gap-2 text-[11px] font-bold shrink-0 z-20 transition ${
+              isKeyChanged
+                ? 'bg-amber-500/15 border-amber-500/35 text-amber-700 dark:text-amber-300'
+                : currentRoomE2eeState.active
+                ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                : 'bg-slate-500/10 border-slate-500/15 text-slate-500 dark:text-slate-400'
+            }`}
           >
-            <span className="flex items-center gap-1.5 min-w-0 truncate">
-              <Icon name={currentRoomE2eeState.active ? 'ShieldCheck' : 'Shield'} size={13} className="shrink-0" />
-              <span className="truncate">
-                {currentRoomE2eeState.mode === 'dm' && e2eeAutoSyncStatus === 'needs_passphrase'
-                  ? '別端末の秘密鍵が未復元（「鍵を復元」で過去DMを表示）'
-                  : currentRoomE2eeState.active
-                  ? currentRoomE2eeState.mode === 'dm'
-                    ? 'エンドツーエンド暗号化中 (ECDH + AES-256-GCM)'
-                    : 'グループE2EE保護中 (AES-256-GCM)'
-                  : currentRoomE2eeState.mode === 'dm'
-                  ? 'E2EE待機中（相手の公開鍵同期後に自動で有効化）'
-                  : 'E2EE未設定（タップしてルーム暗号化鍵を設定）'}
-              </span>
-            </span>
-            <span className="text-[10px] font-black shrink-0 opacity-80">
-              {currentRoomE2eeState.active ? (currentRoomSafetyNumber ? '安全番号' : '詳細') : '設定'}
-            </span>
-          </button>
-          {((currentRoomE2eeState.mode === 'dm' && (e2eeAutoSyncStatus === 'needs_passphrase' || activeRoomHasUndecryptable)) ||
-            (currentRoomE2eeState.mode === 'private' && (activeRoomHasUndecryptable || e2eeAutoSyncStatus === 'needs_passphrase'))) && (
             <button
               type="button"
-              onClick={() =>
-                currentRoomE2eeState.mode === 'private' && e2eeAutoSyncStatus !== 'needs_passphrase'
-                  ? setIsRoomSettingsOpen(true)
-                  : setIsSettingsOpen(true)
-              }
-              className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-black border-0 cursor-pointer shrink-0 transition"
+              onClick={() => setIsRoomSettingsOpen(true)}
+              className="flex-1 min-w-0 py-0.5 flex items-center justify-between gap-2 bg-transparent border-0 cursor-pointer text-left text-inherit"
             >
-              鍵を復元
+              <span className="flex items-center gap-1.5 min-w-0 truncate">
+                <Icon
+                  name={isKeyChanged ? 'AlertTriangle' : currentRoomE2eeState.active ? 'ShieldCheck' : 'Shield'}
+                  size={13}
+                  className="shrink-0"
+                />
+                <span className="truncate">
+                  {isKeyChanged
+                    ? '相手の公開鍵が変更されました（タップしてQR再照合）'
+                    : currentRoomE2eeState.mode === 'dm' && e2eeAutoSyncStatus === 'needs_passphrase'
+                    ? '別端末の秘密鍵が未復元（「鍵を復元」で過去DMを表示）'
+                    : currentRoomE2eeState.active
+                    ? currentRoomE2eeState.mode === 'dm'
+                      ? isVerified
+                        ? 'E2EE保護中・本人確認済み'
+                        : 'エンドツーエンド暗号化中 (ECDH + AES-256-GCM)'
+                      : 'グループE2EE保護中 (AES-256-GCM)'
+                    : currentRoomE2eeState.mode === 'dm'
+                    ? 'E2EE待機中（相手の公開鍵同期後に自動で有効化）'
+                    : 'E2EE未設定（タップしてルーム暗号化鍵を設定）'}
+                </span>
+              </span>
+              <span className="flex items-center gap-1.5 shrink-0">
+                {disappearingEnabled && activeDisappearingTtlMs > 0 && (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-600 dark:text-sky-300 text-[9px] font-black">
+                    <Icon name="Timer" size={10} />
+                    {formatDisappearingTtlLabel(activeDisappearingTtlMs)}
+                  </span>
+                )}
+                <span className="text-[10px] font-black opacity-80">
+                  {isKeyChanged
+                    ? '再照合'
+                    : currentRoomE2eeState.active
+                    ? currentRoomSafetyNumber
+                      ? isVerified
+                        ? '確認済'
+                        : '安全番号'
+                      : '詳細'
+                    : '設定'}
+                </span>
+              </span>
             </button>
-          )}
-        </div>
-      )}
+            {((currentRoomE2eeState.mode === 'dm' && (e2eeAutoSyncStatus === 'needs_passphrase' || activeRoomHasUndecryptable)) ||
+              (currentRoomE2eeState.mode === 'private' && (activeRoomHasUndecryptable || e2eeAutoSyncStatus === 'needs_passphrase'))) && (
+              <button
+                type="button"
+                onClick={() =>
+                  currentRoomE2eeState.mode === 'private' && e2eeAutoSyncStatus !== 'needs_passphrase'
+                    ? setIsRoomSettingsOpen(true)
+                    : setIsSettingsOpen(true)
+                }
+                className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-black border-0 cursor-pointer shrink-0 transition"
+              >
+                鍵を復元
+              </button>
+            )}
+          </div>
+        );
+      })()}
 
       <div
         className={`border-b ${styles.borderMain} ${styles.bgCard} px-2.5 sm:px-4 py-1.5 sm:py-2 ${
@@ -902,6 +953,15 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                         })()}
                         <span className="opacity-85 flex items-center gap-0.5">
                           {isMsgEncrypted && <Icon name="Lock" size={9} className="text-emerald-500" />}
+                          {isBetaFeatureEnabled('disappearing_messages') && typeof m.expiresAt === 'number' && m.expiresAt > 0 && (
+                            <span
+                              className="inline-flex items-center gap-0.5 text-sky-500 dark:text-sky-400 font-black mr-0.5"
+                              title="自動消滅メッセージ"
+                            >
+                              <Icon name="Timer" size={9} />
+                              <span className="text-[8px]">{formatDisappearingRemaining(m.expiresAt, disappearingClockTick ?? muteClockTick)}</span>
+                            </span>
+                          )}
                           <span>{timeStr}</span>
                           {m.editedAt && <span className="text-[8px] opacity-75">(編集済)</span>}
                         </span>
@@ -1045,6 +1105,63 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
             );
           })()}
 
+        {isMsgTimerMenuOpen &&
+          isBetaFeatureEnabled('disappearing_messages') &&
+          isDisappearingEligibleRoom(room) &&
+          setMsgDisappearingOverrideMs && (
+            <div className={`mb-2 p-2.5 rounded-2xl border ${styles.borderMain} ${styles.bgCardInner} space-y-2 animate-fadeIn`}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-[11px] font-black text-sky-600 dark:text-sky-400">
+                  <Icon name="Timer" size={13} />
+                  <span>次の1通だけの消滅タイマー</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsMsgTimerMenuOpen(false)}
+                  className="p-1 text-slate-400 hover:text-rose-500 bg-transparent border-0 cursor-pointer"
+                >
+                  <Icon name="X" size={13} />
+                </button>
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMsgDisappearingOverrideMs(null);
+                    setIsMsgTimerMenuOpen(false);
+                  }}
+                  className={`py-1.5 px-1 rounded-xl text-[10px] font-black border cursor-pointer transition ${
+                    msgDisappearingOverrideMs === null
+                      ? 'bg-sky-600 text-white border-sky-500'
+                      : `${styles.bgInput} ${styles.borderMain} text-slate-600 dark:text-slate-300`
+                  }`}
+                >
+                  部屋設定({formatDisappearingTtlLabel(activeDisappearingTtlMs)})
+                </button>
+                {DISAPPEARING_TIMER_OPTIONS.map((opt) => {
+                  const selected = msgDisappearingOverrideMs === opt.ms;
+                  return (
+                    <button
+                      key={opt.ms}
+                      type="button"
+                      onClick={() => {
+                        setMsgDisappearingOverrideMs(opt.ms);
+                        setIsMsgTimerMenuOpen(false);
+                      }}
+                      className={`py-1.5 px-1 rounded-xl text-[10px] font-black border cursor-pointer transition ${
+                        selected
+                          ? 'bg-sky-600 text-white border-sky-500'
+                          : `${styles.bgInput} ${styles.borderMain} text-slate-600 dark:text-slate-300`
+                      }`}
+                    >
+                      {opt.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
         <PolicyWarningBanner
           text={input}
           options={{
@@ -1136,6 +1253,29 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
               <Icon name="EyeOff" size={18} />
               <span className="text-[10px] font-black">{isAnonymousPost ? '匿名 ON' : '匿名 OFF'}</span>
             </button>
+            {isBetaFeatureEnabled('disappearing_messages') &&
+              isDisappearingEligibleRoom(room) &&
+              setMsgDisappearingOverrideMs && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileAttachTrayOpen(false);
+                    setIsMsgTimerMenuOpen((v) => !v);
+                  }}
+                  className={`flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl border-0 cursor-pointer active:scale-95 transition ${
+                    msgDisappearingOverrideMs !== null || isMsgTimerMenuOpen
+                      ? 'bg-sky-600 text-white shadow-sm'
+                      : 'bg-sky-500/10 text-sky-600 dark:text-sky-400'
+                  }`}
+                >
+                  <Icon name="Timer" size={18} />
+                  <span className="text-[10px] font-black">
+                    {msgDisappearingOverrideMs !== null
+                      ? formatDisappearingTtlLabel(msgDisappearingOverrideMs)
+                      : '消滅'}
+                  </span>
+                </button>
+              )}
           </div>
         )}
 
@@ -1411,6 +1551,29 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
               <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-sky-500" />
             )}
           </button>
+
+          {isBetaFeatureEnabled('disappearing_messages') &&
+            isDisappearingEligibleRoom(room) &&
+            setMsgDisappearingOverrideMs && (
+              <button
+                type="button"
+                onClick={() => setIsMsgTimerMenuOpen((v) => !v)}
+                className={`hidden sm:inline-flex items-center gap-1 relative px-2 py-2 rounded-xl bg-transparent border-0 cursor-pointer shrink-0 transition ${
+                  msgDisappearingOverrideMs !== null || isMsgTimerMenuOpen
+                    ? 'text-sky-500 bg-sky-500/10'
+                    : 'text-slate-500 hover:text-sky-500'
+                }`}
+                title="次のメッセージの消滅タイマーを設定"
+                aria-label="メッセージごとの消滅タイマー"
+              >
+                <Icon name="Timer" size={17} />
+                {msgDisappearingOverrideMs !== null && (
+                  <span className="text-[10px] font-black leading-none">
+                    {formatDisappearingTtlLabel(msgDisappearingOverrideMs)}
+                  </span>
+                )}
+              </button>
+            )}
 
           {mentionContext?.target === 'chat' && (
             <Suspense fallback={null}>

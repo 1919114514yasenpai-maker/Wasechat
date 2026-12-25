@@ -1,6 +1,15 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback, Suspense } from 'react';
 import { fb, getAppCheckToken } from './firebase/firebase';
-import { getAppVersionLabel } from './lib/constants/appVersion';
+import { getAppVersionLabel, isBetaFeatureEnabled } from './lib/constants/appVersion';
+import {
+  buildMessageExpiresAt,
+  computeUpdatedMessageExpiresAt,
+  formatDisappearingTtlLabel,
+  isDisappearingEligibleRoom,
+  isMessageExpired,
+  normalizeDisappearingTtlMs,
+  resolveMessageTtlMs,
+} from './lib/chat/disappearingMessages';
 import Icon from './components/common/Icon';
 import AppDialogHost from './components/common/AppDialogHost';
 import { confirmDialog } from './lib/ui/appDialog';
@@ -1255,8 +1264,17 @@ export default function App() {
     window._wase_toast_duration = notificationDuration;
   }, [notificationDuration]);
 
+  const hideLastActiveBetaEnabled = isBetaFeatureEnabled('privacy_hide_last_active');
+  const disappearingBetaEnabled = isBetaFeatureEnabled('disappearing_messages');
+  const hideLastActive = Boolean(hideLastActiveBetaEnabled && loginUser?.hideLastActive);
+  const [dmDisappearingMap, setDmDisappearingMap] = useState<Record<string, number>>({});
+  const [isSavingDisappearing, setIsSavingDisappearing] = useState(false);
+  const [msgDisappearingOverrideMs, setMsgDisappearingOverrideMs] = useState<number | null>(null);
+  const [disappearingClockTick, setDisappearingClockTick] = useState<number>(() => Date.now());
+  const expiredCleanupSentRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
-    if (loginUser && hasActiveFirebaseOwnership) {
+    if (loginUser && hasActiveFirebaseOwnership && !hideLastActive) {
       const updatePresence = () => fb.upd(getDocRef('users', loginUser.id), { lastActive: Date.now() }).catch(()=>{});
       const bootTimer = setTimeout(updatePresence, 3500);
       const interval = setInterval(updatePresence, 3 * 60 * 1000);
@@ -1265,7 +1283,49 @@ export default function App() {
         clearInterval(interval);
       };
     }
-  }, [loginUser?.id, hasActiveFirebaseOwnership]);
+  }, [loginUser?.id, hasActiveFirebaseOwnership, hideLastActive]);
+
+  const handleToggleHideLastActive = useCallback(
+    async (next: boolean) => {
+      const uid = loginUser?.id;
+      if (!uid || !hasActiveFirebaseOwnership) return;
+      setIsPending(true);
+      try {
+        await fb.setDoc(
+          getDocRef('users_private', uid),
+          { id: uid, hideLastActive: next, updatedAt: Date.now() },
+          { merge: true }
+        );
+        if (next) {
+          await fb.upd(getDocRef('users', uid), { lastActive: fb.delField() }).catch(() => {});
+        } else {
+          await fb.upd(getDocRef('users', uid), { lastActive: Date.now() }).catch(() => {});
+        }
+        setLoginUser((prev: any) =>
+          prev && prev.id === uid
+            ? { ...prev, hideLastActive: next, ...(next ? { lastActive: undefined } : { lastActive: Date.now() }) }
+            : prev
+        );
+        setDbUsers((prev: any) => {
+          if (!prev?.[uid]) return prev;
+          const updated = { ...prev[uid], hideLastActive: next };
+          if (next) delete updated.lastActive;
+          else updated.lastActive = Date.now();
+          return { ...prev, [uid]: updated };
+        });
+        showToast(
+          next
+            ? '最終アクティブ時刻の記録を停止し、既存記録を消去しました'
+            : '最終アクティブ時刻の記録を再開しました'
+        );
+      } catch (err: any) {
+        showToast('設定の保存に失敗しました: ' + (err?.message || '権限エラー'));
+      } finally {
+        setIsPending(false);
+      }
+    },
+    [loginUser?.id, hasActiveFirebaseOwnership]
+  );
 
   const dbUsersRef = useRef<any>(dbUsers);
   const lastReadSyncMapRef = useRef<Record<string, number>>({});
@@ -1374,11 +1434,11 @@ export default function App() {
       fb.setDoc(getDocRef('users_private', uid), payload, { merge: true }).catch((err) =>
         console.warn('[lastReadTimes] private sync failed:', err)
       );
-      if (forcePresence || now - currentLast > 18 * 1000) {
+      if (!hideLastActive && (forcePresence || now - currentLast > 18 * 1000)) {
         fb.upd(getDocRef('users', uid), { lastActive: nextTs }).catch(() => {});
       }
     },
-    [loginUser?.id, loginUser?.lastReadTimes, hasActiveFirebaseOwnership]
+    [loginUser?.id, loginUser?.lastReadTimes, hasActiveFirebaseOwnership, hideLastActive]
   );
 
   const latestActiveRoomMsgTime = useMemo(
@@ -1543,6 +1603,9 @@ export default function App() {
 
   const {
     currentRoomSafetyNumber,
+    currentPeerTrust,
+    markPeerSafetyVerified,
+    clearPeerSafetyVerified,
     e2eeBackupImportInput,
     setE2eeBackupImportInput,
     e2eeVaultPassphrase,
@@ -3156,15 +3219,105 @@ export default function App() {
       el.scrollTop = el.scrollHeight;
     }
   }, [allMessages, room]);
-  useEffect(() => { setSelectedHashTag(''); setReplyingToMsg(null); }, [room]);
+  useEffect(() => { setSelectedHashTag(''); setReplyingToMsg(null); setMsgDisappearingOverrideMs(null); }, [room]);
+
+  useEffect(() => {
+    if (!disappearingBetaEnabled || !loginUser?.id || !hasActiveFirebaseOwnership || !room.startsWith('dm_')) {
+      return;
+    }
+    const unsub = fb.onSnap(
+      getDocRef('dm_settings', room),
+      (snap: any) => {
+        const ttl = snap?.exists?.() ? normalizeDisappearingTtlMs(snap.data()?.disappearingTtlMs) : 0;
+        setDmDisappearingMap((prev) => (prev[room] === ttl ? prev : { ...prev, [room]: ttl }));
+      },
+      () => {}
+    );
+    return () => {
+      try {
+        unsub?.();
+      } catch {}
+    };
+  }, [disappearingBetaEnabled, loginUser?.id, hasActiveFirebaseOwnership, room]);
+
+  const handleUpdateMessageDisappearingTtl = useCallback(
+    async (msg: any, ttlMs: number) => {
+      if (!disappearingBetaEnabled || !loginUser?.id || !hasActiveFirebaseOwnership || !msg?.id) return;
+      if (msg.u !== loginUser.id) return;
+      const targetRoomId = String(msg.roomId || room);
+      if (!isDisappearingEligibleRoom(targetRoomId)) return;
+      const nextExpiresAt = computeUpdatedMessageExpiresAt(ttlMs, msg.time, Date.now());
+      try {
+        await fb.upd(getDocRef('messages', msg.id), {
+          expiresAt: nextExpiresAt === null ? fb.delField() : nextExpiresAt,
+        });
+        setAllMessages((prev) => {
+          const next = prev.map((item) => {
+            if (item?.id !== msg.id) return item;
+            const copy = { ...item };
+            if (nextExpiresAt === null) delete copy.expiresAt;
+            else copy.expiresAt = nextExpiresAt;
+            return copy;
+          });
+          persistMessagesLight(next, safeStorage);
+          return next;
+        });
+        showToast(
+          nextExpiresAt === null
+            ? 'このメッセージの消滅タイマーを解除しました'
+            : `このメッセージを「${formatDisappearingTtlLabel(ttlMs)}後」に自動消滅するよう設定しました`
+        );
+      } catch (err: any) {
+        showToast('消滅タイマーの更新に失敗しました: ' + (err?.message || '権限エラー'));
+      }
+    },
+    [disappearingBetaEnabled, loginUser?.id, hasActiveFirebaseOwnership, room]
+  );
+
+  const activeDisappearingTtlMs = useMemo(() => {
+    if (!disappearingBetaEnabled || !isDisappearingEligibleRoom(room)) return 0;
+    if (room.startsWith('dm_')) return normalizeDisappearingTtlMs(dmDisappearingMap[room]);
+    const priRoom = allRoomsList.find((r) => r?.id === room);
+    return normalizeDisappearingTtlMs(priRoom?.disappearingTtlMs);
+  }, [disappearingBetaEnabled, room, dmDisappearingMap, allRoomsList]);
+
+  const activeRoomHasExpiringMsg = useMemo(() => {
+    if (!disappearingBetaEnabled) return false;
+    return allMessages.some(
+      (m) => m && m.roomId === room && typeof m.expiresAt === 'number' && m.expiresAt > 0
+    );
+  }, [disappearingBetaEnabled, allMessages, room]);
+
+  useEffect(() => {
+    if (!disappearingBetaEnabled || !activeRoomHasExpiringMsg) return;
+    setDisappearingClockTick(Date.now());
+    const timer = setInterval(() => {
+      setDisappearingClockTick(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [disappearingBetaEnabled, activeRoomHasExpiringMsg]);
 
   useEffect(() => {
     const cleanup = () => {
+      const nowTs = Date.now();
       setAllMessages(prev => {
-        const expiredMessages = prev.filter(m => m.roomId && threadRooms[m.roomId] && Date.now() - (m.time || 0) >= 24 * 60 * 60 * 1000);
+        const expiredMessages = prev.filter((m) => {
+          if (!m) return false;
+          if (m.roomId && threadRooms[m.roomId] && nowTs - (m.time || 0) >= 24 * 60 * 60 * 1000) return true;
+          if (disappearingBetaEnabled && isMessageExpired(m, nowTs)) return true;
+          return false;
+        });
         if (expiredMessages.length > 0) {
-          expiredMessages.forEach(m => fb.del(getDocRef('messages', m.id)).catch(() => {}));
-          const next = prev.filter(m => !expiredMessages.some(em => em.id === m.id));
+          expiredMessages.forEach((m) => {
+            if (!expiredCleanupSentRef.current.has(m.id)) {
+              expiredCleanupSentRef.current.add(m.id);
+              fb.del(getDocRef('messages', m.id)).catch(() => {
+                expiredCleanupSentRef.current.delete(m.id);
+              });
+            }
+          });
+          const expiredIdSet = new Set(expiredMessages.map((em) => em.id));
+          const next = prev.filter((m) => !expiredIdSet.has(m.id));
           persistMessagesLight(next, safeStorage);
           return next;
         }
@@ -3172,7 +3325,7 @@ export default function App() {
       });
 
       setStories(prev => {
-        const expiredStories = prev.filter(s => Date.now() - (s.time || 0) >= 24 * 60 * 60 * 1000);
+        const expiredStories = prev.filter(s => nowTs - (s.time || 0) >= 24 * 60 * 60 * 1000);
         if (expiredStories.length > 0) {
           expiredStories.forEach(s => fb.del(getDocRef('stories', s.id)).catch(() => {}));
           const next = prev.filter(s => !expiredStories.some(es => es.id === s.id));
@@ -3184,12 +3337,12 @@ export default function App() {
     };
 
     const bootTimer = setTimeout(cleanup, 3000);
-    const interval = setInterval(cleanup, 60000);
+    const interval = setInterval(cleanup, disappearingBetaEnabled ? 10000 : 60000);
     return () => {
       clearTimeout(bootTimer);
       clearInterval(interval);
     };
-  }, [threadRooms]);
+  }, [threadRooms, disappearingBetaEnabled]);
 
   useEffect(() => {
     if (room === 'news' && loginUser?.id) {
@@ -3350,10 +3503,11 @@ export default function App() {
         if (!m.isAnonymous && isUserBlocked(blockedUsers, m.u, loginUser?.id)) return false;
         if (clearedRooms[room] && (m.time || 0) <= clearedRooms[room]) return false;
         if (threadRooms[m.roomId] && Date.now() - (m.time || 0) >= 24 * 60 * 60 * 1000) return false;
+        if (disappearingBetaEnabled && isMessageExpired(m, disappearingClockTick)) return false;
         return true;
       })
       .sort((a, b) => (b.time || 0) - (a.time || 0))[0] || null;
-  }, [allMessages, room, deletedDocIdSet, clearedRooms, threadRooms, blockedUsers, loginUser?.id]);
+  }, [allMessages, room, deletedDocIdSet, clearedRooms, threadRooms, blockedUsers, loginUser?.id, disappearingBetaEnabled, disappearingClockTick]);
 
   const normalizedChatSearch = chatSearchQuery.trim().toLowerCase();
 
@@ -3365,6 +3519,7 @@ export default function App() {
         if (!m.isAnonymous && isUserBlocked(blockedUsers, m.u, loginUser?.id)) return false;
         if (roomClearedAt > 0 && (m.time || 0) <= roomClearedAt) return false;
         if (threadRooms[m.roomId] && Date.now() - (m.time || 0) >= 24 * 60 * 60 * 1000) return false;
+        if (disappearingBetaEnabled && isMessageExpired(m, disappearingClockTick)) return false;
         if (selectedHashTag) {
           const dt = getDisplayMessageText(m);
           if (!dt || !dt.includes(selectedHashTag)) return false;
@@ -3372,7 +3527,7 @@ export default function App() {
         return true;
       })
       .sort((a, b) => (a.time || 0) - (b.time || 0));
-  }, [allMessages, deletedDocIdSet, room, clearedRooms, threadRooms, selectedHashTag, decryptedMessages, blockedUsers, loginUser?.id]);
+  }, [allMessages, deletedDocIdSet, room, clearedRooms, threadRooms, selectedHashTag, decryptedMessages, blockedUsers, loginUser?.id, disappearingBetaEnabled, disappearingClockTick]);
 
   const visibleRoomMsgs = useMemo(() => {
     if (!normalizedChatSearch) return roomAllMsgs;
@@ -3827,8 +3982,15 @@ export default function App() {
     setChatSelectedImage(null);
     setReplyingToMsg(null);
 
-    const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: finalText, time: Date.now(), isAnonymous: isAnonymousPost, ...dmMeta };
+    const sendTime = Date.now();
+    const effectiveTtlMs = disappearingBetaEnabled
+      ? resolveMessageTtlMs(msgDisappearingOverrideMs, activeDisappearingTtlMs)
+      : 0;
+    const expiresAt = disappearingBetaEnabled ? buildMessageExpiresAt(effectiveTtlMs, sendTime) : undefined;
+    const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: finalText, time: sendTime, isAnonymous: isAnonymousPost, ...dmMeta };
+    if (expiresAt) msgDoc.expiresAt = expiresAt;
     if (finalImage) msgDoc.img = finalImage;
+    if (msgDisappearingOverrideMs !== null) setMsgDisappearingOverrideMs(null);
 
     if (didEncrypt) {
       const sentCipherSig = `${String(finalText || '').slice(0, 40)}:${String(finalText || '').length}:${String(finalImage || '').slice(0, 32)}:${String(finalImage || '').length}:0`;
@@ -3964,6 +4126,12 @@ export default function App() {
           isAnonymous: isAnonymousPost,
           ...dmMeta,
         };
+        if (disappearingBetaEnabled) {
+          const effTtl = resolveMessageTtlMs(msgDisappearingOverrideMs, activeDisappearingTtlMs);
+          const exp = buildMessageExpiresAt(effTtl, msgDoc.time);
+          if (exp) msgDoc.expiresAt = exp;
+          if (msgDisappearingOverrideMs !== null) setMsgDisappearingOverrideMs(null);
+        }
         if (encMarker.encrypted || finalImgEncrypted) {
           decryptedEntry = { t: markerText, img: preparedSticker, failed: false };
         }
@@ -3985,6 +4153,12 @@ export default function App() {
           isAnonymous: isAnonymousPost,
           ...dmMeta,
         };
+        if (disappearingBetaEnabled) {
+          const effTtl = resolveMessageTtlMs(msgDisappearingOverrideMs, activeDisappearingTtlMs);
+          const exp = buildMessageExpiresAt(effTtl, msgDoc.time);
+          if (exp) msgDoc.expiresAt = exp;
+          if (msgDisappearingOverrideMs !== null) setMsgDisappearingOverrideMs(null);
+        }
         if (encSticker.encrypted) {
           decryptedEntry = { t: sticker, failed: false };
         }
@@ -4015,6 +4189,74 @@ export default function App() {
       console.warn("Firestore error on sticker send: using local state fallback", e);
     }
   };
+
+  const handleSetDisappearingTtl = useCallback(
+    async (ttlMs: number) => {
+      if (!disappearingBetaEnabled || !loginUser?.id || !hasActiveFirebaseOwnership) return;
+      if (!isDisappearingEligibleRoom(room)) return;
+      const clean = normalizeDisappearingTtlMs(ttlMs);
+      setIsSavingDisappearing(true);
+      try {
+        if (room.startsWith('dm_')) {
+          const dmMeta = await resolveDmParticipantsAsync(room);
+          const participants = Array.isArray((dmMeta as any)?.participants)
+            ? ((dmMeta as any).participants as string[])
+            : [];
+          const participantUids = Array.isArray((dmMeta as any)?.participantUids)
+            ? ((dmMeta as any).participantUids as string[])
+            : [];
+          if (participants.length !== 2 || participantUids.length === 0) {
+            showToast('参加者の認証情報を確認できないため変更できませんでした');
+            return;
+          }
+          const ref = getDocRef('dm_settings', room);
+          const existingSnap = await fb.getDoc(ref).catch(() => null);
+          const nowTs = Date.now();
+          if (existingSnap?.exists?.()) {
+            await fb.upd(ref, {
+              disappearingTtlMs: clean,
+              updatedBy: loginUser.id,
+              updatedAt: nowTs,
+            });
+          } else {
+            await fb.setDoc(ref, {
+              roomId: room,
+              participants,
+              participantUids,
+              disappearingTtlMs: clean,
+              updatedBy: loginUser.id,
+              updatedAt: nowTs,
+            });
+          }
+          setDmDisappearingMap((prev) => ({ ...prev, [room]: clean }));
+        } else {
+          const nowTs = Date.now();
+          await fb.upd(getDocRef('rooms', room), {
+            disappearingTtlMs: clean,
+            disappearingUpdatedBy: loginUser.id,
+            disappearingUpdatedAt: nowTs,
+          });
+          setAllRoomsList((prev) =>
+            prev.map((r) =>
+              r?.id === room
+                ? { ...r, disappearingTtlMs: clean, disappearingUpdatedBy: loginUser.id, disappearingUpdatedAt: nowTs }
+                : r
+            )
+          );
+        }
+        showToast(
+          clean > 0
+            ? `消滅メッセージを「${formatDisappearingTtlLabel(clean)}」に設定しました`
+            : '消滅メッセージをオフにしました'
+        );
+      } catch (err: any) {
+        showToast('消滅タイマーの更新に失敗しました: ' + (err?.message || '権限エラー'));
+      } finally {
+        setIsSavingDisappearing(false);
+      }
+    },
+    [disappearingBetaEnabled, loginUser?.id, hasActiveFirebaseOwnership, room]
+  );
 
   const markDocDeleted = (id: string) => {
     setDeletedDocIds(prev => {
@@ -7435,6 +7677,8 @@ export default function App() {
     onOpenPolicyDoc: (doc: 'terms' | 'privacy') => setActivePolicyDoc(doc),
     blockedUsersMap: blockedUsers,
     onUnblockUser: (uid: string) => { void handleToggleBlockUser(uid, false); },
+    hideLastActive,
+    onToggleHideLastActive: handleToggleHideLastActive,
     qaWorkspaceConfig,
     myQaQuestions,
     onSubmitQaQuestion: async (payload: { email: string; category: string; questionBody: string }) => {
@@ -7706,6 +7950,11 @@ export default function App() {
               onUnpinRoomMsg={handleUnpinRoomMsg}
               currentRoomE2eeState={currentRoomE2eeState}
               currentRoomSafetyNumber={currentRoomSafetyNumber}
+              currentPeerTrustStatus={currentPeerTrust.status}
+              activeDisappearingTtlMs={activeDisappearingTtlMs}
+              msgDisappearingOverrideMs={msgDisappearingOverrideMs}
+              setMsgDisappearingOverrideMs={setMsgDisappearingOverrideMs}
+              disappearingClockTick={disappearingClockTick}
               e2eeAutoSyncStatus={e2eeAutoSyncStatus}
               activeRoomHasUndecryptable={activeRoomHasUndecryptable}
               setIsSettingsOpen={setIsSettingsOpen}
@@ -8480,6 +8729,13 @@ export default function App() {
           handleUnmuteRoom={handleUnmuteRoom}
           currentRoomE2eeState={currentRoomE2eeState}
           currentRoomSafetyNumber={currentRoomSafetyNumber}
+          currentPeerTrust={currentPeerTrust}
+          markPeerSafetyVerified={markPeerSafetyVerified}
+          clearPeerSafetyVerified={clearPeerSafetyVerified}
+          activeDisappearingTtlMs={activeDisappearingTtlMs}
+          isSavingDisappearing={isSavingDisappearing}
+          handleSetDisappearingTtl={handleSetDisappearingTtl}
+          handleUpdateMessageDisappearingTtl={handleUpdateMessageDisappearingTtl}
           privateRoomE2eeKeys={privateRoomE2eeKeys}
           handleSavePrivateRoomE2eeKey={handleSavePrivateRoomE2eeKey}
           generateRandomRoomPassphrase={generateRandomRoomPassphrase}

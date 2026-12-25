@@ -21,6 +21,16 @@ import {
   type CustomRoomRole,
   type CustomRolesMap,
 } from '../../../lib/chat/roomHelpers';
+import {
+  DISAPPEARING_TIMER_OPTIONS,
+  formatDisappearingTtlLabel,
+} from '../../../lib/chat/disappearingMessages';
+import type {
+  PeerKeyTrustStatus,
+  PeerSafetyVerificationRecord,
+} from '../../../lib/security/safetyVerification';
+import { isBetaFeatureEnabled } from '../../../lib/constants/appVersion';
+import SafetyNumberVerifyModal from './SafetyNumberVerifyModal';
 
 export {
   MUTE_DURATION_OPTIONS,
@@ -75,6 +85,14 @@ interface RoomSettingsModalProps {
   dmPartnerId?: string | null;
   isDmPartnerBlocked?: boolean;
   onToggleBlockDmPartner?: () => void;
+  peerTrustStatus?: PeerKeyTrustStatus;
+  peerKeyChangedFromVerified?: boolean;
+  peerVerificationRecord?: PeerSafetyVerificationRecord | null;
+  onMarkPeerSafetyVerified?: () => void;
+  onClearPeerSafetyVerified?: () => void;
+  disappearingTtlMs?: number;
+  isSavingDisappearing?: boolean;
+  onSetDisappearingTtl?: (ttlMs: number) => Promise<void> | void;
 }
 
 export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
@@ -121,14 +139,25 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   dmPartnerId = null,
   isDmPartnerBlocked = false,
   onToggleBlockDmPartner,
+  peerTrustStatus = 'none',
+  peerKeyChangedFromVerified = false,
+  peerVerificationRecord = null,
+  onMarkPeerSafetyVerified,
+  onClearPeerSafetyVerified,
+  disappearingTtlMs = 0,
+  isSavingDisappearing = false,
+  onSetDisappearingTtl,
 }) => {
   const effectiveCanManageRoles = canManageRoles ?? isPrivateRoomAdmin;
   const effectiveCanEditRoomSettings = canEditRoomSettings ?? isPrivateRoomAdmin;
   const effectiveIsCreatorOrGlobalAdmin = isCreatorOrGlobalAdmin ?? isPrivateRoomAdmin;
+  const safetyQrEnabled = isBetaFeatureEnabled('safety_qr_verify');
+  const disappearingEnabled = isBetaFeatureEnabled('disappearing_messages');
 
   const [roomKeyDraft, setRoomKeyDraft] = React.useState(privateRoomE2eeKey);
   const [confirmClearHistory, setConfirmClearHistory] = React.useState(false);
   const [confirmPermanentDelete, setConfirmPermanentDelete] = React.useState(false);
+  const [isSafetyVerifyOpen, setIsSafetyVerifyOpen] = React.useState(false);
   const [selectedRoleMember, setSelectedRoleMember] = React.useState<string>('');
   const [roleLabelDraft, setRoleLabelDraft] = React.useState<string>('');
   const [roleColorDraft, setRoleColorDraft] = React.useState<GroupRoleColor>('purple');
@@ -307,24 +336,64 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
 
               {isDmRoom && e2eeActive && e2eeSafetyNumber && (
                 <div
-                  className={`rounded-xl px-3 py-2.5 border flex items-center justify-between gap-2 ${
-                    isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-white border-emerald-200'
+                  className={`rounded-xl px-3 py-2.5 border space-y-2 ${
+                    peerTrustStatus === 'key_changed' && safetyQrEnabled
+                      ? isDark
+                        ? 'bg-amber-950/40 border-amber-500/45'
+                        : 'bg-amber-50 border-amber-300'
+                      : isDark
+                      ? 'bg-slate-950/70 border-slate-800'
+                      : 'bg-white border-emerald-200'
                   }`}
                 >
-                  <div>
-                    <div className="text-[10px] font-black text-slate-400">安全番号（鍵指紋）</div>
-                    <div className="text-sm font-mono font-black tracking-widest text-emerald-600 dark:text-emerald-400 mt-0.5">
-                      {e2eeSafetyNumber}
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[10px] font-black text-slate-400 flex items-center gap-1.5">
+                        <span>安全番号（鍵指紋）</span>
+                        {safetyQrEnabled && peerTrustStatus === 'verified' && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 text-[9px]">
+                            検証済み
+                          </span>
+                        )}
+                        {safetyQrEnabled && peerTrustStatus === 'key_changed' && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-700 dark:text-amber-300 text-[9px]">
+                            鍵が変更
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-sm font-mono font-black tracking-widest text-emerald-600 dark:text-emerald-400 mt-0.5">
+                        {e2eeSafetyNumber}
+                      </div>
                     </div>
+                    {onCopyText && (
+                      <button
+                        type="button"
+                        onClick={() => onCopyText(e2eeSafetyNumber, '安全番号')}
+                        className="p-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-300 border-0 cursor-pointer transition shrink-0"
+                        title="安全番号をコピー"
+                      >
+                        <Icon name="Copy" size={14} />
+                      </button>
+                    )}
                   </div>
-                  {onCopyText && (
+                  {safetyQrEnabled && onMarkPeerSafetyVerified && onClearPeerSafetyVerified && (
                     <button
                       type="button"
-                      onClick={() => onCopyText(e2eeSafetyNumber, '安全番号')}
-                      className="p-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-300 border-0 cursor-pointer transition shrink-0"
-                      title="安全番号をコピー"
+                      onClick={() => setIsSafetyVerifyOpen(true)}
+                      className={`w-full py-2 px-3 rounded-xl text-[11px] font-black border-0 cursor-pointer transition flex items-center justify-center gap-1.5 ${
+                        peerTrustStatus === 'key_changed'
+                          ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                          : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                      }`}
                     >
-                      <Icon name="Copy" size={14} />
+                      <Icon name="QrCode" size={13} />
+                      <span>
+                        {peerTrustStatus === 'key_changed'
+                          ? '鍵が変更されました・QRで再照合'
+                          : peerTrustStatus === 'verified'
+                          ? '検証済みのQRを表示・管理'
+                          : 'QRコードで本人照合'}
+                      </span>
                     </button>
                   )}
                 </div>
@@ -1154,8 +1223,79 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
               )}
             </div>
           )}
+
+          {disappearingEnabled && (isDmRoom || isPrivateRoom) && onSetDisappearingTtl && (
+            <div
+              className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-2 text-xs font-black text-sky-600 dark:text-sky-400">
+                  <Icon name="Timer" size={15} />
+                  <span>消滅メッセージ（Signal方式）</span>
+                </span>
+                <span
+                  className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                    disappearingTtlMs > 0
+                      ? 'bg-sky-500/20 text-sky-600 dark:text-sky-300'
+                      : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {formatDisappearingTtlLabel(disappearingTtlMs)}
+                </span>
+              </div>
+              <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 leading-relaxed">
+                有効にすると、これから送信されるメッセージは指定時間後に自動で非表示となり、DBからも消去されます。
+              </p>
+              <div className="grid grid-cols-4 gap-1.5">
+                {DISAPPEARING_TIMER_OPTIONS.map((opt) => {
+                  const active = disappearingTtlMs === opt.ms;
+                  return (
+                    <button
+                      key={opt.ms}
+                      type="button"
+                      disabled={isSavingDisappearing || (isPrivateRoom && !effectiveCanEditRoomSettings)}
+                      onClick={() => void onSetDisappearingTtl(opt.ms)}
+                      className={`py-1.5 px-1 rounded-xl text-[10px] font-black border cursor-pointer transition disabled:opacity-40 ${
+                        active
+                          ? 'bg-sky-600 text-white border-sky-500 shadow-sm'
+                          : isDark
+                          ? 'bg-slate-900 text-slate-300 border-slate-700 hover:border-sky-400'
+                          : 'bg-white text-slate-700 border-slate-200 hover:border-sky-400'
+                      }`}
+                    >
+                      {opt.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+              {isPrivateRoom && !effectiveCanEditRoomSettings && (
+                <p className="text-[10px] font-bold text-slate-400">
+                  ※ プライベートルームのタイマー変更は設定編集権限のあるメンバーのみ可能です。
+                </p>
+              )}
+            </div>
+          )}
         </div>
       </div>
+      {safetyQrEnabled && isDmRoom && e2eeSafetyNumber && onMarkPeerSafetyVerified && onClearPeerSafetyVerified && (
+        <SafetyNumberVerifyModal
+          isOpen={isSafetyVerifyOpen}
+          onClose={() => setIsSafetyVerifyOpen(false)}
+          isDark={isDark}
+          roomId={roomId}
+          peerId={dmPartnerId || ''}
+          peerDisplayName={roomName}
+          safetyNumber={e2eeSafetyNumber}
+          trustStatus={peerTrustStatus}
+          keyChangedFromVerified={peerKeyChangedFromVerified}
+          verificationRecord={peerVerificationRecord}
+          onMarkVerified={onMarkPeerSafetyVerified}
+          onClearVerification={onClearPeerSafetyVerified}
+          onCopyText={onCopyText}
+        />
+      )}
     </div>
   );
 };

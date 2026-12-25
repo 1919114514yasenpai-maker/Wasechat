@@ -1,5 +1,10 @@
 import React, { useRef, useState } from 'react';
 import Icon from '../../common/Icon';
+import {
+  DISAPPEARING_TIMER_OPTIONS,
+  isDisappearingEligibleRoom,
+} from '../../../lib/chat/disappearingMessages';
+import { isBetaFeatureEnabled } from '../../../lib/constants/appVersion';
 import { SecureVideo } from '../../common/SecureVideo';
 import OfficialBadge, { isOfficialUserVerified } from '../../common/OfficialBadge';
 import { sanitizeImageSrc } from '../../../lib/security/quantumCrypto';
@@ -993,6 +998,7 @@ interface LineContextMenuModalProps {
   onSaveOrOpenBookmark: (m: any) => void;
   readCount?: number;
   onShowReadReceipts?: (m: any) => void;
+  onUpdateMessageDisappearingTtl?: (m: any, ttlMs: number) => Promise<void> | void;
 }
 
 export const LineContextMenuModal: React.FC<LineContextMenuModalProps> = ({
@@ -1020,9 +1026,11 @@ export const LineContextMenuModal: React.FC<LineContextMenuModalProps> = ({
   onSaveOrOpenBookmark,
   readCount = 0,
   onShowReadReceipts,
+  onUpdateMessageDisappearingTtl,
 }) => {
   const [showAllReactionEmojis, setShowAllReactionEmojis] = useState(false);
   const [customReactionEmoji, setCustomReactionEmoji] = useState('');
+  const [showTimerPicker, setShowTimerPicker] = useState(false);
 
   const isMe = m.u === loginUserId;
   const isCurrentlyPinned = !!m.isPinned;
@@ -1179,6 +1187,44 @@ export const LineContextMenuModal: React.FC<LineContextMenuModalProps> = ({
               <span>メッセージを編集</span>
             </button>
           )}
+
+          {isMe &&
+            isBetaFeatureEnabled('disappearing_messages') &&
+            isDisappearingEligibleRoom(m.roomId || room) &&
+            onUpdateMessageDisappearingTtl && (
+              <div className="px-4 py-3 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setShowTimerPicker((v) => !v)}
+                  className="w-full text-left text-sky-300 hover:text-sky-200 flex items-center justify-between gap-2 bg-transparent border-0 p-0 cursor-pointer font-bold text-xs transition-colors"
+                >
+                  <span className="flex items-center gap-3">
+                    <Icon name="Timer" size={14} className="text-sky-400" />
+                    <span>消滅タイマーを変更</span>
+                  </span>
+                  <span className="text-[10px] opacity-75">
+                    {typeof m.expiresAt === 'number' && m.expiresAt > 0 ? '設定中' : 'オフ'}
+                  </span>
+                </button>
+                {showTimerPicker && (
+                  <div className="grid grid-cols-4 gap-1 pt-1">
+                    {DISAPPEARING_TIMER_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.ms}
+                        type="button"
+                        onClick={async () => {
+                          await onUpdateMessageDisappearingTtl(m, opt.ms);
+                          onClose();
+                        }}
+                        className="py-1.5 px-1 rounded-lg bg-white/10 hover:bg-sky-600 text-white text-[10px] font-black border-0 cursor-pointer transition"
+                      >
+                        {opt.shortLabel}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
           {(canDeleteMessage !== undefined ? canDeleteMessage : (isMe || isAdmin)) && (
             <button

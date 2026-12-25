@@ -412,6 +412,13 @@ export const AppModals: React.FC<any> = (p) => {
     handleUnmuteRoom,
     currentRoomE2eeState,
     currentRoomSafetyNumber,
+    currentPeerTrust,
+    markPeerSafetyVerified,
+    clearPeerSafetyVerified,
+    activeDisappearingTtlMs,
+    isSavingDisappearing,
+    handleSetDisappearingTtl,
+    handleUpdateMessageDisappearingTtl,
     privateRoomE2eeKeys,
     handleSavePrivateRoomE2eeKey,
     generateRandomRoomPassphrase,
@@ -1371,6 +1378,7 @@ export const AppModals: React.FC<any> = (p) => {
                 onSaveOrOpenBookmark={(m) => handleSaveOrOpenBookmark('message', m, m.roomId || room)}
                 readCount={getMessageReadEntries(lineContextMenuMsg, { excludeUserId: lineContextMenuMsg.u, dbUsers }).length}
                 onShowReadReceipts={(m) => setReadReceiptModalMsg(m)}
+                onUpdateMessageDisappearingTtl={handleUpdateMessageDisappearingTtl}
               />
             );
           })()}
@@ -1587,6 +1595,14 @@ export const AppModals: React.FC<any> = (p) => {
                 e2eeActive={currentRoomE2eeState.active}
                 e2eeStatusText={currentRoomE2eeState.statusText}
                 e2eeSafetyNumber={currentRoomSafetyNumber}
+                peerTrustStatus={currentPeerTrust?.status || 'none'}
+                peerKeyChangedFromVerified={Boolean(currentPeerTrust?.keyChangedFromVerified)}
+                peerVerificationRecord={currentPeerTrust?.verification || null}
+                onMarkPeerSafetyVerified={markPeerSafetyVerified}
+                onClearPeerSafetyVerified={clearPeerSafetyVerified}
+                disappearingTtlMs={activeDisappearingTtlMs || 0}
+                isSavingDisappearing={Boolean(isSavingDisappearing)}
+                onSetDisappearingTtl={handleSetDisappearingTtl}
                 privateRoomE2eeKey={privateRoomE2eeKeys[room] || ''}
                 onSavePrivateRoomE2eeKey={
                   isPri ? (secret) => handleSavePrivateRoomE2eeKey(room, secret) : undefined

@@ -29,6 +29,15 @@ import {
   type StoredE2eeKeyPair,
   type E2eeKeyVaultRecord,
 } from '../lib/security/e2ee';
+import {
+  clearPeerSafetyVerification,
+  evaluatePeerKeyTrust,
+  loadPeerSafetyVerification,
+  savePeerSafetyVerification,
+  type PeerKeyTrustStatus,
+  type PeerSafetyVerificationRecord,
+} from '../lib/security/safetyVerification';
+import { isBetaFeatureEnabled } from '../lib/constants/appVersion';
 
 export interface UseE2eeSyncParams {
   isDbReady: boolean;
@@ -107,6 +116,7 @@ export function useE2eeSync({
   e2eePubSyncedRef,
 }: UseE2eeSyncParams) {
   const [currentRoomSafetyNumber, setCurrentRoomSafetyNumber] = useState<string>('');
+  const [safetyVerifyVersion, setSafetyVerifyVersion] = useState(0);
   const [e2eeBackupImportInput, setE2eeBackupImportInput] = useState<string>('');
   const [e2eeVaultPassphrase, setE2eeVaultPassphrase] = useState<string>('');
   const [showE2eeVaultPass, setShowE2eeVaultPass] = useState<boolean>(false);
@@ -382,6 +392,72 @@ export function useE2eeSync({
       cancelled = true;
     };
   }, [room, currentRoomE2eeState.mode, currentRoomE2eeState.active, myE2eeKeyPair?.pubB64, currentRoomE2eeState.peerPubKey]);
+
+  const safetyQrBetaEnabled = isBetaFeatureEnabled('safety_qr_verify');
+  const currentPeerTrust = useMemo<{
+    status: PeerKeyTrustStatus;
+    keyChangedFromVerified: boolean;
+    keyChangedFromObserved: boolean;
+    verification: PeerSafetyVerificationRecord | null;
+  }>(() => {
+    if (
+      !safetyQrBetaEnabled ||
+      !loginUser?.id ||
+      currentRoomE2eeState.mode !== 'dm' ||
+      !currentRoomE2eeState.peerId ||
+      !currentRoomE2eeState.peerPubKey
+    ) {
+      return {
+        status: 'none',
+        keyChangedFromVerified: false,
+        keyChangedFromObserved: false,
+        verification: null,
+      };
+    }
+    const verification = loadPeerSafetyVerification(loginUser.id, currentRoomE2eeState.peerId);
+    const observed = loadPeerObservedPubKeys(loginUser.id, currentRoomE2eeState.peerId);
+    const evaluated = evaluatePeerKeyTrust({
+      currentPeerPubKey: currentRoomE2eeState.peerPubKey,
+      observedPubKeys: observed,
+      verification,
+    });
+    return { ...evaluated, verification };
+  }, [
+    safetyQrBetaEnabled,
+    loginUser?.id,
+    currentRoomE2eeState.mode,
+    currentRoomE2eeState.peerId,
+    currentRoomE2eeState.peerPubKey,
+    safetyVerifyVersion,
+  ]);
+
+  const markPeerSafetyVerified = () => {
+    if (
+      !loginUser?.id ||
+      currentRoomE2eeState.mode !== 'dm' ||
+      !currentRoomE2eeState.peerId ||
+      !currentRoomE2eeState.peerPubKey ||
+      !currentRoomSafetyNumber
+    ) {
+      return;
+    }
+    savePeerSafetyVerification(loginUser.id, {
+      peerId: currentRoomE2eeState.peerId,
+      roomId: room,
+      peerPubKey: currentRoomE2eeState.peerPubKey,
+      safetyNumber: currentRoomSafetyNumber,
+      verifiedAt: Date.now(),
+    });
+    setSafetyVerifyVersion((v) => v + 1);
+    showToast('安全番号を検証済みとして記録しました');
+  };
+
+  const clearPeerSafetyVerified = () => {
+    if (!loginUser?.id || !currentRoomE2eeState.peerId) return;
+    clearPeerSafetyVerification(loginUser.id, currentRoomE2eeState.peerId);
+    setSafetyVerifyVersion((v) => v + 1);
+    showToast('安全番号の検証済み状態を解除しました');
+  };
 
   const getAllPeerPubKeys = (peerId: string): string[] => {
     if (!peerId || !loginUser?.id) return [];
@@ -928,6 +1004,9 @@ export function useE2eeSync({
 
   return {
     currentRoomSafetyNumber,
+    currentPeerTrust,
+    markPeerSafetyVerified,
+    clearPeerSafetyVerified,
     e2eeBackupImportInput,
     setE2eeBackupImportInput,
     e2eeVaultPassphrase,

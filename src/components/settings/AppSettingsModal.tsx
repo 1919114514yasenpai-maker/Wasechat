@@ -16,7 +16,14 @@ import {
 import { DEFAULT_THEMES } from '../../lib/constants/appDefaults';
 import { getBlockedUserIds, type BlockedUsersMap } from '../../lib/social/blockHelpers';
 import { type QaQuestionRow, type QaWorkspaceConfig } from '../../lib/workspace/googleWorkspaceQa';
-import { APP_VERSION_BETA, APP_VERSION_LTS, getAppVersionLabel, isBetaChannel } from '../../lib/constants/appVersion';
+import {
+  APP_VERSION_BETA,
+  APP_VERSION_LTS,
+  getAppVersionLabel,
+  getBetaOnlyFeatures,
+  isBetaChannel,
+  isBetaFeatureEnabled,
+} from '../../lib/constants/appVersion';
 import SafetyFaqSection from './SafetyFaqSection';
 
 const GoogleIcon = ({ size = 18 }: { size?: number }) => (
@@ -101,6 +108,8 @@ export interface AppSettingsModalProps {
   mode?: 'modal' | 'page';
   initialTab?: 'general' | 'notifications' | 'faq';
   notificationTestSection?: React.ReactNode;
+  hideLastActive?: boolean;
+  onToggleHideLastActive?: (next: boolean) => Promise<void> | void;
 }
 
 export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
@@ -172,11 +181,15 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   mode = 'modal',
   initialTab = 'general',
   notificationTestSection,
+  hideLastActive = false,
+  onToggleHideLastActive,
 }) => {
   const blockedIds = React.useMemo(() => getBlockedUserIds(blockedUsersMap), [blockedUsersMap]);
   const [activeSettingsTab, setActiveSettingsTab] = React.useState<'general' | 'notifications' | 'faq'>(initialTab);
   const currentAppVersion = getAppVersionLabel();
   const onBetaEntry = isBetaChannel();
+  const betaOnlyFeatures = React.useMemo(() => getBetaOnlyFeatures(), []);
+  const hideLastActiveBetaEnabled = isBetaFeatureEnabled('privacy_hide_last_active');
   React.useEffect(() => {
     setActiveSettingsTab(initialTab);
   }, [initialTab]);
@@ -328,6 +341,37 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                       </button>
                     );
                   })}
+                </div>
+              </div>
+            )}
+
+            {loginUser && hideLastActiveBetaEnabled && onToggleHideLastActive && (
+              <div className={`w-full p-4 rounded-2xl flex flex-col gap-2.5 text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="flex items-center gap-2 text-cyan-500">
+                      <Icon name="EyeOff" size={16} /> 最終アクティブ時刻を記録しない
+                    </span>
+                    <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                      ONにすると、オンライン状況（lastActive）の送信を停止し、既存の記録も消去してメタデータを最小化します。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={hideLastActive}
+                    disabled={isPending}
+                    onClick={() => void onToggleHideLastActive(!hideLastActive)}
+                    className={`w-12 h-7 rounded-full border-0 cursor-pointer relative transition shrink-0 disabled:opacity-50 ${
+                      hideLastActive ? 'bg-cyan-600' : 'bg-slate-400/50 dark:bg-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-1 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                        hideLastActive ? 'left-6' : 'left-1'
+                      }`}
+                    />
+                  </button>
                 </div>
               </div>
             )}
@@ -893,6 +937,31 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                   <span className="text-[11px]">Beta版</span>
                   <span className="text-[9px] opacity-80">{APP_VERSION_BETA} (/beta.html)</span>
                 </button>
+              </div>
+              <div className="pt-1 border-t border-slate-200/70 dark:border-slate-700/70 space-y-1.5">
+                <div className="flex items-center justify-between text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                  <span>Beta先行機能</span>
+                  <span className="font-mono">{betaOnlyFeatures.length}件</span>
+                </div>
+                {betaOnlyFeatures.length > 0 ? (
+                  <ul className="space-y-1">
+                    {betaOnlyFeatures.map((feature) => (
+                      <li
+                        key={feature.id}
+                        className="flex items-center justify-between gap-2 text-[10px] font-bold text-slate-600 dark:text-slate-300"
+                      >
+                        <span className="truncate">{feature.label}</span>
+                        <span className="font-mono text-[9px] px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-600 dark:text-purple-300 shrink-0">
+                          {feature.sinceVersion}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 leading-relaxed">
+                    新機能は {APP_VERSION_BETA} のように第4桁を上げて /beta.html に先行追加され、安定後にLTSへ反映されます。
+                  </p>
+                )}
               </div>
             </div>
           </div>
