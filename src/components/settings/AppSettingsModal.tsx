@@ -24,6 +24,11 @@ import {
   isBetaChannel,
   isBetaFeatureEnabled,
 } from '../../lib/constants/appVersion';
+import {
+  formatSessionRelativeTime,
+  type UserSessionRecord,
+} from '../../lib/security/sessionManager';
+import { confirmDialog } from '../../lib/ui/appDialog';
 import SafetyFaqSection from './SafetyFaqSection';
 
 const GoogleIcon = ({ size = 18 }: { size?: number }) => (
@@ -110,6 +115,13 @@ export interface AppSettingsModalProps {
   notificationTestSection?: React.ReactNode;
   hideLastActive?: boolean;
   onToggleHideLastActive?: (next: boolean) => Promise<void> | void;
+  activeSessions?: UserSessionRecord[];
+  currentSessionId?: string;
+  sessionsLoading?: boolean;
+  revokingSessionId?: string | null;
+  isRevokingAllOthers?: boolean;
+  onRevokeSession?: (sessionId: string) => Promise<boolean>;
+  onRevokeAllOtherSessions?: () => Promise<number>;
 }
 
 export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
@@ -183,6 +195,13 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   notificationTestSection,
   hideLastActive = false,
   onToggleHideLastActive,
+  activeSessions = [],
+  currentSessionId = '',
+  sessionsLoading = false,
+  revokingSessionId = null,
+  isRevokingAllOthers = false,
+  onRevokeSession,
+  onRevokeAllOtherSessions,
 }) => {
   const blockedIds = React.useMemo(() => getBlockedUserIds(blockedUsersMap), [blockedUsersMap]);
   const [activeSettingsTab, setActiveSettingsTab] = React.useState<'general' | 'notifications' | 'faq'>(initialTab);
@@ -190,6 +209,11 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   const onBetaEntry = isBetaChannel();
   const betaOnlyFeatures = React.useMemo(() => getBetaOnlyFeatures(), []);
   const hideLastActiveBetaEnabled = isBetaFeatureEnabled('privacy_hide_last_active');
+  const sessionMgmtBetaEnabled = isBetaFeatureEnabled('session_management');
+  const otherSessionsCount = React.useMemo(
+    () => activeSessions.filter((s) => s.id !== currentSessionId).length,
+    [activeSessions, currentSessionId]
+  );
   React.useEffect(() => {
     setActiveSettingsTab(initialTab);
   }, [initialTab]);
@@ -373,6 +397,133 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                     />
                   </button>
                 </div>
+              </div>
+            )}
+
+            {loginUser && sessionMgmtBetaEnabled && (
+              <div className={`w-full p-4 rounded-2xl flex flex-col gap-3 text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2 text-indigo-500">
+                    <Icon name="ShieldCheck" size={16} /> アクティブセッション管理
+                  </span>
+                  <span className="text-[11px] font-bold text-slate-400 tabular-nums">
+                    {sessionsLoading ? '同期中...' : `${activeSessions.length}台`}
+                  </span>
+                </div>
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 leading-relaxed">
+                  このアカウントにログイン中の端末・ブラウザをリアルタイムで表示します。不審なセッションや使い終わった端末をここから切断すると、対象端末は即座にログアウトされます。
+                </p>
+
+                {sessionsLoading && activeSessions.length === 0 ? (
+                  <div className="text-[11px] font-bold text-slate-400 py-3 text-center">
+                    セッション情報をリアルタイム取得中...
+                  </div>
+                ) : activeSessions.length === 0 ? (
+                  <div className="text-[11px] font-bold text-slate-400 py-3 text-center">
+                    現在表示できるセッションがありません
+                  </div>
+                ) : (
+                  <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+                    {activeSessions.map((sess) => {
+                      const isCurrent = sess.id === currentSessionId;
+                      const isMobileOrTablet = sess.deviceType === 'mobile' || sess.deviceType === 'tablet';
+                      const isRevokingThis = revokingSessionId === sess.id;
+                      const channelLabel = sess.channel === 'beta' ? 'Beta' : 'LTS';
+                      return (
+                        <div
+                          key={sess.id}
+                          className={`flex items-center justify-between gap-2.5 p-3 rounded-xl border ${
+                            isCurrent
+                              ? theme === 'dark'
+                                ? 'bg-emerald-500/10 border-emerald-500/40'
+                                : 'bg-emerald-50 border-emerald-300'
+                              : theme === 'dark'
+                                ? 'bg-slate-900/75 border-slate-700'
+                                : 'bg-white border-slate-200'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div
+                              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                                isCurrent
+                                  ? 'bg-emerald-500/20 text-emerald-500'
+                                  : theme === 'dark'
+                                    ? 'bg-slate-800 text-slate-300'
+                                    : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              <Icon name={isMobileOrTablet ? 'Smartphone' : 'Laptop'} size={17} />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-black truncate flex items-center gap-1.5">
+                                <span className="truncate">{sess.deviceLabel}</span>
+                                {isCurrent && (
+                                  <span className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 shrink-0">
+                                    · この端末
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] font-semibold text-slate-400 truncate mt-0.5 tabular-nums">
+                                {channelLabel}
+                                {sess.appVersion ? ` (${sess.appVersion})` : ''} · 最終同期: {formatSessionRelativeTime(sess.lastActiveAt || sess.createdAt)}
+                              </div>
+                            </div>
+                          </div>
+
+                          {!isCurrent && onRevokeSession && (
+                            <button
+                              type="button"
+                              disabled={isRevokingThis || isRevokingAllOthers}
+                              onClick={async () => {
+                                const ok = await confirmDialog({
+                                  title: 'セッションを切断',
+                                  message: `「${sess.deviceLabel}」のセッションを切断してログアウトさせますか？`,
+                                  confirmLabel: '切断する',
+                                  cancelLabel: 'キャンセル',
+                                  danger: true,
+                                });
+                                if (ok) {
+                                  await onRevokeSession(sess.id);
+                                }
+                              }}
+                              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500 text-rose-600 dark:text-rose-300 hover:text-white text-[11px] font-black border-0 cursor-pointer shrink-0 flex items-center gap-1 transition disabled:opacity-40"
+                            >
+                              <Icon name="LogOut" size={13} />
+                              <span>{isRevokingThis ? '切断中' : '切断'}</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {otherSessionsCount > 0 && onRevokeAllOtherSessions && (
+                  <button
+                    type="button"
+                    disabled={isRevokingAllOthers || Boolean(revokingSessionId)}
+                    onClick={async () => {
+                      const ok = await confirmDialog({
+                        title: '他のセッションを一括切断',
+                        message: `現在使用中のこの端末を除く ${otherSessionsCount} 件のセッションをすべて切断・ログアウトしますか？`,
+                        confirmLabel: 'すべて切断する',
+                        cancelLabel: 'キャンセル',
+                        danger: true,
+                      });
+                      if (ok) {
+                        await onRevokeAllOtherSessions();
+                      }
+                    }}
+                    className="w-full min-h-[40px] py-2 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-xs font-black border-0 cursor-pointer flex items-center justify-center gap-1.5 transition"
+                  >
+                    <Icon name="LogOut" size={14} />
+                    <span>
+                      {isRevokingAllOthers
+                        ? '切断処理中...'
+                        : `他のすべてのセッションを切断 (${otherSessionsCount}件)`}
+                    </span>
+                  </button>
+                )}
               </div>
             )}
 

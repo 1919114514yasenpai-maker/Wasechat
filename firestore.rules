@@ -358,6 +358,72 @@ service cloud.firestore {
           ))
         );
         allow delete: if isAdmin(appId) && isValidId(userId);
+
+        match /sessions/{sessionId} {
+
+          function isValidUserSession(data) {
+            return data.keys().hasAll([
+                     'id', 'userId', 'authUid', 'deviceLabel', 'deviceType',
+                     'browser', 'os', 'channel', 'createdAt', 'lastActiveAt', 'revoked'
+                   ]) &&
+                   data.keys().hasOnly([
+                     'id', 'userId', 'authUid', 'deviceLabel', 'deviceType',
+                     'browser', 'os', 'channel', 'appVersion',
+                     'createdAt', 'lastActiveAt', 'revoked', 'revokedAt', 'revokedBy'
+                   ]) &&
+                   data.id is string && data.id.size() >= 10 && data.id.size() <= 96 && data.id.matches('^sess_[a-zA-Z0-9_\\-]+$') &&
+                   data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 48 && data.userId.matches('^[a-zA-Z0-9_\\-]+$') &&
+                   data.authUid is string && data.authUid.size() >= 1 && data.authUid.size() <= 128 &&
+                   data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 80 &&
+                   data.deviceType in ['mobile', 'tablet', 'desktop', 'unknown'] &&
+                   data.browser is string && data.browser.size() >= 1 && data.browser.size() <= 40 &&
+                   data.os is string && data.os.size() >= 1 && data.os.size() <= 40 &&
+                   data.channel in ['beta', 'lts'] &&
+                   (!('appVersion' in data) || (data.appVersion is string && data.appVersion.size() <= 32)) &&
+                   data.createdAt is number && data.createdAt > 0 &&
+                   data.lastActiveAt is number && data.lastActiveAt >= data.createdAt &&
+                   data.revoked is bool &&
+                   (!('revokedAt' in data) || data.revokedAt == null || (data.revokedAt is number && data.revokedAt > 0)) &&
+                   (!('revokedBy' in data) || data.revokedBy == null || (data.revokedBy is string && data.revokedBy.size() >= 10 && data.revokedBy.size() <= 96 && data.revokedBy.matches('^sess_[a-zA-Z0-9_\\-]+$')));
+          }
+
+          allow get: if isSignedIn() && isValidId(userId) && isValidId(sessionId) && (ownsCustomId(appId, userId) || isAdmin(appId));
+          allow list: if isSignedIn() && isValidId(userId) && resource.data.userId == userId && (ownsCustomId(appId, userId) || isAdmin(appId));
+          allow create: if isSignedIn() &&
+                           isValidId(userId) &&
+                           isValidId(sessionId) &&
+                           isValidUserSession(incoming()) &&
+                           incoming().id == sessionId &&
+                           incoming().userId == userId &&
+                           incoming().authUid == request.auth.uid &&
+                           incoming().revoked == false &&
+                           ownsCustomId(appId, userId);
+          allow update: if isSignedIn() &&
+                           isValidId(userId) &&
+                           isValidId(sessionId) &&
+                           isValidUserSession(incoming()) &&
+                           incoming().id == sessionId &&
+                           incoming().id == existing().id &&
+                           incoming().userId == userId &&
+                           incoming().userId == existing().userId &&
+                           incoming().authUid == existing().authUid &&
+                           incoming().createdAt == existing().createdAt &&
+                           existing().revoked == false &&
+                           ownsCustomId(appId, userId) && (
+            (incoming().authUid == request.auth.uid &&
+             incoming().revoked == false &&
+             incoming().diff(existing()).affectedKeys().hasOnly([
+               'lastActiveAt', 'deviceLabel', 'deviceType', 'browser', 'os', 'channel', 'appVersion'
+             ])) ||
+            (incoming().revoked == true &&
+             incoming().revokedAt is number &&
+             incoming().revokedAt > 0 &&
+             incoming().diff(existing()).affectedKeys().hasOnly([
+               'revoked', 'revokedAt', 'revokedBy'
+             ]))
+          );
+          allow delete: if isSignedIn() && isValidId(userId) && isValidId(sessionId) && (ownsCustomId(appId, userId) || isAdmin(appId));
+        }
       }
 
       match /users_secrets/{userId} {

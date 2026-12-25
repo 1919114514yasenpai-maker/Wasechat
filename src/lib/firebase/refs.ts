@@ -10,6 +10,12 @@ export const getColRef = (colName: string) =>
 export const getDocRef = (colName: string, docId: string) =>
   fb.doc(fb.db, 'artifacts', appId, 'public', 'data', colName, docId);
 
+export const getUserSessionsColRef = (userId: string) =>
+  fb.col(fb.db, 'artifacts', appId, 'public', 'data', 'users_private', userId, 'sessions');
+
+export const getUserSessionDocRef = (userId: string, sessionId: string) =>
+  fb.doc(fb.db, 'artifacts', appId, 'public', 'data', 'users_private', userId, 'sessions', sessionId);
+
 export function sanitizePublicUserRecord(u: any) {
   if (!u || typeof u !== 'object') return u;
   const pubKey = extractUserE2eePubKey(u);

@@ -9,7 +9,7 @@ export interface BetaFeatureEntry {
 }
 
 export const APP_BASE_VERSION = '1.0.3';
-export const APP_BETA_BUILD = 10;
+export const APP_BETA_BUILD = 11;
 export const APP_VERSION_LTS = `v${APP_BASE_VERSION} LTS`;
 export const APP_VERSION_BETA = `v${APP_BASE_VERSION}.${APP_BETA_BUILD}`;
 
@@ -46,6 +46,13 @@ export const BETA_FEATURES: readonly BetaFeatureEntry[] = [
     id: 'e2ee_push_decrypt',
     label: 'DM・プライベートルーム通知の端末復号（E2EE）',
     sinceVersion: 'v1.0.3.10',
+    enabledInBeta: true,
+    enabledInLts: false,
+  },
+  {
+    id: 'session_management',
+    label: 'アクティブセッション管理・他端末からのリアルタイム切断',
+    sinceVersion: 'v1.0.3.11',
     enabledInBeta: true,
     enabledInLts: false,
   },

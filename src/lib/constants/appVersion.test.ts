@@ -37,7 +37,7 @@ describe('appVersion channel and beta feature gating', () => {
   });
 
   test('only exposes registered beta-only features cleanly', () => {
-    expect(APP_VERSION_BETA).toBe('v1.0.3.10');
+    expect(APP_VERSION_BETA).toBe('v1.0.3.11');
     expect(isBetaFeatureEnabled('e2ee_push_decrypt', '/beta.html')).toBe(true);
     expect(isBetaFeatureEnabled('e2ee_push_decrypt', '/')).toBe(false);
 

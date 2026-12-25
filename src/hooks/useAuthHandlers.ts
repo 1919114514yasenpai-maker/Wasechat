@@ -58,6 +58,7 @@ export interface UseAuthHandlersParams {
   setFocusedTweetId: React.Dispatch<React.SetStateAction<string | null>>;
   setMentionContext: React.Dispatch<React.SetStateAction<any>>;
   prevInboxIdsRef: React.MutableRefObject<Set<string> | null>;
+  onBeforeSignOut?: () => Promise<void> | void;
   onClearSessionCache?: () => void;
 }
 
@@ -951,7 +952,12 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
     }
   };
 
-  const handleLogout = async () => {
+  const handleLogout = async (options?: { reasonToast?: string; skipBeforeSignOut?: boolean }) => {
+    if (!options?.skipBeforeSignOut) {
+      try {
+        await p.onBeforeSignOut?.();
+      } catch {}
+    }
     try {
       await fb.signOutUser();
     } catch {}
@@ -967,7 +973,7 @@ export function useAuthHandlers(p: UseAuthHandlersParams) {
     p.prevInboxIdsRef.current = null;
     p.onClearSessionCache?.();
     void clearPushRoomCryptoKeys();
-    p.showToast('ログアウトしました');
+    p.showToast(options?.reasonToast || 'ログアウトしました');
   };
 
   return {

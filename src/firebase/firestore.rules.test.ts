@@ -1637,5 +1637,105 @@ describe('Wasechat Security Fortress Rules', () => {
       isCustomEmoji: false,
     }));
   });
+
+  it('Payload [39] - Should enforce owner-only real-time session management and terminal revocation rules', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/alice`).set({
+        id: 'alice',
+        authUid: 'alice_uid_1',
+        authUids: ['alice_uid_1', 'alice_uid_2'],
+        time: 0,
+      });
+      await db.doc(`${rootPath}/users/bob`).set({
+        id: 'bob',
+        authUid: 'bob_uid',
+        time: 0,
+      });
+    });
+
+    const aliceDevice1 = testEnv.authenticatedContext('alice_uid_1').firestore();
+    const aliceDevice2 = testEnv.authenticatedContext('alice_uid_2').firestore();
+    const bobDb = testEnv.authenticatedContext('bob_uid').firestore();
+
+    const sess1Ref = `${rootPath}/users_private/alice/sessions/sess_device_one_01`;
+    const sess2Ref = `${rootPath}/users_private/alice/sessions/sess_device_two_02`;
+
+    const baseSess1 = {
+      id: 'sess_device_one_01',
+      userId: 'alice',
+      authUid: 'alice_uid_1',
+      deviceLabel: 'Chrome · macOS',
+      deviceType: 'desktop',
+      browser: 'Chrome',
+      os: 'macOS',
+      channel: 'beta',
+      appVersion: 'v1.0.3.10',
+      createdAt: 1000,
+      lastActiveAt: 1000,
+      revoked: false,
+    };
+    const baseSess2 = {
+      id: 'sess_device_two_02',
+      userId: 'alice',
+      authUid: 'alice_uid_2',
+      deviceLabel: 'Safari · iOS',
+      deviceType: 'mobile',
+      browser: 'Safari',
+      os: 'iOS',
+      channel: 'beta',
+      appVersion: 'v1.0.3.10',
+      createdAt: 1100,
+      lastActiveAt: 1100,
+      revoked: false,
+    };
+
+    // Bob cannot create, read, or list Alice's sessions
+    await assertFails(bobDb.doc(`${rootPath}/users_private/alice/sessions/sess_bob_hack_01`).set({
+      ...baseSess1,
+      id: 'sess_bob_hack_01',
+      authUid: 'bob_uid',
+    }));
+    await assertFails(aliceDevice1.doc(sess1Ref).set({ ...baseSess1, revoked: true }));
+    await assertFails(aliceDevice1.doc(sess1Ref).set({ ...baseSess1, authUid: 'alice_uid_2' }));
+    await assertFails(aliceDevice1.doc(sess1Ref).set({ ...baseSess1, extraShadow: true }));
+
+    // Alice can create both device sessions
+    await assertSucceeds(aliceDevice1.doc(sess1Ref).set(baseSess1));
+    await assertSucceeds(aliceDevice2.doc(sess2Ref).set(baseSess2));
+
+    // Bob cannot read or list Alice's sessions
+    await assertFails(bobDb.doc(sess1Ref).get());
+    await assertFails(
+      bobDb.collection(`${rootPath}/users_private/alice/sessions`).where('userId', '==', 'alice').get()
+    );
+
+    // Alice can list her own sessions with userId filter
+    await assertSucceeds(
+      aliceDevice1.collection(`${rootPath}/users_private/alice/sessions`).where('userId', '==', 'alice').get()
+    );
+
+    // Device 1 can update its own heartbeat, cannot spoof immutable fields
+    await assertSucceeds(aliceDevice1.doc(sess1Ref).update({ lastActiveAt: 2000 }));
+    await assertFails(aliceDevice1.doc(sess1Ref).update({ createdAt: 500, lastActiveAt: 2100 }));
+    await assertFails(aliceDevice1.doc(sess1Ref).update({ authUid: 'alice_uid_2', lastActiveAt: 2100 }));
+
+    // Device 1 can remotely revoke Device 2 (even with a different authUid in Alice's authUids)
+    await assertSucceeds(
+      aliceDevice1.doc(sess2Ref).update({
+        revoked: true,
+        revokedAt: 3000,
+        revokedBy: 'sess_device_one_01',
+      })
+    );
+
+    // Once revoked, Device 2 cannot un-revoke or overwrite heartbeat
+    await assertFails(aliceDevice2.doc(sess2Ref).update({ revoked: false, lastActiveAt: 4000 }));
+    await assertFails(aliceDevice2.doc(sess2Ref).update({ lastActiveAt: 4000 }));
+
+    // Bob cannot delete Alice's session, Alice can delete it
+    await assertFails(bobDb.doc(sess2Ref).delete());
+    await assertSucceeds(aliceDevice2.doc(sess2Ref).delete());
+  });
 });
 

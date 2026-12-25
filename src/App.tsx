@@ -27,6 +27,7 @@ import { useFirestoreListeners } from './hooks/useFirestoreListeners';
 import { useE2eeSync } from './hooks/useE2eeSync';
 import { usePushNotifications } from './hooks/usePushNotifications';
 import { useAuthHandlers } from './hooks/useAuthHandlers';
+import { useSessionManager } from './hooks/useSessionManager';
 import { useCreatorEconomy } from './hooks/useCreatorEconomy';
 import { useGlobalErrorHandlers } from './hooks/useGlobalErrorHandlers';
 import { useWebRtcCall } from './hooks/useWebRtcCall';
@@ -1180,6 +1181,7 @@ export default function App() {
   const hideLastActiveBetaEnabled = isBetaFeatureEnabled('privacy_hide_last_active');
   const disappearingBetaEnabled = isBetaFeatureEnabled('disappearing_messages');
   const webrtcCallsBetaEnabled = isBetaFeatureEnabled('webrtc_calls');
+  const sessionMgmtBetaEnabled = isBetaFeatureEnabled('session_management');
   const hideLastActive = Boolean(hideLastActiveBetaEnabled && loginUser?.hideLastActive);
   const [dmDisappearingMap, setDmDisappearingMap] = useState<Record<string, number>>({});
   const [isSavingDisappearing, setIsSavingDisappearing] = useState(false);
@@ -1702,6 +1704,8 @@ export default function App() {
     setBugs,
   });
 
+  const beforeSignOutRef = useRef<(() => Promise<void> | void) | null>(null);
+
   const {
     checkBanStatus,
     handleGoogleSignIn,
@@ -1753,6 +1757,7 @@ export default function App() {
     setFocusedTweetId,
     setMentionContext,
     prevInboxIdsRef,
+    onBeforeSignOut: () => beforeSignOutRef.current?.(),
     onClearSessionCache: () => {
       [
         'wase_all_messages',
@@ -1773,6 +1778,22 @@ export default function App() {
       setRoom('timeline');
     },
   });
+
+  const sessionManager = useSessionManager({
+    enabled: sessionMgmtBetaEnabled,
+    isDbReady,
+    currentUser,
+    loginUser,
+    hasActiveFirebaseOwnership,
+    onRemoteRevoked: async (reasonToast) => {
+      await handleLogout({ reasonToast, skipBeforeSignOut: true });
+    },
+    showToast,
+  });
+
+  useEffect(() => {
+    beforeSignOutRef.current = sessionManager.cleanupCurrentSessionOnLogout;
+  }, [sessionManager.cleanupCurrentSessionOnLogout]);
 
   const pendingInviteRoomRef = useRef<string>('');
   useEffect(() => {
@@ -7613,6 +7634,13 @@ export default function App() {
     onUnblockUser: (uid: string) => { void handleToggleBlockUser(uid, false); },
     hideLastActive,
     onToggleHideLastActive: handleToggleHideLastActive,
+    activeSessions: sessionManager.activeSessions,
+    currentSessionId: sessionManager.currentSessionId,
+    sessionsLoading: sessionManager.sessionsLoading,
+    revokingSessionId: sessionManager.revokingSessionId,
+    isRevokingAllOthers: sessionManager.isRevokingAllOthers,
+    onRevokeSession: sessionManager.revokeSession,
+    onRevokeAllOtherSessions: sessionManager.revokeAllOtherSessions,
     qaWorkspaceConfig,
     myQaQuestions,
     onSubmitQaQuestion: async (payload: { email: string; category: string; questionBody: string }) => {
