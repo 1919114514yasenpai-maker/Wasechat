@@ -1,5 +1,6 @@
 
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+import { handleSealedSend } from './sealed';
 
 export interface Env {
   PASSKEY_HMAC_SECRET?: string;
@@ -610,7 +611,7 @@ function securityHeaders(origin: string | null, env: Env): Record<string, string
   if (origin && isOriginAllowed(origin, env)) {
     headers['Access-Control-Allow-Origin'] = origin;
     headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
-    headers['Access-Control-Allow-Headers'] = 'Content-Type';
+    headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization';
     headers['Access-Control-Max-Age'] = '600';
   }
   return headers;
@@ -672,6 +673,36 @@ export default {
           200,
           headers
         );
+      }
+
+      if (reqOrigin && !isOriginAllowed(reqOrigin, env)) {
+        return jsonResponse({ error: '許可されていないオリジンからのアクセスです' }, 403, headers);
+      }
+
+      if (request.method === 'POST' && (path === '/sealed/send' || path === '/api/sealed/send')) {
+        const sa = parseFirebaseServiceAccount(env);
+        if (!sa) {
+          return jsonResponse(
+            { error: 'サーバー設定エラー: FIREBASE_SERVICE_ACCOUNT_JSON が未設定です' },
+            503,
+            headers
+          );
+        }
+        const raw = await request.text();
+        if (raw.length > 180 * 1024) {
+          return jsonResponse({ error: 'リクエストサイズが大きすぎます' }, 413, headers);
+        }
+        const body = raw.trim() ? JSON.parse(raw) : {};
+        const result = await handleSealedSend(
+          {
+            appId: FIREBASE_APP_ID,
+            sa,
+            getAccessToken: getGoogleDatastoreAccessToken,
+          },
+          request.headers.get('Authorization'),
+          body && typeof body === 'object' ? body : {}
+        );
+        return jsonResponse(result.body, result.status, headers);
       }
 
       if (!secret) {

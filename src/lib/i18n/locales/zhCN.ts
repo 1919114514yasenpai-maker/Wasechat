@@ -637,4 +637,10 @@ export const zhCNMessages = {
   'chat.viewOnceModalTitle': '单次查看消息',
   'chat.viewOnceWarning': '此消息只能查看一次，关闭后将无法再次打开。',
   'chat.viewOnceClose': '关闭',
+  'chat.sealedToggle': '匿名发信',
+  'chat.sealedBadge': '通过 Sealed Sender 接收',
+  'chat.sealedSentHint': '已通过匿名中继发送',
+  'chat.sealedFailed': '匿名发信发送失败',
+  'chat.sealedNoRelay': '尚未配置匿名中继服务器（已取消发送）',
+  'chat.sealedNoPeerKey': '无法获取对方的 E2EE 公钥，无法匿名发送',
 } satisfies TranslationDictionary;

@@ -1945,7 +1945,7 @@ describe('Wasechat Security Fortress Rules', () => {
       })
     );
 
-    // Outsider Eve cannot consume Bob's DM view-once message
+    // Outsider Eve cannot consume or delete Bob's DM view-once message
     await assertFails(
       eveDb.doc(dmMsgRef).update({
         viewOnceOpenedBy: { eve: 1500 },
@@ -1954,20 +1954,14 @@ describe('Wasechat Security Fortress Rules', () => {
         img: '',
       })
     );
+    await assertFails(eveDb.doc(dmMsgRef).delete());
 
-    // Recipient Bob can open once and permanently scrub t/img while setting viewOnceConsumed
-    await assertSucceeds(
-      bobDb.doc(dmMsgRef).update({
-        viewOnceOpenedBy: { bob: 2000 },
-        viewOnceConsumed: true,
-        t: '__view_once_consumed__',
-        img: '',
-      })
-    );
+    // Recipient Bob can permanently delete the DM view-once message upon opening
+    await assertSucceeds(bobDb.doc(dmMsgRef).delete());
 
-    // Multi-user public message allows per-user viewOnceOpenedBy append only (no wiping content or removing keys)
+    // View-once messages are restricted to DM rooms only (public & private rooms rejected)
     const pubMsgRef = `${rootPath}/messages/msg_view_once_pub_1`;
-    await assertSucceeds(
+    await assertFails(
       aliceDb.doc(pubMsgRef).set({
         id: 'msg_view_once_pub_1',
         roomId: 'public',
@@ -1979,18 +1973,58 @@ describe('Wasechat Security Fortress Rules', () => {
       })
     );
 
-    await assertSucceeds(
-      bobDb.doc(pubMsgRef).update({
-        viewOnceOpenedBy: { bob: 3500 },
+    const priMsgRef = `${rootPath}/messages/msg_view_once_pri_1`;
+    await assertFails(
+      aliceDb.doc(priMsgRef).set({
+        id: 'msg_view_once_pri_1',
+        roomId: 'pri_group_1',
+        u: 'alice',
+        t: 'secret for private group',
+        time: 3100,
+        viewOnce: true,
+        viewOnceOpenedBy: {},
+        participantUids: ['alice_uid', 'bob_uid'],
+      })
+    );
+  });
+
+  test('[43] sealed_inbox blocks client create/update and restricts get/delete to recipientUid only', async () => {
+    const sealedRef = `${rootPath}/sealed_inbox/seal_abc123456789`;
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await ctx.firestore().doc(sealedRef).set({
+        id: 'seal_abc123456789',
+        recipientUid: 'bob_uid',
+        envelope: 'sealed:v1:eph:iv:ct',
+        createdBucket: 1700000100000,
+      });
+    });
+
+    const aliceDb = testEnv.authenticatedContext('alice_uid').firestore();
+    const bobDb = testEnv.authenticatedContext('bob_uid').firestore();
+    const eveDb = testEnv.authenticatedContext('eve_uid').firestore();
+
+    // Direct client create/update must always fail (must go through relay service account)
+    await assertFails(
+      aliceDb.doc(`${rootPath}/sealed_inbox/seal_direct_1`).set({
+        id: 'seal_direct_1',
+        recipientUid: 'bob_uid',
+        envelope: 'sealed:v1:eph:iv:ct',
+        createdBucket: 1700000100000,
+      })
+    );
+    await assertFails(
+      bobDb.doc(sealedRef).update({
+        envelope: 'sealed:v1:tampered:iv:ct',
       })
     );
 
-    // Bob cannot delete Alice's viewOnceOpenedBy entry once recorded
-    await assertFails(
-      eveDb.doc(pubMsgRef).update({
-        viewOnceOpenedBy: { eve: 3600 },
-      })
-    );
+    // Non-recipient cannot read or delete Bob's sealed envelope
+    await assertFails(aliceDb.doc(sealedRef).get());
+    await assertFails(eveDb.doc(sealedRef).delete());
+
+    // Recipient Bob can read and delete after unsealing
+    await assertSucceeds(bobDb.doc(sealedRef).get());
+    await assertSucceeds(bobDb.doc(sealedRef).delete());
   });
 });
 

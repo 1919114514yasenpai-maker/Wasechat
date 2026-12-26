@@ -558,6 +558,7 @@ service cloud.firestore {
                          )) &&
                          (!('pollId' in incoming()) || incoming().roomId.matches('^(dm|pri)_.*')) &&
                          (!('giftId' in incoming()) || incoming().roomId.matches('^(dm|pri)_.*')) &&
+                         (!('viewOnce' in incoming()) || incoming().viewOnce != true || incoming().roomId.matches('^dm_.*')) &&
                          (!('viewOnceConsumed' in incoming()) || incoming().viewOnceConsumed == false);
         allow update: if isSignedIn() && !isBannedUid(appId, request.auth.uid) && isValidId(msgId) && isValidMessage(incoming()) && (
           isAdmin(appId) ||
@@ -568,20 +569,6 @@ service cloud.firestore {
            incoming().u == existing().u &&
            incoming().roomId == existing().roomId &&
            incoming().time == existing().time) ||
-          ('viewOnce' in existing() &&
-           existing().viewOnce == true &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['viewOnceOpenedBy']) &&
-           incoming().id == existing().id &&
-           incoming().u == existing().u &&
-           incoming().roomId == existing().roomId &&
-           incoming().time == existing().time &&
-           incoming().viewOnce == existing().viewOnce &&
-           (!('viewOnceOpenedBy' in existing()) || existing().viewOnceOpenedBy == null
-             ? incoming().viewOnceOpenedBy.size() <= 1
-             : (incoming().viewOnceOpenedBy.diff(existing().viewOnceOpenedBy).removedKeys().size() == 0 &&
-                incoming().viewOnceOpenedBy.diff(existing().viewOnceOpenedBy).addedKeys().size() + incoming().viewOnceOpenedBy.diff(existing().viewOnceOpenedBy).changedKeys().size() <= 1)) &&
-           (!existing().roomId.matches('^dm_.*') || ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids)) &&
-           (!existing().roomId.matches('^pri_.*') || isPrivateRoomMember(appId, existing().roomId) || ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids))) ||
           ('viewOnce' in existing() &&
            existing().viewOnce == true &&
            existing().roomId.matches('^dm_.*') &&
@@ -643,6 +630,12 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(msgId) && (
           ownsCustomId(appId, existing().u) ||
           isAdmin(appId) ||
+          ('viewOnce' in existing() &&
+           existing().viewOnce == true &&
+           existing().roomId.matches('^dm_.*') &&
+           'participantUids' in existing() &&
+           existing().participantUids is list &&
+           request.auth.uid in existing().participantUids) ||
           ('expiresAt' in existing() &&
            existing().expiresAt is number &&
            existing().expiresAt > 0 &&
@@ -667,6 +660,19 @@ service cloud.firestore {
               request.auth.uid in get(/databases/$(database)/documents/artifacts/$(appId)/public/data/rooms/$(existing().roomId)).data.memberUids)
            ))
         );
+      }
+
+      match /sealed_inbox/{envelopeId} {
+        allow get: if isSignedIn() && isValidId(envelopeId) &&
+                      (resource == null || resource.data.recipientUid == request.auth.uid);
+        allow list: if isSignedIn() &&
+                       resource.data.recipientUid == request.auth.uid &&
+                       request.query.limit != null &&
+                       request.query.limit <= 50;
+        allow create: if false;
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(envelopeId) &&
+                         resource.data.recipientUid == request.auth.uid;
       }
 
       match /timeline/{tweetId} {

@@ -220,6 +220,9 @@ import {
   isViewOnceMessage,
   VIEW_ONCE_CONSUMED_MARKER,
 } from './lib/chat/viewOnceMessage';
+import { sealSenderEnvelope } from './lib/security/sealedSender';
+import { sendSealedEnvelopeToRelay } from './lib/security/sealedSenderApi';
+import { useSealedInbox } from './hooks/useSealedInbox';
 import { UserAvatarComponent, UserLabel } from './components/common/UserIdentity';
 import Sidebar from './components/layout/Sidebar';
 import TopHeader from './components/layout/TopHeader';
@@ -379,7 +382,7 @@ export default function App() {
 
   const { globalError, setGlobalError } = useGlobalErrorHandlers();
 
-  const [allMessages, setAllMessages] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_all_messages'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
+  const [allMessages, setAllMessages] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_all_messages'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr.filter((m: any) => Boolean(m) && m.viewOnce !== true) : []; } catch(e) { return []; } });
   const [lowDataMode, setLowDataMode] = useState<boolean>(() => detectInitialLowDataMode());
   const [timelineLimitBoost, setTimelineLimitBoost] = useState<number>(0);
   const [revealedImageIds, setRevealedImageIds] = useState<Record<string, boolean>>({});
@@ -783,6 +786,9 @@ export default function App() {
 
   const [isAnonymousPost, setIsAnonymousPost] = useState(false);
   const [isViewOncePost, setIsViewOncePost] = useState(false);
+  useEffect(() => {
+    if (!room.startsWith('dm_') && isViewOncePost) setIsViewOncePost(false);
+  }, [room, isViewOncePost]);
   const [isStickerMenuOpen, setIsStickerMenuOpen] = useState(false);
   const [myCustomStickers, setMyCustomStickers] = useState<any[]>(() => {
     try {
@@ -1630,6 +1636,20 @@ export default function App() {
     showToast,
     resolveDmPeerId,
     decryptRoomTextWithCompat,
+  });
+
+  useSealedInbox({
+    isDbReady,
+    currentUserUid: currentUser?.uid,
+    loginUserId: loginUser?.id,
+    myE2eeKeyPair,
+    myE2eeKeyPairRef,
+    myE2eeKeyPairHistoryRef,
+    e2eeKeyHistoryVersion,
+    dbUsersRef,
+    blockedUsersRef,
+    setAllMessages,
+    setDecryptedMessages,
   });
 
   useFirestoreListeners({
@@ -2531,6 +2551,82 @@ export default function App() {
     return false;
   };
 
+  const sendSealedDmEnvelope = async (params: {
+    roomId: string;
+    msgId: string;
+    text: string;
+    img?: string | null;
+    isSticker?: boolean;
+    viewOnce?: boolean;
+    dmMeta?: Record<string, any>;
+    time?: number;
+  }): Promise<any> => {
+    if (!loginUser?.id) throw new Error('ログインが必要です');
+    const dmMeta = params.dmMeta || (await resolveDmParticipantsAsync(params.roomId));
+    const myUidSet = new Set<string>(
+      [
+        currentUser?.uid,
+        (loginUser as any)?.authUid,
+        ...((Array.isArray((loginUser as any)?.authUids) ? (loginUser as any).authUids : []) as string[]),
+      ].filter(Boolean)
+    );
+    const dmUids = Array.isArray((dmMeta as any)?.participantUids) ? ((dmMeta as any).participantUids as string[]) : [];
+    const peerId = resolveDmPeerId(params.roomId, loginUser.id);
+    const peerUid = dmUids.find((u) => u && !myUidSet.has(u)) || '';
+    const peerRec = peerId ? dbUsersRef.current?.[peerId] : null;
+    const peerPubB64 = extractUserE2eePubKey(peerRec);
+    const senderKp = myE2eeKeyPairRef.current || myE2eeKeyPair;
+    if (!peerId || !peerUid || !peerPubB64 || !senderKp?.privJwk) {
+      throw new Error(t('chat.sealedNoPeerKey'));
+    }
+
+    let sealedImg = params.img ? sanitizeImageSrc(params.img) || null : null;
+    if (sealedImg && sealedImg.length > 90000) {
+      try {
+        sealedImg = await compressImage(sealedImg, true);
+      } catch {}
+    }
+    const sendTime = params.time || Date.now();
+    const envelope = await sealSenderEnvelope({
+      senderId: loginUser.id,
+      recipientId: peerId,
+      dmRoomId: params.roomId,
+      msgId: params.msgId,
+      time: sendTime,
+      text: params.text,
+      img: sealedImg,
+      isSticker: Boolean(params.isSticker),
+      viewOnce: Boolean(params.viewOnce),
+      senderKeyPair: senderKp,
+      recipientPubB64: peerPubB64,
+    });
+    await sendSealedEnvelopeToRelay({ recipientUid: peerUid, envelope });
+
+    const localMsg: any = {
+      id: params.msgId,
+      roomId: params.roomId,
+      u: loginUser.id,
+      t: params.text,
+      time: sendTime,
+      isAnonymous: false,
+      sealed: true,
+      ...(params.isSticker ? { isSticker: true } : {}),
+      ...(sealedImg ? { img: sealedImg } : {}),
+      ...(params.viewOnce ? { viewOnce: true, viewOnceOpenedBy: {} } : {}),
+    };
+    setAllMessages((prev) => {
+      if (prev.some((m) => m && m.id === localMsg.id)) return prev;
+      const next = [...prev, localMsg];
+      if (!localMsg.viewOnce) persistMessagesLight(next, safeStorage);
+      return next;
+    });
+    setDecryptedMessages((prev) => ({
+      ...prev,
+      [params.msgId]: { t: params.text || undefined, img: sealedImg || undefined, failed: false },
+    }));
+    return localMsg;
+  };
+
   const publishMessageRecord = async (params: {
     roomId: string;
     text: string;
@@ -2545,6 +2641,16 @@ export default function App() {
 
     const msgId = generateSecureId('msg');
     const dmMeta = await resolveDmParticipantsAsync(targetRoomId);
+    if (targetRoomId.startsWith('dm_')) {
+      await sendSealedDmEnvelope({
+        roomId: targetRoomId,
+        msgId,
+        text: plainTextToSave,
+        img: plainImageToSave,
+        dmMeta,
+      });
+      return;
+    }
     const requiresE2ee = isE2eeRequiredRoom(targetRoomId);
     const isConfidentialRoom =
       targetRoomId.startsWith('dm_') || (targetRoomId.startsWith('pri_') && targetRoomId !== 'private_rooms');
@@ -3905,19 +4011,25 @@ export default function App() {
     const msgId = generateSecureId('msg');
     const dmMeta = await resolveDmParticipantsAsync(room);
     if (room.startsWith('dm_')) {
-      const myUidSet = new Set<string>(
-        [
-          currentUser?.uid,
-          (loginUser as any)?.authUid,
-          ...((Array.isArray((loginUser as any)?.authUids) ? (loginUser as any).authUids : []) as string[]),
-        ].filter(Boolean)
-      );
-      const dmUids = Array.isArray((dmMeta as any)?.participantUids) ? ((dmMeta as any).participantUids as string[]) : [];
-      const hasPeerUid = dmUids.some((u) => u && !myUidSet.has(u));
-      if (!hasPeerUid) {
-        showToast('⚠️ 相手のアカウント認証情報が取得できないためDMを送信できませんでした（相手が一度ログインし直すと改善することがあります）');
+      const sendViewOnce = isViewOncePost;
+      try {
+        await sendSealedDmEnvelope({
+          roomId: room,
+          msgId,
+          text: plainTextToSave,
+          img: plainImageToSave,
+          viewOnce: sendViewOnce,
+          dmMeta,
+        });
+      } catch (err: any) {
+        showToast(err?.status === 503 ? t('chat.sealedNoRelay') : err?.message || t('chat.sealedFailed'));
         return;
       }
+      setInput('');
+      setChatSelectedImage(null);
+      setReplyingToMsg(null);
+      if (isViewOncePost) setIsViewOncePost(false);
+      return;
     }
     const requiresE2ee = isE2eeRequiredRoom(room);
 
@@ -3982,11 +4094,11 @@ export default function App() {
       }
     }
 
-    const sendViewOnce = isViewOncePost;
+    const sendViewOnce = isViewOncePost && room.startsWith('dm_');
     setInput('');
     setChatSelectedImage(null);
     setReplyingToMsg(null);
-    if (sendViewOnce) setIsViewOncePost(false);
+    if (isViewOncePost) setIsViewOncePost(false);
 
     const sendTime = Date.now();
     const effectiveTtlMs = disappearingBetaEnabled
@@ -4068,38 +4180,24 @@ export default function App() {
 
     const text = getDisplayMessageText(msg) || '';
     const img = getDisplayMessageImage(msg) || null;
-    const now = Date.now();
-    const nextOpenedBy = { ...openedMap, [loginUser.id]: now };
     const isDm = String(msg.roomId || room).startsWith('dm_');
+    if (!isDm) return null;
 
-    try {
-      if (isDm) {
-        await fb.upd(getDocRef('messages', msg.id), {
-          viewOnceOpenedBy: nextOpenedBy,
-          viewOnceConsumed: true,
-          t: VIEW_ONCE_CONSUMED_MARKER,
-          img: '',
-        });
-      } else {
-        await fb.upd(getDocRef('messages', msg.id), {
-          viewOnceOpenedBy: nextOpenedBy,
-        });
+    if (!msg.sealed) {
+      try {
+        await fb.del(getDocRef('messages', msg.id));
+      } catch (err) {
+        console.warn('Failed to delete view-once message:', err);
+        showToast('一度きりメッセージの消去に失敗したため表示を中止しました');
+        return null;
       }
-    } catch (err) {
-      console.warn('Failed to consume view-once message:', err);
-      showToast('一度きりメッセージの開封記録に失敗しました');
-      return null;
     }
 
-    setAllMessages((prev) =>
-      prev.map((m) =>
-        m.id === msg.id
-          ? isDm
-            ? { ...m, viewOnceOpenedBy: nextOpenedBy, viewOnceConsumed: true, t: VIEW_ONCE_CONSUMED_MARKER, img: '' }
-            : { ...m, viewOnceOpenedBy: nextOpenedBy }
-          : m
-      )
-    );
+    setAllMessages((prev) => {
+      const next = prev.filter((m) => m.id !== msg.id);
+      persistMessagesLight(next, safeStorage);
+      return next;
+    });
     setDecryptedMessages((prev) => {
       if (!prev[msg.id]) return prev;
       const copy = { ...prev };
@@ -4130,6 +4228,42 @@ export default function App() {
     const isConfidentialRoom =
       room.startsWith('dm_') || (room.startsWith('pri_') && room !== 'private_rooms');
     const dmMeta = await resolveDmParticipantsAsync(room);
+    if (room.startsWith('dm_')) {
+      setIsStickerMenuOpen(false);
+      const msgId = generateSecureId('msg');
+      const isImageData =
+        typeof sticker === 'string' &&
+        (sticker.startsWith('data:image/') || sticker.startsWith('https://'));
+      try {
+        if (isImageData) {
+          const preparedSticker = sticker.startsWith('data:image/')
+            ? await compressStickerForLimit(sticker, 52000)
+            : sticker;
+          const markerText = opts?.isCustomEmoji
+            ? `__custom_emoji__:${opts.label || 'emoji'}`
+            : '__custom_sticker__';
+          await sendSealedDmEnvelope({
+            roomId: room,
+            msgId,
+            text: markerText,
+            img: preparedSticker,
+            isSticker: true,
+            dmMeta,
+          });
+        } else {
+          await sendSealedDmEnvelope({
+            roomId: room,
+            msgId,
+            text: sticker,
+            isSticker: true,
+            dmMeta,
+          });
+        }
+      } catch (err: any) {
+        showToast(err?.status === 503 ? t('chat.sealedNoRelay') : err?.message || t('chat.sealedFailed'));
+      }
+      return;
+    }
     const aesKey = await deriveAesKeyForRoom(
       room,
       Array.isArray((dmMeta as any)?.participants) ? ((dmMeta as any).participants as string[]) : undefined
@@ -4734,15 +4868,24 @@ export default function App() {
     };
 
     try {
-      await fb.setDoc(getDocRef('messages', msgId), msgDoc);
-      const updatedMessages = [...allMessages, msgDoc];
-      setAllMessages(updatedMessages);
-      persistMessagesLight(updatedMessages, safeStorage);
-      triggerPushForMessage(msgDoc);
+      if (targetRoomId.startsWith('dm_')) {
+        await sendSealedDmEnvelope({
+          roomId: targetRoomId,
+          msgId,
+          text,
+          dmMeta,
+        });
+      } else {
+        await fb.setDoc(getDocRef('messages', msgId), msgDoc);
+        const updatedMessages = [...allMessages, msgDoc];
+        setAllMessages(updatedMessages);
+        persistMessagesLight(updatedMessages, safeStorage);
+        triggerPushForMessage(msgDoc);
+      }
       showToast(`「${list.name}」を${resolveRoomDisplayName(targetRoomId)}へ共有しました！`);
     } catch (err: any) {
       console.warn("Share bookmark list error:", err);
-      showToast("共有メッセージの送信に失敗しました: " + (err?.message || "権限制限"));
+      showToast(err?.status === 503 ? t('chat.sealedNoRelay') : "共有メッセージの送信に失敗しました: " + (err?.message || "権限制限"));
     }
   };
 
@@ -8162,8 +8305,8 @@ export default function App() {
               }
               onStartPrivateAudioCall={() => { void webrtcCall.startOrJoinPrivateRoomCall(room, 'audio'); }}
               onStartPrivateVideoCall={() => { void webrtcCall.startOrJoinPrivateRoomCall(room, 'video'); }}
-              isViewOncePost={isViewOncePost}
-              setIsViewOncePost={setIsViewOncePost}
+              isViewOncePost={room.startsWith('dm_') ? isViewOncePost : false}
+              setIsViewOncePost={room.startsWith('dm_') ? setIsViewOncePost : undefined}
               onOpenViewOnceMessage={handleOpenViewOnceMessage}
             />
             </Suspense>

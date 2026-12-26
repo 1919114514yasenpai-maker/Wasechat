@@ -637,4 +637,10 @@ export const enMessages = {
   'chat.viewOnceModalTitle': 'View-once message',
   'chat.viewOnceWarning': 'This message can only be viewed once. Once closed, it cannot be reopened.',
   'chat.viewOnceClose': 'Close',
+  'chat.sealedToggle': 'Sealed',
+  'chat.sealedBadge': 'Delivered via Sealed Sender',
+  'chat.sealedSentHint': 'Sent via Sealed Sender relay',
+  'chat.sealedFailed': 'Failed to send Sealed Sender message',
+  'chat.sealedNoRelay': 'Sealed relay server is not configured (send canceled)',
+  'chat.sealedNoPeerKey': 'Recipient E2EE public key unavailable for Sealed Sender',
 } satisfies TranslationDictionary;

@@ -637,4 +637,10 @@ export const zhTWMessages = {
   'chat.viewOnceModalTitle': '單次檢視訊息',
   'chat.viewOnceWarning': '此訊息只能檢視一次，關閉後將無法再次開啟。',
   'chat.viewOnceClose': '關閉',
+  'chat.sealedToggle': '匿名寄送',
+  'chat.sealedBadge': '透過 Sealed Sender 接收',
+  'chat.sealedSentHint': '已透過匿名中繼傳送',
+  'chat.sealedFailed': '匿名寄送失敗',
+  'chat.sealedNoRelay': '尚未設定匿名中繼伺服器（已取消傳送）',
+  'chat.sealedNoPeerKey': '無法取得對方的 E2EE 公鑰，無法匿名傳送',
 } as const satisfies TranslationDictionary;

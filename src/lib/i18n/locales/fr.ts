@@ -637,4 +637,10 @@ export const frMessages = {
   'chat.viewOnceModalTitle': 'Message à vue unique',
   'chat.viewOnceWarning': 'Ce message ne peut être vu qu’une seule fois. Une fois fermé, il ne peut plus être rouvert.',
   'chat.viewOnceClose': 'Fermer',
+  'chat.sealedToggle': 'Scellé',
+  'chat.sealedBadge': 'Reçu via Sealed Sender',
+  'chat.sealedSentHint': 'Envoyé via le relais Sealed Sender',
+  'chat.sealedFailed': 'Échec de l’envoi Sealed Sender',
+  'chat.sealedNoRelay': 'Le relais anonyme n’est pas configuré (envoi annulé)',
+  'chat.sealedNoPeerKey': 'Clé publique E2EE du destinataire indisponible',
 } satisfies TranslationDictionary;

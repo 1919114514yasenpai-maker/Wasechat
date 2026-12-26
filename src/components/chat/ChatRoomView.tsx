@@ -1082,6 +1082,11 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                           return null;
                         })()}
                         <span className="opacity-85 flex items-center gap-0.5">
+                          {m.sealed && (
+                            <span title={t('chat.sealedBadge')} aria-label={t('chat.sealedBadge')} className="inline-flex">
+                              <Icon name="ShieldCheck" size={9} className="text-indigo-400" />
+                            </span>
+                          )}
                           {isMsgEncrypted && <Icon name="Lock" size={9} className="text-emerald-500" />}
                           {isBetaFeatureEnabled('disappearing_messages') && typeof m.expiresAt === 'number' && m.expiresAt > 0 && (
                             <span
@@ -1406,7 +1411,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                   </span>
                 </button>
               )}
-            {setIsViewOncePost && (
+            {room.startsWith('dm_') && setIsViewOncePost && (
               <button
                 type="button"
                 onClick={() => {
@@ -1773,7 +1778,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
               }
             }}
           />
-          {setIsViewOncePost && (
+          {room.startsWith('dm_') && setIsViewOncePost && (
             <button
               type="button"
               onClick={() => setIsViewOncePost(!isViewOncePost)}

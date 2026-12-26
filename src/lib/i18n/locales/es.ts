@@ -637,4 +637,10 @@ export const esMessages = {
   'chat.viewOnceModalTitle': 'Mensaje de una sola vista',
   'chat.viewOnceWarning': 'Este mensaje solo se puede ver una vez. Al cerrarlo no podrás abrirlo de nuevo.',
   'chat.viewOnceClose': 'Cerrar',
+  'chat.sealedToggle': 'Sellado',
+  'chat.sealedBadge': 'Recibido vía Sealed Sender',
+  'chat.sealedSentHint': 'Enviado por retransmisión Sealed Sender',
+  'chat.sealedFailed': 'No se pudo enviar el mensaje sellado',
+  'chat.sealedNoRelay': 'El servidor de retransmisión no está configurado (envío cancelado)',
+  'chat.sealedNoPeerKey': 'Clave pública E2EE del destinatario no disponible',
 } as const satisfies TranslationDictionary;

@@ -27,7 +27,9 @@ export const persistMessagesLight = (
   scheduleCoalescedStorageWrite(
     'wase_all_messages',
     () => {
-      const sorted = [...snapshot].sort((a, b) => (a?.time || 0) - (b?.time || 0));
+      const sorted = [...snapshot]
+        .filter((item) => !item || item.viewOnce !== true)
+        .sort((a, b) => (a?.time || 0) - (b?.time || 0));
       const trimmed = stripHeavyInlineImages(sorted, 120);
       return JSON.stringify(trimmed);
     },

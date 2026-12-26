@@ -637,4 +637,10 @@ export const koMessages = {
   'chat.viewOnceModalTitle': '1회 표시 메시지',
   'chat.viewOnceWarning': '이 메시지는 한 번만 표시됩니다. 닫으면 다시 열 수 없습니다.',
   'chat.viewOnceClose': '닫기',
+  'chat.sealedToggle': '발신자 숨김',
+  'chat.sealedBadge': 'Sealed Sender로 수신됨',
+  'chat.sealedSentHint': '익명 중계로 전송했습니다',
+  'chat.sealedFailed': '발신자 숨김 메시지 전송에 실패했습니다',
+  'chat.sealedNoRelay': '익명 중계 서버가 설정되지 않았습니다 (전송 취소)',
+  'chat.sealedNoPeerKey': '상대방의 E2EE 공개키를 가져올 수 없어 전송할 수 없습니다',
 } as const satisfies TranslationDictionary;

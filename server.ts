@@ -34,6 +34,7 @@ import {
   verifyWebAuthnAssertionSignature
 } from "./src/lib/security/webauthnServer.ts";
 import { handleEconomyAction } from "./cloudflare-worker-economy/src/economy.ts";
+import { handleSealedSend } from "./cloudflare-worker/src/sealed.ts";
 import {
   buildAuthoritativePushContent,
   extractPushMentionTargets,
@@ -836,6 +837,28 @@ app.post("/api/economy/*", express.json({ limit: "32kb" }), async (req: any, res
   } catch (err: any) {
     console.warn("[ECONOMY] Request failed:", err?.message);
     return res.status(500).json({ error: "コイン処理に失敗しました" });
+  }
+});
+
+app.post("/api/sealed/send", express.json({ limit: "180kb" }), async (req: any, res: any) => {
+  try {
+    const sa = parseFirebaseServiceAccount(process.env as any);
+    if (!sa) {
+      return res.status(503).json({ error: "匿名中継サーバーが未設定です（FIREBASE_SERVICE_ACCOUNT_JSON または VITE_SEALED_SENDER_URL を設定してください）" });
+    }
+    const result = await handleSealedSend(
+      {
+        appId: "c_68da442d1d346823_migration_html-842",
+        sa,
+        getAccessToken: (s) => getGoogleDatastoreAccessToken(s),
+      },
+      typeof req.headers.authorization === "string" ? req.headers.authorization : null,
+      req.body && typeof req.body === "object" ? req.body : {}
+    );
+    return res.status(result.status).json(result.body);
+  } catch {
+    // Never log sealed envelope, sender, or recipient details
+    return res.status(500).json({ error: "匿名送信に失敗しました" });
   }
 });
 
@@ -1703,7 +1726,11 @@ if (!isFirebaseFunction) {
   });
 
   async function start() {
-    if (process.env.NODE_ENV !== "production") {
+    const isCompiledBundle =
+      typeof __filename === "string" && __filename.toLowerCase().endsWith(".cjs");
+    const useViteDev =
+      process.env.NODE_ENV !== "production" && !isCompiledBundle;
+    if (useViteDev) {
       const { createServer: createViteServer } = await import("vite");
       const vite = await createViteServer({
         server: {

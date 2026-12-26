@@ -11,6 +11,10 @@ export interface ViewOnceMessageLike {
   viewOnceOpenedBy?: Record<string, number>;
 }
 
+export function isViewOnceSupportedRoom(roomId?: string | null): boolean {
+  return typeof roomId === 'string' && roomId.startsWith('dm_');
+}
+
 export function isViewOnceMessage(msg: ViewOnceMessageLike | null | undefined): boolean {
   return Boolean(msg?.viewOnce === true);
 }
@@ -40,6 +44,7 @@ export function canUserOpenViewOnce(
   userId?: string | null
 ): boolean {
   if (!isViewOnceMessage(msg) || !userId) return false;
+  if (msg?.roomId && !isViewOnceSupportedRoom(msg.roomId)) return false;
   if (msg?.u === userId) return false;
   return !isViewOnceConsumedForUser(msg, userId);
 }

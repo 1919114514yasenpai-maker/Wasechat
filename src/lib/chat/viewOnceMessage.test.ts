@@ -4,11 +4,17 @@ import {
   hasUserOpenedViewOnce,
   isViewOnceConsumedForUser,
   isViewOnceMessage,
+  isViewOnceSupportedRoom,
   VIEW_ONCE_CONSUMED_MARKER,
 } from './viewOnceMessage';
 
 describe('viewOnceMessage helpers', () => {
-  test('identifies view-once messages and tracks per-user consumption', () => {
+  test('supports DM rooms only and tracks consumption', () => {
+    expect(isViewOnceSupportedRoom('dm_alice_bob')).toBe(true);
+    expect(isViewOnceSupportedRoom('public')).toBe(false);
+    expect(isViewOnceSupportedRoom('pri_group_1')).toBe(false);
+    expect(isViewOnceSupportedRoom(null)).toBe(false);
+
     const msg = {
       id: 'msg_1',
       u: 'alice',
@@ -21,9 +27,13 @@ describe('viewOnceMessage helpers', () => {
     expect(isViewOnceMessage(msg)).toBe(true);
     expect(isViewOnceMessage({ id: 'msg_2', u: 'alice', t: 'normal' })).toBe(false);
 
+    // Non-DM rooms cannot be opened as view-once messages
+    expect(canUserOpenViewOnce({ ...msg, roomId: 'public' }, 'bob')).toBe(false);
+    expect(canUserOpenViewOnce({ ...msg, roomId: 'pri_group_1' }, 'bob')).toBe(false);
+
     // Sender cannot open their own view-once message as recipient
     expect(canUserOpenViewOnce(msg, 'alice')).toBe(false);
-    // Recipient can open once
+    // Recipient can open once in DM
     expect(canUserOpenViewOnce(msg, 'bob')).toBe(true);
     expect(isViewOnceConsumedForUser(msg, 'bob')).toBe(false);
 
@@ -32,9 +42,6 @@ describe('viewOnceMessage helpers', () => {
     expect(canUserOpenViewOnce(openedByBob, 'bob')).toBe(false);
     expect(isViewOnceConsumedForUser(openedByBob, 'bob')).toBe(true);
     expect(getViewOnceOpenedUsers(openedByBob)).toEqual(['bob']);
-
-    // Multi-user room allows another user to still open once if not globally consumed
-    expect(canUserOpenViewOnce(openedByBob, 'carol')).toBe(true);
 
     // Global consumed marker blocks everyone
     const consumedMsg = {

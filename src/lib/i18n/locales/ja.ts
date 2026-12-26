@@ -635,6 +635,12 @@ export const jaMessages = {
   'chat.viewOnceModalTitle': '一度きりのメッセージ',
   'chat.viewOnceWarning': 'このメッセージは1回だけ表示されます。閉じると再度開くことはできません。',
   'chat.viewOnceClose': '閉じる',
+  'chat.sealedToggle': '送信者隠し',
+  'chat.sealedBadge': '送信者隠し（Sealed Sender）で受信',
+  'chat.sealedSentHint': '送信者隠しモードで匿名中継しました',
+  'chat.sealedFailed': '送信者隠しメッセージの送信に失敗しました',
+  'chat.sealedNoRelay': '匿名中継サーバーが未設定です（送信は中止しました）',
+  'chat.sealedNoPeerKey': '相手のE2EE公開鍵が取得できないため匿名送信できません',
 } as const;
 
 export type TranslationKey = keyof typeof jaMessages;
