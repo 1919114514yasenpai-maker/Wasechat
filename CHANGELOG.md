@@ -1,5 +1,11 @@
 # 更新履歴 (Changelog)
 
+## v1.0.3.30 (Beta) - 2026-12-26
+- **DM・プライベートルーム向け Bot 機能**: 標準Bot（`/tr` 翻訳・`/calc` 計算・`/dice`/`/choice`/`/coin` 抽選・`/time`/`/count`/`/help`）、カスタムBot（コマンド・キーワードルール・テンプレート変数・ルーム範囲・共有/自分だけ表示）、セルフBot（JavaScript 隔離iframeサンドボックス・テンプレート・ライブテスト実行）を実装しました。
+- **Bot セキュリティ・翻訳プロキシ**: `custom_bots` を所有者本人のみの Firestore ルールで保護・本番反映し、翻訳は認証付きサーバープロキシ（`/api/bot/translate`・固定エンドポイント・レート制限）経由としました。一度きりメッセージ（`viewOnce`）およびBot自身の返信では再発火しません。
+- **Cloudflare Workers ビルド修正**: `cloudflare-worker-push` と `cloudflare-worker-economy` に欠落していた `package-lock.json` を追加し、`npm ci && npm run build` が成功するよう修正しました。
+- **セルフBot言語仕様ドキュメント**: 共同開発・大規模Bot向け拡張要件をまとめた `docs/selfbot-language-spec.md` を追加しました。
+
 ## v1.0.3.20 (Beta) - 2026-12-26
 - **全DMの常時 Sealed Sender（送信者隠し）化**: 通常のDM（テキスト・画像・スタンプ・予約送信・ブックマーク共有）をすべて二重暗号化封筒＋匿名中継ポスト（`sealed_inbox`）経由に統一し、宛先の受信・復号直後に封筒を削除するようにしました（投票・コインギフト通知は従来方式）。
 - **一度きりメッセージのDM専用化と完全削除**: DM専用に制限したうえで、開封時に Firestore ドキュメント自体を完全削除し、`localStorage` にも一切保存しない仕組みへ変更しました。

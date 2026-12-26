@@ -862,6 +862,98 @@ app.post("/api/sealed/send", express.json({ limit: "180kb" }), async (req: any, 
   }
 });
 
+const botTranslateUidLimits = new Map<string, { count: number; resetAt: number }>();
+const ALLOWED_BOT_TRANSLATE_LANGS = new Set(["ja", "en", "fr", "zh", "zh-CN", "zh-TW", "ko", "es"]);
+
+function checkBotTranslateUidLimit(uid: string, maxReq = 20): boolean {
+  const now = Date.now();
+  if (botTranslateUidLimits.size > 2000) {
+    for (const [k, v] of botTranslateUidLimits.entries()) {
+      if (now > v.resetAt) botTranslateUidLimits.delete(k);
+    }
+  }
+  const cur = botTranslateUidLimits.get(uid);
+  if (!cur || now > cur.resetAt) {
+    botTranslateUidLimits.set(uid, { count: 1, resetAt: now + 60_000 });
+    return true;
+  }
+  if (cur.count >= maxReq) return false;
+  cur.count += 1;
+  return true;
+}
+
+app.post("/api/bot/translate", async (req: any, res: any) => {
+  res.set("Cache-Control", "private, max-age=0, s-maxage=0, no-cache, no-store");
+  if (!checkApiRateLimit(req, "bot-translate", 30)) {
+    return res.status(429).json({ ok: false, error: "リクエスト回数が上限に達しました。しばらく待ってから再試行してください。" });
+  }
+
+  const authHeader = String(req.headers.authorization || "").trim();
+  if (!authHeader.toLowerCase().startsWith("bearer ")) {
+    return res.status(401).json({ ok: false, error: "翻訳Botの利用にはログインが必要です" });
+  }
+  let decodedToken: { uid: string };
+  try {
+    decodedToken = await verifyFirebaseIdToken(authHeader.slice(7).trim(), "wasechat-c6d1f");
+  } catch {
+    return res.status(401).json({ ok: false, error: "認証トークンが無効です" });
+  }
+  if (!decodedToken.uid || !checkBotTranslateUidLimit(decodedToken.uid, 20)) {
+    return res.status(429).json({ ok: false, error: "翻訳回数の上限に達しました。1分後に再試行してください。" });
+  }
+
+  const rawText = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+  if (!rawText || rawText.length > 500) {
+    return res.status(400).json({ ok: false, error: "翻訳テキストは1〜500文字で指定してください" });
+  }
+  const rawTarget = typeof req.body?.targetLang === "string" ? req.body.targetLang.trim() : "";
+  if (!ALLOWED_BOT_TRANSLATE_LANGS.has(rawTarget)) {
+    return res.status(400).json({ ok: false, error: "未対応の翻訳先言語です" });
+  }
+  const rawSource = typeof req.body?.sourceLang === "string" ? req.body.sourceLang.trim() : "auto";
+  const safeSource =
+    rawSource === "auto"
+      ? /[\u3040-\u30ff\u4e00-\u9faf]/.test(rawText)
+        ? (rawTarget === "ja" ? "en" : "ja")
+        : (rawTarget === "en" ? "ja" : "en")
+      : ALLOWED_BOT_TRANSLATE_LANGS.has(rawSource)
+        ? rawSource
+        : "en";
+
+  if (safeSource === rawTarget) {
+    return res.json({ ok: true, translatedText: rawText, detectedLang: safeSource });
+  }
+
+  try {
+    const params = new URLSearchParams({
+      q: stripControlChars(rawText, 500),
+      langpair: `${safeSource}|${rawTarget}`,
+    });
+    const upstream = await fetch(`https://api.mymemory.translated.net/get?${params.toString()}`, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!upstream.ok) {
+      return res.status(502).json({ ok: false, error: `翻訳サービスが応答しませんでした (HTTP ${upstream.status})` });
+    }
+    const data: any = await upstream.json().catch(() => null);
+    const translated = typeof data?.responseData?.translatedText === "string"
+      ? data.responseData.translatedText.trim()
+      : "";
+    if (!translated) {
+      return res.status(502).json({ ok: false, error: "翻訳結果を取得できませんでした" });
+    }
+    return res.json({
+      ok: true,
+      translatedText: translated.slice(0, 800),
+      detectedLang: safeSource,
+    });
+  } catch {
+    return res.status(502).json({ ok: false, error: "翻訳サービスへの接続に失敗しました" });
+  }
+});
+
 const githubIssueUidLimits = new Map<string, { count: number; resetAt: number }>();
 function checkGithubIssueUidLimit(uid: string, maxReq = 10): boolean {
   const now = Date.now();

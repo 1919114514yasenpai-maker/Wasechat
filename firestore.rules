@@ -1776,6 +1776,60 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(notifId) && (existing().recipientUid == request.auth.uid || ownsCustomId(appId, existing().recipientId));
       }
 
+      match /custom_bots/{botId} {
+
+        function isValidBot(data) {
+          return data.keys().hasAll([
+                   'id', 'ownerId', 'ownerUid', 'kind', 'name', 'icon', 'description',
+                   'enabled', 'roomScope', 'roomIds', 'shareReply', 'prefix', 'rules',
+                   'code', 'stateJson', 'createdAt', 'updatedAt'
+                 ]) &&
+                 data.keys().hasOnly([
+                   'id', 'ownerId', 'ownerUid', 'kind', 'name', 'icon', 'description',
+                   'enabled', 'roomScope', 'roomIds', 'shareReply', 'prefix', 'rules',
+                   'code', 'stateJson', 'createdAt', 'updatedAt'
+                 ]) &&
+                 data.id is string && data.id.size() >= 6 && data.id.size() <= 80 && data.id.matches('^bot_[a-zA-Z0-9_\\-]+$') &&
+                 data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 48 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+                 data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+                 data.kind in ['custom', 'self'] &&
+                 data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+                 data.icon is string && data.icon.size() >= 1 && data.icon.size() <= 8 &&
+                 data.description is string && data.description.size() <= 160 &&
+                 data.enabled is bool &&
+                 data.roomScope in ['all_private', 'dm', 'pri', 'selected'] &&
+                 data.roomIds is list && data.roomIds.size() <= 30 &&
+                 data.shareReply is bool &&
+                 data.prefix is string && data.prefix.size() <= 4 &&
+                 data.rules is list && data.rules.size() <= 20 &&
+                 data.code is string && data.code.size() <= 8000 &&
+                 data.stateJson is string && data.stateJson.size() <= 4096 &&
+                 data.createdAt is number && data.createdAt >= 0 &&
+                 data.updatedAt is number && data.updatedAt >= 0;
+        }
+        allow get: if isSignedIn() && isValidId(botId) && (resource == null || existing().ownerUid == request.auth.uid);
+        allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+        allow create: if isSignedIn() &&
+                         isValidId(botId) &&
+                         isValidBot(incoming()) &&
+                         incoming().id == botId &&
+                         incoming().ownerUid == request.auth.uid &&
+                         ownsCustomId(appId, incoming().ownerId);
+        allow update: if isSignedIn() &&
+                         isValidId(botId) &&
+                         isValidBot(incoming()) &&
+                         existing().ownerUid == request.auth.uid &&
+                         ownsCustomId(appId, existing().ownerId) &&
+                         incoming().id == existing().id &&
+                         incoming().ownerId == existing().ownerId &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().createdAt == existing().createdAt;
+        allow delete: if isSignedIn() &&
+                         isValidId(botId) &&
+                         existing().ownerUid == request.auth.uid &&
+                         ownsCustomId(appId, existing().ownerId);
+      }
+
       match /{collectionName}/{docId} {
 
         function isValidMySticker(data, docId) {

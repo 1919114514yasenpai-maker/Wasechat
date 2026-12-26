@@ -2026,5 +2026,72 @@ describe('Wasechat Security Fortress Rules', () => {
     await assertSucceeds(bobDb.doc(sealedRef).get());
     await assertSucceeds(bobDb.doc(sealedRef).delete());
   });
+
+  test('[44] custom_bots enforces owner-only access and size/schema validation', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', time: 0 });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', time: 0 });
+    });
+
+    const aliceDb = testEnv.authenticatedContext('alice_uid').firestore();
+    const bobDb = testEnv.authenticatedContext('bob_uid').firestore();
+    const botRef = `${rootPath}/custom_bots/bot_alice_001`;
+
+    const validBot = {
+      id: 'bot_alice_001',
+      ownerId: 'alice',
+      ownerUid: 'alice_uid',
+      kind: 'self',
+      name: 'Alice Bot',
+      icon: '🤖',
+      description: 'My private self-bot',
+      enabled: true,
+      roomScope: 'all_private',
+      roomIds: [],
+      shareReply: false,
+      prefix: '!',
+      rules: [],
+      code: 'ctx.reply("hello");',
+      stateJson: '{}',
+      createdAt: 1000,
+      updatedAt: 1000,
+    };
+
+    // Owner Alice can create, read, update
+    await assertSucceeds(aliceDb.doc(botRef).set(validBot));
+    await assertSucceeds(aliceDb.doc(botRef).get());
+    await assertSucceeds(
+      aliceDb.doc(botRef).update({
+        enabled: false,
+        updatedAt: 2000,
+      })
+    );
+
+    // Outsider Bob cannot read, update, or delete Alice's bot
+    await assertFails(bobDb.doc(botRef).get());
+    await assertFails(bobDb.doc(botRef).update({ enabled: true, updatedAt: 3000 }));
+    await assertFails(bobDb.doc(botRef).delete());
+
+    // Oversized self-bot code is rejected
+    await assertFails(
+      aliceDb.doc(`${rootPath}/custom_bots/bot_alice_big`).set({
+        ...validBot,
+        id: 'bot_alice_big',
+        code: 'a'.repeat(8001),
+      })
+    );
+
+    // Invalid bot ID prefix is rejected
+    await assertFails(
+      aliceDb.doc(`${rootPath}/custom_bots/invalid_prefix_1`).set({
+        ...validBot,
+        id: 'invalid_prefix_1',
+      })
+    );
+
+    // Owner Alice can delete her bot
+    await assertSucceeds(aliceDb.doc(botRef).delete());
+  });
 });
 

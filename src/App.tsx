@@ -223,6 +223,9 @@ import {
 import { sealSenderEnvelope } from './lib/security/sealedSender';
 import { sendSealedEnvelopeToRelay } from './lib/security/sealedSenderApi';
 import { useSealedInbox } from './hooks/useSealedInbox';
+import { useBots } from './hooks/useBots';
+import { isBotEligibleRoom } from './lib/bots/botEngine';
+const BotManagerModal = lazyWithRetry(() => import('./components/chat/BotManagerModal'));
 import { UserAvatarComponent, UserLabel } from './components/common/UserIdentity';
 import Sidebar from './components/layout/Sidebar';
 import TopHeader from './components/layout/TopHeader';
@@ -643,6 +646,7 @@ export default function App() {
   const [isRoomBookmarksOpen, setIsRoomBookmarksOpen] = useState(false);
   const [isRoomSettingsOpen, setIsRoomSettingsOpen] = useState(false);
   const [isRoomMembersOpen, setIsRoomMembersOpen] = useState(false);
+  const [isBotManagerOpen, setIsBotManagerOpen] = useState(false);
   const [presenceTick, setPresenceTick] = useState(() => Date.now());
   const [isMuteSaving, setIsMuteSaving] = useState(false);
   const [muteClockTick, setMuteClockTick] = useState(() => Date.now());
@@ -1650,6 +1654,12 @@ export default function App() {
     blockedUsersRef,
     setAllMessages,
     setDecryptedMessages,
+  });
+
+  const bots = useBots({
+    isDbReady,
+    currentUserUid: currentUser?.uid,
+    loginUserId: loginUser?.id,
   });
 
   useFirestoreListeners({
@@ -4029,6 +4039,40 @@ export default function App() {
       setChatSelectedImage(null);
       setReplyingToMsg(null);
       if (isViewOncePost) setIsViewOncePost(false);
+      if (!sendViewOnce && rawBody) {
+        const targetRoom = room;
+        const senderId = loginUser.id;
+        void bots.runBotsForOutgoingMessage({
+          roomId: targetRoom,
+          text: rawBody,
+          userId: senderId,
+          isViewOnce: false,
+          sendRoomMessage: async (formattedText) => {
+            await publishMessageRecord({
+              roomId: targetRoom,
+              text: formattedText,
+              isAnonymous: false,
+            });
+          },
+          addLocalBotMessage: (reply, formattedText) => {
+            const localBotId = generateSecureId('msg');
+            const localMsg: any = {
+              id: localBotId,
+              roomId: targetRoom,
+              u: reply.botName,
+              t: formattedText,
+              time: Date.now(),
+              isAnonymous: false,
+              isBotLocal: true,
+            };
+            setAllMessages((prev) => [...prev, localMsg]);
+            setDecryptedMessages((prev) => ({
+              ...prev,
+              [localBotId]: { t: formattedText, failed: false },
+            }));
+          },
+        });
+      }
       return;
     }
     const requiresE2ee = isE2eeRequiredRoom(room);
@@ -4166,6 +4210,41 @@ export default function App() {
       }
     } catch (e) { 
       console.warn("Firestore error on message send: using local state fallback", e);
+    }
+
+    if (!sendViewOnce && rawBody && isBotEligibleRoom(room)) {
+      const targetRoom = room;
+      const senderId = loginUser.id;
+      void bots.runBotsForOutgoingMessage({
+        roomId: targetRoom,
+        text: rawBody,
+        userId: senderId,
+        isViewOnce: false,
+        sendRoomMessage: async (formattedText) => {
+          await publishMessageRecord({
+            roomId: targetRoom,
+            text: formattedText,
+            isAnonymous: false,
+          });
+        },
+        addLocalBotMessage: (reply, formattedText) => {
+          const localBotId = generateSecureId('msg');
+          const localMsg: any = {
+            id: localBotId,
+            roomId: targetRoom,
+            u: reply.botName,
+            t: formattedText,
+            time: Date.now(),
+            isAnonymous: false,
+            isBotLocal: true,
+          };
+          setAllMessages((prev) => [...prev, localMsg]);
+          setDecryptedMessages((prev) => ({
+            ...prev,
+            [localBotId]: { t: formattedText, failed: false },
+          }));
+        },
+      });
     }
   };
 
@@ -8308,7 +8387,26 @@ export default function App() {
               isViewOncePost={room.startsWith('dm_') ? isViewOncePost : false}
               setIsViewOncePost={room.startsWith('dm_') ? setIsViewOncePost : undefined}
               onOpenViewOnceMessage={handleOpenViewOnceMessage}
+              onOpenBotManager={isBotEligibleRoom(room) ? () => setIsBotManagerOpen(true) : undefined}
             />
+            </Suspense>
+          )}
+
+          {isBotManagerOpen && isBotEligibleRoom(room) && loginUser?.id && (
+            <Suspense fallback={null}>
+              <BotManagerModal
+                isOpen={isBotManagerOpen}
+                onClose={() => setIsBotManagerOpen(false)}
+                roomId={room}
+                roomName={resolveRoomDisplayName(room)}
+                userId={loginUser.id}
+                customBots={bots.customBots}
+                enabledStandardBots={bots.enabledStandardBots}
+                onToggleStandardBot={bots.toggleStandardBot}
+                onSaveBot={bots.saveBot}
+                onToggleBotEnabled={bots.toggleBotEnabled}
+                onDeleteBot={bots.deleteBot}
+              />
             </Suspense>
           )}
 

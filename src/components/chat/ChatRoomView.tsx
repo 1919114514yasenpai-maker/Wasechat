@@ -174,6 +174,7 @@ export interface ChatRoomViewProps {
   isViewOncePost?: boolean;
   setIsViewOncePost?: (v: boolean) => void;
   onOpenViewOnceMessage?: (msg: any) => Promise<{ text: string; img: string | null } | null>;
+  onOpenBotManager?: () => void;
 }
 
 export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
@@ -291,6 +292,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   isViewOncePost = false,
   setIsViewOncePost,
   onOpenViewOnceMessage,
+  onOpenBotManager,
 }) => {
   const { t } = useI18n();
   const [readReceiptModalMsg, setReadReceiptModalMsg] = React.useState<any | null>(null);
@@ -552,6 +554,18 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                 className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-black border-0 cursor-pointer shrink-0 transition"
               >
                 鍵を復元
+              </button>
+            )}
+            {onOpenBotManager && (
+              <button
+                type="button"
+                onClick={onOpenBotManager}
+                className="px-2 py-1 rounded-lg bg-purple-600/15 hover:bg-purple-600/25 text-purple-700 dark:text-purple-300 text-[10px] font-black border-0 cursor-pointer shrink-0 transition flex items-center gap-1"
+                title={t('bot.title')}
+                aria-label={t('bot.title')}
+              >
+                <Icon name="Bot" size={12} />
+                <span>Bot</span>
               </button>
             )}
           </div>
