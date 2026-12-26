@@ -5,6 +5,10 @@ export const stripHeavyInlineImages = <T extends Record<string, any>>(items: T[]
   return items.slice(-maxCount).map((item) => {
     if (!item || typeof item !== 'object') return item;
     let cloned: any = item;
+    if (item.viewOnce === true) {
+      cloned = { ...cloned, t: '', img: '' };
+      return cloned;
+    }
     if (typeof item.img === 'string' && item.img.startsWith('data:') && item.img.length > 2048) {
       cloned = { ...cloned, img: '' };
     }

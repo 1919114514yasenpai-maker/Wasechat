@@ -18,6 +18,12 @@ import {
   type ShopFrameItem,
 } from '../../lib/social/creatorEconomy';
 import { isUserBlocked, type BlockedUsersMap } from '../../lib/social/blockHelpers';
+import {
+  canEditBlog,
+  getBlogAuthorsList,
+  getBlogCollaborators,
+  MAX_BLOG_COLLABORATORS,
+} from '../../lib/social/collaborativeBlog';
 import { useI18n } from '../../lib/i18n/useI18n';
 
 export interface BlogWriteViewProps {
@@ -48,6 +54,12 @@ export interface BlogWriteViewProps {
   setBlogFrameId?: (id: string | null) => void;
   blogChallengeTag?: string | null;
   setBlogChallengeTag?: (tag: string | null) => void;
+  blogIsCollaborative?: boolean;
+  setBlogIsCollaborative?: (v: boolean) => void;
+  blogCollaborators?: string[];
+  setBlogCollaborators?: (ids: string[]) => void;
+  dbUsers?: Record<string, any>;
+  allFriends?: any[];
 }
 
 export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
@@ -78,9 +90,16 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
   setBlogFrameId,
   blogChallengeTag = null,
   setBlogChallengeTag,
+  blogIsCollaborative = false,
+  setBlogIsCollaborative,
+  blogCollaborators = [],
+  setBlogCollaborators,
+  dbUsers = {},
+  allFriends = [],
 }) => {
   const { t, locale } = useI18n();
   const [showDraftsPanel, setShowDraftsPanel] = useState(false);
+  const [collabSearch, setCollabSearch] = useState('');
   const weeklyChallenge = useMemo(() => getCurrentWeeklyChallenge(), []);
   const unlockedFrames = useMemo(() => {
     const map = new Map<string, ShopFrameItem>();
@@ -93,6 +112,33 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
     () => getCardFrameInlineStyle(blogFrameId, shopFrames, theme || 'light'),
     [blogFrameId, shopFrames, theme]
   );
+  const friendIds = useMemo(() => {
+    const myId = loginUser?.id;
+    if (!myId) return [];
+    const set = new Set<string>(
+      Array.isArray(dbUsers?.[myId]?.friends) ? dbUsers[myId].friends : []
+    );
+    (allFriends || []).forEach((f: any) => {
+      if (f?.user === myId && f?.friend) set.add(f.friend);
+      if (f?.friend === myId && f?.user) set.add(f.user);
+    });
+    return Array.from(set).filter((id) => id && id !== myId && Boolean(dbUsers?.[id]));
+  }, [dbUsers, allFriends, loginUser?.id]);
+  const collabCandidates = useMemo(() => {
+    const q = collabSearch.trim().toLowerCase();
+    const pool = Object.values(dbUsers || {})
+      .filter((u: any) => u?.id && u.id !== loginUser?.id && !blogCollaborators.includes(u.id))
+      .map((u: any) => ({ id: String(u.id), name: String(u.name || '') }));
+    if (q) {
+      return pool
+        .filter((u) => u.id.toLowerCase().includes(q) || u.name.toLowerCase().includes(q))
+        .slice(0, 8);
+    }
+    return friendIds
+      .filter((id) => !blogCollaborators.includes(id))
+      .slice(0, 8)
+      .map((id) => ({ id, name: String(dbUsers?.[id]?.name || '') }));
+  }, [dbUsers, loginUser?.id, collabSearch, blogCollaborators, friendIds]);
   const [isScheduleMode, setIsScheduleMode] = useState(false);
   const [scheduleInput, setScheduleInput] = useState(() =>
     formatDateTimeLocalInput(Date.now() + 60 * 60 * 1000)
@@ -341,6 +387,90 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
             </div>
           )}
 
+          {setBlogIsCollaborative && setBlogCollaborators && (
+            <div className={`p-3.5 rounded-2xl border ${styles.borderMain} ${theme === 'dark' ? 'bg-slate-900/50' : 'bg-slate-50'} space-y-3`}>
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBlogIsCollaborative(!blogIsCollaborative)}
+                  className="flex items-center gap-2 text-xs font-black bg-transparent border-0 cursor-pointer p-0 text-left"
+                >
+                  <span className={`p-1.5 rounded-lg ${blogIsCollaborative ? 'bg-purple-600 text-white' : 'bg-slate-500/15 text-slate-400'}`}>
+                    <Icon name="Users" size={14} />
+                  </span>
+                  <span>{t('blog.collabToggle')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBlogIsCollaborative(!blogIsCollaborative)}
+                  className={`px-3 py-1 rounded-full text-[10px] font-black border-0 cursor-pointer transition ${
+                    blogIsCollaborative ? 'bg-purple-600 text-white' : 'bg-slate-500/15 text-slate-400'
+                  }`}
+                >
+                  {blogIsCollaborative ? 'ON' : 'OFF'}
+                </button>
+              </div>
+              {blogIsCollaborative && (
+                <div className="space-y-2.5 pt-1 animate-fadeIn">
+                  <p className={`text-[11px] ${styles.textMuted}`}>
+                    {t('blog.collabHint', { max: MAX_BLOG_COLLABORATORS })}
+                  </p>
+                  {blogCollaborators.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {blogCollaborators.map((cid) => (
+                        <span
+                          key={cid}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-purple-600/15 text-purple-600 dark:text-purple-300 text-[11px] font-black"
+                        >
+                          <span>@{cid}</span>
+                          <button
+                            type="button"
+                            onClick={() => setBlogCollaborators(blogCollaborators.filter((id) => id !== cid))}
+                            className="bg-transparent border-0 p-0 text-purple-500 hover:text-rose-500 cursor-pointer"
+                            aria-label={t('blog.collabRemove')}
+                          >
+                            <Icon name="X" size={12} />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <input
+                    type="search"
+                    value={collabSearch}
+                    onChange={(e) => setCollabSearch(e.target.value)}
+                    placeholder={t('blog.collabSearchPlaceholder')}
+                    className={`w-full px-3 py-2 rounded-xl text-xs font-bold border outline-none ${styles.bgInput} focus:border-purple-500`}
+                  />
+                  {collabCandidates.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {collabCandidates.map((cand) => (
+                        <button
+                          key={cand.id}
+                          type="button"
+                          disabled={blogCollaborators.length >= MAX_BLOG_COLLABORATORS}
+                          onClick={() => {
+                            if (blogCollaborators.includes(cand.id) || blogCollaborators.length >= MAX_BLOG_COLLABORATORS) return;
+                            setBlogCollaborators([...blogCollaborators, cand.id]);
+                          }}
+                          className={`px-2.5 py-1 rounded-xl border ${styles.borderMain} ${styles.bgCard} hover:border-purple-500 text-[11px] font-bold cursor-pointer disabled:opacity-40 flex items-center gap-1`}
+                        >
+                          <Icon name="Plus" size={11} />
+                          <span>@{cand.id}</span>
+                          {cand.name && cand.name !== cand.id && (
+                            <span className={`text-[10px] ${styles.textMuted} max-w-[72px] truncate`}>({cand.name})</span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className={`text-[10px] ${styles.textMuted}`}>{t('blog.collabNoCandidates')}</p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className={`p-3.5 rounded-2xl border ${styles.borderMain} ${theme === 'dark' ? 'bg-slate-900/50' : 'bg-slate-50'} space-y-3`}>
             <div className="flex items-center justify-between gap-2">
               <button
@@ -454,12 +584,13 @@ export interface BlogViewProps {
   theme: string;
   styles: any;
   loginUser: any;
+  authUid?: string | null;
   isAdmin: boolean;
   blogs: any[];
   selectedBlog: any;
   setSelectedBlog: (b: any) => void;
-  blogTab: 'latest' | 'recommended' | 'lists';
-  setBlogTab: (t: 'latest' | 'recommended' | 'lists') => void;
+  blogTab: 'latest' | 'recommended' | 'lists' | 'collab';
+  setBlogTab: (t: 'latest' | 'recommended' | 'lists' | 'collab') => void;
   selectedBlogList: string;
   setSelectedBlogList: (l: string) => void;
   blogSearchQuery: string;
@@ -493,6 +624,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
   theme,
   styles,
   loginUser,
+  authUid = null,
   isAdmin,
   blogs,
   selectedBlog,
@@ -569,11 +701,15 @@ export const BlogView: React.FC<BlogViewProps> = ({
         (b) =>
           b.title.toLowerCase().includes(q) ||
           b.content.toLowerCase().includes(q) ||
-          (b.challengeTag && String(b.challengeTag).toLowerCase().includes(q))
+          (b.challengeTag && String(b.challengeTag).toLowerCase().includes(q)) ||
+          getBlogAuthorsList(b).some((authorId) => authorId.toLowerCase().includes(q))
       );
     }
     if (selectedBlogList) {
       list = list.filter((b) => b.listName === selectedBlogList);
+    }
+    if (blogTab === 'collab') {
+      list = list.filter((b) => Boolean(b.isCollaborative));
     }
     if (blogTab === 'recommended') {
       list.sort(
@@ -658,6 +794,12 @@ export const BlogView: React.FC<BlogViewProps> = ({
                       {t('blog.listLabel', { name: liveSelectedBlog.listName })}
                     </span>
                   )}
+                  {liveSelectedBlog.isCollaborative && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-purple-500/15 text-purple-600 dark:text-purple-300 text-[10px] font-black">
+                      <Icon name="Users" size={11} />
+                      {t('blog.collabBadge')}
+                    </span>
+                  )}
                   {liveSelectedBlog.challengeTag && (
                     <button
                       type="button"
@@ -670,18 +812,31 @@ export const BlogView: React.FC<BlogViewProps> = ({
                 </div>
                 <h1 className="text-2xl sm:text-3xl font-black leading-tight">{liveSelectedBlog.title}</h1>
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={() => onOpenUserProfile?.(liveSelectedBlog.u)}
-                    className="flex items-center gap-2.5 text-xs text-slate-500 font-bold bg-transparent border-0 p-0 cursor-pointer hover:text-purple-500"
-                  >
-                    {renderAvatar(liveSelectedBlog.u, 'w-6 h-6 text-[8px]')}
-                    <span>@{liveSelectedBlog.u}</span>
+                  <div className="flex items-center gap-2 flex-wrap text-xs text-slate-500 font-bold">
+                    {getBlogAuthorsList(liveSelectedBlog).map((authorId, idx) => (
+                      <button
+                        key={authorId}
+                        type="button"
+                        onClick={() => onOpenUserProfile?.(authorId)}
+                        className="flex items-center gap-1.5 text-xs text-slate-500 font-bold bg-transparent border-0 p-0 cursor-pointer hover:text-purple-500"
+                      >
+                        {renderAvatar(authorId, 'w-6 h-6 text-[8px]')}
+                        <span>@{authorId}</span>
+                        {idx === 0 && liveSelectedBlog.isCollaborative && (
+                          <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-500/10 text-slate-500">{t('blog.collabOwnerTag')}</span>
+                        )}
+                      </button>
+                    ))}
                     <span>•</span>
                     <span>{new Date(liveSelectedBlog.time).toLocaleString(locale)}</span>
-                  </button>
+                    {liveSelectedBlog.editedAt && liveSelectedBlog.lastEditedBy && (
+                      <span className="text-[10px] text-slate-400">
+                        ({t('blog.collabLastEditedBy', { editor: liveSelectedBlog.lastEditedBy })})
+                      </span>
+                    )}
+                  </div>
                   <div className="flex items-center gap-2">
-                    {loginUser && loginUser.id === liveSelectedBlog.u && (
+                    {loginUser && canEditBlog(liveSelectedBlog, loginUser.id, authUid, isAdmin) && (
                       <button onClick={() => openEditBlog(liveSelectedBlog)} className="px-3 py-1.5 bg-purple-500/10 text-purple-600 dark:text-purple-400 hover:bg-purple-600 hover:text-white rounded-xl text-[11px] font-black transition border-0 cursor-pointer" title={t('blog.editTitle')}>{t('blog.editBtn')}</button>
                     )}
                     {((loginUser && loginUser.id === liveSelectedBlog.u) || isAdmin) && (
@@ -815,13 +970,14 @@ export const BlogView: React.FC<BlogViewProps> = ({
             )}
 
             <div className="flex flex-col sm:flex-row gap-4">
-              <div className="flex p-1 bg-slate-100 dark:bg-slate-800/50 rounded-xl">
+              <div className="flex p-1 bg-slate-100 dark:bg-slate-800/50 rounded-xl overflow-x-auto no-scrollbar">
                 {[
                   { id: 'latest', label: t('blog.tabLatest') },
                   { id: 'recommended', label: t('blog.tabRecommended') },
+                  { id: 'collab', label: t('blog.tabCollab') },
                   { id: 'lists', label: t('blog.tabLists') }
                 ].map((tabItem) => (
-                  <button key={tabItem.id} onClick={() => { setBlogTab(tabItem.id as any); setSelectedBlogList(''); }} className={`px-4 py-2 text-xs font-black rounded-lg transition ${blogTab === tabItem.id ? 'bg-white dark:bg-slate-700 shadow-sm text-purple-600 dark:text-purple-400' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}>
+                  <button key={tabItem.id} onClick={() => { setBlogTab(tabItem.id as any); setSelectedBlogList(''); }} className={`px-3.5 py-2 text-xs font-black rounded-lg transition whitespace-nowrap ${blogTab === tabItem.id ? 'bg-white dark:bg-slate-700 shadow-sm text-purple-600 dark:text-purple-400' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}>
                     {tabItem.label}
                   </button>
                 ))}
@@ -862,15 +1018,30 @@ export const BlogView: React.FC<BlogViewProps> = ({
                       >
                         <div className="flex items-center gap-2 flex-wrap mb-1">
                           {blog.listName && <span className="text-[10px] font-black text-purple-500">{blog.listName}</span>}
+                          {blog.isCollaborative && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-600 dark:text-purple-300 text-[9px] font-black">
+                              <Icon name="Users" size={10} />
+                              {t('blog.collabCardTag', { count: getBlogCollaborators(blog).length + 1 })}
+                            </span>
+                          )}
                           {blog.challengeTag && <span className="text-[10px] font-black text-amber-500">#{blog.challengeTag}</span>}
                         </div>
                         <h3 className="font-black text-sm mb-3 line-clamp-2 group-hover:text-purple-600 transition-colors">{blog.title}</h3>
-                        <div className="flex items-center justify-between mt-auto pt-2">
-                          <div className="flex items-center gap-2 text-[10px] text-slate-500 font-bold">
-                            {renderAvatar(blog.u, 'w-5 h-5 text-[7px]')}
-                            <span className="truncate max-w-[80px]">@{blog.u}</span>
+                        <div className="flex items-center justify-between mt-auto pt-2 gap-2">
+                          <div className="flex items-center gap-1.5 text-[10px] text-slate-500 font-bold min-w-0">
+                            <div className="flex -space-x-1.5 shrink-0">
+                              {getBlogAuthorsList(blog).slice(0, 3).map((aid) => (
+                                <span key={aid} className="ring-1 ring-white dark:ring-slate-900 rounded-full">
+                                  {renderAvatar(aid, 'w-5 h-5 text-[7px]')}
+                                </span>
+                              ))}
+                            </div>
+                            <span className="truncate">
+                              @{blog.u}
+                              {getBlogCollaborators(blog).length > 0 && ` +${getBlogCollaborators(blog).length}`}
+                            </span>
                           </div>
-                          <div className="flex items-center gap-3">
+                          <div className="flex items-center gap-3 shrink-0">
                             <span className="text-[9px] text-slate-400 font-mono">{new Date(blog.time).toLocaleDateString(locale)}</span>
                           </div>
                         </div>

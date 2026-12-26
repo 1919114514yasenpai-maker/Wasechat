@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import Icon from '../common/Icon';
 import OfficialBadge, { isOfficialUserVerified } from '../common/OfficialBadge';
 import { isUserBlocked, type BlockedUsersMap } from '../../lib/social/blockHelpers';
+import { isViewOnceMessage } from '../../lib/chat/viewOnceMessage';
 import { useI18n } from '../../lib/i18n/useI18n';
 
 export interface TalksHubViewProps {
@@ -431,6 +432,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                       ? t('talks.blockedPreview')
                       : latestMsg
                       ? (() => {
+                          if (isViewOnceMessage(latestMsg)) return t('talks.viewOncePreview');
                           const dt = getDisplayMessageText(latestMsg);
                           if (dt && dt.startsWith('__custom_emoji__')) return t('talks.customEmoji');
                           if (dt === '__custom_sticker__' || latestMsg.isSticker) return t('talks.sticker');

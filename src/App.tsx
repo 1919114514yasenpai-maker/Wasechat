@@ -209,6 +209,17 @@ import { ADMIN_USERS, DEFAULT_NEWS_LIST } from './lib/constants/appDefaults';
 import { buildThemeStyles, getCustomThemeInlineStyle } from './lib/constants/themeStyles';
 import { compressImage, compressStickerForLimit, estimateDataUrlKb } from './lib/media/imageCompress';
 import { persistListLight, persistMessagesLight, persistUsersLight } from './lib/storage/persistLight';
+import {
+  canManageBlogCollaborators,
+  getBlogCollaborators,
+  hasRemoteBlogUpdate,
+  normalizeCollaboratorIds,
+  resolveCollaboratorUids,
+} from './lib/social/collaborativeBlog';
+import {
+  isViewOnceMessage,
+  VIEW_ONCE_CONSUMED_MARKER,
+} from './lib/chat/viewOnceMessage';
 import { UserAvatarComponent, UserLabel } from './components/common/UserIdentity';
 import Sidebar from './components/layout/Sidebar';
 import TopHeader from './components/layout/TopHeader';
@@ -705,7 +716,9 @@ export default function App() {
   const [blogListInput, setBlogListInput] = useState('');
   const [blogSearchQuery, setBlogSearchQuery] = useState('');
   const [blogCommentInput, setBlogCommentInput] = useState('');
-  const [blogTab, setBlogTab] = useState<'latest'|'recommended'|'lists'>('latest');
+  const [blogTab, setBlogTab] = useState<'latest'|'recommended'|'lists'|'collab'>('latest');
+  const [blogIsCollaborative, setBlogIsCollaborative] = useState(false);
+  const [blogCollaborators, setBlogCollaborators] = useState<string[]>([]);
   const [selectedBlogList, setSelectedBlogList] = useState('');
   const [selectedBlog, setSelectedBlog] = useState<any>(null);
   const [blogDrafts, setBlogDrafts] = useState<BlogDraftItem[]>([]);
@@ -750,7 +763,10 @@ export default function App() {
   const [editPostVisibility, setEditPostVisibility] = useState<'public' | 'mutual' | 'followers' | 'following'>('public');
   const [editBlogTitle, setEditBlogTitle] = useState<string>('');
   const [editBlogList, setEditBlogList] = useState<string>('');
-  const [editBlogContent, setEditBlogContent] = useState<string>(''); 
+  const [editBlogContent, setEditBlogContent] = useState<string>('');
+  const [editBlogIsCollaborative, setEditBlogIsCollaborative] = useState(false);
+  const [editBlogCollaborators, setEditBlogCollaborators] = useState<string[]>([]);
+  const [editBlogOpenedAt, setEditBlogOpenedAt] = useState<number>(0); 
   const [confirmNewsDeleteTarget, setConfirmNewsDeleteTarget] = useState<any>(null);
   const [customNotification, setCustomNotification] = useState<any>(null); 
   const [customNotificationRoom, setCustomNotificationRoom] = useState<string | null>(null);
@@ -766,6 +782,7 @@ export default function App() {
   const [zoomedImage, setZoomedImage] = useState<string | null>(null);
 
   const [isAnonymousPost, setIsAnonymousPost] = useState(false);
+  const [isViewOncePost, setIsViewOncePost] = useState(false);
   const [isStickerMenuOpen, setIsStickerMenuOpen] = useState(false);
   const [myCustomStickers, setMyCustomStickers] = useState<any[]>(() => {
     try {
@@ -2412,11 +2429,19 @@ export default function App() {
     draftId?: string;
     frameId?: string | null;
     challengeTag?: string | null;
+    isCollaborative?: boolean;
+    collaborators?: string[];
   }) => {
     if (!loginUser?.id) throw new Error('ログインが必要です');
     const blogKey = await deriveSharedScopeAesKey('blogs');
     const encTitle = await encryptTextWithinLimit(blogKey, params.title, 'blogs', 120);
     const encContent = await encryptTextWithinLimit(blogKey, params.content, 'blogs', 30000);
+    const normalizedCollabs = params.isCollaborative
+      ? normalizeCollaboratorIds(params.collaborators, loginUser.id)
+      : [];
+    const collabUids = params.isCollaborative && normalizedCollabs.length > 0
+      ? resolveCollaboratorUids(normalizedCollabs, dbUsers)
+      : [];
     await fb.addDoc(getColRef('blogs'), {
       title: encTitle.value,
       content: encContent.value,
@@ -2427,6 +2452,13 @@ export default function App() {
       u: loginUser.id,
       ...(params.frameId ? { frameId: params.frameId.slice(0, 64) } : {}),
       ...(params.challengeTag ? { challengeTag: params.challengeTag.slice(0, 48) } : {}),
+      ...(params.isCollaborative
+        ? {
+            isCollaborative: true,
+            collaborators: normalizedCollabs,
+            collaboratorUids: collabUids,
+          }
+        : {}),
     });
     setSessionMissionProgress((p) => ({ ...p, blogged: true }));
     removeMatchingDraft(params.draftId || null);
@@ -2639,6 +2671,8 @@ export default function App() {
           listName: item.listName,
           content: item.content,
           draftId: item.draftId,
+          isCollaborative: item.isCollaborative,
+          collaborators: item.collaborators,
         });
       } else if (item.kind === 'tweet') {
         await publishTweetRecord({
@@ -2750,11 +2784,15 @@ export default function App() {
         draftId: editingDraftId || undefined,
         frameId: activeBlogFrameId,
         challengeTag: blogChallengeTag,
+        isCollaborative: blogIsCollaborative,
+        collaborators: blogCollaborators,
       });
       setBlogTitleInput('');
       setBlogContentInput('');
       setBlogListInput('');
       setBlogChallengeTag(null);
+      setBlogIsCollaborative(false);
+      setBlogCollaborators([]);
       setEditingDraftId(null);
       setRoom('blog_view');
       showToast("ブログを暗号化して投稿しました 🔒");
@@ -2776,6 +2814,7 @@ export default function App() {
       listName: blogListInput.slice(0, 64),
       content: blogContentInput.slice(0, 30000),
       updatedAt: Date.now(),
+      ...(blogIsCollaborative ? { isCollaborative: true, collaborators: blogCollaborators } : {}),
     };
     setBlogDrafts((prev) => {
       const next = [draftItem, ...prev.filter((d) => d.id !== targetId)].slice(0, 30);
@@ -2790,6 +2829,8 @@ export default function App() {
     setBlogTitleInput(draft.title || '');
     setBlogListInput(draft.listName || '');
     setBlogContentInput(draft.content || '');
+    setBlogIsCollaborative(Boolean(draft.isCollaborative));
+    setBlogCollaborators(Array.isArray(draft.collaborators) ? draft.collaborators : []);
     setEditingDraftId(draft.id);
     showToast("下書きを読み込みました");
   };
@@ -2809,6 +2850,8 @@ export default function App() {
     setBlogTitleInput('');
     setBlogListInput('');
     setBlogContentInput('');
+    setBlogIsCollaborative(false);
+    setBlogCollaborators([]);
     setEditingDraftId(null);
     if (loginUser?.id) clearBlogAutosave(loginUser.id);
     setHasAutosaveDraft(false);
@@ -2824,6 +2867,8 @@ export default function App() {
     setBlogTitleInput(saved.title || '');
     setBlogListInput(saved.listName || '');
     setBlogContentInput(saved.content || '');
+    setBlogIsCollaborative(Boolean(saved.isCollaborative));
+    setBlogCollaborators(Array.isArray(saved.collaborators) ? saved.collaborators : []);
     showToast("書きかけのブログを復元しました");
   };
 
@@ -2866,6 +2911,7 @@ export default function App() {
       listName: blogListInput.slice(0, 64),
       content: blogContentInput.slice(0, 30000),
       draftId: editingDraftId || undefined,
+      ...(blogIsCollaborative ? { isCollaborative: true, collaborators: blogCollaborators } : {}),
     };
     setScheduledPosts((prev) => {
       const next = [...prev, item].sort((a, b) => a.scheduledAt - b.scheduledAt);
@@ -2880,6 +2926,8 @@ export default function App() {
     setBlogTitleInput('');
     setBlogListInput('');
     setBlogContentInput('');
+    setBlogIsCollaborative(false);
+    setBlogCollaborators([]);
     setEditingDraftId(null);
     setRoom('blog_view');
     showToast(`⏰ ${new Date(scheduledAt).toLocaleString('ja-JP')} にブログを予約しました`);
@@ -3485,8 +3533,11 @@ export default function App() {
   const visibleRoomMsgs = useMemo(() => {
     if (!normalizedChatSearch) return roomAllMsgs;
     return roomAllMsgs.filter((m) => {
-      const text = getDisplayMessageText(m).toLowerCase();
       const sender = String(m.isAnonymous ? '匿名' : m.u || '').toLowerCase();
+      if (isViewOnceMessage(m)) {
+        return sender.includes(normalizedChatSearch);
+      }
+      const text = getDisplayMessageText(m).toLowerCase();
       return text.includes(normalizedChatSearch) || sender.includes(normalizedChatSearch);
     });
   }, [roomAllMsgs, normalizedChatSearch, decryptedMessages]);
@@ -3931,9 +3982,11 @@ export default function App() {
       }
     }
 
+    const sendViewOnce = isViewOncePost;
     setInput('');
     setChatSelectedImage(null);
     setReplyingToMsg(null);
+    if (sendViewOnce) setIsViewOncePost(false);
 
     const sendTime = Date.now();
     const effectiveTtlMs = disappearingBetaEnabled
@@ -3941,6 +3994,10 @@ export default function App() {
       : 0;
     const expiresAt = disappearingBetaEnabled ? buildMessageExpiresAt(effectiveTtlMs, sendTime) : undefined;
     const msgDoc: any = { id: msgId, roomId: room, u: loginUser.id, t: finalText, time: sendTime, isAnonymous: isAnonymousPost, ...dmMeta };
+    if (sendViewOnce) {
+      msgDoc.viewOnce = true;
+      msgDoc.viewOnceOpenedBy = {};
+    }
     if (expiresAt) msgDoc.expiresAt = expiresAt;
     if (finalImage) {
       msgDoc.img = finalImage;
@@ -3998,6 +4055,58 @@ export default function App() {
     } catch (e) { 
       console.warn("Firestore error on message send: using local state fallback", e);
     }
+  };
+
+  const handleOpenViewOnceMessage = async (msg: any): Promise<{ text: string; img: string | null } | null> => {
+    if (!loginUser?.id || !msg?.id || !isViewOnceMessage(msg)) return null;
+    if (msg.u === loginUser.id) return null;
+    const openedMap = msg.viewOnceOpenedBy && typeof msg.viewOnceOpenedBy === 'object' ? msg.viewOnceOpenedBy : {};
+    if (msg.viewOnceConsumed === true || msg.t === VIEW_ONCE_CONSUMED_MARKER || openedMap[loginUser.id]) {
+      showToast('この一度きりメッセージは既に表示済みです');
+      return null;
+    }
+
+    const text = getDisplayMessageText(msg) || '';
+    const img = getDisplayMessageImage(msg) || null;
+    const now = Date.now();
+    const nextOpenedBy = { ...openedMap, [loginUser.id]: now };
+    const isDm = String(msg.roomId || room).startsWith('dm_');
+
+    try {
+      if (isDm) {
+        await fb.upd(getDocRef('messages', msg.id), {
+          viewOnceOpenedBy: nextOpenedBy,
+          viewOnceConsumed: true,
+          t: VIEW_ONCE_CONSUMED_MARKER,
+          img: '',
+        });
+      } else {
+        await fb.upd(getDocRef('messages', msg.id), {
+          viewOnceOpenedBy: nextOpenedBy,
+        });
+      }
+    } catch (err) {
+      console.warn('Failed to consume view-once message:', err);
+      showToast('一度きりメッセージの開封記録に失敗しました');
+      return null;
+    }
+
+    setAllMessages((prev) =>
+      prev.map((m) =>
+        m.id === msg.id
+          ? isDm
+            ? { ...m, viewOnceOpenedBy: nextOpenedBy, viewOnceConsumed: true, t: VIEW_ONCE_CONSUMED_MARKER, img: '' }
+            : { ...m, viewOnceOpenedBy: nextOpenedBy }
+          : m
+      )
+    );
+    setDecryptedMessages((prev) => {
+      if (!prev[msg.id]) return prev;
+      const copy = { ...prev };
+      delete copy[msg.id];
+      return copy;
+    });
+    return { text, img };
   };
 
   const handleSendStickerMessage = async (
@@ -4270,6 +4379,10 @@ export default function App() {
   ) => {
     if (checkNeedsLinkGuard()) return;
     if (!loginUser?.id) return showToast("ログインしていません");
+    if (targetType === 'message' && isViewOnceMessage(item)) {
+      showToast("一度きりメッセージはブックマークできません");
+      return;
+    }
     const uid = fb.auth.currentUser?.uid || currentUser?.uid;
     if (!uid) return showToast("認証セッションを確認中です。少しお待ちください");
 
@@ -5029,6 +5142,13 @@ export default function App() {
       setEditBlogTitle(target.item.title || '');
       setEditBlogList(target.item.listName || '');
       setEditBlogContent(target.item.content || '');
+      setEditBlogIsCollaborative(Boolean(target.item.isCollaborative));
+      setEditBlogCollaborators(getBlogCollaborators(target.item));
+      setEditBlogOpenedAt(
+        typeof target.item.editedAt === 'number' && target.item.editedAt > 0
+          ? target.item.editedAt
+          : Date.now()
+      );
     }
   };
 
@@ -5187,20 +5307,49 @@ export default function App() {
           setIsPending(false);
           return;
         }
-        try {
-          await fb.upd(getDocRef('blogs', blog.id), { title, listName: listName || '', content, editedAt: now });
-        } catch {
-          await fb.upd(getDocRef('blogs', blog.id), { title, listName: listName || '', content });
+        const blogKey = await deriveSharedScopeAesKey('blogs');
+        const encTitle = await encryptTextWithinLimit(blogKey, title, 'blogs', 120);
+        const encContent = await encryptTextWithinLimit(blogKey, content, 'blogs', 30000);
+        const canManageCollab = canManageBlogCollaborators(blog, loginUser.id, isAdmin);
+        const updatePayload: Record<string, any> = {
+          title: encTitle.value,
+          listName: listName || null,
+          content: encContent.value,
+          editedAt: now,
+          lastEditedBy: loginUser.id,
+        };
+        const localPatch: Record<string, any> = {
+          title,
+          listName: listName || null,
+          content,
+          editedAt: now,
+          lastEditedBy: loginUser.id,
+        };
+        if (canManageCollab) {
+          const normalizedCollabs = editBlogIsCollaborative
+            ? normalizeCollaboratorIds(editBlogCollaborators, blog.u)
+            : [];
+          const collabUids =
+            editBlogIsCollaborative && normalizedCollabs.length > 0
+              ? resolveCollaboratorUids(normalizedCollabs, dbUsers)
+              : [];
+          updatePayload.isCollaborative = Boolean(editBlogIsCollaborative);
+          updatePayload.collaborators = normalizedCollabs;
+          updatePayload.collaboratorUids = collabUids;
+          localPatch.isCollaborative = Boolean(editBlogIsCollaborative);
+          localPatch.collaborators = normalizedCollabs;
+          localPatch.collaboratorUids = collabUids;
         }
+        await fb.upd(getDocRef('blogs', blog.id), updatePayload);
         const updatedBlogs = blogs.map((b) =>
-          b.id === blog.id ? { ...b, title, listName: listName || '', content, editedAt: now } : b
+          b.id === blog.id ? { ...b, ...localPatch } : b
         );
         setBlogs(updatedBlogs);
         if (selectedBlog?.id === blog.id) {
-          setSelectedBlog({ ...selectedBlog, title, listName: listName || '', content, editedAt: now });
+          setSelectedBlog({ ...selectedBlog, ...localPatch });
         }
         setEditingPostTarget(null);
-        showToast('ブログを編集しました ✏️');
+        showToast('ブログを暗号化して更新しました 🔒');
       }
     } catch (err: any) {
       console.error('Edit post error:', err);
@@ -8013,6 +8162,9 @@ export default function App() {
               }
               onStartPrivateAudioCall={() => { void webrtcCall.startOrJoinPrivateRoomCall(room, 'audio'); }}
               onStartPrivateVideoCall={() => { void webrtcCall.startOrJoinPrivateRoomCall(room, 'video'); }}
+              isViewOncePost={isViewOncePost}
+              setIsViewOncePost={setIsViewOncePost}
+              onOpenViewOnceMessage={handleOpenViewOnceMessage}
             />
             </Suspense>
           )}
@@ -8047,6 +8199,12 @@ export default function App() {
                 setBlogFrameId={(id) => handleApplyFrame('blog', id)}
                 blogChallengeTag={blogChallengeTag}
                 setBlogChallengeTag={setBlogChallengeTag}
+                blogIsCollaborative={blogIsCollaborative}
+                setBlogIsCollaborative={setBlogIsCollaborative}
+                blogCollaborators={blogCollaborators}
+                setBlogCollaborators={setBlogCollaborators}
+                dbUsers={dbUsers}
+                allFriends={allFriends}
               />
             </Suspense>
           )}
@@ -8057,6 +8215,7 @@ export default function App() {
                 theme={theme}
                 styles={styles}
                 loginUser={loginUser}
+                authUid={currentUser?.uid}
                 isAdmin={isAdmin}
                 blogs={blogs}
                 selectedBlog={selectedBlog}
@@ -8172,6 +8331,8 @@ export default function App() {
                 onOpenSettings={() => setRoom('settings_page')}
                 shopStickerPacks={shopStickerPacks}
                 shopThemes={shopThemes}
+                dbUsers={dbUsers}
+                allFriends={allFriends}
               />
             </Suspense>
           )}
@@ -8664,6 +8825,32 @@ export default function App() {
           setEditBlogList={setEditBlogList}
           editBlogContent={editBlogContent}
           setEditBlogContent={setEditBlogContent}
+          editBlogIsCollaborative={editBlogIsCollaborative}
+          setEditBlogIsCollaborative={setEditBlogIsCollaborative}
+          editBlogCollaborators={editBlogCollaborators}
+          setEditBlogCollaborators={setEditBlogCollaborators}
+          remoteBlogConflict={Boolean(
+            editingPostTarget?.kind === 'blog' &&
+              hasRemoteBlogUpdate(
+                blogs.find((b) => b.id === editingPostTarget.item.id),
+                editBlogOpenedAt,
+                loginUser?.id
+              )
+          )}
+          onReloadRemoteBlog={() => {
+            if (editingPostTarget?.kind !== 'blog') return;
+            const live = blogs.find((b) => b.id === editingPostTarget.item.id);
+            if (!live) return;
+            setEditBlogTitle(live.title || '');
+            setEditBlogList(live.listName || '');
+            setEditBlogContent(live.content || '');
+            setEditBlogIsCollaborative(Boolean(live.isCollaborative));
+            setEditBlogCollaborators(getBlogCollaborators(live));
+            setEditBlogOpenedAt(
+              typeof live.editedAt === 'number' && live.editedAt > 0 ? live.editedAt : Date.now()
+            );
+            showToast('最新の内容を読み込みました');
+          }}
           handleSaveEditedPost={handleSaveEditedPost}
           isFriendQrModalOpen={isFriendQrModalOpen}
           setIsFriendQrModalOpen={setIsFriendQrModalOpen}

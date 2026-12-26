@@ -9,6 +9,8 @@ export interface BlogDraftItem {
   listName: string;
   content: string;
   updatedAt: number;
+  isCollaborative?: boolean;
+  collaborators?: string[];
 }
 
 export type ScheduledPostKind = 'blog' | 'tweet' | 'message';
@@ -28,6 +30,8 @@ export interface ScheduledBlogItem extends ScheduledPostBase {
   listName: string;
   content: string;
   draftId?: string;
+  isCollaborative?: boolean;
+  collaborators?: string[];
 }
 
 export interface ScheduledTweetItem extends ScheduledPostBase {

@@ -9,7 +9,7 @@ export interface BetaFeatureEntry {
 }
 
 export const APP_BASE_VERSION = '1.0.3';
-export const APP_BETA_BUILD = 12;
+export const APP_BETA_BUILD = 13;
 export const APP_VERSION_LTS = `v${APP_BASE_VERSION} LTS`;
 export const APP_VERSION_BETA = `v${APP_BASE_VERSION}.${APP_BETA_BUILD}`;
 
@@ -86,4 +86,3 @@ export function isBetaFeatureEnabled(featureId: string, pathname?: string): bool
 export function getBetaOnlyFeatures(): BetaFeatureEntry[] {
   return BETA_FEATURES.filter((item) => item.enabledInBeta && !item.enabledInLts);
 }
-

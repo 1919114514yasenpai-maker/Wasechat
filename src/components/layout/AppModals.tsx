@@ -370,6 +370,12 @@ export const AppModals: React.FC<any> = (p) => {
     setEditBlogList,
     editBlogContent,
     setEditBlogContent,
+    editBlogIsCollaborative,
+    setEditBlogIsCollaborative,
+    editBlogCollaborators,
+    setEditBlogCollaborators,
+    remoteBlogConflict,
+    onReloadRemoteBlog,
     handleSaveEditedPost,
     isFriendQrModalOpen,
     setIsFriendQrModalOpen,
@@ -1429,6 +1435,16 @@ export const AppModals: React.FC<any> = (p) => {
             setEditBlogList={setEditBlogList}
             editBlogContent={editBlogContent}
             setEditBlogContent={setEditBlogContent}
+            dbUsers={dbUsers}
+            allFriends={allFriends}
+            loginUser={loginUser}
+            isAdmin={isAdmin}
+            editBlogIsCollaborative={editBlogIsCollaborative}
+            setEditBlogIsCollaborative={setEditBlogIsCollaborative}
+            editBlogCollaborators={editBlogCollaborators}
+            setEditBlogCollaborators={setEditBlogCollaborators}
+            remoteBlogConflict={remoteBlogConflict}
+            onReloadRemoteBlog={onReloadRemoteBlog}
             onClose={() => setEditingPostTarget(null)}
             onSave={handleSaveEditedPost}
           />
@@ -1965,6 +1981,8 @@ export const AppModals: React.FC<any> = (p) => {
             isBusy={isEconomyBusy}
             styles={styles}
             primaryStyle={activeCustomTheme ? getCustomInlineStyle('primary') : undefined}
+            dbUsers={dbUsers}
+            allFriends={allFriends}
             onCreateFrame={handleCreateFrame}
             onClose={() => setIsFrameCreatorOpen(false)}
           />

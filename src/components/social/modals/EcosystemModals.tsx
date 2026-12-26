@@ -8,8 +8,11 @@ import {
   formatRemainingDuration,
   getCurrentWeeklyChallenge,
   getMissionCooldownRemainingMs,
+  getShopItemCreators,
   isFrameUnlocked,
+  MAX_SHOP_COCREATORS,
   MISSION_DEFINITIONS,
+  normalizeShopCoCreators,
   resolveCardFrame,
   sanitizeFrameBackground,
   sanitizeFrameColor,
@@ -17,6 +20,7 @@ import {
   type MissionDefinition,
   type ShopFrameItem,
 } from '../../../lib/social/creatorEconomy';
+import { useI18n } from '../../../lib/i18n/useI18n';
 
 export interface StickerReactionSheetProps {
   isOpen: boolean;
@@ -640,21 +644,42 @@ export const ShopItemPreviewSheet: React.FC<ShopItemPreviewSheetProps> = ({
         </div>
 
         <div className="p-5 space-y-4 overflow-y-auto pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]">
-          {item.creator && (
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onOpenCreator(item.creator);
-              }}
-              className={`w-full min-h-[44px] px-3.5 py-2 rounded-xl border ${styles.borderMain} ${styles.bgCardInner} flex items-center justify-between text-xs font-bold cursor-pointer hover:border-purple-500`}
-            >
-              <span>クリエイター: @{item.creator}</span>
-              <span className="text-purple-500 flex items-center gap-1">
-                作品一覧を見る <Icon name="ChevronRight" size={14} />
-              </span>
-            </button>
-          )}
+          {(() => {
+            const creators = getShopItemCreators(item);
+            if (creators.length === 0) return null;
+            return (
+              <div className="space-y-1.5">
+                {creators.map((cid, idx) => (
+                  <button
+                    key={cid}
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenCreator(cid);
+                    }}
+                    className={`w-full min-h-[42px] px-3.5 py-2 rounded-xl border ${styles.borderMain} ${styles.bgCardInner} flex items-center justify-between text-xs font-bold cursor-pointer hover:border-purple-500`}
+                  >
+                    <span className="flex items-center gap-1.5 truncate">
+                      <span>@{cid}</span>
+                      {idx === 0 && creators.length > 1 && (
+                        <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-600 dark:text-purple-300">
+                          代表
+                        </span>
+                      )}
+                      {idx > 0 && (
+                        <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
+                          共同出品
+                        </span>
+                      )}
+                    </span>
+                    <span className="text-purple-500 flex items-center gap-1 shrink-0">
+                      作品一覧 <Icon name="ChevronRight" size={14} />
+                    </span>
+                  </button>
+                ))}
+              </div>
+            );
+          })()}
 
           {kind === 'sticker' && (
             <div className="grid grid-cols-4 gap-2 p-3 rounded-2xl bg-black/5 dark:bg-white/5">
@@ -1098,6 +1123,8 @@ export interface FrameCreatorModalProps {
   isBusy: boolean;
   styles: any;
   primaryStyle?: React.CSSProperties;
+  dbUsers?: Record<string, any>;
+  allFriends?: any[];
   onCreateFrame: (frame: Omit<ShopFrameItem, 'id' | 'time' | 'salesCount'>) => Promise<void> | void;
   onClose: () => void;
 }
@@ -1117,14 +1144,44 @@ export const FrameCreatorModal: React.FC<FrameCreatorModalProps> = ({
   isBusy,
   styles,
   primaryStyle,
+  dbUsers = {},
+  allFriends = [],
   onCreateFrame,
   onClose,
 }) => {
+  const { t } = useI18n();
   const [name, setName] = useState('');
   const [icon, setIcon] = useState('🎨');
   const [price, setPrice] = useState(50);
   const [badgeLabel, setBadgeLabel] = useState('Custom');
   const [presetIdx, setPresetIdx] = useState(0);
+  const [coCreators, setCoCreators] = useState<string[]>([]);
+  const [coSearch, setCoSearch] = useState('');
+
+  const friendIds = useMemo(() => {
+    const myId = loginUser?.id;
+    if (!myId) return [];
+    const set = new Set<string>(Array.isArray(dbUsers?.[myId]?.friends) ? dbUsers[myId].friends : []);
+    (allFriends || []).forEach((f: any) => {
+      if (f?.user === myId && f?.friend) set.add(f.friend);
+      if (f?.friend === myId && f?.user) set.add(f.user);
+    });
+    return Array.from(set).filter((id) => id && id !== myId && Boolean(dbUsers?.[id]));
+  }, [dbUsers, allFriends, loginUser?.id]);
+
+  const coCandidates = useMemo(() => {
+    const q = coSearch.trim().toLowerCase();
+    const pool = Object.values(dbUsers || {})
+      .filter((u: any) => u?.id && u.id !== loginUser?.id && !coCreators.includes(u.id))
+      .map((u: any) => ({ id: String(u.id), name: String(u.name || '') }));
+    if (q) {
+      return pool.filter((u) => u.id.toLowerCase().includes(q) || u.name.toLowerCase().includes(q)).slice(0, 6);
+    }
+    return friendIds
+      .filter((id) => !coCreators.includes(id))
+      .slice(0, 6)
+      .map((id) => ({ id, name: String(dbUsers?.[id]?.name || '') }));
+  }, [dbUsers, loginUser?.id, coSearch, coCreators, friendIds]);
 
   if (!isOpen) return null;
   const preset = FRAME_ACCENT_PRESETS[presetIdx] || FRAME_ACCENT_PRESETS[0];
@@ -1216,6 +1273,70 @@ export const FrameCreatorModal: React.FC<FrameCreatorModalProps> = ({
             </div>
           </div>
 
+          {Object.keys(dbUsers).length > 0 && (
+            <div className={`${styles.bgCardInner} border ${styles.borderMain} rounded-2xl p-3 space-y-2`}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-black text-indigo-600 dark:text-indigo-300 flex items-center gap-1.5">
+                  <Icon name="Users" size={13} />
+                  {t('shop.collabCoCreatorsLabel')}
+                </span>
+                <span className={`text-[10px] font-bold ${styles.textMuted}`}>
+                  {coCreators.length}/{MAX_SHOP_COCREATORS}
+                </span>
+              </div>
+              <p className={`text-[10px] ${styles.textMuted}`}>{t('shop.collabHint', { max: MAX_SHOP_COCREATORS })}</p>
+              {coCreators.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {coCreators.map((cid) => (
+                    <span
+                      key={cid}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 text-[11px] font-bold"
+                    >
+                      @{cid}
+                      <button
+                        type="button"
+                        onClick={() => setCoCreators((prev) => prev.filter((id) => id !== cid))}
+                        className="bg-transparent border-0 p-0 cursor-pointer text-current hover:text-rose-500"
+                        aria-label={t('shop.collabRemove')}
+                      >
+                        <Icon name="X" size={11} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              {coCreators.length < MAX_SHOP_COCREATORS && (
+                <>
+                  <input
+                    value={coSearch}
+                    onChange={(e) => setCoSearch(e.target.value)}
+                    placeholder={t('shop.collabSearchPlaceholder')}
+                    className={`w-full px-3 py-2 rounded-xl text-xs font-bold border outline-none ${styles.bgInput} focus:border-indigo-500`}
+                  />
+                  {coCandidates.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {coCandidates.map((cand) => (
+                        <button
+                          key={cand.id}
+                          type="button"
+                          onClick={() => {
+                            setCoCreators((prev) => normalizeShopCoCreators([...prev, cand.id], loginUser?.id));
+                            setCoSearch('');
+                          }}
+                          className={`px-2 py-1 rounded-lg border ${styles.borderMain} ${styles.bgCard} hover:border-indigo-500 text-[11px] font-bold cursor-pointer`}
+                        >
+                          + @{cand.id}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className={`text-[10px] ${styles.textMuted}`}>{t('shop.collabNoCandidates')}</p>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
           <div
             className="p-4 rounded-2xl border space-y-1"
             style={{
@@ -1235,11 +1356,13 @@ export const FrameCreatorModal: React.FC<FrameCreatorModalProps> = ({
             type="button"
             disabled={isBusy || !name.trim() || !loginUser?.id}
             onClick={async () => {
+              const normalizedCo = normalizeShopCoCreators(coCreators, loginUser.id);
               await onCreateFrame({
                 name: name.trim(),
                 icon: icon.trim() || '🎨',
                 price,
                 creator: loginUser.id,
+                ...(normalizedCo.length > 0 ? { coCreators: normalizedCo } : {}),
                 frameConfig: {
                   accent: preset.accent,
                   bgLight: preset.bgLight,
@@ -1251,6 +1374,8 @@ export const FrameCreatorModal: React.FC<FrameCreatorModalProps> = ({
                 },
               });
               setName('');
+              setCoCreators([]);
+              setCoSearch('');
               onClose();
             }}
             className="w-full min-h-[46px] rounded-2xl bg-purple-600 hover:bg-purple-700 disabled:opacity-45 text-white text-xs font-black border-0 cursor-pointer"

@@ -832,17 +832,36 @@ export async function handleEconomyAction(
       ...(rawCfg.badgeLabel ? { badgeLabel: sanitizeText(rawCfg.badgeLabel, 24) } : {}),
       ...(rawCfg.pattern ? { pattern: sanitizeText(rawCfg.pattern, 24) } : {}),
     };
+    const rawCoCreators = Array.isArray(body?.coCreators) ? body.coCreators : [];
+    const coCreatorSet = new Set<string>();
+    const coCreators: string[] = [];
+    for (const rawCo of rawCoCreators) {
+      if (typeof rawCo !== 'string') continue;
+      const coId = rawCo.trim();
+      if (!coId || coId === userId || coCreatorSet.has(coId) || !SAFE_USER_ID_RE.test(coId)) continue;
+      coCreatorSet.add(coId);
+      coCreators.push(coId);
+      if (coCreators.length >= 5) break;
+    }
+    if (coCreators.length > 0) {
+      const checks = await Promise.all(coCreators.map((coId) => getDocMeta(deps, token, 'users', coId)));
+      const missingIdx = checks.findIndex((m) => !m.exists);
+      if (missingIdx >= 0) {
+        return { status: 404, body: { error: `共同出品者 @${coCreators[missingIdx]} が見つかりません。` } };
+      }
+    }
     for (let attempt = 0; attempt < MAX_COMMIT_RETRIES; attempt++) {
       const caller = await resolveCallerUser(deps, token, verified.uid, userId);
       if (!('ok' in caller)) return caller;
       const { userMeta } = caller;
       const frameId = generateSecureId('frame');
-      const frameDoc = {
+      const frameDoc: Record<string, any> = {
         id: frameId,
         name,
         icon,
         price,
         creator: userId,
+        ...(coCreators.length > 0 ? { coCreators } : {}),
         frameConfig,
         time: nowMs,
         salesCount: 0,

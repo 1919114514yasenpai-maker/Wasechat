@@ -5,6 +5,7 @@ import { safeStorage } from '../../lib/storage/storage';
 import { sanitizeImageSrc, sanitizeMessageText } from '../../lib/security/quantumCrypto';
 import { callEconomyApi } from '../../lib/social/economyApi';
 import { confirmDialog } from '../../lib/ui/appDialog';
+import { MAX_SHOP_COCREATORS, normalizeShopCoCreators } from '../../lib/social/creatorEconomy';
 
 const appId = 'c_68da442d1d346823_migration_html-842';
 const STORAGE_KEY = "wase_sticker_maker_my_stickers";
@@ -87,9 +88,11 @@ interface WaseStickerMakerProps {
   onOpenSettings?: () => void;
   shopStickerPacks?: any[];
   shopThemes?: any[];
+  dbUsers?: Record<string, any>;
+  allFriends?: any[];
 }
 
-export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser = false, theme, setTheme, showToast, onBackToHome, onOpenSettings, shopStickerPacks = [], shopThemes = [] }: WaseStickerMakerProps) {
+export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser = false, theme, setTheme, showToast, onBackToHome, onOpenSettings, shopStickerPacks = [], shopThemes = [], dbUsers = {}, allFriends = [] }: WaseStickerMakerProps) {
   const [view, setView] = useState<"home" | "studio" | "pack-creator" | "theme-creator" | "admin">("home");
   const [isPending, setIsPending] = useState(false);
   const [submitError, setSubmitError] = useState("");
@@ -107,9 +110,13 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
   const [packTitle, setPackTitle] = useState("");
   const [packPrice, setPackPrice] = useState<number | string>(0);
   const [packCoverIndex, setPackCoverIndex] = useState(0);
+  const [packCoCreators, setPackCoCreators] = useState<string[]>([]);
+  const [packCoSearch, setPackCoSearch] = useState("");
 
   const [themeTitle, setThemeTitle] = useState("");
   const [themePrice, setThemePrice] = useState<number | string>(0);
+  const [themeCoCreators, setThemeCoCreators] = useState<string[]>([]);
+  const [themeCoSearch, setThemeCoSearch] = useState("");
   const [themeConfig, setThemeConfig] = useState({
     primary: "#8b5cf6",
     bgLight: "#f8fafc",
@@ -869,7 +876,8 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
       const coverImg = sanitizeImageSrc(await compressStickerImage(rawCover, 320, 80000)) || rawCover;
       const safePrice = Math.max(0, Math.min(100000, parseInt(String(themePrice), 10) || 0));
 
-      const applicationData = {
+      const normalizedCo = normalizeShopCoCreators(themeCoCreators, loginUser.id);
+      const applicationData: Record<string, any> = {
         id: 'app_theme_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
         u: loginUser.id,
         applicantId: loginUser.id,
@@ -890,9 +898,12 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
         isTheme: true,
         time: Date.now()
       };
+      if (normalizedCo.length > 0) applicationData.coCreators = normalizedCo;
 
       await fb.setDoc(getDocRef('stamp_applications', applicationData.id), applicationData);
       setActiveApplications(prev => [applicationData, ...prev.filter(a => a.id !== applicationData.id)]);
+      setThemeCoCreators([]);
+      setThemeCoSearch("");
       showToast("Wasechat管理者に着せ替え申請を送信しました！審査後にショップに登録されます。");
       setView("home");
     } catch (e: any) {
@@ -946,7 +957,8 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
       const coverImg = compressedUrls[safeCoverIdx] || compressedUrls[0];
       const safePrice = Math.max(0, Math.min(100000, parseInt(String(packPrice), 10) || 0));
 
-      const applicationData = {
+      const normalizedCo = normalizeShopCoCreators(packCoCreators, loginUser.id);
+      const applicationData: Record<string, any> = {
         id: 'app_pack_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
         u: loginUser.id,
         applicantId: loginUser.id,
@@ -959,6 +971,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
         isPack: true,
         time: Date.now()
       };
+      if (normalizedCo.length > 0) applicationData.coCreators = normalizedCo;
 
       const byteSize = new TextEncoder().encode(JSON.stringify(applicationData)).length;
       if (byteSize > 950000) {
@@ -972,6 +985,8 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
 
       await fb.setDoc(getDocRef('stamp_applications', applicationData.id), applicationData);
       setActiveApplications(prev => [applicationData, ...prev.filter(a => a.id !== applicationData.id)]);
+      setPackCoCreators([]);
+      setPackCoSearch("");
       showToast("Wasechat管理者にスタンプパック申請を送信しました！審査後にWasechatショップに一括登録されます。");
       setView("home");
     } catch (e: any) {
@@ -1025,6 +1040,8 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
           time: Date.now()
         };
         if (validCreator) themeDoc.creator = validCreator;
+        const normalizedCo = normalizeShopCoCreators(app.coCreators, validCreator);
+        if (normalizedCo.length > 0) themeDoc.coCreators = normalizedCo;
 
         await fb.setDoc(getDocRef('shop_themes', shopThemeId), themeDoc);
         await fb.upd(getDocRef('stamp_applications', app.id), { status: "approved" });
@@ -1065,6 +1082,8 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
           time: Date.now()
         };
         if (validCreator) stickerDoc.creator = validCreator;
+        const normalizedCo = normalizeShopCoCreators(app.coCreators, validCreator);
+        if (normalizedCo.length > 0) stickerDoc.coCreators = normalizedCo;
 
         await fb.setDoc(getDocRef('shop_stickers', shopStickerPackId), stickerDoc);
         await fb.upd(getDocRef('stamp_applications', app.id), { status: "approved" });
@@ -1740,6 +1759,64 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
                       </div>
                     </div>
                   )}
+                  {Object.keys(dbUsers).length > 0 && (() => {
+                    const q = packCoSearch.trim().toLowerCase();
+                    const friendSet = new Set<string>(Array.isArray(dbUsers?.[loginUser?.id]?.friends) ? dbUsers[loginUser.id].friends : []);
+                    (allFriends || []).forEach((f: any) => {
+                      if (f?.user === loginUser?.id && f?.friend) friendSet.add(f.friend);
+                      if (f?.friend === loginUser?.id && f?.user) friendSet.add(f.user);
+                    });
+                    const candidates = Object.values(dbUsers || {})
+                      .filter((u: any) => u?.id && u.id !== loginUser?.id && !packCoCreators.includes(u.id))
+                      .filter((u: any) => q ? (String(u.id).toLowerCase().includes(q) || String(u.name || '').toLowerCase().includes(q)) : friendSet.has(u.id))
+                      .slice(0, 6);
+                    return (
+                      <div className="p-2.5 rounded-xl bg-indigo-500/5 border border-indigo-500/20 space-y-1.5">
+                        <div className="flex items-center justify-between text-[9px] font-black text-indigo-600 dark:text-indigo-300">
+                          <span>共同出品者（任意・最大{MAX_SHOP_COCREATORS}人）</span>
+                          <span>{packCoCreators.length}/{MAX_SHOP_COCREATORS}</span>
+                        </div>
+                        {packCoCreators.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {packCoCreators.map((cid) => (
+                              <span key={cid} className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 text-[10px] font-bold">
+                                @{cid}
+                                <button type="button" onClick={() => setPackCoCreators((prev) => prev.filter((id) => id !== cid))} className="bg-transparent border-0 p-0 cursor-pointer text-current hover:text-rose-500">×</button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {packCoCreators.length < MAX_SHOP_COCREATORS && (
+                          <>
+                            <input
+                              type="text"
+                              value={packCoSearch}
+                              onChange={(e) => setPackCoSearch(e.target.value)}
+                              placeholder="ユーザーIDや名前で検索..."
+                              className="w-full p-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-[10px] font-bold outline-none focus:ring-1 focus:ring-indigo-500"
+                            />
+                            {candidates.length > 0 && (
+                              <div className="flex flex-wrap gap-1">
+                                {candidates.map((u: any) => (
+                                  <button
+                                    key={u.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setPackCoCreators((prev) => normalizeShopCoCreators([...prev, u.id], loginUser?.id));
+                                      setPackCoSearch('');
+                                    }}
+                                    className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-500 text-[10px] font-bold cursor-pointer"
+                                  >
+                                    + @{u.id}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {(needsAccountSync || submitError) && (
@@ -1929,6 +2006,64 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
                       />
                     </div>
                   </div>
+                  {Object.keys(dbUsers).length > 0 && (() => {
+                    const q = themeCoSearch.trim().toLowerCase();
+                    const friendSet = new Set<string>(Array.isArray(dbUsers?.[loginUser?.id]?.friends) ? dbUsers[loginUser.id].friends : []);
+                    (allFriends || []).forEach((f: any) => {
+                      if (f?.user === loginUser?.id && f?.friend) friendSet.add(f.friend);
+                      if (f?.friend === loginUser?.id && f?.user) friendSet.add(f.user);
+                    });
+                    const candidates = Object.values(dbUsers || {})
+                      .filter((u: any) => u?.id && u.id !== loginUser?.id && !themeCoCreators.includes(u.id))
+                      .filter((u: any) => q ? (String(u.id).toLowerCase().includes(q) || String(u.name || '').toLowerCase().includes(q)) : friendSet.has(u.id))
+                      .slice(0, 6);
+                    return (
+                      <div className="p-2.5 rounded-xl bg-indigo-500/5 border border-indigo-500/20 space-y-1.5">
+                        <div className="flex items-center justify-between text-[9px] font-black text-indigo-600 dark:text-indigo-300">
+                          <span>共同出品者（任意・最大{MAX_SHOP_COCREATORS}人）</span>
+                          <span>{themeCoCreators.length}/{MAX_SHOP_COCREATORS}</span>
+                        </div>
+                        {themeCoCreators.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {themeCoCreators.map((cid) => (
+                              <span key={cid} className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 text-[10px] font-bold">
+                                @{cid}
+                                <button type="button" onClick={() => setThemeCoCreators((prev) => prev.filter((id) => id !== cid))} className="bg-transparent border-0 p-0 cursor-pointer text-current hover:text-rose-500">×</button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {themeCoCreators.length < MAX_SHOP_COCREATORS && (
+                          <>
+                            <input
+                              type="text"
+                              value={themeCoSearch}
+                              onChange={(e) => setThemeCoSearch(e.target.value)}
+                              placeholder="ユーザーIDや名前で検索..."
+                              className="w-full p-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-[10px] font-bold outline-none focus:ring-1 focus:ring-indigo-500"
+                            />
+                            {candidates.length > 0 && (
+                              <div className="flex flex-wrap gap-1">
+                                {candidates.map((u: any) => (
+                                  <button
+                                    key={u.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setThemeCoCreators((prev) => normalizeShopCoCreators([...prev, u.id], loginUser?.id));
+                                      setThemeCoSearch('');
+                                    }}
+                                    className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-500 text-[10px] font-bold cursor-pointer"
+                                  >
+                                    + @{u.id}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {(needsAccountSync || submitError) && (
                     <div className={`p-3 rounded-xl border text-[11px] font-bold space-y-2 ${submitError ? 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-300' : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'}`}>
@@ -2006,6 +2141,11 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
                         </span>
                         <h4 className="font-bold text-sm truncate">{app.title}</h4>
                         <span className="text-[10px] text-slate-400 block">作成申請者: @{app.applicantId || app.u || 'unknown'}</span>
+                        {Array.isArray(app.coCreators) && app.coCreators.length > 0 && (
+                          <span className="text-[10px] text-indigo-500 font-bold block">
+                            共同出品者: {app.coCreators.map((c: string) => `@${c}`).join(', ')}
+                          </span>
+                        )}
                         <span className="text-[10px] text-amber-500 font-extrabold block">想定価格: {(Number(app.price) || 0) === 0 ? "無料" : `🪙 ${app.price} コイン`}</span>
 
                         {app.isPack && !app.isTheme && app.items && (

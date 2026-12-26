@@ -28,6 +28,13 @@ import {
   type ReadReceiptEntry,
 } from '../../lib/chat/readReceiptHelpers';
 import {
+  canUserOpenViewOnce,
+  getViewOnceOpenedUsers,
+  isViewOnceConsumedForUser,
+  isViewOnceMessage,
+} from '../../lib/chat/viewOnceMessage';
+import { useI18n } from '../../lib/i18n/useI18n';
+import {
   DISAPPEARING_TIMER_OPTIONS,
   formatDisappearingRemaining,
   formatDisappearingTtlLabel,
@@ -164,6 +171,9 @@ export interface ChatRoomViewProps {
   activePrivateRoomCallPeerCount?: number;
   onStartPrivateAudioCall?: () => void;
   onStartPrivateVideoCall?: () => void;
+  isViewOncePost?: boolean;
+  setIsViewOncePost?: (v: boolean) => void;
+  onOpenViewOnceMessage?: (msg: any) => Promise<{ text: string; img: string | null } | null>;
 }
 
 export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
@@ -278,9 +288,20 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   activePrivateRoomCallPeerCount = 0,
   onStartPrivateAudioCall,
   onStartPrivateVideoCall,
+  isViewOncePost = false,
+  setIsViewOncePost,
+  onOpenViewOnceMessage,
 }) => {
+  const { t } = useI18n();
   const [readReceiptModalMsg, setReadReceiptModalMsg] = React.useState<any | null>(null);
   const [isMsgTimerMenuOpen, setIsMsgTimerMenuOpen] = React.useState(false);
+  const [activeViewOncePayload, setActiveViewOncePayload] = React.useState<{
+    msgId: string;
+    sender: string;
+    text: string;
+    img: string | null;
+  } | null>(null);
+  const [isOpeningViewOnce, setIsOpeningViewOnce] = React.useState(false);
   const liveReadReceiptMsg = readReceiptModalMsg
     ? visibleRoomMsgs.find((item) => item?.id === readReceiptModalMsg.id) || readReceiptModalMsg
     : null;
@@ -441,7 +462,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
             <Icon name="Pin" size={13} className="text-purple-500 fill-current shrink-0 animate-bounce" />
             <span className="text-purple-550 dark:text-purple-400 text-[10px] mr-1 w-fit font-black shrink-0">📌固定:</span>
             <span className="truncate opacity-90 text-[11px] font-bold">
-              @{pinnedRoomMsg.u}: {pinnedRoomMsg.t || (pinnedRoomMsg.isSticker ? 'スタンプ' : '画像')}
+              @{pinnedRoomMsg.u}: {isViewOnceMessage(pinnedRoomMsg) ? t('talks.viewOncePreview') : (pinnedRoomMsg.t || (pinnedRoomMsg.isSticker ? 'スタンプ' : '画像'))}
             </span>
           </span>
           {canPinMessages && (
@@ -758,7 +779,8 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                             const diffY = touch.clientY - startY;
                             if (diffX > 60 && Math.abs(diffY) < 40) {
                               e.stopPropagation();
-                              const previewText = getDisplayMessageText(m);
+                              const isVo = isViewOnceMessage(m);
+                              const previewText = isVo ? t('talks.viewOncePreview') : getDisplayMessageText(m);
                               const snippet = previewText.length > 30 ? previewText.slice(0, 30) + '...' : previewText;
                               setReplyingToMsg({
                                 id: m.id,
@@ -774,13 +796,77 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                           className={`relative group/bubble cursor-pointer transition-transform duration-150 active:scale-[0.98] min-w-0 select-none ${
                             m.isSticker
                               ? 'bg-transparent shadow-none p-1.5'
+                              : isViewOnceMessage(m)
+                              ? 'bg-transparent shadow-none p-0'
                               : isMe
                               ? 'bg-purple-600 text-white rounded-[18px] rounded-tr-[4px] px-3 py-2 sm:px-3.5 sm:py-2.5 shadow-sm border border-purple-550/10'
                               : `${styles.bgCard} border ${styles.borderMain} text-slate-800 dark:text-slate-200 rounded-[18px] rounded-tl-[4px] px-3 py-2 sm:px-3.5 sm:py-2.5 shadow-sm`
                           } ${normalizedChatSearch ? 'ring-2 ring-amber-400/70' : ''} text-sm max-w-full sm:max-w-sm break-words [overflow-wrap:anywhere]`}
-                          style={!m.isSticker && isMe ? getCustomInlineStyle('primary') : !m.isSticker ? getCustomInlineStyle('card') : {}}
+                          style={!m.isSticker && !isViewOnceMessage(m) && isMe ? getCustomInlineStyle('primary') : !m.isSticker && !isViewOnceMessage(m) ? getCustomInlineStyle('card') : {}}
                         >
-                          {m.isSticker ? (
+                          {isViewOnceMessage(m) ? (() => {
+                            const openedUsers = getViewOnceOpenedUsers(m);
+                            const consumedForMe = isViewOnceConsumedForUser(m, loginUser?.id);
+                            const canOpenNow = canUserOpenViewOnce(m, loginUser?.id);
+                            if (consumedForMe) {
+                              return (
+                                <div className={`px-3.5 py-2.5 rounded-2xl border ${styles.borderMain} ${styles.bgCardInner} flex items-center gap-2 text-xs font-bold opacity-70`}>
+                                  <span className="w-6 h-6 rounded-full border border-dashed border-slate-400 flex items-center justify-center text-[11px] font-black text-slate-400 shrink-0">1</span>
+                                  <span>{t('chat.viewOnceOpened')}</span>
+                                </div>
+                              );
+                            }
+                            if (isMe) {
+                              return (
+                                <div className="px-3.5 py-2.5 rounded-2xl bg-indigo-600/90 text-white border border-indigo-400/40 flex items-center gap-2.5 text-xs font-bold shadow-sm">
+                                  <span className="w-6 h-6 rounded-full border-2 border-white/80 flex items-center justify-center text-[11px] font-black shrink-0">1</span>
+                                  <div className="min-w-0">
+                                    <div className="font-black">{t('chat.viewOnceBadge')}</div>
+                                    <div className="text-[10px] opacity-85">{t('chat.viewOnceSentStatus', { count: openedUsers.length })}</div>
+                                  </div>
+                                </div>
+                              );
+                            }
+                            if (canOpenNow) {
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={isOpeningViewOnce}
+                                  onClick={async (e) => {
+                                    e.stopPropagation();
+                                    if (!onOpenViewOnceMessage || isOpeningViewOnce) return;
+                                    setIsOpeningViewOnce(true);
+                                    try {
+                                      const res = await onOpenViewOnceMessage(m);
+                                      if (res) {
+                                        setActiveViewOncePayload({
+                                          msgId: m.id,
+                                          sender: m.isAnonymous ? '匿名' : m.u,
+                                          text: res.text,
+                                          img: res.img,
+                                        });
+                                      }
+                                    } finally {
+                                      setIsOpeningViewOnce(false);
+                                    }
+                                  }}
+                                  className="px-4 py-3 rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 disabled:opacity-60 text-white border border-white/20 shadow-md flex items-center gap-2.5 text-xs font-black cursor-pointer transition active:scale-95"
+                                >
+                                  <span className="w-7 h-7 rounded-full border-2 border-white flex items-center justify-center text-xs font-black shrink-0 bg-white/15">1</span>
+                                  <span className="text-left">
+                                    <span className="block">{t('chat.viewOnceBadge')}</span>
+                                    <span className="block text-[10px] font-bold opacity-85">{t('chat.viewOnceTapToOpen')}</span>
+                                  </span>
+                                </button>
+                              );
+                            }
+                            return (
+                              <div className={`px-3.5 py-2.5 rounded-2xl border ${styles.borderMain} ${styles.bgCardInner} flex items-center gap-2 text-xs font-bold opacity-70`}>
+                                <span className="w-6 h-6 rounded-full border border-dashed border-slate-400 flex items-center justify-center text-[11px] font-black text-slate-400 shrink-0">1</span>
+                                <span>{t('chat.viewOnceOpened')}</span>
+                              </div>
+                            );
+                          })() : m.isSticker ? (
                             imgSrc ? (
                               <img
                                 src={imgSrc}
@@ -1320,6 +1406,21 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                   </span>
                 </button>
               )}
+            {setIsViewOncePost && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsViewOncePost(!isViewOncePost);
+                  setIsMobileAttachTrayOpen(false);
+                }}
+                className={`flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl border-0 cursor-pointer active:scale-95 transition ${
+                  isViewOncePost ? 'bg-indigo-600 text-white shadow-sm' : 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-300'
+                }`}
+              >
+                <span className="w-[18px] h-[18px] rounded-full border-2 border-current flex items-center justify-center text-[10px] font-black leading-none">1</span>
+                <span className="text-[10px] font-black">{t('chat.viewOnceToggle')}</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -1672,6 +1773,21 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
               }
             }}
           />
+          {setIsViewOncePost && (
+            <button
+              type="button"
+              onClick={() => setIsViewOncePost(!isViewOncePost)}
+              className={`hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-xl transition border-0 cursor-pointer shrink-0 ${
+                isViewOncePost
+                  ? 'bg-indigo-600 text-white shadow-sm ring-2 ring-indigo-400/50'
+                  : 'text-slate-400 hover:text-indigo-500 bg-black/5 dark:bg-white/5'
+              }`}
+              title={t('chat.viewOnceToggle')}
+              aria-label={t('chat.viewOnceToggle')}
+            >
+              <span className="w-5 h-5 rounded-full border-2 border-current flex items-center justify-center text-[10px] font-black leading-none">1</span>
+            </button>
+          )}
           <button
             onClick={() => setIsAnonymousPost(!isAnonymousPost)}
             className={`hidden sm:inline-flex p-2.5 rounded-xl transition ${
@@ -1698,7 +1814,9 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
             isOpen={Boolean(liveReadReceiptMsg)}
             entries={resolveReadEntries(liveReadReceiptMsg)}
             messagePreview={
-              liveReadReceiptMsg.isSticker
+              isViewOnceMessage(liveReadReceiptMsg)
+                ? t('talks.viewOncePreview')
+                : liveReadReceiptMsg.isSticker
                 ? '[スタンプ]'
                 : getDisplayMessageText(liveReadReceiptMsg) ||
                   (getDisplayMessageImage(liveReadReceiptMsg) ? '[画像・メディア]' : '')
@@ -1710,6 +1828,61 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
             onClose={() => setReadReceiptModalMsg(null)}
           />
         </Suspense>
+      )}
+      {activeViewOncePayload && (
+        <div
+          className="fixed inset-0 z-[99995] bg-black/90 backdrop-blur-md flex items-center justify-center p-4 animate-fadeIn"
+          onClick={() => setActiveViewOncePayload(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-slate-950 border border-indigo-500/40 rounded-3xl p-5 shadow-2xl space-y-4 text-white"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-7 h-7 rounded-full border-2 border-indigo-400 flex items-center justify-center text-xs font-black text-indigo-300 shrink-0">1</span>
+                <div className="min-w-0">
+                  <div className="text-sm font-black truncate">{t('chat.viewOnceModalTitle')}</div>
+                  <div className="text-[11px] text-slate-400 truncate">@{activeViewOncePayload.sender}</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveViewOncePayload(null)}
+                className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white border-0 cursor-pointer"
+                aria-label={t('chat.viewOnceClose')}
+              >
+                <Icon name="X" size={16} />
+              </button>
+            </div>
+            <div className="px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/35 text-[11px] font-bold text-amber-200 flex items-center gap-2">
+              <Icon name="AlertTriangle" size={14} className="shrink-0" />
+              <span>{t('chat.viewOnceWarning')}</span>
+            </div>
+            <div className="space-y-3 max-h-[60dvh] overflow-y-auto select-none">
+              {activeViewOncePayload.img && sanitizeImageSrc(activeViewOncePayload.img) && (
+                <img
+                  src={sanitizeImageSrc(activeViewOncePayload.img)!}
+                  alt=""
+                  className="w-full max-h-[45dvh] object-contain rounded-2xl bg-black/40"
+                  referrerPolicy="no-referrer"
+                />
+              )}
+              {activeViewOncePayload.text && (
+                <p className="whitespace-pre-wrap break-words text-sm leading-relaxed bg-white/5 rounded-2xl p-4">
+                  {activeViewOncePayload.text}
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveViewOncePayload(null)}
+              className="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black border-0 cursor-pointer transition"
+            >
+              {t('chat.viewOnceClose')}
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );

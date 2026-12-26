@@ -6,6 +6,7 @@ import { generateSecureId, sanitizeMessageText } from '../lib/security/quantumCr
 import {
   resolveStickerReactionDisplay,
   getMissionCooldownRemainingMs,
+  normalizeShopCoCreators,
   SPOTLIGHT_TIERS,
   type ShopFrameItem,
   type MissionDefinition,
@@ -411,12 +412,14 @@ export function useCreatorEconomy({
     if (!tryBeginEconomyOp()) return;
 
     try {
+      const normalizedCoCreators = normalizeShopCoCreators(frameInput.coCreators, loginUser.id);
       const res = await callEconomyApi('frame/create', {
         userId: loginUser.id,
         name: sanitizeMessageText(frameInput.name).trim().slice(0, 48),
         icon: sanitizeMessageText(frameInput.icon || '🎨').trim().slice(0, 8),
         price: Math.max(0, Math.min(1000, Math.floor(Number(frameInput.price) || 0))),
         frameConfig: frameInput.frameConfig,
+        ...(normalizedCoCreators.length > 0 ? { coCreators: normalizedCoCreators } : {}),
       });
       if (!res?.frame || !res?.unlocked || typeof res.unlocked !== 'object') {
         throw new Error('フレーム出品応答が不正です');

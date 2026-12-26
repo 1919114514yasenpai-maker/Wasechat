@@ -25,6 +25,8 @@ import {
   isBetaChannel,
   isBetaFeatureEnabled,
 } from '../../lib/constants/appVersion';
+import { parseChangelogMarkdown } from '../../lib/constants/changelogParser';
+import changelogMarkdown from '../../../CHANGELOG.md?raw';
 import {
   formatSessionRelativeTime,
   type UserSessionRecord,
@@ -213,6 +215,8 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   const currentAppVersion = getAppVersionLabel();
   const onBetaEntry = isBetaChannel();
   const betaOnlyFeatures = React.useMemo(() => getBetaOnlyFeatures(), []);
+  const changelogSections = React.useMemo(() => parseChangelogMarkdown(changelogMarkdown), []);
+  const [showAllChangelog, setShowAllChangelog] = React.useState(false);
   const hideLastActiveBetaEnabled = isBetaFeatureEnabled('privacy_hide_last_active');
   const sessionMgmtBetaEnabled = isBetaFeatureEnabled('session_management');
   const otherSessionsCount = React.useMemo(
@@ -1127,6 +1131,65 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                   </p>
                 )}
               </div>
+              {changelogSections.length > 0 && (
+                <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/70 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span>{t('settings.releaseNotesTitle')}</span>
+                      <span className="font-mono text-[9px] text-slate-400 dark:text-slate-500">
+                        CHANGELOG.md
+                      </span>
+                    </div>
+                    {changelogSections.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllChangelog((prev) => !prev)}
+                        className="text-[10px] font-bold text-purple-600 dark:text-purple-400 hover:underline bg-transparent border-0 p-0 cursor-pointer shrink-0"
+                      >
+                        {showAllChangelog
+                          ? t('settings.changelogCollapse')
+                          : t('settings.changelogShowAll', { count: changelogSections.length })}
+                      </button>
+                    )}
+                  </div>
+                  <div
+                    className={`space-y-2 ${
+                      showAllChangelog ? 'max-h-48 overflow-y-auto pr-1' : ''
+                    }`}
+                  >
+                    {(showAllChangelog ? changelogSections : changelogSections.slice(0, 1)).map((section) => (
+                      <div key={section.heading} className="space-y-0.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[10px] font-black text-purple-600 dark:text-purple-300">
+                            {section.version}
+                          </span>
+                          {section.date && (
+                            <span className="font-mono text-[9px] text-slate-400 dark:text-slate-500">
+                              {section.date}
+                            </span>
+                          )}
+                        </div>
+                        <ul className="space-y-0.5 pl-3 list-disc text-[10px] font-semibold text-slate-600 dark:text-slate-300 leading-relaxed">
+                          {section.items.map((item, idx) => (
+                            <li key={`${section.heading}-${idx}`}>
+                              {item.lead ? (
+                                <>
+                                  <span className="font-extrabold text-slate-700 dark:text-slate-200">
+                                    {item.lead}:{' '}
+                                  </span>
+                                  {item.text}
+                                </>
+                              ) : (
+                                item.text
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 

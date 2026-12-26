@@ -17,9 +17,52 @@ export interface ShopFrameItem {
   price: number;
   icon: string;
   creator?: string;
+  coCreators?: string[];
   frameConfig: FrameConfig;
   time?: number;
   salesCount?: number;
+}
+
+export const MAX_SHOP_COCREATORS = 5;
+const SAFE_CREATOR_ID_RE = /^[a-zA-Z0-9_\-]{1,48}$/;
+
+export function normalizeShopCoCreators(
+  coCreators: unknown,
+  creatorId?: string | null
+): string[] {
+  if (!Array.isArray(coCreators)) return [];
+  const owner = typeof creatorId === 'string' ? creatorId.trim() : '';
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of coCreators) {
+    if (typeof raw !== 'string') continue;
+    const id = raw.trim();
+    if (!id || id === owner || seen.has(id) || !SAFE_CREATOR_ID_RE.test(id)) continue;
+    seen.add(id);
+    result.push(id);
+    if (result.length >= MAX_SHOP_COCREATORS) break;
+  }
+  return result;
+}
+
+export function getShopItemCreators(
+  item: { creator?: string; coCreators?: unknown } | null | undefined
+): string[] {
+  if (!item) return [];
+  const primary = typeof item.creator === 'string' ? item.creator.trim() : '';
+  const co = normalizeShopCoCreators(item.coCreators, primary);
+  if (primary && SAFE_CREATOR_ID_RE.test(primary)) {
+    return [primary, ...co];
+  }
+  return co;
+}
+
+export function isShopItemCreator(
+  item: { creator?: string; coCreators?: unknown } | null | undefined,
+  userId?: string | null
+): boolean {
+  if (!item || !userId) return false;
+  return getShopItemCreators(item).includes(userId);
 }
 
 export const DEFAULT_CARD_FRAMES: ShopFrameItem[] = [
@@ -420,9 +463,9 @@ export function buildCreatorCatalog(
   shopThemes: any[],
   shopFrames: ShopFrameItem[]
 ): CreatorCatalogSummary {
-  const stickers = shopStickerPacks.filter((s) => s?.creator === creatorId);
-  const themes = shopThemes.filter((t) => t?.creator === creatorId);
-  const frames = shopFrames.filter((f) => f?.creator === creatorId);
+  const stickers = shopStickerPacks.filter((s) => isShopItemCreator(s, creatorId));
+  const themes = shopThemes.filter((t) => isShopItemCreator(t, creatorId));
+  const frames = shopFrames.filter((f) => isShopItemCreator(f, creatorId));
   const totalSales = [...stickers, ...themes, ...frames].reduce(
     (sum, item) => sum + (Number(item?.salesCount) || 0),
     0

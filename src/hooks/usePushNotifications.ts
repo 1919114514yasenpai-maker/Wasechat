@@ -507,7 +507,9 @@ export function usePushNotifications({
     const isConfidential = isDm || isPrivateRoom || isEncryptedPayload;
 
     let displayText = '🔒 新着メッセージが届きました';
-    if (isConfidential) {
+    if (msgDoc.viewOnce === true) {
+      displayText = '🔒 一度きりのメッセージが届きました';
+    } else if (isConfidential) {
       if (msgDoc.isSticker) {
         displayText = '🔒 スタンプが届きました';
       } else if (isDm) {

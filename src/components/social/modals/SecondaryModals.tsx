@@ -19,6 +19,13 @@ import {
   type TimelineVisibility,
 } from '../../../lib/social/timelinePrivacyHelpers';
 import { isUserBlocked, type BlockedUsersMap } from '../../../lib/social/blockHelpers';
+import { isViewOnceMessage } from '../../../lib/chat/viewOnceMessage';
+import {
+  canManageBlogCollaborators,
+  MAX_BLOG_COLLABORATORS,
+  normalizeCollaboratorIds,
+} from '../../../lib/social/collaborativeBlog';
+import { useI18n } from '../../../lib/i18n/useI18n';
 
 interface StoryViewModalProps {
   activeStoryUser: string;
@@ -1014,9 +1021,10 @@ export const LineContextMenuModal: React.FC<LineContextMenuModalProps> = ({
   const [showTimerPicker, setShowTimerPicker] = useState(false);
 
   const isMe = m.u === loginUserId;
+  const isViewOnce = isViewOnceMessage(m);
   const isCurrentlyPinned = !!m.isPinned;
-  const previewText = getDisplayMessageText(m);
-  const previewImg = getDisplayMessageImage(m);
+  const previewText = isViewOnce ? '[一度きりメッセージ]' : getDisplayMessageText(m);
+  const previewImg = isViewOnce ? '' : getDisplayMessageImage(m);
 
   return (
     <div
@@ -1132,18 +1140,20 @@ export const LineContextMenuModal: React.FC<LineContextMenuModalProps> = ({
         </div>
 
         <div className="bg-[#1c1c1e] border border-white/10 rounded-3xl p-3 w-72 shadow-2xl flex flex-col divide-y divide-white/5 overflow-hidden">
-          <button
-            onClick={() => {
-              onCopyText(previewText || previewImg || 'スタンプ');
-              onClose();
-            }}
-            className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-zinc-200 hover:text-white flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
-          >
-            <Icon name="Copy" size={14} className="text-zinc-400" />
-            <span>コピー</span>
-          </button>
+          {!isViewOnce && (
+            <button
+              onClick={() => {
+                onCopyText(previewText || previewImg || 'スタンプ');
+                onClose();
+              }}
+              className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-zinc-200 hover:text-white flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
+            >
+              <Icon name="Copy" size={14} className="text-zinc-400" />
+              <span>コピー</span>
+            </button>
+          )}
 
-          {canPinMessage && (
+          {canPinMessage && !isViewOnce && (
             <button
               onClick={async () => {
                 await onTogglePinMessage(m, !isCurrentlyPinned);
@@ -1156,7 +1166,7 @@ export const LineContextMenuModal: React.FC<LineContextMenuModalProps> = ({
             </button>
           )}
 
-          {isMe && !m.isSticker && !m.pollId && !m.giftId && (
+          {isMe && !isViewOnce && !m.isSticker && !m.pollId && !m.giftId && (
             <button
               onClick={() => {
                 onClose();
@@ -1279,16 +1289,18 @@ export const LineContextMenuModal: React.FC<LineContextMenuModalProps> = ({
             </button>
           )}
 
-          <button
-            onClick={() => {
-              onClose();
-              onSaveOrOpenBookmark(m);
-            }}
-            className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-amber-300 hover:text-amber-200 flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
-          >
-            <Icon name="Bookmark" size={14} className={isBookmarked ? 'text-amber-400 fill-current' : 'text-amber-400'} />
-            <span>{isBookmarked ? 'ブックマーク整理・リスト追加' : 'ブックマーク / リストに保存'}</span>
-          </button>
+          {!isViewOnce && (
+            <button
+              onClick={() => {
+                onClose();
+                onSaveOrOpenBookmark(m);
+              }}
+              className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-amber-300 hover:text-amber-200 flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
+            >
+              <Icon name="Bookmark" size={14} className={isBookmarked ? 'text-amber-400 fill-current' : 'text-amber-400'} />
+              <span>{isBookmarked ? 'ブックマーク整理・リスト追加' : 'ブックマーク / リストに保存'}</span>
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -1310,6 +1322,16 @@ interface EditPostModalProps {
   setEditBlogList: (val: string) => void;
   editBlogContent: string;
   setEditBlogContent: (val: string) => void;
+  dbUsers?: Record<string, any>;
+  allFriends?: any[];
+  loginUser?: any;
+  isAdmin?: boolean;
+  editBlogIsCollaborative?: boolean;
+  setEditBlogIsCollaborative?: (val: boolean) => void;
+  editBlogCollaborators?: string[];
+  setEditBlogCollaborators?: (ids: string[]) => void;
+  remoteBlogConflict?: boolean;
+  onReloadRemoteBlog?: () => void;
   onClose: () => void;
   onSave: () => Promise<void>;
 }
@@ -1329,16 +1351,57 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({
   setEditBlogList,
   editBlogContent,
   setEditBlogContent,
+  dbUsers = {},
+  allFriends = [],
+  loginUser,
+  isAdmin = false,
+  editBlogIsCollaborative = false,
+  setEditBlogIsCollaborative,
+  editBlogCollaborators = [],
+  setEditBlogCollaborators,
+  remoteBlogConflict = false,
+  onReloadRemoteBlog,
   onClose,
   onSave,
-}) => (
+}) => {
+  const { t } = useI18n();
+  const [collabSearch, setCollabSearch] = useState('');
+  const canManageCollab =
+    editingPostTarget.kind === 'blog' &&
+    canManageBlogCollaborators(editingPostTarget.item, loginUser?.id, isAdmin);
+  const blogOwnerId = editingPostTarget.kind === 'blog' ? String(editingPostTarget.item?.u || '') : '';
+  const friendIds = (() => {
+    const myId = loginUser?.id;
+    if (!myId) return [];
+    const set = new Set<string>(Array.isArray(dbUsers?.[myId]?.friends) ? dbUsers[myId].friends : []);
+    (allFriends || []).forEach((f: any) => {
+      if (f?.user === myId && f?.friend) set.add(f.friend);
+      if (f?.friend === myId && f?.user) set.add(f.user);
+    });
+    return Array.from(set).filter((id) => id && id !== blogOwnerId && Boolean(dbUsers?.[id]));
+  })();
+  const collabCandidates = (() => {
+    const q = collabSearch.trim().toLowerCase();
+    const pool = Object.values(dbUsers || {})
+      .filter((u: any) => u?.id && u.id !== blogOwnerId && !editBlogCollaborators.includes(u.id))
+      .map((u: any) => ({ id: String(u.id), name: String(u.name || '') }));
+    if (q) {
+      return pool.filter((u) => u.id.toLowerCase().includes(q) || u.name.toLowerCase().includes(q)).slice(0, 6);
+    }
+    return friendIds
+      .filter((id) => !editBlogCollaborators.includes(id))
+      .slice(0, 6)
+      .map((id) => ({ id, name: String(dbUsers?.[id]?.name || '') }));
+  })();
+
+  return (
   <div
     onClick={() => !isPending && onClose()}
-    className="fixed inset-0 z-[99990] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn"
+    className="fixed inset-0 z-[99990] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn overflow-y-auto"
   >
     <div
       onClick={(e) => e.stopPropagation()}
-      className={`w-full max-w-md rounded-3xl border ${styles.bgCard} ${styles.borderMain} shadow-2xl p-5 space-y-4`}
+      className={`w-full max-w-md rounded-3xl border ${styles.bgCard} ${styles.borderMain} shadow-2xl p-5 space-y-4 my-auto`}
       style={getCustomInlineStyle('card')}
     >
       <div className="flex items-center justify-between gap-2">
@@ -1367,6 +1430,18 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({
 
       {editingPostTarget.kind === 'blog' ? (
         <div className="space-y-3">
+          {remoteBlogConflict && onReloadRemoteBlog && (
+            <div className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 flex items-center justify-between gap-2 text-[11px] font-bold text-amber-700 dark:text-amber-300">
+              <span>他の共同編集者がこの記事を更新しました</span>
+              <button
+                type="button"
+                onClick={onReloadRemoteBlog}
+                className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-black border-0 cursor-pointer shrink-0"
+              >
+                最新を読込
+              </button>
+            </div>
+          )}
           <input
             type="text"
             value={editBlogTitle}
@@ -1388,6 +1463,90 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({
             placeholder="本文を入力..."
             className={`w-full px-3.5 py-2.5 rounded-xl border text-xs font-medium outline-none focus:ring-2 focus:ring-purple-500/40 resize-y ${styles.bgInput}`}
           />
+          <div className="text-right text-[10px] font-bold text-slate-400 tabular-nums">
+            {editBlogContent.length.toLocaleString()} / 30,000
+          </div>
+          {canManageCollab && setEditBlogIsCollaborative && setEditBlogCollaborators ? (
+            <div className={`p-3 rounded-2xl border ${styles.borderMain} ${styles.bgCardInner} space-y-2`}>
+              <label className="flex items-center justify-between gap-2 text-xs font-black cursor-pointer">
+                <span className="flex items-center gap-1.5">
+                  <Icon name="Users" size={14} className="text-purple-500" />
+                  <span>{t('blog.collabToggle')}</span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={editBlogIsCollaborative}
+                  onChange={(e) => setEditBlogIsCollaborative(e.target.checked)}
+                  className="accent-purple-600 w-4 h-4 cursor-pointer"
+                />
+              </label>
+              {editBlogIsCollaborative && (
+                <div className="space-y-2 pt-1">
+                  <p className={`text-[10px] ${styles.textMuted}`}>{t('blog.collabHint', { max: MAX_BLOG_COLLABORATORS })}</p>
+                  {editBlogCollaborators.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {editBlogCollaborators.map((cid) => (
+                        <span
+                          key={cid}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-purple-500/15 text-purple-600 dark:text-purple-300 text-[11px] font-bold"
+                        >
+                          @{cid}
+                          <button
+                            type="button"
+                            onClick={() => setEditBlogCollaborators(editBlogCollaborators.filter((id) => id !== cid))}
+                            className="bg-transparent border-0 p-0 cursor-pointer text-current hover:text-rose-500"
+                            aria-label={t('blog.collabRemove')}
+                          >
+                            <Icon name="X" size={11} />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {editBlogCollaborators.length < MAX_BLOG_COLLABORATORS && (
+                    <>
+                      <input
+                        type="text"
+                        value={collabSearch}
+                        onChange={(e) => setCollabSearch(e.target.value)}
+                        placeholder={t('blog.collabSearchPlaceholder')}
+                        className={`w-full px-3 py-1.5 rounded-xl border text-xs font-bold outline-none ${styles.bgInput} focus:border-purple-500`}
+                      />
+                      {collabCandidates.length > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {collabCandidates.map((cand) => (
+                            <button
+                              key={cand.id}
+                              type="button"
+                              onClick={() => {
+                                setEditBlogCollaborators(
+                                  normalizeCollaboratorIds([...editBlogCollaborators, cand.id], blogOwnerId)
+                                );
+                                setCollabSearch('');
+                              }}
+                              className={`px-2 py-0.5 rounded-lg border ${styles.borderMain} ${styles.bgCard} hover:border-purple-500 text-[11px] font-bold cursor-pointer`}
+                            >
+                              + @{cand.id}
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className={`text-[10px] ${styles.textMuted}`}>{t('blog.collabNoCandidates')}</p>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : editBlogIsCollaborative && editBlogCollaborators.length > 0 ? (
+            <div className={`p-2.5 rounded-xl border ${styles.borderMain} ${styles.bgCardInner} flex items-center flex-wrap gap-1.5 text-[10px]`}>
+              <span className="font-black text-purple-500">{t('blog.collabBadge')}:</span>
+              <span className="font-bold">@{blogOwnerId}</span>
+              {editBlogCollaborators.map((cid) => (
+                <span key={cid} className="font-bold">@{cid}</span>
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : (
         <div className="space-y-3">
@@ -1444,4 +1603,5 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({
       </div>
     </div>
   </div>
-);
+  );
+};

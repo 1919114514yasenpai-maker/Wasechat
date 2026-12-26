@@ -7,9 +7,12 @@ import {
   getCardFrameInlineStyle,
   getMissionCooldownRemainingMs,
   getReactionEntries,
+  getShopItemCreators,
   isFrameUnlocked,
+  isShopItemCreator,
   isSpotlightActive,
   MISSION_COOLDOWN_MS,
+  normalizeShopCoCreators,
   resolveCardFrame,
   resolveStickerReactionDisplay,
   sanitizeFrameBackground,
@@ -70,12 +73,25 @@ describe('creatorEconomy helpers', () => {
 
     const summary = buildCreatorCatalog(
       'alice',
-      [{ id: 's1', creator: 'alice', salesCount: 3 }, { id: 's2', creator: 'bob', salesCount: 99 }],
+      [
+        { id: 's1', creator: 'alice', salesCount: 3 },
+        { id: 's2', creator: 'bob', coCreators: ['alice'], salesCount: 5 },
+        { id: 's3', creator: 'bob', salesCount: 99 },
+      ],
       [{ id: 't1', creator: 'alice', salesCount: 2 }],
-      [{ id: 'f1', name: 'F1', price: 20, icon: '✨', creator: 'alice', salesCount: 4, frameConfig: DEFAULT_CARD_FRAMES[0].frameConfig }]
+      [{ id: 'f1', name: 'F1', price: 20, icon: '✨', creator: 'carol', coCreators: ['alice'], salesCount: 4, frameConfig: DEFAULT_CARD_FRAMES[0].frameConfig }]
     );
-    expect(summary.itemCount).toBe(3);
-    expect(summary.totalSales).toBe(9);
+    expect(summary.itemCount).toBe(4);
+    expect(summary.totalSales).toBe(14);
+  });
+
+  test('normalizes and deduplicates shop co-creators while excluding lead creator', () => {
+    expect(
+      normalizeShopCoCreators(['bob', 'alice', 'bob', 'invalid handle!', 'c', 'd', 'e', 'f', 'g'], 'alice')
+    ).toEqual(['bob', 'c', 'd', 'e', 'f']);
+    expect(getShopItemCreators({ creator: 'alice', coCreators: ['bob', 'alice'] })).toEqual(['alice', 'bob']);
+    expect(isShopItemCreator({ creator: 'alice', coCreators: ['bob'] }, 'bob')).toBe(true);
+    expect(isShopItemCreator({ creator: 'alice', coCreators: ['bob'] }, 'dave')).toBe(false);
   });
 
   test('sanitizes frame colors and gradients against CSS injection and url() tracking', () => {

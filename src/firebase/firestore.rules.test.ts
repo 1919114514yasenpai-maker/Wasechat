@@ -1737,5 +1737,260 @@ describe('Wasechat Security Fortress Rules', () => {
     await assertFails(bobDb.doc(sess2Ref).delete());
     await assertSucceeds(aliceDevice2.doc(sess2Ref).delete());
   });
+
+  it('Payload [40] - Should allow collaborative blog co-authors to edit content only while blocking membership escalation or deletion', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', time: 0 });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', time: 0 });
+      await db.doc(`${rootPath}/users/eve`).set({ id: 'eve', authUid: 'eve_uid', time: 0 });
+    });
+
+    const aliceDb = testEnv.authenticatedContext('alice_uid').firestore();
+    const bobDb = testEnv.authenticatedContext('bob_uid').firestore();
+    const eveDb = testEnv.authenticatedContext('eve_uid').firestore();
+
+    const blogRef = `${rootPath}/blogs/blog_collab_1`;
+    await assertSucceeds(
+      aliceDb.doc(blogRef).set({
+        title: 'Collab Intro',
+        content: 'Initial draft',
+        listName: 'Team',
+        u: 'alice',
+        time: 1000,
+        isCollaborative: true,
+        collaborators: ['bob'],
+        collaboratorUids: ['bob_uid'],
+      })
+    );
+
+    // Co-author Bob can update title, content, listName, editedAt, lastEditedBy
+    await assertSucceeds(
+      bobDb.doc(blogRef).update({
+        title: 'Collab Intro (Updated)',
+        content: 'Updated by Bob',
+        editedAt: 2000,
+        lastEditedBy: 'bob',
+      })
+    );
+
+    // Co-author Bob cannot spoof lastEditedBy as Alice
+    await assertFails(
+      bobDb.doc(blogRef).update({
+        content: 'Spoofed editor',
+        editedAt: 2100,
+        lastEditedBy: 'alice',
+      })
+    );
+
+    // Co-author Bob cannot change collaborators or delete the blog
+    await assertFails(
+      bobDb.doc(blogRef).update({
+        collaborators: ['bob', 'eve'],
+        collaboratorUids: ['bob_uid', 'eve_uid'],
+      })
+    );
+    await assertFails(bobDb.doc(blogRef).delete());
+
+    // Outsider Eve cannot edit content
+    await assertFails(
+      eveDb.doc(blogRef).update({
+        content: 'Unauthorized edit',
+        editedAt: 2200,
+        lastEditedBy: 'eve',
+      })
+    );
+
+    // Owner Alice can remove Bob and disable collaboration
+    await assertSucceeds(
+      aliceDb.doc(blogRef).update({
+        isCollaborative: false,
+        collaborators: [],
+        collaboratorUids: [],
+        editedAt: 2300,
+        lastEditedBy: 'alice',
+      })
+    );
+
+    // Once removed, Bob can no longer edit
+    await assertFails(
+      bobDb.doc(blogRef).update({
+        content: 'Stale edit',
+        editedAt: 2400,
+        lastEditedBy: 'bob',
+      })
+    );
+  });
+
+  it('Payload [41] - Should allow bounded coCreators on collaborative shop applications and items while keeping deletion creator-only', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', time: 0 });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', time: 0 });
+      await db.doc(`${rootPath}/users/Mutsu_0120`).set({ id: 'Mutsu_0120', authUid: 'admin_uid', time: 0 });
+    });
+
+    const aliceDb = testEnv.authenticatedContext('alice_uid').firestore();
+    const bobDb = testEnv.authenticatedContext('bob_uid').firestore();
+    const adminDb = testEnv.authenticatedContext('admin_uid').firestore();
+
+    await assertSucceeds(
+      aliceDb.doc(`${rootPath}/stamp_applications/app_collab_pack_1`).set({
+        id: 'app_collab_pack_1',
+        u: 'alice',
+        applicantId: 'alice',
+        authUid: 'alice_uid',
+        title: 'Co-op Pack',
+        price: 120,
+        imageUrl: 'data:image/png;base64,AAA',
+        items: ['data:image/png;base64,AAA'],
+        isPack: true,
+        coCreators: ['bob'],
+        status: 'pending',
+        time: 1000,
+      })
+    );
+
+    await assertFails(
+      aliceDb.doc(`${rootPath}/stamp_applications/app_collab_pack_bad`).set({
+        id: 'app_collab_pack_bad',
+        u: 'alice',
+        applicantId: 'alice',
+        authUid: 'alice_uid',
+        title: 'Too Many CoCreators',
+        price: 120,
+        imageUrl: 'data:image/png;base64,AAA',
+        items: ['data:image/png;base64,AAA'],
+        isPack: true,
+        coCreators: ['bob', 'c', 'd', 'e', 'f', 'g'],
+        status: 'pending',
+        time: 1000,
+      })
+    );
+
+    await assertSucceeds(
+      adminDb.doc(`${rootPath}/shop_stickers/pack_app_collab_pack_1`).set({
+        id: 'pack_app_collab_pack_1',
+        name: 'Co-op Pack',
+        price: 120,
+        icon: '🎨',
+        creator: 'alice',
+        coCreators: ['bob'],
+        items: ['data:image/png;base64,AAA'],
+        imageUrl: 'data:image/png;base64,AAA',
+        time: 2000,
+      })
+    );
+
+    await assertSucceeds(
+      adminDb.doc(`${rootPath}/shop_frames/frame_collab_1`).set({
+        id: 'frame_collab_1',
+        name: 'Co-op Frame',
+        price: 50,
+        icon: '✨',
+        creator: 'alice',
+        coCreators: ['bob'],
+        frameConfig: {
+          accent: '#7c3aed',
+          bgLight: 'linear-gradient(135deg, #ffffff, #ede9fe)',
+          bgDark: 'linear-gradient(135deg, #0f172a, #1e1b4b)',
+          borderLight: '#c4b5fd',
+          borderDark: '#6d28d9',
+        },
+        time: 2000,
+      })
+    );
+
+    // Co-creator Bob cannot unilaterally delete lead creator Alice's listing
+    await assertFails(bobDb.doc(`${rootPath}/shop_stickers/pack_app_collab_pack_1`).delete());
+    await assertFails(bobDb.doc(`${rootPath}/shop_frames/frame_collab_1`).delete());
+
+    // Lead creator Alice can delete her listing
+    await assertSucceeds(aliceDb.doc(`${rootPath}/shop_stickers/pack_app_collab_pack_1`).delete());
+    await assertSucceeds(aliceDb.doc(`${rootPath}/shop_frames/frame_collab_1`).delete());
+  });
+
+  it('Payload [42] - Should allow view-once DM messages to be permanently consumed by recipient while blocking unauthorized edits or removals', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', time: 0 });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', time: 0 });
+      await db.doc(`${rootPath}/users/eve`).set({ id: 'eve', authUid: 'eve_uid', time: 0 });
+    });
+
+    const aliceDb = testEnv.authenticatedContext('alice_uid').firestore();
+    const bobDb = testEnv.authenticatedContext('bob_uid').firestore();
+    const eveDb = testEnv.authenticatedContext('eve_uid').firestore();
+
+    const dmMsgRef = `${rootPath}/messages/msg_view_once_dm_1`;
+    await assertSucceeds(
+      aliceDb.doc(dmMsgRef).set({
+        id: 'msg_view_once_dm_1',
+        roomId: 'dm_alice_bob',
+        u: 'alice',
+        t: 'top secret once',
+        time: 1000,
+        viewOnce: true,
+        viewOnceOpenedBy: {},
+        participants: ['alice', 'bob'],
+        participantUids: ['alice_uid', 'bob_uid'],
+      })
+    );
+
+    // Sender cannot edit a view-once message
+    await assertFails(
+      aliceDb.doc(dmMsgRef).update({
+        t: 'edited secret',
+        editedAt: 1200,
+      })
+    );
+
+    // Outsider Eve cannot consume Bob's DM view-once message
+    await assertFails(
+      eveDb.doc(dmMsgRef).update({
+        viewOnceOpenedBy: { eve: 1500 },
+        viewOnceConsumed: true,
+        t: '__view_once_consumed__',
+        img: '',
+      })
+    );
+
+    // Recipient Bob can open once and permanently scrub t/img while setting viewOnceConsumed
+    await assertSucceeds(
+      bobDb.doc(dmMsgRef).update({
+        viewOnceOpenedBy: { bob: 2000 },
+        viewOnceConsumed: true,
+        t: '__view_once_consumed__',
+        img: '',
+      })
+    );
+
+    // Multi-user public message allows per-user viewOnceOpenedBy append only (no wiping content or removing keys)
+    const pubMsgRef = `${rootPath}/messages/msg_view_once_pub_1`;
+    await assertSucceeds(
+      aliceDb.doc(pubMsgRef).set({
+        id: 'msg_view_once_pub_1',
+        roomId: 'public',
+        u: 'alice',
+        t: 'secret for group',
+        time: 3000,
+        viewOnce: true,
+        viewOnceOpenedBy: {},
+      })
+    );
+
+    await assertSucceeds(
+      bobDb.doc(pubMsgRef).update({
+        viewOnceOpenedBy: { bob: 3500 },
+      })
+    );
+
+    // Bob cannot delete Alice's viewOnceOpenedBy entry once recorded
+    await assertFails(
+      eveDb.doc(pubMsgRef).update({
+        viewOnceOpenedBy: { eve: 3600 },
+      })
+    );
+  });
 });
 

@@ -6,7 +6,9 @@ import { STICKER_PACKS, DEFAULT_THEMES, DEFAULT_STICKERS } from '../../lib/const
 import {
   DEFAULT_CARD_FRAMES,
   getCardFrameInlineStyle,
+  getShopItemCreators,
   isFrameUnlocked,
+  normalizeShopCoCreators,
   sanitizeFrameColor,
   type ShopFrameItem,
 } from '../../lib/social/creatorEconomy';
@@ -109,16 +111,17 @@ export const ShopView: React.FC<ShopViewProps> = ({
     return Array.from(map.values());
   }, [shopFrames]);
 
-  const filterAndSort = <T extends { name?: string; creator?: string; price?: number; salesCount?: number; time?: number }>(
+  const filterAndSort = <T extends { name?: string; creator?: string; coCreators?: unknown; price?: number; salesCount?: number; time?: number }>(
     list: T[]
   ): T[] => {
     const q = searchQuery.trim().toLowerCase();
     const filtered = q
-      ? list.filter(
-          (item) =>
-            String(item.name || '').toLowerCase().includes(q) ||
-            String(item.creator || '').toLowerCase().includes(q)
-        )
+      ? list.filter((item) => {
+          if (String(item.name || '').toLowerCase().includes(q)) return true;
+          if (String(item.creator || '').toLowerCase().includes(q)) return true;
+          const co = normalizeShopCoCreators(item.coCreators, item.creator);
+          return co.some((id) => id.toLowerCase().includes(q));
+        })
       : [...list];
 
     filtered.sort((a, b) => {
@@ -143,23 +146,53 @@ export const ShopView: React.FC<ShopViewProps> = ({
     return all.sort((a, b) => Number(b.item?.salesCount || 0) - Number(a.item?.salesCount || 0));
   }, [sortedFrames, sortedStickers, sortedThemes]);
 
-  const renderCreatorCredit = (creator?: string) => {
-    if (!creator) return null;
+  const renderCreatorCredit = (creator?: string, coCreators?: unknown) => {
+    const allCreators = getShopItemCreators({ creator, coCreators });
+    if (allCreators.length === 0) return null;
+    const lead = allCreators[0];
+    const coList = allCreators.slice(1);
     if (onOpenCreator) {
       return (
-        <button
-          type="button"
-          onClick={() => onOpenCreator(creator)}
-          className={`text-[11px] font-bold ${styles.textMuted} hover:text-purple-500 transition bg-transparent border-0 p-0 cursor-pointer flex items-center gap-1 truncate mb-2 text-left`}
-        >
-          <span>{t('shop.creatorPrefix', { creator })}</span>
-          <Icon name="ChevronRight" size={12} className="opacity-70 shrink-0" />
-        </button>
+        <div className="flex items-center flex-wrap gap-1 mb-2">
+          <button
+            type="button"
+            onClick={() => onOpenCreator(lead)}
+            className={`text-[11px] font-bold ${styles.textMuted} hover:text-purple-500 transition bg-transparent border-0 p-0 cursor-pointer flex items-center gap-0.5 truncate text-left`}
+          >
+            <span>{t('shop.creatorPrefix', { creator: lead })}</span>
+          </button>
+          {coList.length > 0 && (
+            <>
+              <span className="text-[10px] font-black px-1.5 py-0.5 rounded-md bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 shrink-0">
+                {t('shop.collabBadge')}
+              </span>
+              {coList.slice(0, 2).map((coId) => (
+                <button
+                  key={coId}
+                  type="button"
+                  onClick={() => onOpenCreator(coId)}
+                  className={`text-[10px] font-bold ${styles.textMuted} hover:text-purple-500 transition bg-transparent border-0 p-0 cursor-pointer truncate`}
+                >
+                  @{coId}
+                </button>
+              ))}
+              {coList.length > 2 && (
+                <span className={`text-[10px] font-bold ${styles.textMuted}`}>+{coList.length - 2}</span>
+              )}
+            </>
+          )}
+          <Icon name="ChevronRight" size={11} className="opacity-60 shrink-0 text-slate-400" />
+        </div>
       );
     }
     return (
-      <div className="text-[11px] font-bold text-slate-400 mb-2 truncate">
-        {t('shop.creatorShortPrefix')} {renderUserLabel(creator)}
+      <div className="text-[11px] font-bold text-slate-400 mb-2 truncate flex items-center gap-1">
+        <span>{t('shop.creatorShortPrefix')} {renderUserLabel(lead)}</span>
+        {coList.length > 0 && (
+          <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-500 shrink-0">
+            +{coList.length}
+          </span>
+        )}
       </div>
     );
   };
@@ -225,7 +258,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
             </div>
           </div>
 
-          {renderCreatorCredit(frame.creator)}
+          {renderCreatorCredit(frame.creator, frame.coCreators)}
 
           <div
             className="p-3 rounded-xl border mb-3 space-y-1 transition-all"
@@ -354,7 +387,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
             </div>
           </div>
 
-          {renderCreatorCredit(pack.creator)}
+          {renderCreatorCredit(pack.creator, pack.coCreators)}
 
           <div className="grid grid-cols-6 gap-2 bg-black/5 dark:bg-white/5 p-2 rounded-xl select-none items-center justify-center">
             {(pack.items || []).slice(0, 6).map((x: string, i: number) => {
@@ -474,7 +507,7 @@ export const ShopView: React.FC<ShopViewProps> = ({
             </div>
           </div>
 
-          {renderCreatorCredit(themeItem.creator)}
+          {renderCreatorCredit(themeItem.creator, themeItem.coCreators)}
 
           <div className="flex items-center gap-1.5 mb-2 select-none">
             <div className="w-5 h-5 rounded-full border border-slate-300/60" style={{ backgroundColor: themeItem.themeConfig?.primary || '#7c3aed' }} />

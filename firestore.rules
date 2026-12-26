@@ -481,7 +481,7 @@ service cloud.firestore {
 
         function isValidMessage(data) {
           return data.keys().hasAll(['id', 'u', 't', 'time', 'roomId']) &&
-                 data.keys().hasOnly(['id', 'u', 't', 'time', 'roomId', 'img', 'videoKeyHash', 'isSticker', 'isAnonymous', 'reactions', 'readBy', 'participants', 'participantUids', 'pollId', 'giftId', 'isPinned', 'editedAt', 'expiresAt']) &&
+                 data.keys().hasOnly(['id', 'u', 't', 'time', 'roomId', 'img', 'videoKeyHash', 'isSticker', 'isAnonymous', 'reactions', 'readBy', 'participants', 'participantUids', 'pollId', 'giftId', 'isPinned', 'editedAt', 'expiresAt', 'viewOnce', 'viewOnceOpenedBy', 'viewOnceConsumed']) &&
                  data.id is string && data.id.size() <= 128 && data.id.matches('^msg_[a-zA-Z0-9_\\-]+$') &&
                  data.u is string && data.u.size() >= 1 && data.u.size() <= 48 && data.u.matches('^[a-zA-Z0-9_\\-]+$') &&
                  data.t is string && data.t.size() <= 1000 &&
@@ -499,7 +499,10 @@ service cloud.firestore {
                  (!('pollId' in data) || (data.pollId is string && data.pollId.size() <= 128 && data.pollId.matches('^poll_[a-zA-Z0-9_\\-]+$'))) &&
                  (!('giftId' in data) || (data.giftId is string && data.giftId.size() <= 128 && data.giftId.matches('^gift_[a-zA-Z0-9_\\-]+$'))) &&
                  (!('editedAt' in data) || (data.editedAt is number && data.editedAt >= 0)) &&
-                 (!('expiresAt' in data) || (data.expiresAt is number && data.expiresAt > 0 && data.expiresAt <= data.time + 2592060000));
+                 (!('expiresAt' in data) || (data.expiresAt is number && data.expiresAt > 0 && data.expiresAt <= data.time + 2592060000)) &&
+                 (!('viewOnce' in data) || data.viewOnce is bool) &&
+                 (!('viewOnceConsumed' in data) || data.viewOnceConsumed is bool) &&
+                 (!('viewOnceOpenedBy' in data) || (data.viewOnceOpenedBy is map && data.viewOnceOpenedBy.size() <= 200));
         }
         allow get: if isSignedIn() && isValidId(msgId) && (
           resource == null ||
@@ -554,16 +557,53 @@ service cloud.firestore {
                            request.auth.uid in incoming().participantUids
                          )) &&
                          (!('pollId' in incoming()) || incoming().roomId.matches('^(dm|pri)_.*')) &&
-                         (!('giftId' in incoming()) || incoming().roomId.matches('^(dm|pri)_.*'));
+                         (!('giftId' in incoming()) || incoming().roomId.matches('^(dm|pri)_.*')) &&
+                         (!('viewOnceConsumed' in incoming()) || incoming().viewOnceConsumed == false);
         allow update: if isSignedIn() && !isBannedUid(appId, request.auth.uid) && isValidId(msgId) && isValidMessage(incoming()) && (
           isAdmin(appId) ||
           (ownsCustomId(appId, existing().u) &&
+           (!('viewOnce' in existing()) || existing().viewOnce != true) &&
            incoming().diff(existing()).affectedKeys().hasOnly(['t', 'editedAt', 'expiresAt']) &&
            incoming().id == existing().id &&
            incoming().u == existing().u &&
            incoming().roomId == existing().roomId &&
            incoming().time == existing().time) ||
+          ('viewOnce' in existing() &&
+           existing().viewOnce == true &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['viewOnceOpenedBy']) &&
+           incoming().id == existing().id &&
+           incoming().u == existing().u &&
+           incoming().roomId == existing().roomId &&
+           incoming().time == existing().time &&
+           incoming().viewOnce == existing().viewOnce &&
+           (!('viewOnceOpenedBy' in existing()) || existing().viewOnceOpenedBy == null
+             ? incoming().viewOnceOpenedBy.size() <= 1
+             : (incoming().viewOnceOpenedBy.diff(existing().viewOnceOpenedBy).removedKeys().size() == 0 &&
+                incoming().viewOnceOpenedBy.diff(existing().viewOnceOpenedBy).addedKeys().size() + incoming().viewOnceOpenedBy.diff(existing().viewOnceOpenedBy).changedKeys().size() <= 1)) &&
+           (!existing().roomId.matches('^dm_.*') || ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids)) &&
+           (!existing().roomId.matches('^pri_.*') || isPrivateRoomMember(appId, existing().roomId) || ('participantUids' in existing() && existing().participantUids is list && request.auth.uid in existing().participantUids))) ||
+          ('viewOnce' in existing() &&
+           existing().viewOnce == true &&
+           existing().roomId.matches('^dm_.*') &&
+           'participantUids' in existing() &&
+           existing().participantUids is list &&
+           request.auth.uid in existing().participantUids &&
+           !ownsCustomId(appId, existing().u) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['viewOnceOpenedBy', 'viewOnceConsumed', 't', 'img']) &&
+           incoming().id == existing().id &&
+           incoming().u == existing().u &&
+           incoming().roomId == existing().roomId &&
+           incoming().time == existing().time &&
+           incoming().viewOnce == true &&
+           incoming().viewOnceConsumed == true &&
+           incoming().t == '__view_once_consumed__' &&
+           (!('img' in incoming()) || incoming().img == '') &&
+           (!('viewOnceOpenedBy' in existing()) || existing().viewOnceOpenedBy == null
+             ? incoming().viewOnceOpenedBy.size() <= 1
+             : (incoming().viewOnceOpenedBy.diff(existing().viewOnceOpenedBy).removedKeys().size() == 0 &&
+                incoming().viewOnceOpenedBy.diff(existing().viewOnceOpenedBy).addedKeys().size() + incoming().viewOnceOpenedBy.diff(existing().viewOnceOpenedBy).changedKeys().size() <= 1))) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['isPinned']) &&
+           (!('viewOnce' in existing()) || existing().viewOnce != true) &&
            incoming().id == existing().id &&
            incoming().u == existing().u &&
            incoming().roomId == existing().roomId &&
@@ -1223,6 +1263,7 @@ service cloud.firestore {
           return data.keys().hasAll(['title', 'content', 'u', 'time']) &&
                  data.keys().hasOnly([
                    'title', 'content', 'listName', 'likes', 'comments', 'time', 'u', 'editedAt',
+                   'lastEditedBy', 'isCollaborative', 'collaborators', 'collaboratorUids',
                    'stickerReactions', 'frameId', 'challengeTag', 'cheerTotal', 'lastCheerTxId'
                  ]) &&
                  data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
@@ -1233,6 +1274,10 @@ service cloud.firestore {
                  (!('likes' in data) || (data.likes is map && data.likes.size() <= 2000)) &&
                  (!('comments' in data) || (data.comments is list && data.comments.size() <= 500 && (data.comments.size() == 0 || data.comments[0] is map))) &&
                  (!('editedAt' in data) || (data.editedAt is number && data.editedAt >= 0)) &&
+                 (!('lastEditedBy' in data) || data.lastEditedBy == null || (data.lastEditedBy is string && data.lastEditedBy.size() >= 1 && data.lastEditedBy.size() <= 48 && data.lastEditedBy.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+                 (!('isCollaborative' in data) || data.isCollaborative is bool) &&
+                 (!('collaborators' in data) || (data.collaborators is list && data.collaborators.size() <= 10 && (data.collaborators.size() == 0 || (data.collaborators[0] is string && data.collaborators[0].size() >= 1 && data.collaborators[0].size() <= 48 && data.collaborators[0].matches('^[a-zA-Z0-9_\\-]+$'))))) &&
+                 (!('collaboratorUids' in data) || (data.collaboratorUids is list && data.collaboratorUids.size() <= 20 && (data.collaboratorUids.size() == 0 || (data.collaboratorUids[0] is string && data.collaboratorUids[0].size() >= 1 && data.collaboratorUids[0].size() <= 128)))) &&
                  (!('stickerReactions' in data) || (data.stickerReactions is map && data.stickerReactions.size() <= 30)) &&
                  (!('frameId' in data) || data.frameId == null || (data.frameId is string && data.frameId.size() <= 64)) &&
                  (!('challengeTag' in data) || data.challengeTag == null || (data.challengeTag is string && data.challengeTag.size() <= 48)) &&
@@ -1248,11 +1293,19 @@ service cloud.firestore {
                          incoming().time <= request.time.toMillis() + 300000 &&
                          (!('cheerTotal' in incoming()) || incoming().cheerTotal == 0) &&
                          !('lastCheerTxId' in incoming()) &&
+                         (!('lastEditedBy' in incoming()) || incoming().lastEditedBy == null || ownsCustomId(appId, incoming().lastEditedBy)) &&
+                         (!('collaborators' in incoming()) || incoming().collaborators.size() == 0 || incoming().get('isCollaborative', false) == true) &&
                          ownsCustomId(appId, incoming().u) &&
                          !isBannedUser(appId, incoming().u);
         allow update: if isSignedIn() && !isBannedUid(appId, request.auth.uid) && isValidId(blogId) && isValidBlog(incoming()) && incoming().u == existing().u && incoming().time == existing().time && (
           ownsCustomId(appId, existing().u) ||
           isAdmin(appId) ||
+          (existing().get('isCollaborative', false) == true &&
+           'collaboratorUids' in existing() &&
+           existing().collaboratorUids is list &&
+           request.auth.uid in existing().collaboratorUids &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'listName', 'editedAt', 'lastEditedBy']) &&
+           (!('lastEditedBy' in incoming()) || (incoming().lastEditedBy != null && ownsCustomId(appId, incoming().lastEditedBy)))) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['likes']) &&
            (!('likes' in existing()) || existing().likes == null
              ? incoming().likes.size() <= 1
@@ -1327,7 +1380,7 @@ service cloud.firestore {
           return data.keys().hasAll(['id', 'u', 'applicantId', 'authUid', 'title', 'price', 'imageUrl', 'status', 'time']) &&
                  data.keys().hasOnly([
                    'id', 'u', 'applicantId', 'authUid', 'title', 'price',
-                   'imageUrl', 'themeConfig', 'items', 'status', 'isTheme', 'isPack', 'time'
+                   'imageUrl', 'themeConfig', 'items', 'status', 'isTheme', 'isPack', 'coCreators', 'time'
                  ]) &&
                  data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
                  data.u is string && data.u.size() >= 1 && data.u.size() <= 48 && data.u.matches('^[a-zA-Z0-9_\\-]+$') &&
@@ -1342,6 +1395,7 @@ service cloud.firestore {
                  (!('isPack' in data) || data.isPack is bool) &&
                  (!('themeConfig' in data) || isValidThemeConfig(data.themeConfig)) &&
                  (!('items' in data) || (data.items is list && data.items.size() >= 1 && data.items.size() <= 12 && data.items[0] is string && data.items[0].size() <= 300000)) &&
+                 (!('coCreators' in data) || (data.coCreators is list && data.coCreators.size() <= 5 && (data.coCreators.size() == 0 || (data.coCreators[0] is string && data.coCreators[0].size() >= 1 && data.coCreators[0].size() <= 48 && data.coCreators[0].matches('^[a-zA-Z0-9_\\-]+$'))))) &&
                  (!('isTheme' in data) || data.isTheme == false || 'themeConfig' in data) &&
                  (!('isPack' in data) || data.isPack == false || 'items' in data);
         }
@@ -1360,6 +1414,7 @@ service cloud.firestore {
                  (!('isPack' in data) || data.isPack == null || data.isPack is bool) &&
                  (!('themeConfig' in data) || data.themeConfig == null || data.themeConfig is map) &&
                  (!('items' in data) || data.items == null || (data.items is list && data.items.size() <= 20)) &&
+                 (!('coCreators' in data) || data.coCreators == null || (data.coCreators is list && data.coCreators.size() <= 5)) &&
                  (!('time' in data) || data.time == null || data.time is number);
         }
         allow get: if isSignedIn() && isValidId(id) && (
@@ -1406,13 +1461,14 @@ service cloud.firestore {
 
         function isValidShopTheme(data) {
           return data.keys().hasAll(['id', 'name', 'price', 'themeConfig']) &&
-                 data.keys().hasOnly(['id', 'name', 'price', 'icon', 'creator', 'themeConfig', 'imageUrl', 'time', 'salesCount', 'lastBuyerId']) &&
+                 data.keys().hasOnly(['id', 'name', 'price', 'icon', 'creator', 'coCreators', 'themeConfig', 'imageUrl', 'time', 'salesCount', 'lastBuyerId']) &&
                  data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
                  data.name is string && data.name.size() >= 1 && data.name.size() <= 64 &&
                  data.price is number && data.price >= 0 && data.price <= 100000 &&
                  isValidThemeConfig(data.themeConfig) &&
                  (!('icon' in data) || (data.icon is string && data.icon.size() <= 32)) &&
                  (!('creator' in data) || (data.creator is string && data.creator.size() <= 48 && data.creator.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+                 (!('coCreators' in data) || (data.coCreators is list && data.coCreators.size() <= 5 && (data.coCreators.size() == 0 || (data.coCreators[0] is string && data.coCreators[0].size() >= 1 && data.coCreators[0].size() <= 48 && data.coCreators[0].matches('^[a-zA-Z0-9_\\-]+$'))))) &&
                  (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 600000)) &&
                  (!('time' in data) || (data.time is number && data.time > 0)) &&
                  (!('salesCount' in data) || (data.salesCount is number && data.salesCount >= 0)) &&
@@ -1431,7 +1487,7 @@ service cloud.firestore {
 
         function isValidShopSticker(data) {
           return data.keys().hasAll(['id', 'name', 'price', 'items']) &&
-                 data.keys().hasOnly(['id', 'name', 'price', 'icon', 'creator', 'items', 'imageUrl', 'time', 'salesCount', 'lastBuyerId']) &&
+                 data.keys().hasOnly(['id', 'name', 'price', 'icon', 'creator', 'coCreators', 'items', 'imageUrl', 'time', 'salesCount', 'lastBuyerId']) &&
                  data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
                  data.name is string && data.name.size() >= 1 && data.name.size() <= 64 &&
                  data.price is number && data.price >= 0 && data.price <= 100000 &&
@@ -1439,6 +1495,7 @@ service cloud.firestore {
                  data.items[0] is string && data.items[0].size() <= 600000 &&
                  (!('icon' in data) || (data.icon is string && data.icon.size() <= 32)) &&
                  (!('creator' in data) || (data.creator is string && data.creator.size() <= 48 && data.creator.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+                 (!('coCreators' in data) || (data.coCreators is list && data.coCreators.size() <= 5 && (data.coCreators.size() == 0 || (data.coCreators[0] is string && data.coCreators[0].size() >= 1 && data.coCreators[0].size() <= 48 && data.coCreators[0].matches('^[a-zA-Z0-9_\\-]+$'))))) &&
                  (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 600000)) &&
                  (!('time' in data) || (data.time is number && data.time > 0)) &&
                  (!('salesCount' in data) || (data.salesCount is number && data.salesCount >= 0)) &&
@@ -1481,13 +1538,14 @@ service cloud.firestore {
 
         function isValidShopFrame(data) {
           return data.keys().hasAll(['id', 'name', 'price', 'frameConfig']) &&
-                 data.keys().hasOnly(['id', 'name', 'price', 'icon', 'creator', 'frameConfig', 'time', 'salesCount', 'lastBuyerId']) &&
+                 data.keys().hasOnly(['id', 'name', 'price', 'icon', 'creator', 'coCreators', 'frameConfig', 'time', 'salesCount', 'lastBuyerId']) &&
                  data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
                  data.name is string && data.name.size() >= 1 && data.name.size() <= 64 &&
                  data.price is number && data.price >= 0 && data.price <= 100000 &&
                  isValidFrameConfig(data.frameConfig) &&
                  (!('icon' in data) || (data.icon is string && data.icon.size() <= 32)) &&
                  (!('creator' in data) || (data.creator is string && data.creator.size() <= 48 && data.creator.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+                 (!('coCreators' in data) || (data.coCreators is list && data.coCreators.size() <= 5 && (data.coCreators.size() == 0 || (data.coCreators[0] is string && data.coCreators[0].size() >= 1 && data.coCreators[0].size() <= 48 && data.coCreators[0].matches('^[a-zA-Z0-9_\\-]+$'))))) &&
                  (!('time' in data) || (data.time is number && data.time > 0)) &&
                  (!('salesCount' in data) || (data.salesCount is number && data.salesCount >= 0)) &&
                  (!('lastBuyerId' in data) || (data.lastBuyerId is string && data.lastBuyerId.size() >= 1 && data.lastBuyerId.size() <= 48 && data.lastBuyerId.matches('^[a-zA-Z0-9_\\-]+$')));
