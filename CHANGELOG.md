@@ -1,5 +1,9 @@
 # 更新履歴 (Changelog)
 
+## v1.0.3.31 (Beta) - 2026-12-26
+- **セルフBot新言語「WaseScript」**: `docs/selfbot-language-spec.md` に基づくスクリプト言語（レキサー・パーサー・意味検査・JSトランスパイラ）を `src/lib/bots/lang/` に実装しました。`on command` / `on message`、関数・再帰・クロージャ、`match`、`try/catch`、配列・マップ、文字列補間、日本語識別子、組み込み関数35個に対応し、ステップ上限・再帰深さ上限・プロトタイプ汚染遮断で安全性を担保します。
+- **WaseScript の統合**: Bot管理画面で JavaScript / WaseScript を切り替えられ、既存4テンプレートの移植版、保存時・テスト実行時の行列付きコンパイル診断、実行経路（`useBots`）への接続、`custom_bots` の `language` フィールド許可（Firestoreルール）まで含みます。既存の JavaScript セルフBotはそのまま動作します。
+
 ## v1.0.3.30 (Beta) - 2026-12-26
 - **DM・プライベートルーム向け Bot 機能**: 標準Bot（`/tr` 翻訳・`/calc` 計算・`/dice`/`/choice`/`/coin` 抽選・`/time`/`/count`/`/help`）、カスタムBot（コマンド・キーワードルール・テンプレート変数・ルーム範囲・共有/自分だけ表示）、セルフBot（JavaScript 隔離iframeサンドボックス・テンプレート・ライブテスト実行）を実装しました。
 - **Bot セキュリティ・翻訳プロキシ**: `custom_bots` を所有者本人のみの Firestore ルールで保護・本番反映し、翻訳は認証付きサーバープロキシ（`/api/bot/translate`・固定エンドポイント・レート制限）経由としました。一度きりメッセージ（`viewOnce`）およびBot自身の返信では再発火しません。

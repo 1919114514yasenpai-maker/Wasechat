@@ -6,6 +6,9 @@ export type BotTriggerType = 'command' | 'contains' | 'startsWith' | 'regex';
 
 export type BotRoomScope = 'all_private' | 'dm' | 'pri' | 'selected';
 
+/** Self-bot source language. Missing on legacy records means 'js'. */
+export type SelfBotLanguage = 'js' | 'wasescript';
+
 export interface BotRule {
   id: string;
   triggerType: BotTriggerType;
@@ -28,6 +31,7 @@ export interface BotRecord {
   prefix: string;
   rules: BotRule[];
   code: string;
+  language?: SelfBotLanguage;
   stateJson: string;
   createdAt: number;
   updatedAt: number;

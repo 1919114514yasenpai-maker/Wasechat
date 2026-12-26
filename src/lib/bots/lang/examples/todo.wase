@@ -1,0 +1,33 @@
+// タスク管理Bot（store に配列で保存）
+on command "!todo" {
+  let tasks = store.get("tasks", [])
+  if args == "" {
+    if len(tasks) == 0 {
+      reply("タスクはありません。!todo add <内容> で追加できます")
+    } else {
+      let lines = []
+      for i in 0..len(tasks) {
+        push(lines, "{i + 1}. {tasks[i]}")
+      }
+      reply(join(lines, "\n"))
+    }
+  } else if startsWith(args, "add ") {
+    push(tasks, slice(args, 4))
+    store.set("tasks", tasks)
+    reply("追加しました（全{len(tasks)}件）")
+  } else if startsWith(args, "done ") {
+    let n = num(slice(args, 5))
+    if n == null or n < 1 or n > len(tasks) {
+      reply("番号が不正です")
+    } else {
+      let rest = []
+      for i in 0..len(tasks) {
+        if i != n - 1 { push(rest, tasks[i]) }
+      }
+      store.set("tasks", rest)
+      reply("完了にしました（残り{len(rest)}件）")
+    }
+  } else {
+    reply("使い方: !todo / !todo add <内容> / !todo done <番号>")
+  }
+}

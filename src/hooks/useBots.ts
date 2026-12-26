@@ -23,6 +23,7 @@ import {
   type StandardBotId,
 } from '../lib/bots/botEngine';
 import { executeSelfBotInSandbox } from '../lib/bots/selfBotSandbox';
+import { compileWaseScript, MAX_COMPILED_CODE_LENGTH } from '../lib/bots/lang';
 import { translateWithBotApi } from '../lib/bots/translateApi';
 
 export type SaveBotInput = Omit<BotRecord, 'id' | 'ownerId' | 'ownerUid' | 'createdAt' | 'updatedAt'> & {
@@ -89,6 +90,7 @@ export function useBots({ isDbReady, currentUserUid, loginUserId }: UseBotsParam
                 prefix: typeof d.prefix === 'string' ? d.prefix : '!',
                 rules: Array.isArray(d.rules) ? d.rules : [],
                 code: typeof d.code === 'string' ? d.code : '',
+                language: d.language === 'wasescript' ? 'wasescript' : 'js',
                 stateJson: typeof d.stateJson === 'string' ? d.stateJson : '{}',
                 createdAt: Number(d.createdAt || 0),
                 updatedAt: Number(d.updatedAt || 0),
@@ -176,6 +178,7 @@ export function useBots({ isDbReady, currentUserUid, loginUserId }: UseBotsParam
         prefix,
         rules,
         code,
+        language: input.language === 'wasescript' ? 'wasescript' : 'js',
         stateJson,
         createdAt: existing?.createdAt || now,
         updatedAt: now,
@@ -276,11 +279,28 @@ export function useBots({ isDbReady, currentUserUid, loginUserId }: UseBotsParam
             await dispatchReply(r);
           }
         } else if (bot.kind === 'self' && bot.code.trim()) {
+          let codeToRun = bot.code;
+          let maxCodeLength: number | undefined;
+          if (bot.language === 'wasescript') {
+            const compiled = compileWaseScript(bot.code);
+            if (!compiled.ok) {
+              const d = compiled.diagnostics[0];
+              const text = `コンパイルエラー: ${d.line}行${d.column}列 ${d.message}`;
+              addLocalBotMessage(
+                { botName: bot.name, botIcon: bot.icon || '⚡', text, shareReply: false, source: 'self' },
+                formatBotReplyText(bot.icon || '⚡', bot.name, text)
+              );
+              continue;
+            }
+            codeToRun = String(compiled.output);
+            maxCodeLength = MAX_COMPILED_CODE_LENGTH;
+          }
           const result = await executeSelfBotInSandbox({
-            code: bot.code,
+            code: codeToRun,
             ctx,
             stateJson: bot.stateJson || '{}',
             timeoutMs: 800,
+            maxCodeLength,
           });
           if (result.stateJson !== (bot.stateJson || '{}') && isDbReady) {
             fb.upd(getDocRef('custom_bots', bot.id), {

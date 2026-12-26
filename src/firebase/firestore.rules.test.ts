@@ -2090,6 +2090,23 @@ describe('Wasechat Security Fortress Rules', () => {
       })
     );
 
+    // WaseScript language field is accepted; unknown languages are rejected
+    await assertSucceeds(
+      aliceDb.doc(`${rootPath}/custom_bots/bot_alice_wase`).set({
+        ...validBot,
+        id: 'bot_alice_wase',
+        language: 'wasescript',
+        code: 'on command "!hi" { reply("hi") }',
+      })
+    );
+    await assertFails(
+      aliceDb.doc(`${rootPath}/custom_bots/bot_alice_badlang`).set({
+        ...validBot,
+        id: 'bot_alice_badlang',
+        language: 'python',
+      })
+    );
+
     // Owner Alice can delete her bot
     await assertSucceeds(aliceDb.doc(botRef).delete());
   });

@@ -1,0 +1,22 @@
+// クイズBot（対話フロー: 出題 → 次のメッセージで回答判定）
+let questions = [
+  {q: "日本の首都は？", a: "東京"},
+  {q: "1 + 1 は？", a: "2"},
+  {q: "水の化学式は？", a: "H2O"}
+]
+
+on command "!quiz" {
+  let i = randint(0, len(questions) - 1)
+  store.set("quizAnswer", questions[i].a)
+  reply("クイズ: {questions[i].q}")
+}
+
+on message {
+  let answer = store.get("quizAnswer", null)
+  if answer != null and trim(msg.text) == answer {
+    store.del("quizAnswer")
+    let score = (num(store.get("quizScore", 0)) or 0) + 1
+    store.set("quizScore", score)
+    reply("正解！ 通算 {score} 問正解")
+  }
+}

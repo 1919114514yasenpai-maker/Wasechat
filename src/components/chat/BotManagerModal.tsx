@@ -10,9 +10,15 @@ import {
   type BotRoomScope,
   type BotRule,
   type BotTriggerType,
+  type SelfBotLanguage,
   type StandardBotId,
 } from '../../lib/bots/botEngine';
 import { executeSelfBotInSandbox } from '../../lib/bots/selfBotSandbox';
+import {
+  compileWaseScript,
+  MAX_COMPILED_CODE_LENGTH,
+  WASESCRIPT_TEMPLATES,
+} from '../../lib/bots/lang';
 import type { SaveBotInput } from '../../hooks/useBots';
 import { useI18n } from '../../lib/i18n/useI18n';
 import type { TranslationKey } from '../../lib/i18n/locales/ja';
@@ -69,7 +75,8 @@ export default function BotManagerModal({
   const [shareReply, setShareReply] = useState(true);
   const [prefix, setPrefix] = useState('!');
   const [rules, setRules] = useState<BotRule[]>([makeEmptyRule()]);
-  const [code, setCode] = useState(SELF_BOT_TEMPLATES[0].code);
+  const [code, setCode] = useState(WASESCRIPT_TEMPLATES[0].code);
+  const [language, setLanguage] = useState<SelfBotLanguage>('wasescript');
   const [stateJson, setStateJson] = useState('{}');
   const [formError, setFormError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
@@ -99,7 +106,8 @@ export default function BotManagerModal({
     setShareReply(kind === 'custom');
     setPrefix('!');
     setRules([makeEmptyRule()]);
-    setCode(SELF_BOT_TEMPLATES[0].code);
+    setLanguage('wasescript');
+    setCode(WASESCRIPT_TEMPLATES[0].code);
     setStateJson('{}');
     setFormError('');
     setTestOutput(null);
@@ -115,6 +123,7 @@ export default function BotManagerModal({
     setShareReply(bot.shareReply);
     setPrefix(bot.prefix || '!');
     setRules(bot.rules.length > 0 ? bot.rules.map((r) => ({ ...r })) : [makeEmptyRule()]);
+    setLanguage(bot.language === 'wasescript' ? 'wasescript' : 'js');
     setCode(bot.code || SELF_BOT_TEMPLATES[0].code);
     setStateJson(bot.stateJson || '{}');
     setFormError('');
@@ -140,6 +149,14 @@ export default function BotManagerModal({
       setFormError(t('bot.error.codeTooLong'));
       return;
     }
+    if (kind === 'self' && language === 'wasescript') {
+      const compiled = compileWaseScript(code);
+      if (!compiled.ok) {
+        const d = compiled.diagnostics[0];
+        setFormError(`コンパイルエラー: ${d.line}行${d.column}列 ${d.message}`);
+        return;
+      }
+    }
     setIsSaving(true);
     const res = await onSaveBot({
       id: editingId ?? undefined,
@@ -154,6 +171,7 @@ export default function BotManagerModal({
       prefix,
       rules: kind === 'custom' ? rules : [],
       code: kind === 'self' ? code : '',
+      language: kind === 'self' ? language : 'js',
       stateJson: kind === 'self' ? stateJson : '{}',
     });
     setIsSaving(false);
@@ -168,8 +186,27 @@ export default function BotManagerModal({
   const handleRunTest = async () => {
     setIsTesting(true);
     const roomType = getBotRoomType(roomId) ?? 'dm';
+    let codeToRun = code;
+    let maxCodeLength: number | undefined;
+    if (language === 'wasescript') {
+      const compiled = compileWaseScript(code);
+      if (!compiled.ok) {
+        const d = compiled.diagnostics[0];
+        setTestOutput({
+          ok: false,
+          replies: [],
+          logs: [],
+          error: `コンパイルエラー: ${d.line}行${d.column}列 ${d.message}`,
+          stateJson,
+        });
+        setIsTesting(false);
+        return;
+      }
+      codeToRun = String(compiled.output);
+      maxCodeLength = MAX_COMPILED_CODE_LENGTH;
+    }
     const result = await executeSelfBotInSandbox({
-      code,
+      code: codeToRun,
       ctx: {
         roomId,
         roomType,
@@ -179,6 +216,7 @@ export default function BotManagerModal({
       },
       stateJson,
       timeoutMs: 800,
+      maxCodeLength,
     });
     setTestOutput(result);
     if (result.ok) setStateJson(result.stateJson);
@@ -232,7 +270,7 @@ export default function BotManagerModal({
                 <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 mt-1 truncate">
                   {kind === 'custom'
                     ? `${bot.rules.length} ルール / プレフィックス「${bot.prefix || 'なし'}」`
-                    : `JavaScript サンドボックス / ${bot.code.length} 文字`}
+                    : `${bot.language === 'wasescript' ? 'WaseScript' : 'JavaScript'} サンドボックス / ${bot.code.length} 文字`}
                   {' · '}
                   {bot.shareReply ? t('bot.replyMode.share') : t('bot.replyMode.local')}
                 </p>
@@ -446,8 +484,44 @@ export default function BotManagerModal({
           </div>
 
           <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-[10px] font-black text-slate-500 mr-1">言語:</span>
+            {(
+              [
+                { id: 'wasescript', label: 'WaseScript' },
+                { id: 'js', label: 'JavaScript' },
+              ] as const
+            ).map((lang) => (
+              <button
+                key={lang.id}
+                type="button"
+                onClick={() => {
+                  if (language === lang.id) return;
+                  const isTemplate =
+                    SELF_BOT_TEMPLATES.some((tpl) => tpl.code === code) ||
+                    WASESCRIPT_TEMPLATES.some((tpl) => tpl.code === code);
+                  setLanguage(lang.id);
+                  if (isTemplate || !code.trim()) {
+                    setCode(
+                      lang.id === 'wasescript'
+                        ? WASESCRIPT_TEMPLATES[0].code
+                        : SELF_BOT_TEMPLATES[0].code
+                    );
+                  }
+                }}
+                className={`px-2.5 py-1 rounded-lg text-[10px] font-black border-0 cursor-pointer transition ${
+                  language === lang.id
+                    ? 'bg-purple-600 text-white'
+                    : 'bg-slate-200/80 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                {lang.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-wrap">
             <span className="text-[10px] font-black text-slate-500 mr-1">テンプレート:</span>
-            {SELF_BOT_TEMPLATES.map((tpl) => (
+            {(language === 'wasescript' ? WASESCRIPT_TEMPLATES : SELF_BOT_TEMPLATES).map((tpl) => (
               <button
                 key={tpl.id}
                 type="button"
@@ -458,14 +532,17 @@ export default function BotManagerModal({
                 }}
                 className="px-2 py-1 rounded-lg bg-slate-200/80 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-[10px] font-black text-slate-700 dark:text-slate-200 border-0 cursor-pointer transition"
               >
-                {tpl.icon} {t(tpl.labelKey as TranslationKey)}
+                {tpl.icon}{' '}
+                {'labelKey' in tpl ? t(tpl.labelKey as TranslationKey) : tpl.name}
               </button>
             ))}
           </div>
 
           <div>
             <div className="flex items-center justify-between mb-1">
-              <label className="text-[10px] font-black text-slate-500">JavaScript コード（サンドボックス実行）</label>
+              <label className="text-[10px] font-black text-slate-500">
+                {language === 'wasescript' ? 'WaseScript' : 'JavaScript'} コード（サンドボックス実行）
+              </label>
               <span className="text-[10px] font-bold text-slate-400">
                 {code.length} / {MAX_BOT_CODE_LENGTH}
               </span>

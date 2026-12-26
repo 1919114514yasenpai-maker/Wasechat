@@ -166,8 +166,10 @@ export function executeSelfBotInSandbox(params: {
   ctx: BotMessageContext;
   stateJson: string;
   timeoutMs?: number;
+  /** Code-length cap. Compiled WaseScript output may exceed the source cap. */
+  maxCodeLength?: number;
 }): Promise<SandboxExecutionResult> {
-  const { code, ctx, stateJson, timeoutMs = DEFAULT_TIMEOUT_MS } = params;
+  const { code, ctx, stateJson, timeoutMs = DEFAULT_TIMEOUT_MS, maxCodeLength = MAX_BOT_CODE_LENGTH } = params;
   const safeInitialState = JSON.stringify(parseStoreJson(stateJson));
 
   if (typeof document === 'undefined' || typeof window === 'undefined') {
@@ -189,13 +191,13 @@ export function executeSelfBotInSandbox(params: {
     });
   }
 
-  if (code.length > MAX_BOT_CODE_LENGTH) {
+  if (code.length > maxCodeLength) {
     return Promise.resolve({
       ok: false,
       replies: [],
       logs: [],
       stateJson: safeInitialState,
-      error: `コードが長すぎます（最大 ${MAX_BOT_CODE_LENGTH} 文字）`,
+      error: `コードが長すぎます（最大 ${maxCodeLength} 文字）`,
     });
   }
 
