@@ -8,6 +8,16 @@ import {
   runStandardBotCommand,
   type BotRecord,
 } from './botEngine';
+import {
+  COMPILED_SELFBOT_LANG_MAX_LENGTH,
+  fromWaseChatContext,
+  isSelfBotLangSource,
+  prepareSelfBotSandboxCode,
+  runSelfBotLang,
+  SELFBOT_LANG_HEADER_PREFIX,
+  SELFBOT_LANG_TEMPLATES,
+  withSelfBotLangHeader,
+} from './botScript';
 
 const baseCustomBot = (overrides: Partial<BotRecord> = {}): BotRecord => ({
   id: 'bot_1',
@@ -146,5 +156,37 @@ describe('botEngine', () => {
       fakeTranslate
     );
     expect(count?.text).toBe('文字数: 4（空白除く: 3）');
+  });
+
+  it('compiles and runs selfbot-lang safely for WaseChat self-bots', () => {
+    const wrapped = withSelfBotLangHeader('on command "ping" { reply "pong ${user.name}" }');
+    expect(wrapped.startsWith(SELFBOT_LANG_HEADER_PREFIX)).toBe(true);
+    expect(isSelfBotLangSource(wrapped)).toBe(true);
+    expect(isSelfBotLangSource('ctx.reply("plain js");')).toBe(false);
+
+    const prepLang = prepareSelfBotSandboxCode(wrapped);
+    expect(prepLang.ok).toBe(true);
+    if (prepLang.ok) {
+      expect(prepLang.language).toBe('selfbot-lang');
+      expect(prepLang.maxCodeLength).toBe(COMPILED_SELFBOT_LANG_MAX_LENGTH);
+      expect(prepLang.code).toContain('__cmdName');
+    }
+
+    const prepBad = prepareSelfBotSandboxCode('#!selfbot-lang\non command "hi" {\n  reply "unterminated\n}');
+    expect(prepBad.ok).toBe(false);
+    if ('error' in prepBad) {
+      expect(prepBad.error).toMatch(/^3:\d+/);
+    }
+
+    const prepJs = prepareSelfBotSandboxCode('ctx.reply("hi");');
+    expect(prepJs.ok).toBe(true);
+    if (prepJs.ok) {
+      expect(prepJs.language).toBe('js');
+    }
+
+    const ev = fromWaseChatContext({ roomId: 'dm_a_b', userId: 'alice', text: '!hello' });
+    const runRes = runSelfBotLang(SELFBOT_LANG_TEMPLATES[0].code, ev);
+    expect(runRes.ok).toBe(true);
+    expect(runRes.replies).toEqual(['こんにちは、alice さん！ (wasechat)']);
   });
 });

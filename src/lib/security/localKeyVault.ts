@@ -34,9 +34,21 @@ function b64uToBytes(b64u: string): Uint8Array {
 }
 
 let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
+let openVaultDbInstance: IDBDatabase | null = null;
 let cachedPersistentMasterKeyPromise: Promise<CryptoKey | null> | null = null;
 let persistRequested = false;
 const FALLBACK_JWK_KEY_ID = 'device_jwk_fallback_v1';
+
+export function closeVaultDb(): void {
+  if (openVaultDbInstance) {
+    try {
+      openVaultDbInstance.close();
+    } catch {}
+    openVaultDbInstance = null;
+  }
+  cachedDbPromise = null;
+  cachedPersistentMasterKeyPromise = null;
+}
 
 function requestBrowserStoragePersistence(): void {
   if (persistRequested) return;
@@ -59,7 +71,12 @@ function openVaultDb(): Promise<IDBDatabase | null> {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (!db) cachedDbPromise = null;
+      if (!db) {
+        cachedDbPromise = null;
+        openVaultDbInstance = null;
+      } else {
+        openVaultDbInstance = db;
+      }
       resolve(db);
     };
     const timer = setTimeout(() => finish(null), 4500);
@@ -77,11 +94,13 @@ function openVaultDb(): Promise<IDBDatabase | null> {
       req.onsuccess = () => {
         const db = req.result;
         db.onclose = () => {
+          if (openVaultDbInstance === db) openVaultDbInstance = null;
           cachedDbPromise = null;
           cachedPersistentMasterKeyPromise = null;
         };
         db.onversionchange = () => {
           try { db.close(); } catch {}
+          if (openVaultDbInstance === db) openVaultDbInstance = null;
           cachedDbPromise = null;
           cachedPersistentMasterKeyPromise = null;
         };

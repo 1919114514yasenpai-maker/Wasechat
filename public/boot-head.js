@@ -61,9 +61,11 @@
       navigator.serviceWorker
         .register('/sw.js', { updateViaCache: 'none' })
         .then(function (registration) {
-          try {
-            registration.update();
-          } catch (e) {}
+          setTimeout(function () {
+            try {
+              registration.update();
+            } catch (e) {}
+          }, 4000);
         })
         .catch(function () {});
     });

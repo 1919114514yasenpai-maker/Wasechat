@@ -14,7 +14,8 @@ import Icon from './components/common/Icon';
 import AppDialogHost from './components/common/AppDialogHost';
 import { confirmDialog } from './lib/ui/appDialog';
 import { safeStorage, initIdbCacheRestore } from './lib/storage/storage';
-import { isSlowConnectionInfo } from './lib/network/speedGate';
+import { isSlowConnectionInfo, scheduleIdleTask } from './lib/network/speedGate';
+import { installPageHideIdbCleanup } from './lib/network/channelSwitch';
 import { appId, getColRef, getDocRef, sanitizePublicUserRecord, stripSensitiveUserFields } from './lib/firebase/refs';
 import {
   VAPID_PUBLIC_KEY,
@@ -282,6 +283,7 @@ export default function App() {
 
   useEffect(() => {
     initIdbCacheRestore().catch(() => {});
+    return installPageHideIdbCleanup();
   }, []);
 
   useEffect(() => {
@@ -387,6 +389,19 @@ export default function App() {
 
   const [allMessages, setAllMessages] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_all_messages'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr.filter((m: any) => Boolean(m) && m.viewOnce !== true) : []; } catch(e) { return []; } });
   const [lowDataMode, setLowDataMode] = useState<boolean>(() => detectInitialLowDataMode());
+  useEffect(() => {
+    if (!initialLoadSettled || lowDataMode) return;
+    let cancelled = false;
+    const cancelIdle = scheduleIdleTask(() => {
+      if (!cancelled) {
+        void import('./components/settings/AppSettingsModal').catch(() => {});
+      }
+    }, 3000);
+    return () => {
+      cancelled = true;
+      cancelIdle();
+    };
+  }, [initialLoadSettled, lowDataMode]);
   const [timelineLimitBoost, setTimelineLimitBoost] = useState<number>(0);
   const [revealedImageIds, setRevealedImageIds] = useState<Record<string, boolean>>({});
   const [chatSearchQuery, setChatSearchQuery] = useState<string>('');
@@ -4972,6 +4987,29 @@ export default function App() {
     }
   };
 
+  const isMentionChatRoom =
+    room !== 'public_rooms' &&
+    room !== 'thread_rooms' &&
+    room !== 'private_rooms' &&
+    (room === 'public' ||
+      room === 'public_24h' ||
+      room.startsWith('room_') ||
+      room.startsWith('pri_') ||
+      room.startsWith('dm_') ||
+      Boolean(publicRooms[room]) ||
+      Boolean(threadRooms[room]));
+
+  const activeRoomAuthorsSig = useMemo(() => {
+    if (!isMentionChatRoom) return '';
+    const ids = new Set<string>();
+    for (const m of allMessages) {
+      if (m?.roomId === room && m?.u && !m?.isAnonymous) {
+        ids.add(m.u);
+      }
+    }
+    return Array.from(ids).sort().join(',');
+  }, [isMentionChatRoom, room, allMessages]);
+
   const mentionCandidates = useMemo<MentionCandidate[]>(() => {
     if (!dbUsers || !loginUser?.id) return [];
     const friendSet = new Set<string>(
@@ -4982,20 +5020,10 @@ export default function App() {
       if (f?.friend === loginUser.id && f?.user) friendSet.add(f.user);
     });
 
-    const isInChatRoom =
-      room !== 'public_rooms' &&
-      room !== 'thread_rooms' &&
-      room !== 'private_rooms' &&
-      (room === 'public' ||
-        room === 'public_24h' ||
-        room.startsWith('room_') ||
-        room.startsWith('pri_') ||
-        room.startsWith('dm_') ||
-        Boolean(publicRooms[room]) ||
-        Boolean(threadRooms[room]));
-
-    const roomMemberSet = new Set<string>();
-    if (isInChatRoom) {
+    const roomMemberSet = new Set<string>(
+      activeRoomAuthorsSig ? activeRoomAuthorsSig.split(',').filter(Boolean) : []
+    );
+    if (isMentionChatRoom) {
       if (room.startsWith('dm_')) {
         const peer = resolveDmPeerId(room, loginUser.id);
         if (peer) roomMemberSet.add(peer);
@@ -5005,11 +5033,6 @@ export default function App() {
           priRoom.members.forEach((m: string) => roomMemberSet.add(m));
         }
       }
-      allMessages.forEach((m: any) => {
-        if (m?.roomId === room && m?.u && !m?.isAnonymous) {
-          roomMemberSet.add(m.u);
-        }
-      });
     }
 
     return Object.keys(dbUsers)
@@ -5026,7 +5049,7 @@ export default function App() {
           isRoomMember: roomMemberSet.has(uid),
         };
       });
-  }, [dbUsers, loginUser?.id, allFriends, allMessages, allRoomsList, room, publicRooms, threadRooms]);
+  }, [dbUsers, loginUser?.id, allFriends, activeRoomAuthorsSig, isMentionChatRoom, allRoomsList, room]);
 
   const dispatchInboxNotifications = async (params: {
     recipientIds: string[];

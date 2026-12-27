@@ -22,6 +22,7 @@ import {
   type BotTriggerType,
   type StandardBotId,
 } from '../lib/bots/botEngine';
+import { prepareSelfBotSandboxCode } from '../lib/bots/botScript';
 import { executeSelfBotInSandbox } from '../lib/bots/selfBotSandbox';
 import { translateWithBotApi } from '../lib/bots/translateApi';
 
@@ -276,11 +277,26 @@ export function useBots({ isDbReady, currentUserUid, loginUserId }: UseBotsParam
             await dispatchReply(r);
           }
         } else if (bot.kind === 'self' && bot.code.trim()) {
+          const prepared = prepareSelfBotSandboxCode(bot.code);
+          if (prepared.ok === false) {
+            addLocalBotMessage(
+              {
+                botName: bot.name,
+                botIcon: bot.icon || '⚡',
+                text: `構文エラー: ${prepared.error}`,
+                shareReply: false,
+                source: 'self',
+              },
+              formatBotReplyText(bot.icon || '⚡', bot.name, `構文エラー: ${prepared.error}`)
+            );
+            continue;
+          }
           const result = await executeSelfBotInSandbox({
-            code: bot.code,
+            code: prepared.code,
             ctx,
             stateJson: bot.stateJson || '{}',
             timeoutMs: 800,
+            maxCodeLength: prepared.maxCodeLength,
           });
           if (result.stateJson !== (bot.stateJson || '{}') && isDbReady) {
             fb.upd(getDocRef('custom_bots', bot.id), {

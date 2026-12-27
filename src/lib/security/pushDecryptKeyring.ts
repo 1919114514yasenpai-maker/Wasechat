@@ -6,6 +6,17 @@ export const PUSH_KEYS_STORE = 'room_keys';
 const MAX_KEYS_PER_ROOM = 8;
 
 let cachedPushKeyDbPromise: Promise<IDBDatabase | null> | null = null;
+let openPushKeysDbInstance: IDBDatabase | null = null;
+
+export function closePushKeysDb(): void {
+  if (openPushKeysDbInstance) {
+    try {
+      openPushKeysDbInstance.close();
+    } catch {}
+    openPushKeysDbInstance = null;
+  }
+  cachedPushKeyDbPromise = null;
+}
 
 function openPushKeysDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -16,7 +27,12 @@ function openPushKeysDb(): Promise<IDBDatabase | null> {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (!db) cachedPushKeyDbPromise = null;
+      if (!db) {
+        cachedPushKeyDbPromise = null;
+        openPushKeysDbInstance = null;
+      } else {
+        openPushKeysDbInstance = db;
+      }
       resolve(db);
     };
     const timer = setTimeout(() => finish(null), 3000);
@@ -31,12 +47,14 @@ function openPushKeysDb(): Promise<IDBDatabase | null> {
       req.onsuccess = () => {
         const db = req.result;
         db.onclose = () => {
+          if (openPushKeysDbInstance === db) openPushKeysDbInstance = null;
           cachedPushKeyDbPromise = null;
         };
         db.onversionchange = () => {
           try {
             db.close();
           } catch {}
+          if (openPushKeysDbInstance === db) openPushKeysDbInstance = null;
           cachedPushKeyDbPromise = null;
         };
         finish(db);
@@ -50,24 +68,38 @@ function openPushKeysDb(): Promise<IDBDatabase | null> {
   return cachedPushKeyDbPromise;
 }
 
-export async function savePushRoomCryptoKeys(roomId: string, keys: CryptoKey[]): Promise<boolean> {
-  if (!roomId || (!roomId.startsWith('dm_') && !roomId.startsWith('pri_'))) return false;
-  const usable = keys.filter(Boolean).slice(0, MAX_KEYS_PER_ROOM);
-  if (usable.length === 0) return false;
+export async function savePushRoomCryptoKeysBatch(
+  entries: Array<{ roomId: string; keys: CryptoKey[] }>
+): Promise<number> {
+  const validEntries = entries
+    .map((e) => ({
+      roomId: e.roomId,
+      keys: Array.isArray(e.keys) ? e.keys.filter(Boolean).slice(0, MAX_KEYS_PER_ROOM) : [],
+    }))
+    .filter((e) => e.roomId && (e.roomId.startsWith('dm_') || e.roomId.startsWith('pri_')) && e.keys.length > 0);
+  if (validEntries.length === 0) return 0;
   const db = await openPushKeysDb();
-  if (!db) return false;
+  if (!db) return 0;
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(PUSH_KEYS_STORE, 'readwrite');
       const store = tx.objectStore(PUSH_KEYS_STORE);
-      store.put({ keys: usable, updatedAt: Date.now() }, roomId);
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => resolve(false);
-      tx.onabort = () => resolve(false);
+      const now = Date.now();
+      for (const entry of validEntries) {
+        store.put({ keys: entry.keys, updatedAt: now }, entry.roomId);
+      }
+      tx.oncomplete = () => resolve(validEntries.length);
+      tx.onerror = () => resolve(0);
+      tx.onabort = () => resolve(0);
     } catch {
-      resolve(false);
+      resolve(0);
     }
   });
+}
+
+export async function savePushRoomCryptoKeys(roomId: string, keys: CryptoKey[]): Promise<boolean> {
+  const saved = await savePushRoomCryptoKeysBatch([{ roomId, keys }]);
+  return saved > 0;
 }
 
 export async function clearPushRoomCryptoKeys(): Promise<boolean> {

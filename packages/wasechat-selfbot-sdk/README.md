@@ -1,18 +1,19 @@
-# WaseChat Self-Bot SDK
+# WaseChat Self-Bot SDK & `selfbot-lang`
 
-WaseChat の DM・プライベートルーム向け **セルフBot（Self-Bot）** および独自言語・トランスパイラ開発用の型定義・バリデータ・ローカルテストハーネスです。
+WaseChat のセルフBot開発基盤と、**複数サービス共通で使える汎用Bot専用プログラミング言語 `selfbot-lang`**（ゼロ依存・`eval` 不要インタプリタ + サンドボックス JS コンパイラ + 各サービス向けアダプタ）を提供する SDK です。
 
-詳細な言語仕様・v2 拡張要件はリポジトリの `docs/selfbot-language-spec.md` を参照してください。
+言語仕様の詳細はリポジトリの `docs/selfbot-lang.md` および `docs/selfbot-language-spec.md` を参照してください。
 
 ## 含まれるもの
 
-- **v1 ランタイム契約の型定義・上限値定数** (`SelfBotMsg`, `SelfBotCtx`, `MAX_BOT_CODE_LENGTH` など)
-- **v2 向けコンパイラ / Capability 型定義** (`SelfBotCompiler`, `SelfBotCompileResult`, `SelfBotCapability`)
-- **バリデーションヘルパー** (`isBotEligibleRoom`, `validateSelfBotCode`, `validateSelfBotStateJson`, `parseStoreJson`)
-- **Node.js ローカルテストハーネス** (`createMockSelfBotContext`, `runSelfBotHandler`) — `eval` / `new Function` を使わずに本番と同じ制限値でテストできます
-- **公式 4 テンプレート** (`SELF_BOT_TEMPLATES`: `greeting`, `counter`, `gacha`, `formatter`)
-
-サブパス指定（`./types`, `./harness`, `./templates`）での個別 import にも対応しています。
+- **`selfbot-lang` 言語エンジン (`./lang`)**:
+  - 汎用構文（変数・配列・連想配列・文字列補間・ループ・ユーザー定義関数）＋ Bot 専用構文（`on command` / `on match` / `on exact` / `on regex` / `on event` / `reply` / `whisper` / `card` / `store` / `cooldown` / `roll`）
+  - ゼロ `eval` AST インタプリタ (`runSelfBotLang`) & ステップ上限・ReDoS 検証・プロトタイプ汚染対策
+  - WaseChat 隔離サンドボックス等向け JS コンパイラ (`compileSelfBotLangToJs`, `createSelfBotLangCompiler`)
+- **マルチプラットフォーム・アダプタ (`./adapters`)**:
+  - `fromWaseChatContext` / `fromDiscordMessageLike` / `fromSlackEventLike` / `fromLineWebhookEvent` / `fromGenericWebhook` / `createBotRunner`
+- **v1 / v2 ランタイム契約 & ハーネス (`./types`, `./harness`, `./templates`)**:
+  - `SelfBotMsg`, `SelfBotCtx`, `SelfBotCompiler`, `createMockSelfBotContext`, `runSelfBotHandler`, `SELFBOT_LANG_TEMPLATES`, `SELF_BOT_TEMPLATES`
 
 ## インストール（GitHub Packages / npm）
 
@@ -23,18 +24,65 @@ GitHub Packages からインストールする場合、利用側の `.npmrc` に
 //npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
 ```
 
-その後インストールします。
-
 ```bash
 npm install @<OWNER>/wasechat-selfbot-sdk
 ```
 
-## 使い方
+## 使い方（`selfbot-lang` を他サービスで動かす）
+
+```ts
+import {
+  createBotRunner,
+  fromDiscordMessageLike,
+  fromSlackEventLike,
+  fromLineWebhookEvent,
+  fromWaseChatContext,
+} from '@<OWNER>/wasechat-selfbot-sdk';
+
+const script = `#!selfbot-lang
+on command "roll" (args) {
+  let expr = arg(0, "2d6")
+  let d = roll(expr)
+  reply "🎲 \${user.name} (\${platform}): \${d.total}"
+}`;
+
+const runner = createBotRunner(script);
+
+// Discord
+const discordRes = runner.run(fromDiscordMessageLike({
+  channelId: '123',
+  guildId: '456',
+  content: '!roll 2d6',
+  author: { id: 'u1', username: 'alice' },
+}));
+
+// Slack
+const slackRes = runner.run(fromSlackEventLike({
+  type: 'message',
+  text: '/roll 1d100',
+  user: 'U1',
+  channel: 'C1',
+}));
+
+// LINE Webhook
+const lineRes = runner.run(fromLineWebhookEvent({
+  type: 'message',
+  source: { type: 'group', userId: 'U9', groupId: 'G1' },
+  message: { type: 'text', text: '!roll' },
+}));
+
+// WaseChat
+const waseRes = runner.run(fromWaseChatContext({
+  roomId: 'dm_alice_bob',
+  userId: 'alice',
+  text: '!roll',
+}));
+```
+
+## JS ハンドラ用ローカルテストハーネス
 
 ```ts
 import { runSelfBotHandler, validateSelfBotCode } from '@<OWNER>/wasechat-selfbot-sdk';
-// 個別 import も可能:
-// import type { SelfBotCompiler } from '@<OWNER>/wasechat-selfbot-sdk/types';
 
 const result = runSelfBotHandler(
   (msg, ctx) => {
@@ -44,16 +92,9 @@ const result = runSelfBotHandler(
       ctx.reply(`カウント: ${next}`);
     }
   },
-  {
-    roomId: 'dm_alice_bob',
-    userId: 'alice',
-    text: '!count',
-    stateJson: '{"hits":1}',
-  }
+  { roomId: 'dm_alice_bob', userId: 'alice', text: '!count', stateJson: '{"hits":1}' }
 );
-
 console.log(result.replies);   // ['カウント: 2']
-console.log(result.stateJson); // '{"hits":2}'
 console.log(validateSelfBotCode('ctx.reply("hello");')); // { ok: true }
 ```
 
@@ -61,7 +102,7 @@ console.log(validateSelfBotCode('ctx.reply("hello");')); // { ok: true }
 
 `packages/wasechat-selfbot-sdk` ディレクトリで以下のスクリプトを実行できます。
 
-- `npm run check` — 型チェック (`typecheck`)・クリーンビルド (`build`)・テスト (`test`)・tarball 検証 (`pack:check`) を一括実行
+- `npm run check` — 型チェック (`typecheck`)・クリーンビルド (`build`)・全テスト (`test`)・tarball 検証 (`pack:check`) を一括実行
 - `npm run publish:github:dry-run` / `npm run publish:github` — GitHub Packages 向け公開（要 PAT `write:packages`）
 - `npm run publish:npm:dry-run` / `npm run publish:npm` — npmjs.org 向け公開（`--access public` 付き）
 

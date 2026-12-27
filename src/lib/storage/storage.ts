@@ -23,16 +23,27 @@ const IDB_CACHE_KEYS = [
 
 export async function initIdbCacheRestore(): Promise<void> {
   try {
-    for (const key of IDB_CACHE_KEYS) {
-      if (!localStorage.getItem(key)) {
-        const val = await idbGet(key);
-        if (val) {
-          try {
-            localStorage.setItem(key, val);
-          } catch {}
-        }
+    const missingKeys = IDB_CACHE_KEYS.filter((key) => {
+      try {
+        return !localStorage.getItem(key);
+      } catch {
+        return false;
       }
-    }
+    });
+    if (missingKeys.length === 0) return;
+
+    await Promise.all(
+      missingKeys.map(async (key) => {
+        try {
+          const val = await idbGet(key);
+          if (val) {
+            try {
+              localStorage.setItem(key, val);
+            } catch {}
+          }
+        } catch {}
+      })
+    );
   } catch {}
 }
 

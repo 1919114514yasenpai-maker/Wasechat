@@ -28,6 +28,16 @@
       "import": "./dist/templates.js",
       "default": "./dist/templates.js"
     },
+    "./lang": {
+      "types": "./dist/lang/index.d.ts",
+      "import": "./dist/lang/index.js",
+      "default": "./dist/lang/index.js"
+    },
+    "./adapters": {
+      "types": "./dist/lang/adapters.d.ts",
+      "import": "./dist/lang/adapters.js",
+      "default": "./dist/lang/adapters.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -45,7 +55,7 @@
     "clean": "node -e \"import('node:fs').then((fs)=>fs.rmSync('dist',{recursive:true,force:true}))\"",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "npm run clean && tsc -p tsconfig.json",
-    "test": "node --test tests/sdk.test.mjs",
+    "test": "node --test tests/*.test.mjs",
     "pack:check": "npm pack --dry-run",
     "check": "npm run typecheck && npm run build && npm test && npm run pack:check",
     "prepublishOnly": "npm run typecheck && npm run build && npm test",

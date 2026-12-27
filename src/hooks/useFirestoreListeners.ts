@@ -353,9 +353,13 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
       p.setBootTier2Ready(false);
       return;
     }
-    const timer = setTimeout(() => p.setBootTier2Ready(true), 450);
+    if (p.initialLoadSettled) {
+      p.setBootTier2Ready(true);
+      return;
+    }
+    const timer = setTimeout(() => p.setBootTier2Ready(true), 1150);
     return () => clearTimeout(timer);
-  }, [p.isDbReady, p.currentUser]);
+  }, [p.isDbReady, p.currentUser, p.initialLoadSettled]);
 
   useEffect(() => {
     if (!p.isDbReady || !p.setMaintenanceConfig) return;
@@ -2085,7 +2089,16 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
       () => {}
     );
 
-    if (privateMigrationDoneKeyRef.current !== migrationKey) {
+    const migrationCacheKey = `wase_priv_migrated_v2_${targetId}_${targetUid}`;
+    let alreadyMigratedCached = false;
+    try {
+      const ts = Number(safeStorage.getItem(migrationCacheKey) || 0);
+      if (ts > 0 && Date.now() - ts < 7 * 24 * 60 * 60 * 1000) {
+        alreadyMigratedCached = true;
+      }
+    } catch {}
+
+    if (privateMigrationDoneKeyRef.current !== migrationKey && !alreadyMigratedCached) {
       privateMigrationDoneKeyRef.current = migrationKey;
       (async () => {
         try {
@@ -2112,6 +2125,9 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
           );
 
           if (!hasLegacySecrets && !hasLegacyPrivate && !hasNestedE2ee) {
+            try {
+              safeStorage.setItem(migrationCacheKey, String(Date.now()));
+            } catch {}
             return;
           }
 

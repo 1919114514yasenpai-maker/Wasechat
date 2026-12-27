@@ -1,5 +1,9 @@
 # 更新履歴 (Changelog)
 
+## v1.0.3.32 (Beta) - 2026-12-27
+- **Beta / LTS 切り替え時および起動直後のフリーズ解消（LTS・Beta 共通）**: チャネル切り替え前に Firestore 通信終了・各種 IndexedDB ハンドルクローズ・保留中のストレージ書き込みキャンセルを安全に実行し、`location.replace` でクリーンに遷移するよう改善しました。
+- **キャッシュ・暗号化同期・Service Worker の軽量化**: IndexedDB 書き込みのバッチ統合・重複抑止、設定モーダルのアイドル先読み、Service Worker ナビゲーション待機タイムアウト短縮および更新チェック遅延、起動直後の E2EE 復号ループのメインスレッド分散を実施しました。
+
 ## v1.0.3.31 (Beta) - 2026-12-26
 - **β版チャネル制限の厳格化**: 一度きりDM、共同ブログ、ショップ共同出品（フレーム・スタンプパック・着せ替え）、Sealed Sender DM送信、DM・プライベートルーム向けBot機能をすべて `beta.html` 専用として `BETA_FEATURES` に登録し、LTS（`index.html`）側のUI・送信・実行経路を無効化しました（受信・開封互換のみ維持）。
 - **Self-Bot SDK パッケージ構成と公開フローの最適化（`packages/wasechat-selfbot-sdk`）**: `NodeNext` ESMビルド、不要なソースマップの削減、サブパス `exports`（`./types` / `./harness` / `./templates`）、`sideEffects: false`・`LICENSE` 同梱、`check` / `publish:github` / `publish:npm` スクリプトおよび GitHub Actions 公開ワークフロー（GitHub Packages / npmjs.org 両対応）を整備しました。

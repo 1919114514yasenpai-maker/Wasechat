@@ -32,6 +32,7 @@ import {
   type UserSessionRecord,
 } from '../../lib/security/sessionManager';
 import { confirmDialog } from '../../lib/ui/appDialog';
+import { switchAppChannel, type AppChannelPath } from '../../lib/network/channelSwitch';
 import SafetyFaqSection from './SafetyFaqSection';
 import { LanguageSelector } from '../common/LanguageSelector';
 import { useI18n } from '../../lib/i18n/useI18n';
@@ -217,6 +218,12 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   const betaOnlyFeatures = React.useMemo(() => getBetaOnlyFeatures(), []);
   const changelogSections = React.useMemo(() => parseChangelogMarkdown(changelogMarkdown), []);
   const [showAllChangelog, setShowAllChangelog] = React.useState(false);
+  const [switchingChannel, setSwitchingChannel] = React.useState<AppChannelPath | null>(null);
+  const handleChannelSwitch = React.useCallback((targetPath: AppChannelPath) => {
+    if (switchingChannel) return;
+    setSwitchingChannel(targetPath);
+    void switchAppChannel(targetPath);
+  }, [switchingChannel]);
   const hideLastActiveBetaEnabled = isBetaFeatureEnabled('privacy_hide_last_active');
   const sessionMgmtBetaEnabled = isBetaFeatureEnabled('session_management');
   const otherSessionsCount = React.useMemo(
@@ -1075,34 +1082,42 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                   type="button"
                   onClick={() => {
                     if (onBetaEntry) {
-                      window.location.assign('/');
+                      handleChannelSwitch('/');
                     }
                   }}
-                  disabled={!onBetaEntry}
+                  disabled={!onBetaEntry || switchingChannel !== null}
                   className={`py-2 px-3 rounded-xl border text-xs font-black transition flex flex-col items-center gap-0.5 ${
                     !onBetaEntry
                       ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm cursor-default'
-                      : `${styles.bgInput} ${styles.borderMain} text-slate-600 dark:text-slate-300 hover:border-emerald-400 cursor-pointer`
+                      : switchingChannel !== null
+                        ? `${styles.bgInput} ${styles.borderMain} text-slate-400 opacity-70 cursor-wait`
+                        : `${styles.bgInput} ${styles.borderMain} text-slate-600 dark:text-slate-300 hover:border-emerald-400 cursor-pointer`
                   }`}
                 >
-                  <span className="text-[11px]">{t('settings.ltsStable')}</span>
+                  <span className="text-[11px]">
+                    {switchingChannel === '/' ? '切り替え中...' : t('settings.ltsStable')}
+                  </span>
                   <span className="text-[9px] opacity-80">{APP_VERSION_LTS} (/)</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => {
                     if (!onBetaEntry) {
-                      window.location.assign('/beta.html');
+                      handleChannelSwitch('/beta.html');
                     }
                   }}
-                  disabled={onBetaEntry}
+                  disabled={onBetaEntry || switchingChannel !== null}
                   className={`py-2 px-3 rounded-xl border text-xs font-black transition flex flex-col items-center gap-0.5 ${
                     onBetaEntry
                       ? 'bg-purple-600 text-white border-purple-500 shadow-sm cursor-default'
-                      : `${styles.bgInput} ${styles.borderMain} text-slate-600 dark:text-slate-300 hover:border-purple-400 cursor-pointer`
+                      : switchingChannel !== null
+                        ? `${styles.bgInput} ${styles.borderMain} text-slate-400 opacity-70 cursor-wait`
+                        : `${styles.bgInput} ${styles.borderMain} text-slate-600 dark:text-slate-300 hover:border-purple-400 cursor-pointer`
                   }`}
                 >
-                  <span className="text-[11px]">{t('settings.betaLabel')}</span>
+                  <span className="text-[11px]">
+                    {switchingChannel === '/beta.html' ? '切り替え中...' : t('settings.betaLabel')}
+                  </span>
                   <span className="text-[9px] opacity-80">{APP_VERSION_BETA} (/beta.html)</span>
                 </button>
               </div>

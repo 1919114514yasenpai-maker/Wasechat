@@ -63,6 +63,14 @@ const scheduleKey = (userId: string) => `wase_scheduled_posts_${userId}`;
 const pendingStorageComputes = new Map<string, () => string | null>();
 const pendingStorageTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+export function cancelPendingCoalescedStorageWrites(): void {
+  pendingStorageTimers.forEach((timer) => {
+    clearTimeout(timer);
+  });
+  pendingStorageTimers.clear();
+  pendingStorageComputes.clear();
+}
+
 export function scheduleCoalescedStorageWrite(key: string, computeSerialized: () => string | null, delayMs = 260): void {
   pendingStorageComputes.set(key, computeSerialized);
   if (pendingStorageTimers.has(key)) return;

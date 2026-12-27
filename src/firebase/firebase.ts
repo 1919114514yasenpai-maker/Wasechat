@@ -23,7 +23,7 @@ import {
   linkWithCredential
 } from "firebase/auth";
 import { initializeAppCheck, ReCaptchaEnterpriseProvider, getToken, type AppCheck } from "firebase/app-check";
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, addDoc, getDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, limit, limitToLast, documentId, getDocFromServer, increment, where, getDocs, deleteField, arrayUnion, runTransaction, serverTimestamp, writeBatch } from "firebase/firestore";
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, disableNetwork, terminate, collection, doc, setDoc, addDoc, getDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, limit, limitToLast, documentId, getDocFromServer, increment, where, getDocs, deleteField, arrayUnion, runTransaction, serverTimestamp, writeBatch } from "firebase/firestore";
 import { getDatabase, ref as rtdbRef, set as rtdbSet, update as rtdbUpdate, get as rtdbGet, remove as rtdbRemove, onValue as rtdbOnValue, onChildAdded as rtdbOnChildAdded, onDisconnect as rtdbOnDisconnect, type Database } from "firebase/database";
 
 declare const __FIREBASE_APPLET_CONFIG__: Record<string, string> | undefined;
@@ -127,6 +127,30 @@ export const db = (() => {
     );
   }
 })();
+
+let firestoreTerminationPromise: Promise<void> | null = null;
+
+export async function prepareFirestoreForNavigation(timeoutMs = 350): Promise<void> {
+  if (firestoreTerminationPromise) {
+    return firestoreTerminationPromise;
+  }
+  firestoreTerminationPromise = (async () => {
+    try {
+      await Promise.race([
+        (async () => {
+          try {
+            await disableNetwork(db);
+          } catch {}
+          try {
+            await terminate(db);
+          } catch {}
+        })(),
+        new Promise<void>((resolve) => setTimeout(resolve, Math.max(50, timeoutMs))),
+      ]);
+    } catch {}
+  })();
+  return firestoreTerminationPromise;
+}
 
 export const rtdb: Database | null = (() => {
   try {

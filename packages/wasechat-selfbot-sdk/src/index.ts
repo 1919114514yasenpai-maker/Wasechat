@@ -35,3 +35,6 @@ export {
 } from './harness.js';
 
 export { SELF_BOT_TEMPLATES } from './templates.js';
+
+export * from './lang/index.js';
+

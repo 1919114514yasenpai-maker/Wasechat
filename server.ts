@@ -1,5 +1,4 @@
 import "dotenv/config";
-import { onRequest } from "firebase-functions/v2/https";
 import compression from "compression";
 import express from "express";
 import fs from "fs";
@@ -1812,6 +1811,8 @@ app.use((err: any, req: any, res: any, _next: any) => {
 
 const isFirebaseFunction = !!process.env.FIREBASE_CONFIG || !!process.env.FUNCTIONS_EMULATOR;
 
+export let api: unknown = undefined;
+
 if (!isFirebaseFunction) {
   process.on("unhandledRejection", (reason: any) => {
     console.warn("[SERVER] Unhandled rejection:", reason?.message || reason);
@@ -1927,7 +1928,14 @@ if (!isFirebaseFunction) {
     console.error("[SERVER] Failed to start:", err);
     process.exit(1);
   });
+} else {
+  try {
+    const mod = typeof require === "function" ? require("firebase-functions/v2/https") : null;
+    if (mod?.onRequest) {
+      api = mod.onRequest({ cors: false }, app);
+    }
+  } catch (err) {
+    console.warn("[SERVER] Failed to initialize Firebase Function handler:", (err as Error)?.message);
+  }
 }
-
-export const api = onRequest({ cors: false }, app);
 

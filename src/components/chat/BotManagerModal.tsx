@@ -12,6 +12,13 @@ import {
   type BotTriggerType,
   type StandardBotId,
 } from '../../lib/bots/botEngine';
+import {
+  isSelfBotLangSource,
+  prepareSelfBotSandboxCode,
+  SELFBOT_LANG_TEMPLATES,
+  stripSelfBotLangHeader,
+  withSelfBotLangHeader,
+} from '../../lib/bots/botScript';
 import { executeSelfBotInSandbox } from '../../lib/bots/selfBotSandbox';
 import type { SaveBotInput } from '../../hooks/useBots';
 import { useI18n } from '../../lib/i18n/useI18n';
@@ -69,7 +76,8 @@ export default function BotManagerModal({
   const [shareReply, setShareReply] = useState(true);
   const [prefix, setPrefix] = useState('!');
   const [rules, setRules] = useState<BotRule[]>([makeEmptyRule()]);
-  const [code, setCode] = useState(SELF_BOT_TEMPLATES[0].code);
+  const [selfLang, setSelfLang] = useState<'selfbot-lang' | 'js'>('selfbot-lang');
+  const [code, setCode] = useState(SELFBOT_LANG_TEMPLATES[0].code);
   const [stateJson, setStateJson] = useState('{}');
   const [formError, setFormError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
@@ -99,7 +107,8 @@ export default function BotManagerModal({
     setShareReply(kind === 'custom');
     setPrefix('!');
     setRules([makeEmptyRule()]);
-    setCode(SELF_BOT_TEMPLATES[0].code);
+    setSelfLang('selfbot-lang');
+    setCode(SELFBOT_LANG_TEMPLATES[0].code);
     setStateJson('{}');
     setFormError('');
     setTestOutput(null);
@@ -107,6 +116,8 @@ export default function BotManagerModal({
   };
 
   const openEditForm = (bot: BotRecord) => {
+    const detectedLang: 'selfbot-lang' | 'js' =
+      bot.kind === 'self' && isSelfBotLangSource(bot.code) ? 'selfbot-lang' : 'js';
     setEditingId(bot.id);
     setName(bot.name);
     setIcon(bot.icon || '🤖');
@@ -115,12 +126,32 @@ export default function BotManagerModal({
     setShareReply(bot.shareReply);
     setPrefix(bot.prefix || '!');
     setRules(bot.rules.length > 0 ? bot.rules.map((r) => ({ ...r })) : [makeEmptyRule()]);
-    setCode(bot.code || SELF_BOT_TEMPLATES[0].code);
+    setSelfLang(bot.kind === 'self' ? detectedLang : 'selfbot-lang');
+    setCode(bot.code || (detectedLang === 'selfbot-lang' ? SELFBOT_LANG_TEMPLATES[0].code : SELF_BOT_TEMPLATES[0].code));
     setStateJson(bot.stateJson || '{}');
     setFormError('');
     setTestOutput(null);
     setTab(bot.kind === 'self' ? 'self' : 'custom');
     setIsFormOpen(true);
+  };
+
+  const handleSwitchSelfLang = (nextLang: 'selfbot-lang' | 'js') => {
+    if (nextLang === selfLang) return;
+    setSelfLang(nextLang);
+    setFormError('');
+    setTestOutput(null);
+    const trimmed = code.trim();
+    if (!trimmed) {
+      setCode(nextLang === 'selfbot-lang' ? SELFBOT_LANG_TEMPLATES[0].code : SELF_BOT_TEMPLATES[0].code);
+      return;
+    }
+    const isJsTemplate = SELF_BOT_TEMPLATES.some((tpl) => tpl.code.trim() === trimmed);
+    const isLangTemplate = SELFBOT_LANG_TEMPLATES.some((tpl) => tpl.code.trim() === trimmed);
+    if (nextLang === 'selfbot-lang') {
+      setCode(isJsTemplate ? SELFBOT_LANG_TEMPLATES[0].code : withSelfBotLangHeader(code));
+    } else {
+      setCode(isLangTemplate ? SELF_BOT_TEMPLATES[0].code : stripSelfBotLangHeader(code));
+    }
   };
 
   const handleSave = async (kind: 'custom' | 'self') => {
@@ -136,9 +167,22 @@ export default function BotManagerModal({
         return;
       }
     }
-    if (kind === 'self' && code.length > MAX_BOT_CODE_LENGTH) {
+    const normalizedSelfCode =
+      kind === 'self'
+        ? selfLang === 'selfbot-lang'
+          ? withSelfBotLangHeader(code)
+          : stripSelfBotLangHeader(code)
+        : '';
+    if (kind === 'self' && normalizedSelfCode.length > MAX_BOT_CODE_LENGTH) {
       setFormError(t('bot.error.codeTooLong'));
       return;
+    }
+    if (kind === 'self' && selfLang === 'selfbot-lang') {
+      const compiled = prepareSelfBotSandboxCode(normalizedSelfCode);
+      if (compiled.ok === false) {
+        setFormError(compiled.error);
+        return;
+      }
     }
     setIsSaving(true);
     const res = await onSaveBot({
@@ -153,7 +197,7 @@ export default function BotManagerModal({
       shareReply,
       prefix,
       rules: kind === 'custom' ? rules : [],
-      code: kind === 'self' ? code : '',
+      code: kind === 'self' ? normalizedSelfCode : '',
       stateJson: kind === 'self' ? stateJson : '{}',
     });
     setIsSaving(false);
@@ -167,9 +211,23 @@ export default function BotManagerModal({
 
   const handleRunTest = async () => {
     setIsTesting(true);
+    const sourceToRun =
+      selfLang === 'selfbot-lang' ? withSelfBotLangHeader(code) : stripSelfBotLangHeader(code);
+    const prepared = prepareSelfBotSandboxCode(sourceToRun);
+    if (prepared.ok === false) {
+      setTestOutput({
+        ok: false,
+        replies: [],
+        logs: [],
+        error: prepared.error,
+        stateJson,
+      });
+      setIsTesting(false);
+      return;
+    }
     const roomType = getBotRoomType(roomId) ?? 'dm';
     const result = await executeSelfBotInSandbox({
-      code,
+      code: prepared.code,
       ctx: {
         roomId,
         roomType,
@@ -179,6 +237,7 @@ export default function BotManagerModal({
       },
       stateJson,
       timeoutMs: 800,
+      maxCodeLength: prepared.maxCodeLength,
     });
     setTestOutput(result);
     if (result.ok) setStateJson(result.stateJson);
@@ -232,7 +291,7 @@ export default function BotManagerModal({
                 <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 mt-1 truncate">
                   {kind === 'custom'
                     ? `${bot.rules.length} ルール / プレフィックス「${bot.prefix || 'なし'}」`
-                    : `JavaScript サンドボックス / ${bot.code.length} 文字`}
+                    : `${isSelfBotLangSource(bot.code) ? 'selfbot-lang' : 'JavaScript'} / ${bot.code.length} 文字`}
                   {' · '}
                   {bot.shareReply ? t('bot.replyMode.share') : t('bot.replyMode.local')}
                 </p>
@@ -445,27 +504,82 @@ export default function BotManagerModal({
             {t('bot.self.sandboxNote')}
           </div>
 
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-[10px] font-black text-slate-500">{t('bot.self.langLabel')}</span>
+            <div className="inline-flex rounded-xl bg-slate-200/80 dark:bg-slate-800 p-0.5">
+              <button
+                type="button"
+                onClick={() => handleSwitchSelfLang('selfbot-lang')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-black border-0 cursor-pointer transition ${
+                  selfLang === 'selfbot-lang'
+                    ? 'bg-purple-600 text-white shadow-sm'
+                    : 'bg-transparent text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {t('bot.self.langSelfBotLang')}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchSelfLang('js')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-black border-0 cursor-pointer transition ${
+                  selfLang === 'js'
+                    ? 'bg-purple-600 text-white shadow-sm'
+                    : 'bg-transparent text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {t('bot.self.langJs')}
+              </button>
+            </div>
+          </div>
+
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className="text-[10px] font-black text-slate-500 mr-1">テンプレート:</span>
-            {SELF_BOT_TEMPLATES.map((tpl) => (
-              <button
-                key={tpl.id}
-                type="button"
-                onClick={() => {
-                  setCode(tpl.code);
-                  if (!name.trim()) setName(tpl.name);
-                  setIcon(tpl.icon);
-                }}
-                className="px-2 py-1 rounded-lg bg-slate-200/80 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-[10px] font-black text-slate-700 dark:text-slate-200 border-0 cursor-pointer transition"
-              >
-                {tpl.icon} {t(tpl.labelKey as TranslationKey)}
-              </button>
-            ))}
+            {selfLang === 'selfbot-lang'
+              ? SELFBOT_LANG_TEMPLATES.map((tpl) => {
+                  const labelKey =
+                    tpl.id === 'greeting'
+                      ? 'bot.template.greeting'
+                      : tpl.id === 'counter'
+                      ? 'bot.template.counter'
+                      : tpl.id === 'rpg_dice'
+                      ? 'bot.template.gacha'
+                      : 'bot.template.formatter';
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => {
+                        setCode(tpl.code);
+                        if (!name.trim()) setName(tpl.name);
+                        setIcon(tpl.icon);
+                      }}
+                      className="px-2 py-1 rounded-lg bg-slate-200/80 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-[10px] font-black text-slate-700 dark:text-slate-200 border-0 cursor-pointer transition"
+                    >
+                      {tpl.icon} {t(labelKey as TranslationKey)}
+                    </button>
+                  );
+                })
+              : SELF_BOT_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => {
+                      setCode(tpl.code);
+                      if (!name.trim()) setName(tpl.name);
+                      setIcon(tpl.icon);
+                    }}
+                    className="px-2 py-1 rounded-lg bg-slate-200/80 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-[10px] font-black text-slate-700 dark:text-slate-200 border-0 cursor-pointer transition"
+                  >
+                    {tpl.icon} {t(tpl.labelKey as TranslationKey)}
+                  </button>
+                ))}
           </div>
 
           <div>
             <div className="flex items-center justify-between mb-1">
-              <label className="text-[10px] font-black text-slate-500">JavaScript コード（サンドボックス実行）</label>
+              <label className="text-[10px] font-black text-slate-500">
+                {selfLang === 'selfbot-lang' ? t('bot.self.codeLabelSelfBotLang') : t('bot.self.codeLabelJs')}
+              </label>
               <span className="text-[10px] font-bold text-slate-400">
                 {code.length} / {MAX_BOT_CODE_LENGTH}
               </span>
