@@ -106,12 +106,17 @@ console.log(validateSelfBotCode('ctx.reply("hello");')); // { ok: true }
 - `npm run publish:github:dry-run` / `npm run publish:github` — GitHub Packages 向け公開（要 PAT `write:packages`）
 - `npm run publish:npm:dry-run` / `npm run publish:npm` — npmjs.org 向け公開（`--access public` 付き）
 
-### GitHub Actions で自動公開する（推奨）
+### GitHub Actions で自動公開・自動 push する（推奨）
 
-`.github/workflows/publish-selfbot-sdk.yml` が用意されています。
+`.github/workflows/publish-selfbot-sdk.yml` が `packages/wasechat-selfbot-sdk/` の変更を検知して自動でビルド・テスト・公開まで行います。
 
-1. **GitHub Packages**: `selfbot-sdk-v0.1.0` のように `selfbot-sdk-v*` タグを push するか、Actions タブから手動実行（デフォルトで `GITHUB_TOKEN` を使って自動公開されます。パッケージスコープも `@<repo-owner>/wasechat-selfbot-sdk` に自動調整されます）。
-2. **npmjs.org**: リポジトリ Settings → Secrets に `NPM_TOKEN` を登録したうえで、Actions の手動実行時に `registry: npm`（必要なら `package_name` も指定）を選んで実行します。
+1. **GitHub Packages（設定不要・完全自動）**:
+   - `main` または `master` ブランチに `packages/wasechat-selfbot-sdk/` の変更を push すると自動起動し、テスト通過後に `GITHUB_TOKEN` を使って `@<repo-owner>/wasechat-selfbot-sdk` として自動公開します。
+   - 公開済みバージョンと重複する場合は自動でパッチ番号（例: `0.1.0` → `0.1.1`）を繰り上げるため、毎回の `package.json` 手動更新は不要です（`selfbot-sdk-v*` タグの push や Actions 手動実行にも対応）。
+2. **npmjs.org（任意）**:
+   - リポジトリ Secrets に `NPM_TOKEN` を登録し、手動実行で `registry: npm` / `both` を選ぶか、Variables に `SELFBOT_SDK_PUBLISH_NPM=true`（必要なら `SELFBOT_SDK_NPM_PACKAGE_NAME`）を設定すると自動公開されます。
+3. **別 GitHub リポジトリへの自動 `git push`（任意）**:
+   - Variables に `SELFBOT_SDK_MIRROR_REPO`（例: `<owner>/selfbot-sdk`）と Secrets に `SELFBOT_SDK_MIRROR_TOKEN`（push 権限のある PAT）を設定すると、`packages/wasechat-selfbot-sdk` の内容が別リポジトリの `main` へも自動 push されます。
 
 ## ライセンス
 

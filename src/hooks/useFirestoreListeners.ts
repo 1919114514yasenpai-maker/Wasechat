@@ -8,6 +8,7 @@ import {
   hasSufficientSpeedForVerification,
   scheduleIdleTask,
 } from '../lib/network/speedGate';
+import { isChannelNavigationInProgress } from '../lib/network/channelSwitch';
 import { persistListLight, persistMessagesLight, persistUsersLight } from '../lib/storage/persistLight';
 import {
   deriveSharedScopeAesKey,
@@ -1698,6 +1699,7 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
                   fallbackQ2,
                   (snap: any) => applyRoomSnap(snap, false),
                   (fbErr2: any) => {
+                    if (isChannelNavigationInProgress()) return;
                     console.warn('Room messages fallback sub error:', targetRoom, fbErr2);
                     const now = Date.now();
                     if (now - dmSubErrorToastAtRef.current > 60000) {
@@ -1789,6 +1791,7 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
                   fallbackQ2,
                   (snap: any) => applyActiveDmSnap(snap, false),
                   (fbErr2: any) => {
+                    if (isChannelNavigationInProgress()) return;
                     console.warn('Active DM fallback sub error:', targetDmRoom, fbErr2);
                     const now = Date.now();
                     if (now - dmSubErrorToastAtRef.current > 60000) {
@@ -1853,6 +1856,7 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
       });
     };
     const notifyDmSubError = (err: any) => {
+      if (isChannelNavigationInProgress()) return;
       console.warn('DM participantUids sub error:', err);
       const now = Date.now();
       if (now - dmSubErrorToastAtRef.current > 60000) {

@@ -38,9 +38,15 @@
     repairing = false;
   }
 
+  var isUnloading = false;
+  window.addEventListener('pagehide', function () {
+    isUnloading = true;
+  });
+
   window.addEventListener(
     'error',
     function (ev) {
+      if (isUnloading || window.__waseChannelSwitching) return;
       var t = ev && ev.target;
       if (t && (t.tagName === 'SCRIPT' || t.tagName === 'LINK')) {
         var src = t.src || t.href || '';

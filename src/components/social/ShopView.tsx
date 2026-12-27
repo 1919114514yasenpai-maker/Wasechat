@@ -12,6 +12,7 @@ import {
   sanitizeFrameColor,
   type ShopFrameItem,
 } from '../../lib/social/creatorEconomy';
+import CardFrameDecor from './CardFrameDecor';
 import { useI18n } from '../../lib/i18n/useI18n';
 
 export interface ShopViewProps {
@@ -261,14 +262,15 @@ export const ShopView: React.FC<ShopViewProps> = ({
           {renderCreatorCredit(frame.creator, frame.coCreators)}
 
           <div
-            className="p-3 rounded-xl border mb-3 space-y-1 transition-all"
+            className="relative overflow-hidden p-3.5 rounded-xl border mb-3 space-y-1 transition-all"
             style={previewStyle}
           >
-            <div className="flex items-center justify-between text-[11px] font-black" style={{ color: sanitizeFrameColor(frame.frameConfig?.accent) }}>
+            <CardFrameDecor frame={frame} theme={theme} compact />
+            <div className="relative z-10 flex items-center justify-between text-[11px] font-black" style={{ color: sanitizeFrameColor(frame.frameConfig?.accent) }}>
               <span>{frame.icon} {frame.frameConfig.badgeLabel || 'Frame'}</span>
               <span className="opacity-75">0KB CSS</span>
             </div>
-            <p className="text-[11px] opacity-80 leading-snug line-clamp-1">
+            <p className="relative z-10 text-[11px] opacity-85 leading-snug line-clamp-1">
               {t('shop.frameSampleText')}
             </p>
           </div>

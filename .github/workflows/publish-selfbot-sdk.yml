@@ -2,8 +2,15 @@ name: Publish Self-Bot SDK
 
 on:
   push:
+    branches:
+      - main
+      - master
     tags:
       - 'selfbot-sdk-v*'
+  pull_request:
+    branches:
+      - main
+      - master
   workflow_dispatch:
     inputs:
       version:
@@ -11,61 +18,100 @@ on:
         required: false
         type: string
       registry:
-        description: 'Target registry (github or npm)'
+        description: 'Target registry (github, npm, or both)'
         required: false
         default: 'github'
         type: choice
         options:
           - github
           - npm
+          - both
       package_name:
         description: 'Optional package name override (defaults to @<owner>/wasechat-selfbot-sdk)'
         required: false
         type: string
 
+concurrency:
+  group: publish-selfbot-sdk-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
-  packages: write
 
 jobs:
-  publish:
+  detect-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.filter.outputs.should_run }}
+    steps:
+      - name: Checkout repository metadata
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Detect changes in packages/wasechat-selfbot-sdk
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          CURRENT_SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [[ "$GITHUB_REF" == refs/tags/selfbot-sdk-v* ]]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+              CHANGED_FILES="$(git diff --name-only HEAD^1 HEAD)"
+            else
+              echo "should_run=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          else
+            if [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+              echo "should_run=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$BEFORE_SHA" || true
+            fi
+            if git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              CHANGED_FILES="$(git diff --name-only "$BEFORE_SHA" "$CURRENT_SHA")"
+            elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+              CHANGED_FILES="$(git diff --name-only HEAD~1 HEAD)"
+            else
+              echo "should_run=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          if printf '%s\n' "$CHANGED_FILES" | grep -qE '^(packages/wasechat-selfbot-sdk/|\.github/workflows/publish-selfbot-sdk\.yml|\.github/scripts/resolve-selfbot-sdk-version\.mjs)'; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No changes in packages/wasechat-selfbot-sdk; skipping SDK publish."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  verify:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.should_run == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: packages/wasechat-selfbot-sdk
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          registry-url: ${{ inputs.registry == 'npm' && 'https://registry.npmjs.org' || 'https://npm.pkg.github.com' }}
-
-      - name: Configure package scope, repository, and version
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-          INPUT_PACKAGE_NAME: ${{ inputs.package_name }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          OWNER_LOWER="${GITHUB_REPOSITORY_OWNER,,}"
-          if [ -n "$INPUT_PACKAGE_NAME" ]; then
-            npm pkg set "name=${INPUT_PACKAGE_NAME}"
-          else
-            npm pkg set "name=@${OWNER_LOWER}/wasechat-selfbot-sdk"
-          fi
-          npm pkg set "repository.type=git"
-          npm pkg set "repository.url=https://github.com/${GITHUB_REPOSITORY}.git"
-          if [ -n "$INPUT_VERSION" ]; then
-            npm pkg set "version=${INPUT_VERSION}"
-          elif [[ "$REF_NAME" == selfbot-sdk-v* ]]; then
-            npm pkg set "version=${REF_NAME#selfbot-sdk-v}"
-          fi
-          if [ "${{ inputs.registry }}" = "npm" ]; then
-            npm pkg set "publishConfig.registry=https://registry.npmjs.org"
-          fi
 
       - name: Install devDependencies
         run: npm install --registry=https://registry.npmjs.org --no-audit --no-fund --ignore-scripts
@@ -73,14 +119,205 @@ jobs:
       - name: Verify typecheck, build, tests, and tarball
         run: npm run check
 
+  publish-github:
+    needs: [detect-changes, verify]
+    if: |
+      needs.detect-changes.outputs.should_run == 'true' &&
+      github.event_name != 'pull_request' &&
+      (inputs.registry != 'npm')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    defaults:
+      run:
+        working-directory: packages/wasechat-selfbot-sdk
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js for GitHub Packages
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://npm.pkg.github.com'
+
+      - name: Install devDependencies
+        run: npm install --registry=https://registry.npmjs.org --no-audit --no-fund --ignore-scripts
+
+      - name: Resolve package name and non-conflicting version
+        id: pkg
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PACKAGE_NAME: ${{ inputs.package_name }}
+          VAR_PACKAGE_NAME: ${{ vars.SELFBOT_SDK_PACKAGE_NAME }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          OWNER_LOWER="${GITHUB_REPOSITORY_OWNER,,}"
+          if [ -n "$INPUT_PACKAGE_NAME" ]; then
+            PKG_NAME="$INPUT_PACKAGE_NAME"
+          elif [ -n "$VAR_PACKAGE_NAME" ]; then
+            PKG_NAME="$VAR_PACKAGE_NAME"
+          else
+            PKG_NAME="@${OWNER_LOWER}/wasechat-selfbot-sdk"
+          fi
+
+          EXPLICIT_VER=""
+          if [ -n "$INPUT_VERSION" ]; then
+            EXPLICIT_VER="$INPUT_VERSION"
+          elif [[ "$REF_NAME" == selfbot-sdk-v* ]]; then
+            EXPLICIT_VER="${REF_NAME#selfbot-sdk-v}"
+          fi
+
+          BASE_VER="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"
+          RESOLVED_VER="$(PACKAGE_NAME="$PKG_NAME" BASE_VERSION="$BASE_VER" EXPLICIT_VERSION="$EXPLICIT_VER" REGISTRY_URL="https://npm.pkg.github.com" node ../../.github/scripts/resolve-selfbot-sdk-version.mjs | tee /dev/stderr | awk -F': ' '/^Resolved version/{print $2}' | tail -n1)"
+
+          if [ -z "$RESOLVED_VER" ]; then
+            echo "::error::Failed to resolve SDK publish version."
+            exit 1
+          fi
+
+          npm pkg set "name=${PKG_NAME}"
+          npm pkg set "version=${RESOLVED_VER}"
+          npm pkg set "repository.type=git"
+          npm pkg set "repository.url=https://github.com/${GITHUB_REPOSITORY}.git"
+          npm pkg set "publishConfig.registry=https://npm.pkg.github.com"
+
+          echo "name=${PKG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version=${RESOLVED_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and verify package before publish
+        run: npm run check
+
       - name: Publish to GitHub Packages
-        if: ${{ inputs.registry != 'npm' }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm run publish:github
 
+      - name: Create release tag for published SDK version
+        if: startsWith(github.ref, 'refs/tags/') == false
+        continue-on-error: true
+        env:
+          RESOLVED_VERSION: ${{ steps.pkg.outputs.version }}
+        run: |
+          TAG_NAME="selfbot-sdk-v${RESOLVED_VERSION}"
+          if ! git rev-parse -q --verify "refs/tags/${TAG_NAME}" >/dev/null; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$TAG_NAME" -m "Release Self-Bot SDK v${RESOLVED_VERSION}"
+            git push origin "refs/tags/${TAG_NAME}"
+          fi
+
+  publish-npm:
+    needs: [detect-changes, verify]
+    if: |
+      needs.detect-changes.outputs.should_run == 'true' &&
+      github.event_name != 'pull_request' &&
+      (inputs.registry == 'npm' || inputs.registry == 'both' || (github.event_name == 'push' && vars.SELFBOT_SDK_PUBLISH_NPM == 'true'))
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/wasechat-selfbot-sdk
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js for npmjs.org
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Verify NPM_TOKEN secret
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NPM_TOKEN" ]; then
+            echo "::error::NPM_TOKEN secret is required to publish to npmjs.org."
+            exit 1
+          fi
+
+      - name: Install devDependencies
+        run: npm install --registry=https://registry.npmjs.org --no-audit --no-fund --ignore-scripts
+
+      - name: Resolve package name and version for npmjs.org
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PACKAGE_NAME: ${{ inputs.package_name }}
+          VAR_NPM_PACKAGE_NAME: ${{ vars.SELFBOT_SDK_NPM_PACKAGE_NAME }}
+          VAR_PACKAGE_NAME: ${{ vars.SELFBOT_SDK_PACKAGE_NAME }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          OWNER_LOWER="${GITHUB_REPOSITORY_OWNER,,}"
+          if [ -n "$INPUT_PACKAGE_NAME" ]; then
+            PKG_NAME="$INPUT_PACKAGE_NAME"
+          elif [ -n "$VAR_NPM_PACKAGE_NAME" ]; then
+            PKG_NAME="$VAR_NPM_PACKAGE_NAME"
+          elif [ -n "$VAR_PACKAGE_NAME" ]; then
+            PKG_NAME="$VAR_PACKAGE_NAME"
+          else
+            PKG_NAME="@${OWNER_LOWER}/wasechat-selfbot-sdk"
+          fi
+
+          EXPLICIT_VER=""
+          if [ -n "$INPUT_VERSION" ]; then
+            EXPLICIT_VER="$INPUT_VERSION"
+          elif [[ "$REF_NAME" == selfbot-sdk-v* ]]; then
+            EXPLICIT_VER="${REF_NAME#selfbot-sdk-v}"
+          fi
+
+          BASE_VER="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"
+          RESOLVED_VER="$(PACKAGE_NAME="$PKG_NAME" BASE_VERSION="$BASE_VER" EXPLICIT_VERSION="$EXPLICIT_VER" REGISTRY_URL="https://registry.npmjs.org" node ../../.github/scripts/resolve-selfbot-sdk-version.mjs | tee /dev/stderr | awk -F': ' '/^Resolved version/{print $2}' | tail -n1)"
+
+          if [ -z "$RESOLVED_VER" ]; then
+            echo "::error::Failed to resolve npm publish version."
+            exit 1
+          fi
+
+          npm pkg set "name=${PKG_NAME}"
+          npm pkg set "version=${RESOLVED_VER}"
+          npm pkg set "repository.type=git"
+          npm pkg set "repository.url=https://github.com/${GITHUB_REPOSITORY}.git"
+          npm pkg set "publishConfig.registry=https://registry.npmjs.org"
+
+      - name: Build and verify package before npm publish
+        run: npm run check
+
       - name: Publish to npmjs.org
-        if: ${{ inputs.registry == 'npm' }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm run publish:npm
+
+  mirror-repo:
+    needs: [detect-changes, verify]
+    if: |
+      needs.detect-changes.outputs.should_run == 'true' &&
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') &&
+      vars.SELFBOT_SDK_MIRROR_REPO != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history for subtree split
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Push packages/wasechat-selfbot-sdk to mirror repository
+        env:
+          MIRROR_REPO: ${{ vars.SELFBOT_SDK_MIRROR_REPO }}
+          MIRROR_BRANCH: ${{ vars.SELFBOT_SDK_MIRROR_BRANCH || 'main' }}
+          MIRROR_TOKEN: ${{ secrets.SELFBOT_SDK_MIRROR_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -z "$MIRROR_TOKEN" ]; then
+            echo "::error::SELFBOT_SDK_MIRROR_TOKEN secret is required to push to external mirror repository."
+            exit 1
+          fi
+          git subtree split --prefix=packages/wasechat-selfbot-sdk -b selfbot-sdk-mirror
+          AUTH_B64="$(printf 'x-access-token:%s' "$MIRROR_TOKEN" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" \
+            push "https://github.com/${MIRROR_REPO}.git" "selfbot-sdk-mirror:refs/heads/${MIRROR_BRANCH}"

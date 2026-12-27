@@ -10,9 +10,11 @@ import { sanitizeImageSrc } from '../../lib/security/quantumCrypto';
 import {
   getCardFrameInlineStyle,
   getReactionEntries,
+  resolveCardFrame,
   resolveStickerReactionDisplay,
   type ShopFrameItem,
 } from '../../lib/social/creatorEconomy';
+import CardFrameDecor from './CardFrameDecor';
 
 import { isUserBlocked, type BlockedUsersMap } from '../../lib/social/blockHelpers';
 
@@ -158,7 +160,8 @@ const ReelsView: React.FC<ReelsViewProps> = ({
                 const isReelRevealed = !lowDataMode || !!revealedImageIds[reelKey];
                 const safeReelImg = isInWindow ? sanitizeImageSrc(t.img) : null;
                 const reelKb = isInWindow ? estimateDataUrlKb(safeReelImg) : null;
-                const frameStyle = getCardFrameInlineStyle(t.frameId, shopFrames, theme);
+                const reelFrame = resolveCardFrame(t.frameId, shopFrames);
+                const frameStyle = reelFrame ? getCardFrameInlineStyle(reelFrame.id, shopFrames, theme) : undefined;
                 const reactions = getReactionEntries(t.stickerReactions).slice(0, 3);
                 const likeCount = t.likes ? Object.keys(t.likes).length : 0;
                 const cheerTotal = Number(t.cheerTotal || 0);
@@ -175,8 +178,20 @@ const ReelsView: React.FC<ReelsViewProps> = ({
                       }
                     }}
                     className="snap-item relative w-full h-[70dvh] max-h-[800px] min-h-[400px] max-w-lg mx-auto bg-black rounded-3xl overflow-hidden cursor-pointer shadow-lg group hover:ring-2 hover:ring-purple-500 transition-all flex flex-col justify-end border border-white/10"
-                    style={frameStyle?.borderColor ? { borderColor: frameStyle.borderColor, borderWidth: '2px' } : undefined}
+                    style={
+                      frameStyle
+                        ? {
+                            ...(frameStyle.borderColor ? { borderColor: frameStyle.borderColor, borderWidth: '2px' } : {}),
+                            ...(frameStyle.boxShadow ? { boxShadow: frameStyle.boxShadow } : {}),
+                          }
+                        : undefined
+                    }
                   >
+                    {reelFrame && (
+                      <div className="pointer-events-none absolute inset-0 z-20 rounded-[inherit]">
+                        <CardFrameDecor frame={reelFrame} theme="dark" showWatermark={false} />
+                      </div>
+                    )}
                     {isInWindow && safeReelImg ? (
                       isReelRevealed ? (
                         <img

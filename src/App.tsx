@@ -15,7 +15,7 @@ import AppDialogHost from './components/common/AppDialogHost';
 import { confirmDialog } from './lib/ui/appDialog';
 import { safeStorage, initIdbCacheRestore } from './lib/storage/storage';
 import { isSlowConnectionInfo, scheduleIdleTask } from './lib/network/speedGate';
-import { installPageHideIdbCleanup } from './lib/network/channelSwitch';
+import { installPageHideIdbCleanup, subscribeChannelNavigation } from './lib/network/channelSwitch';
 import { appId, getColRef, getDocRef, sanitizePublicUserRecord, stripSensitiveUserFields } from './lib/firebase/refs';
 import {
   VAPID_PUBLIC_KEY,
@@ -281,9 +281,16 @@ export default function App() {
   const [isPrivateSectionCollapsed, setIsPrivateSectionCollapsed] = useState<boolean>(() => safeStorage.getItem('wase_private_section_collapsed') === 'true');
   const [talksHubTab, setTalksHubTab] = useState<'dm' | 'private' | 'public' | 'thread'>('dm');
 
+  const [isSwitchingChannel, setIsSwitchingChannel] = useState(false);
+
   useEffect(() => {
     initIdbCacheRestore().catch(() => {});
-    return installPageHideIdbCleanup();
+    const unsubPageHide = installPageHideIdbCleanup();
+    const unsubNav = subscribeChannelNavigation(setIsSwitchingChannel);
+    return () => {
+      unsubPageHide();
+      unsubNav();
+    };
   }, []);
 
   useEffect(() => {
@@ -7805,6 +7812,21 @@ export default function App() {
     isCookieModalOpen,
     setIsCookieModalOpen,
   };
+
+  if (isSwitchingChannel) {
+    return (
+      <div
+        className={`w-full h-full min-h-[100dvh] flex flex-col items-center justify-center gap-3 ${
+          theme === 'dark' ? 'bg-[#080c14] text-slate-200' : 'bg-slate-100 text-slate-700'
+        }`}
+      >
+        <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-indigo-500 to-purple-600 text-white font-black text-xl flex items-center justify-center shadow-lg">
+          W
+        </div>
+        <div className="text-xs font-bold tracking-wide opacity-80">切り替え中...</div>
+      </div>
+    );
+  }
 
   if (globalError) {
     return (

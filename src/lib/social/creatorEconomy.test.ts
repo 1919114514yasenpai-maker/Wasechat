@@ -123,5 +123,10 @@ describe('creatorEconomy helpers', () => {
         },
       ])
     ).toBeUndefined();
+
+    const royalStyle = getCardFrameInlineStyle('frame_royal_velvet', [], 'dark');
+    expect(royalStyle?.borderWidth).toBe('2px');
+    expect(typeof royalStyle?.boxShadow).toBe('string');
+    expect(royalStyle?.boxShadow).toContain('rgba(');
   });
 });

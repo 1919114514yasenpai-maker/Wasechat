@@ -73,12 +73,12 @@ export const DEFAULT_CARD_FRAMES: ShopFrameItem[] = [
     icon: '🖋️',
     frameConfig: {
       accent: '#7c3aed',
-      bgLight: 'linear-gradient(135deg, rgba(124,58,237,0.06) 0%, rgba(255,255,255,0.96) 55%)',
-      bgDark: 'linear-gradient(135deg, rgba(124,58,237,0.16) 0%, rgba(15,23,42,0.92) 60%)',
-      borderLight: 'rgba(124,58,237,0.32)',
-      borderDark: 'rgba(167,139,250,0.42)',
+      bgLight: 'linear-gradient(135deg, rgba(124,58,237,0.16) 0%, rgba(245,243,255,0.96) 52%, rgba(167,139,250,0.14) 100%)',
+      bgDark: 'linear-gradient(135deg, rgba(124,58,237,0.34) 0%, rgba(15,23,42,0.95) 55%, rgba(91,33,182,0.24) 100%)',
+      borderLight: 'rgba(124,58,237,0.62)',
+      borderDark: 'rgba(167,139,250,0.72)',
       badgeLabel: 'Starter',
-      pattern: 'clean',
+      pattern: 'editorial',
     },
   },
   {
@@ -88,12 +88,12 @@ export const DEFAULT_CARD_FRAMES: ShopFrameItem[] = [
     icon: '📜',
     frameConfig: {
       accent: '#d97706',
-      bgLight: 'linear-gradient(135deg, rgba(245,158,11,0.09) 0%, rgba(255,251,235,0.95) 60%)',
-      bgDark: 'linear-gradient(135deg, rgba(217,119,6,0.18) 0%, rgba(28,25,23,0.94) 60%)',
-      borderLight: 'rgba(217,119,6,0.38)',
-      borderDark: 'rgba(251,191,36,0.42)',
+      bgLight: 'linear-gradient(135deg, rgba(245,158,11,0.22) 0%, rgba(255,251,235,0.96) 52%, rgba(217,119,6,0.16) 100%)',
+      bgDark: 'linear-gradient(135deg, rgba(217,119,6,0.36) 0%, rgba(28,25,23,0.96) 55%, rgba(180,83,9,0.24) 100%)',
+      borderLight: 'rgba(217,119,6,0.68)',
+      borderDark: 'rgba(251,191,36,0.75)',
       badgeLabel: 'Journal',
-      pattern: 'warm',
+      pattern: 'double',
     },
   },
   {
@@ -103,10 +103,10 @@ export const DEFAULT_CARD_FRAMES: ShopFrameItem[] = [
     icon: '🌸',
     frameConfig: {
       accent: '#db2777',
-      bgLight: 'linear-gradient(135deg, rgba(244,114,182,0.10) 0%, rgba(255,241,242,0.94) 60%)',
-      bgDark: 'linear-gradient(135deg, rgba(219,39,119,0.18) 0%, rgba(29,18,28,0.94) 60%)',
-      borderLight: 'rgba(236,72,153,0.36)',
-      borderDark: 'rgba(244,114,182,0.45)',
+      bgLight: 'linear-gradient(135deg, rgba(244,114,182,0.24) 0%, rgba(255,241,242,0.96) 50%, rgba(251,146,60,0.16) 100%)',
+      bgDark: 'linear-gradient(135deg, rgba(219,39,119,0.38) 0%, rgba(29,18,28,0.96) 55%, rgba(190,24,93,0.26) 100%)',
+      borderLight: 'rgba(236,72,153,0.66)',
+      borderDark: 'rgba(244,114,182,0.78)',
       badgeLabel: 'Sakura',
       pattern: 'soft',
     },
@@ -118,10 +118,10 @@ export const DEFAULT_CARD_FRAMES: ShopFrameItem[] = [
     icon: '💠',
     frameConfig: {
       accent: '#059669',
-      bgLight: 'linear-gradient(135deg, rgba(16,185,129,0.09) 0%, rgba(240,253,250,0.95) 65%)',
-      bgDark: 'linear-gradient(135deg, rgba(16,185,129,0.17) 0%, rgba(7,17,30,0.95) 65%)',
-      borderLight: 'rgba(16,185,129,0.42)',
-      borderDark: 'rgba(52,211,153,0.48)',
+      bgLight: 'linear-gradient(135deg, rgba(16,185,129,0.22) 0%, rgba(236,253,245,0.96) 50%, rgba(6,182,212,0.18) 100%)',
+      bgDark: 'linear-gradient(135deg, rgba(16,185,129,0.36) 0%, rgba(7,17,30,0.96) 55%, rgba(6,182,212,0.24) 100%)',
+      borderLight: 'rgba(16,185,129,0.7)',
+      borderDark: 'rgba(52,211,153,0.82)',
       badgeLabel: 'Neon',
       pattern: 'tech',
     },
@@ -133,12 +133,12 @@ export const DEFAULT_CARD_FRAMES: ShopFrameItem[] = [
     icon: '🌊',
     frameConfig: {
       accent: '#0284c7',
-      bgLight: 'linear-gradient(135deg, rgba(14,165,233,0.09) 0%, rgba(240,249,255,0.96) 65%)',
-      bgDark: 'linear-gradient(135deg, rgba(14,165,233,0.18) 0%, rgba(11,30,51,0.95) 65%)',
-      borderLight: 'rgba(14,165,233,0.38)',
-      borderDark: 'rgba(56,189,248,0.45)',
+      bgLight: 'linear-gradient(135deg, rgba(14,165,233,0.22) 0%, rgba(240,249,255,0.96) 52%, rgba(56,189,248,0.18) 100%)',
+      bgDark: 'linear-gradient(135deg, rgba(14,165,233,0.36) 0%, rgba(11,30,51,0.96) 55%, rgba(3,105,161,0.28) 100%)',
+      borderLight: 'rgba(14,165,233,0.68)',
+      borderDark: 'rgba(56,189,248,0.78)',
       badgeLabel: 'Ocean',
-      pattern: 'clean',
+      pattern: 'wave',
     },
   },
   {
@@ -147,14 +147,79 @@ export const DEFAULT_CARD_FRAMES: ShopFrameItem[] = [
     price: 120,
     icon: '👑',
     frameConfig: {
-      accent: '#4f46e5',
-      bgLight: 'linear-gradient(135deg, rgba(99,102,241,0.11) 0%, rgba(238,242,255,0.96) 65%)',
-      bgDark: 'linear-gradient(135deg, rgba(99,102,241,0.22) 0%, rgba(15,23,42,0.96) 65%)',
-      borderLight: 'rgba(99,102,241,0.44)',
-      borderDark: 'rgba(129,140,248,0.52)',
+      accent: '#eab308',
+      bgLight: 'linear-gradient(135deg, rgba(99,102,241,0.22) 0%, rgba(238,242,255,0.96) 52%, rgba(234,179,8,0.2) 100%)',
+      bgDark: 'linear-gradient(135deg, rgba(79,70,229,0.42) 0%, rgba(15,23,42,0.96) 55%, rgba(202,138,4,0.26) 100%)',
+      borderLight: 'rgba(99,102,241,0.72)',
+      borderDark: 'rgba(250,204,21,0.75)',
       badgeLabel: 'Royal',
-      pattern: 'double',
+      pattern: 'royal',
     },
+  },
+];
+
+export interface FramePatternOption {
+  id: string;
+  label: string;
+}
+
+export const FRAME_PATTERN_OPTIONS: readonly FramePatternOption[] = [
+  { id: 'editorial', label: 'グラス枠' },
+  { id: 'double', label: '二重箔押し' },
+  { id: 'tech', label: 'サイバー格子' },
+  { id: 'soft', label: 'オーロラ箔' },
+  { id: 'wave', label: 'ウェーブ' },
+  { id: 'royal', label: 'ロイヤル装飾' },
+];
+
+export const FRAME_ACCENT_PRESETS = [
+  {
+    label: 'アイリス',
+    accent: '#7c3aed',
+    bgLight: 'linear-gradient(135deg, rgba(124,58,237,0.18), rgba(245,243,255,0.96), rgba(167,139,250,0.16))',
+    bgDark: 'linear-gradient(135deg, rgba(124,58,237,0.34), rgba(15,23,42,0.96), rgba(91,33,182,0.24))',
+    borderLight: 'rgba(124,58,237,0.65)',
+    borderDark: 'rgba(167,139,250,0.75)',
+  },
+  {
+    label: 'サンセット',
+    accent: '#ea580c',
+    bgLight: 'linear-gradient(135deg, rgba(249,115,22,0.22), rgba(255,247,237,0.96), rgba(245,158,11,0.18))',
+    bgDark: 'linear-gradient(135deg, rgba(234,88,12,0.36), rgba(28,20,16,0.96), rgba(217,119,6,0.24))',
+    borderLight: 'rgba(234,88,12,0.68)',
+    borderDark: 'rgba(251,146,60,0.78)',
+  },
+  {
+    label: 'エメラルド',
+    accent: '#059669',
+    bgLight: 'linear-gradient(135deg, rgba(16,185,129,0.22), rgba(236,253,245,0.96), rgba(6,182,212,0.16))',
+    bgDark: 'linear-gradient(135deg, rgba(16,185,129,0.34), rgba(6,24,20,0.96), rgba(6,182,212,0.24))',
+    borderLight: 'rgba(16,185,129,0.68)',
+    borderDark: 'rgba(52,211,153,0.78)',
+  },
+  {
+    label: 'スカイ',
+    accent: '#0284c7',
+    bgLight: 'linear-gradient(135deg, rgba(14,165,233,0.22), rgba(240,249,255,0.96), rgba(56,189,248,0.18))',
+    bgDark: 'linear-gradient(135deg, rgba(14,165,233,0.36), rgba(9,24,38,0.96), rgba(3,105,161,0.24))',
+    borderLight: 'rgba(14,165,233,0.68)',
+    borderDark: 'rgba(56,189,248,0.78)',
+  },
+  {
+    label: 'ローズ',
+    accent: '#e11d48',
+    bgLight: 'linear-gradient(135deg, rgba(244,63,94,0.22), rgba(255,241,242,0.96), rgba(244,114,182,0.18))',
+    bgDark: 'linear-gradient(135deg, rgba(225,29,72,0.36), rgba(28,15,22,0.96), rgba(190,24,93,0.24))',
+    borderLight: 'rgba(225,29,72,0.68)',
+    borderDark: 'rgba(251,113,133,0.78)',
+  },
+  {
+    label: 'ロイヤルゴールド',
+    accent: '#d97706',
+    bgLight: 'linear-gradient(135deg, rgba(234,179,8,0.24), rgba(255,251,235,0.96), rgba(99,102,241,0.18))',
+    bgDark: 'linear-gradient(135deg, rgba(202,138,4,0.38), rgba(15,23,42,0.96), rgba(79,70,229,0.28))',
+    borderLight: 'rgba(217,119,6,0.74)',
+    borderDark: 'rgba(250,204,21,0.78)',
   },
 ];
 
@@ -188,6 +253,39 @@ export function sanitizeFrameBackground(value: string | null | undefined, fallba
   return SAFE_GRADIENT_RE.test(trimmed) ? trimmed : fallback;
 }
 
+export function deriveFrameColorWithAlpha(
+  color: string | null | undefined,
+  alpha: number
+): string | undefined {
+  const safe = sanitizeFrameColor(color);
+  if (!safe) return undefined;
+  const clamped = Math.max(0, Math.min(1, alpha));
+  if (safe.startsWith('#')) {
+    const hex = safe.slice(1);
+    let r: number;
+    let g: number;
+    let b: number;
+    if (hex.length === 3 || hex.length === 4) {
+      r = parseInt(hex[0] + hex[0], 16);
+      g = parseInt(hex[1] + hex[1], 16);
+      b = parseInt(hex[2] + hex[2], 16);
+    } else if (hex.length === 6 || hex.length === 8) {
+      r = parseInt(hex.slice(0, 2), 16);
+      g = parseInt(hex.slice(2, 4), 16);
+      b = parseInt(hex.slice(4, 6), 16);
+    } else {
+      return undefined;
+    }
+    if ([r, g, b].some((n) => Number.isNaN(n))) return undefined;
+    return `rgba(${r}, ${g}, ${b}, ${clamped})`;
+  }
+  const rgbMatch = safe.match(/^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)/i);
+  if (rgbMatch) {
+    return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, ${clamped})`;
+  }
+  return undefined;
+}
+
 export function getCardFrameInlineStyle(
   frameId: string | null | undefined,
   shopFrames: ShopFrameItem[] = [],
@@ -203,9 +301,20 @@ export function getCardFrameInlineStyle(
     isDark ? frame.frameConfig?.borderDark : frame.frameConfig?.borderLight
   );
   if (!backgroundImage && !borderColor) return undefined;
+
+  const accent = sanitizeFrameColor(frame.frameConfig?.accent) || borderColor;
+  const glowColor = deriveFrameColorWithAlpha(accent, isDark ? 0.34 : 0.24);
+  const innerRim = deriveFrameColorWithAlpha(accent, isDark ? 0.35 : 0.25);
+  const specular = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.72)';
+  const shadowParts: string[] = [];
+  if (innerRim) shadowParts.push(`inset 0 0 0 1px ${innerRim}`);
+  shadowParts.push(`inset 0 1px 0 ${specular}`);
+  if (glowColor) shadowParts.push(`0 10px 26px -10px ${glowColor}`);
+
   return {
     ...(backgroundImage ? { backgroundImage } : {}),
-    ...(borderColor ? { borderColor } : {}),
+    ...(borderColor ? { borderColor, borderWidth: '2px' } : {}),
+    ...(shadowParts.length > 0 ? { boxShadow: shadowParts.join(', ') } : {}),
   };
 }
 

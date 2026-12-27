@@ -104,6 +104,24 @@ html.is-pwa-standalone .pwa-app-shell {
 @keyframes storyProgress { from { width: 0%; } to { width: 100%; } }
 .animate-storyProgress { animation: storyProgress 5s linear forwards; }
 
+@keyframes frameShimmerSweep {
+  0%, 15% { transform: translateX(-140%) skewX(-18deg); opacity: 0; }
+  35% { opacity: 0.55; }
+  65%, 100% { transform: translateX(240%) skewX(-18deg); opacity: 0; }
+}
+
+.wase-frame-sheen {
+  animation: frameShimmerSweep 6.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wase-frame-sheen {
+    animation: none;
+    opacity: 0;
+  }
+}
+
 /* Disable iOS/Android long-press menu, text selection, and dragging on images */
 img {
   -webkit-touch-callout: none;

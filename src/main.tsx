@@ -7,6 +7,10 @@ import {
   purgePwaCaches,
   triggerSingleChunkRecoveryReload,
 } from './lib/network/lazyWithRetry';
+import {
+  isChannelNavigationInProgress,
+  isTeardownOrNavigationAbortError,
+} from './lib/network/channelSwitch';
 import { translate } from './lib/i18n';
 import { I18nProvider } from './lib/i18n/useI18n';
 
@@ -14,24 +18,35 @@ interface ErrorBoundaryState {
   hasError: boolean;
   errorMessage: string;
   isChunkError: boolean;
+  suppressDuringNavigation: boolean;
 }
 
 class ErrorBoundary extends React.Component<{ children: React.ReactNode }, ErrorBoundaryState> {
   constructor(props: { children: React.ReactNode }) {
     super(props);
-    this.state = { hasError: false, errorMessage: '', isChunkError: false };
+    this.state = {
+      hasError: false,
+      errorMessage: '',
+      isChunkError: false,
+      suppressDuringNavigation: false,
+    };
   }
 
   static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
     const msg = error instanceof Error ? error.message : String(error || 'Unknown error');
+    const switching = isChannelNavigationInProgress() || isTeardownOrNavigationAbortError(error);
     return {
       hasError: true,
       errorMessage: msg.slice(0, 240),
       isChunkError: isChunkOrMimeLoadError(error),
+      suppressDuringNavigation: switching,
     };
   }
 
   componentDidCatch(error: unknown, errorInfo: React.ErrorInfo) {
+    if (isChannelNavigationInProgress() || isTeardownOrNavigationAbortError(error)) {
+      return;
+    }
     console.error('[Wasechat] Uncaught UI error:', error, errorInfo?.componentStack);
     if (isChunkOrMimeLoadError(error)) {
       void triggerSingleChunkRecoveryReload();
@@ -59,6 +74,13 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, Error
 
   render() {
     if (this.state.hasError) {
+      if (this.state.suppressDuringNavigation || isChannelNavigationInProgress()) {
+        return (
+          <div className="min-h-[100dvh] w-full bg-slate-950 text-slate-300 flex items-center justify-center p-6 text-xs font-bold">
+            読み込み中...
+          </div>
+        );
+      }
       return (
         <div className="min-h-screen w-full bg-slate-950 text-slate-100 flex items-center justify-center p-6">
           <div className="max-w-md w-full rounded-2xl bg-slate-900 border border-slate-800 p-6 shadow-xl space-y-4 text-center">

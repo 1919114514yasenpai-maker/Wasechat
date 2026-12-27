@@ -6,6 +6,9 @@ import {
   encodeEmojiReactionKey,
   encodePackStickerReactionKey,
   formatRemainingDuration,
+  FRAME_ACCENT_PRESETS,
+  FRAME_PATTERN_OPTIONS,
+  getCardFrameInlineStyle,
   getCurrentWeeklyChallenge,
   getMissionCooldownRemainingMs,
   getShopItemCreators,
@@ -14,12 +17,12 @@ import {
   MISSION_DEFINITIONS,
   normalizeShopCoCreators,
   resolveCardFrame,
-  sanitizeFrameBackground,
   sanitizeFrameColor,
   SPOTLIGHT_TIERS,
   type MissionDefinition,
   type ShopFrameItem,
 } from '../../../lib/social/creatorEconomy';
+import CardFrameDecor from '../CardFrameDecor';
 import { useI18n } from '../../../lib/i18n/useI18n';
 import { isBetaFeatureEnabled } from '../../../lib/constants/appVersion';
 
@@ -698,16 +701,14 @@ export const ShopItemPreviewSheet: React.FC<ShopItemPreviewSheetProps> = ({
 
           {kind === 'frame' && (
             <div
-              className="p-4 rounded-2xl border space-y-1.5"
-              style={{
-                backgroundImage: sanitizeFrameBackground(theme === 'dark' ? item.frameConfig?.bgDark : item.frameConfig?.bgLight),
-                borderColor: sanitizeFrameColor(theme === 'dark' ? item.frameConfig?.borderDark : item.frameConfig?.borderLight),
-              }}
+              className="relative overflow-hidden p-4 rounded-2xl border space-y-1.5"
+              style={getCardFrameInlineStyle(item.id, [item], theme)}
             >
-              <div className="text-xs font-black" style={{ color: sanitizeFrameColor(item.frameConfig?.accent) }}>
+              <CardFrameDecor frame={item} theme={theme} />
+              <div className="relative z-10 text-xs font-black" style={{ color: sanitizeFrameColor(item.frameConfig?.accent) }}>
                 {item.icon} {item.name} · プレビュー
               </div>
-              <p className="text-xs leading-relaxed">
+              <p className="relative z-10 text-xs leading-relaxed">
                 タイムライン投稿やブログ記事にこの軽量デザイン枠を適用できます（画像通信0KB）。
               </p>
             </div>
@@ -1130,14 +1131,6 @@ export interface FrameCreatorModalProps {
   onClose: () => void;
 }
 
-const FRAME_ACCENT_PRESETS = [
-  { label: 'アイリス', accent: '#7c3aed', bgLight: 'linear-gradient(135deg, rgba(124,58,237,0.08), rgba(255,255,255,0.96))', bgDark: 'linear-gradient(135deg, rgba(124,58,237,0.18), rgba(15,23,42,0.94))', borderLight: 'rgba(124,58,237,0.38)', borderDark: 'rgba(167,139,250,0.45)' },
-  { label: 'サンセット', accent: '#ea580c', bgLight: 'linear-gradient(135deg, rgba(249,115,22,0.09), rgba(255,247,237,0.96))', bgDark: 'linear-gradient(135deg, rgba(234,88,12,0.18), rgba(28,20,16,0.94))', borderLight: 'rgba(234,88,12,0.38)', borderDark: 'rgba(251,146,60,0.45)' },
-  { label: 'エメラルド', accent: '#059669', bgLight: 'linear-gradient(135deg, rgba(16,185,129,0.09), rgba(236,253,245,0.96))', bgDark: 'linear-gradient(135deg, rgba(16,185,129,0.18), rgba(6,24,20,0.94))', borderLight: 'rgba(16,185,129,0.38)', borderDark: 'rgba(52,211,153,0.45)' },
-  { label: 'スカイ', accent: '#0284c7', bgLight: 'linear-gradient(135deg, rgba(14,165,233,0.09), rgba(240,249,255,0.96))', bgDark: 'linear-gradient(135deg, rgba(14,165,233,0.18), rgba(9,24,38,0.94))', borderLight: 'rgba(14,165,233,0.38)', borderDark: 'rgba(56,189,248,0.45)' },
-  { label: 'ローズ', accent: '#e11d48', bgLight: 'linear-gradient(135deg, rgba(244,63,94,0.09), rgba(255,241,242,0.96))', bgDark: 'linear-gradient(135deg, rgba(225,29,72,0.18), rgba(28,15,22,0.94))', borderLight: 'rgba(225,29,72,0.38)', borderDark: 'rgba(251,113,133,0.45)' },
-];
-
 export const FrameCreatorModal: React.FC<FrameCreatorModalProps> = ({
   isOpen,
   loginUser,
@@ -1157,6 +1150,7 @@ export const FrameCreatorModal: React.FC<FrameCreatorModalProps> = ({
   const [price, setPrice] = useState(50);
   const [badgeLabel, setBadgeLabel] = useState('Custom');
   const [presetIdx, setPresetIdx] = useState(0);
+  const [patternId, setPatternId] = useState<string>('double');
   const [coCreators, setCoCreators] = useState<string[]>([]);
   const [coSearch, setCoSearch] = useState('');
 
@@ -1275,6 +1269,24 @@ export const FrameCreatorModal: React.FC<FrameCreatorModalProps> = ({
             </div>
           </div>
 
+          <div>
+            <label className={`block text-[11px] font-bold ${styles.textMuted} mb-1.5`}>装飾パターン</label>
+            <div className="flex flex-wrap gap-1.5">
+              {FRAME_PATTERN_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setPatternId(opt.id)}
+                  className={`min-h-[34px] px-2.5 rounded-xl text-[11px] font-bold border cursor-pointer ${
+                    patternId === opt.id ? 'border-purple-500 bg-purple-500/15 text-purple-600 dark:text-purple-300' : `${styles.bgCardInner} ${styles.borderMain}`
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {collaborativeShopBetaEnabled && Object.keys(dbUsers).length > 0 && (
             <div className={`${styles.bgCardInner} border ${styles.borderMain} rounded-2xl p-3 space-y-2`}>
               <div className="flex items-center justify-between gap-2">
@@ -1339,20 +1351,37 @@ export const FrameCreatorModal: React.FC<FrameCreatorModalProps> = ({
             </div>
           )}
 
-          <div
-            className="p-4 rounded-2xl border space-y-1"
-            style={{
-              backgroundImage: theme === 'dark' ? preset.bgDark : preset.bgLight,
-              borderColor: theme === 'dark' ? preset.borderDark : preset.borderLight,
-            }}
-          >
-            <div className="text-xs font-black" style={{ color: preset.accent }}>
-              {icon || '🎨'} {name.trim() || 'プレビュータイトル'} · {badgeLabel || 'Frame'}
-            </div>
-            <p className="text-xs leading-relaxed">
-              画像を使わないため省通信モードでも一瞬で表示されます。
-            </p>
-          </div>
+          {(() => {
+            const previewFrame: ShopFrameItem = {
+              id: 'preview_custom_frame',
+              name: name.trim() || 'プレビュータイトル',
+              icon: icon || '🎨',
+              price,
+              frameConfig: {
+                accent: preset.accent,
+                bgLight: preset.bgLight,
+                bgDark: preset.bgDark,
+                borderLight: preset.borderLight,
+                borderDark: preset.borderDark,
+                badgeLabel: badgeLabel.trim() || 'Custom',
+                pattern: patternId,
+              },
+            };
+            return (
+              <div
+                className="relative overflow-hidden p-4 rounded-2xl border space-y-1"
+                style={getCardFrameInlineStyle(previewFrame.id, [previewFrame], theme)}
+              >
+                <CardFrameDecor frame={previewFrame} theme={theme} />
+                <div className="relative z-10 text-xs font-black" style={{ color: preset.accent }}>
+                  {previewFrame.icon} {previewFrame.name} · {previewFrame.frameConfig.badgeLabel}
+                </div>
+                <p className="relative z-10 text-xs leading-relaxed">
+                  画像を使わないため省通信モードでも一瞬で表示されます。
+                </p>
+              </div>
+            );
+          })()}
 
           <button
             type="button"
@@ -1372,7 +1401,7 @@ export const FrameCreatorModal: React.FC<FrameCreatorModalProps> = ({
                   borderLight: preset.borderLight,
                   borderDark: preset.borderDark,
                   badgeLabel: badgeLabel.trim() || 'Creator',
-                  pattern: 'clean',
+                  pattern: patternId,
                 },
               });
               setName('');

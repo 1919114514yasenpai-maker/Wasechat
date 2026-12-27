@@ -2,9 +2,21 @@ jest.mock('../../firebase/firebase', () => ({
   prepareFirestoreForNavigation: jest.fn(async () => {}),
 }));
 
-import { prepareForChannelNavigation, switchAppChannel } from './channelSwitch';
+import {
+  beginChannelNavigation,
+  isChannelNavigationInProgress,
+  isTeardownOrNavigationAbortError,
+  prepareForChannelNavigation,
+  resetChannelNavigationForTest,
+  subscribeChannelNavigation,
+  switchAppChannel,
+} from './channelSwitch';
 
 describe('channelSwitch navigation teardown', () => {
+  afterEach(() => {
+    resetChannelNavigationForTest();
+  });
+
   test('cancels writes, closes IDB handles before and after Firestore termination, and awaits timeout', async () => {
     const order: string[] = [];
     const seenTimeouts: Array<number | undefined> = [];
@@ -30,6 +42,28 @@ describe('channelSwitch navigation teardown', () => {
       'closeIdb',
     ]);
     expect(seenTimeouts).toEqual([250]);
+    expect(isChannelNavigationInProgress()).toBe(true);
+  });
+
+  test('notifies subscribers and detects Firestore termination/navigation abort errors', () => {
+    const states: boolean[] = [];
+    const unsub = subscribeChannelNavigation((active) => states.push(active));
+
+    expect(isChannelNavigationInProgress()).toBe(false);
+    expect(
+      isTeardownOrNavigationAbortError(new Error('FirebaseError: The client has already been terminated.'))
+    ).toBe(true);
+    expect(isTeardownOrNavigationAbortError(new Error('Unexpected syntax error'))).toBe(false);
+
+    beginChannelNavigation(0);
+    expect(isChannelNavigationInProgress()).toBe(true);
+    expect(isTeardownOrNavigationAbortError(new Error('Any error during navigation'))).toBe(true);
+    expect(states).toEqual([true]);
+
+    resetChannelNavigationForTest();
+    expect(isChannelNavigationInProgress()).toBe(false);
+    expect(states).toEqual([true, false]);
+    unsub();
   });
 
   test('continues cleanup and navigation even when teardown hooks throw', async () => {

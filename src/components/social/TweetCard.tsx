@@ -13,6 +13,7 @@ import {
   getReactionEntries,
   sanitizeFrameColor,
 } from '../../lib/social/creatorEconomy';
+import CardFrameDecor from './CardFrameDecor';
 import {
   TimelineLockBadge,
   getEffectiveTweetVisibility,
@@ -156,8 +157,9 @@ export const TweetCard: React.FC<TweetCardProps> = ({
       } transition-all duration-300 rounded-2xl p-5 flex flex-col justify-between w-full relative animate-fadeIn mb-3.5 [content-visibility:auto] [contain-intrinsic-size:auto_220px]`}
       style={{ ...getCustomInlineStyle('card'), ...(cardFrameStyle || {}) }}
     >
+      {cardFrame && <CardFrameDecor frame={cardFrame} theme={theme} />}
       {isMentioningMe && (
-        <div className="mb-2 flex items-center gap-1 text-[11px] font-black text-purple-600 dark:text-purple-300">
+        <div className="relative z-10 mb-2 flex items-center gap-1 text-[11px] font-black text-purple-600 dark:text-purple-300">
           <Icon name="AtSign" size={12} /> あなた宛のメンション
         </div>
       )}
@@ -262,7 +264,7 @@ export const TweetCard: React.FC<TweetCardProps> = ({
         )}
       </div>
 
-      <div>
+      <div className="relative z-10">
         <div className="flex items-start justify-between mb-3.5">
           <div
             onClick={() => !isAnon && onOpenProfile(t.u)}
@@ -478,7 +480,7 @@ export const TweetCard: React.FC<TweetCardProps> = ({
         </button>
       </div>
 
-      <div className={`flex items-center justify-between gap-2 ${styles.textMuted} pt-3.5 border-t ${styles.borderMain} mt-1 text-xs font-semibold`}>
+      <div className={`relative z-10 flex items-center justify-between gap-2 ${styles.textMuted} pt-3.5 border-t ${styles.borderMain} mt-1 text-xs font-semibold`}>
         <div className="flex items-center gap-3 sm:gap-5 flex-wrap">
           <button
             onClick={() => onToggleLike(t)}
@@ -554,7 +556,7 @@ export const TweetCard: React.FC<TweetCardProps> = ({
       </div>
 
       {isReplyExpanded && (
-        <div className={`mt-4 pt-4 border-t ${styles.borderMain} space-y-3 ${styles.bgCardInner} p-4 rounded-2xl animate-fadeIn`}>
+        <div className={`relative z-10 mt-4 pt-4 border-t ${styles.borderMain} space-y-3 ${styles.bgCardInner} p-4 rounded-2xl animate-fadeIn`}>
           {replyList.map((reply: any) => (
             <div key={reply.id} className={`${styles.bgCard} p-3 rounded-xl border ${styles.borderMain} flex gap-3 text-xs items-start justify-between`}>
               <div className="flex gap-3 min-w-0">

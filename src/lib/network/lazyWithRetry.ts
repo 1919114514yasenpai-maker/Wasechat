@@ -1,4 +1,5 @@
 import React from 'react';
+import { isChannelNavigationInProgress } from './channelSwitch';
 
 const CHUNK_RECOVERY_STORAGE_KEY = 'wase_chunk_recovery_at';
 const CHUNK_RECOVERY_COOLDOWN_MS = 15_000;
@@ -37,6 +38,7 @@ export async function purgePwaCaches(): Promise<void> {
 
 export async function triggerSingleChunkRecoveryReload(): Promise<boolean> {
   if (typeof window === 'undefined') return false;
+  if (isChannelNavigationInProgress()) return false;
   try {
     const lastAt = Number(window.sessionStorage.getItem(CHUNK_RECOVERY_STORAGE_KEY) || 0);
     const now = Date.now();
@@ -64,23 +66,38 @@ export function lazyWithRetry<T extends React.ComponentType<any>>(
     try {
       return await importer();
     } catch (firstErr) {
+      if (isChannelNavigationInProgress()) {
+        return await new Promise<never>(() => {});
+      }
       if (!isChunkOrMimeLoadError(firstErr)) {
         throw firstErr;
       }
 
       await new Promise((resolve) => setTimeout(resolve, 350));
+      if (isChannelNavigationInProgress()) {
+        return await new Promise<never>(() => {});
+      }
       try {
         return await importer();
       } catch (secondErr) {
+        if (isChannelNavigationInProgress()) {
+          return await new Promise<never>(() => {});
+        }
         if (!isChunkOrMimeLoadError(secondErr)) {
           throw secondErr;
         }
 
         await purgePwaCaches();
         await new Promise((resolve) => setTimeout(resolve, 400));
+        if (isChannelNavigationInProgress()) {
+          return await new Promise<never>(() => {});
+        }
         try {
           return await importer();
         } catch (finalErr) {
+          if (isChannelNavigationInProgress()) {
+            return await new Promise<never>(() => {});
+          }
           if (isChunkOrMimeLoadError(finalErr)) {
             const reloading = await triggerSingleChunkRecoveryReload();
             if (reloading) {

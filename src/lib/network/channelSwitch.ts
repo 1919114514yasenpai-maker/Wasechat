@@ -15,6 +15,81 @@ export interface ChannelNavigationDeps {
 }
 
 let pageHideCleanupInstalled = false;
+let channelNavigationInProgress = false;
+let channelNavigationResetTimer: ReturnType<typeof setTimeout> | null = null;
+const channelNavListeners = new Set<(active: boolean) => void>();
+
+function setChannelNavigationFlag(active: boolean): void {
+  channelNavigationInProgress = active;
+  try {
+    if (active) {
+      (globalThis as any).__waseChannelSwitching = true;
+    } else {
+      delete (globalThis as any).__waseChannelSwitching;
+    }
+  } catch {}
+  channelNavListeners.forEach((cb) => {
+    try {
+      cb(active);
+    } catch {}
+  });
+}
+
+export function isChannelNavigationInProgress(): boolean {
+  try {
+    return channelNavigationInProgress || Boolean((globalThis as any).__waseChannelSwitching);
+  } catch {
+    return channelNavigationInProgress;
+  }
+}
+
+export function subscribeChannelNavigation(cb: (active: boolean) => void): () => void {
+  channelNavListeners.add(cb);
+  return () => {
+    channelNavListeners.delete(cb);
+  };
+}
+
+export function beginChannelNavigation(autoResetMs = 6000): void {
+  if (channelNavigationResetTimer !== null) {
+    clearTimeout(channelNavigationResetTimer);
+    channelNavigationResetTimer = null;
+  }
+  setChannelNavigationFlag(true);
+  if (autoResetMs > 0) {
+    channelNavigationResetTimer = setTimeout(() => {
+      channelNavigationResetTimer = null;
+      setChannelNavigationFlag(false);
+    }, autoResetMs);
+  }
+}
+
+export function resetChannelNavigationForTest(): void {
+  if (channelNavigationResetTimer !== null) {
+    clearTimeout(channelNavigationResetTimer);
+    channelNavigationResetTimer = null;
+  }
+  setChannelNavigationFlag(false);
+}
+
+export function isTeardownOrNavigationAbortError(errorOrMessage: unknown): boolean {
+  if (isChannelNavigationInProgress()) return true;
+  const raw =
+    errorOrMessage instanceof Error
+      ? `${errorOrMessage.name} ${errorOrMessage.message}`
+      : String(errorOrMessage || '');
+  const normalized = raw.toLowerCase();
+  if (!normalized) return false;
+  return (
+    normalized.includes('the client has already been terminated') ||
+    normalized.includes('client has already been terminated') ||
+    normalized.includes('client has been terminated') ||
+    normalized.includes('database connection is closing') ||
+    normalized.includes('aborterror') ||
+    normalized.includes('the user aborted a request') ||
+    normalized.includes('load failed')
+  );
+}
 
 export function closeAllCustomIdbHandles(): void {
   try {
@@ -34,6 +109,7 @@ export function installPageHideIdbCleanup(): () => void {
   pageHideCleanupInstalled = true;
 
   const handlePageHide = () => {
+    beginChannelNavigation(4000);
     try {
       cancelPendingCoalescedStorageWrites();
     } catch {}
@@ -50,6 +126,7 @@ export function installPageHideIdbCleanup(): () => void {
 export async function prepareForChannelNavigation(
   deps: ChannelNavigationDeps = {}
 ): Promise<void> {
+  beginChannelNavigation();
   const cancelWrites = deps.cancelPendingWrites || cancelPendingCoalescedStorageWrites;
   const closeIdb = deps.closeIdbHandles || closeAllCustomIdbHandles;
   const terminateFs = deps.terminateFirestore || prepareFirestoreForNavigation;

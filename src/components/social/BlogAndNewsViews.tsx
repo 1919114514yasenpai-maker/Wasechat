@@ -14,9 +14,11 @@ import {
   getReactionEntries,
   isFrameUnlocked,
   isSpotlightActive,
+  resolveCardFrame,
   resolveStickerReactionDisplay,
   type ShopFrameItem,
 } from '../../lib/social/creatorEconomy';
+import CardFrameDecor from './CardFrameDecor';
 import { isUserBlocked, type BlockedUsersMap } from '../../lib/social/blockHelpers';
 import {
   canEditBlog,
@@ -786,10 +788,11 @@ export const BlogView: React.FC<BlogViewProps> = ({
               <Icon name="ArrowLeft" size={14} /> {t('blog.backToList')}
             </button>
             <div
-              className={`${styles.bgCard} p-6 sm:p-8 rounded-3xl border ${styles.borderMain} shadow-sm space-y-6`}
+              className={`${styles.bgCard} relative overflow-hidden p-6 sm:p-8 rounded-3xl border ${styles.borderMain} shadow-sm space-y-6`}
               style={getCardFrameInlineStyle(liveSelectedBlog.frameId, shopFrames, theme)}
             >
-              <div className="space-y-2">
+              <CardFrameDecor frame={resolveCardFrame(liveSelectedBlog.frameId, shopFrames)} theme={theme} />
+              <div className="relative z-10 space-y-2">
                 <div className="flex items-center gap-2 flex-wrap">
                   {liveSelectedBlog.listName && (
                     <span className="text-[11px] font-black text-purple-600 dark:text-purple-300">
@@ -847,14 +850,14 @@ export const BlogView: React.FC<BlogViewProps> = ({
                   </div>
                 </div>
               </div>
-              <div className="h-[1px] bg-slate-200/70 dark:bg-slate-800" />
-              <div className="text-sm leading-8 whitespace-pre-wrap font-medium">
+              <div className="relative z-10 h-[1px] bg-slate-200/70 dark:bg-slate-800" />
+              <div className="relative z-10 text-sm leading-8 whitespace-pre-wrap font-medium">
                 {liveSelectedBlog.content}
               </div>
 
               {renderStickerStrip(liveSelectedBlog, false)}
 
-              <div className={`flex items-center justify-between gap-3 flex-wrap ${styles.textMuted} pt-5 border-t ${styles.borderMain} mt-1 text-xs font-semibold`}>
+              <div className={`relative z-10 flex items-center justify-between gap-3 flex-wrap ${styles.textMuted} pt-5 border-t ${styles.borderMain} mt-1 text-xs font-semibold`}>
                 <div className="flex items-center gap-5 flex-wrap">
                   <button
                     onClick={() => handleLikeBlog(liveSelectedBlog.id, liveSelectedBlog.likes)}
@@ -881,7 +884,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
                 )}
               </div>
 
-              <div className="space-y-4 pt-6 border-t border-slate-100 dark:border-slate-800">
+              <div className="relative z-10 space-y-4 pt-6 border-t border-slate-100 dark:border-slate-800">
                 {(() => {
                   const visibleComments = (liveSelectedBlog.comments || []).filter(
                     (c: any) => !(!c?.isAnonymous && isUserBlocked(blockedUsers, c?.u, loginUser?.id))
@@ -957,10 +960,11 @@ export const BlogView: React.FC<BlogViewProps> = ({
             {activeBlogSpotlight && (
               <div
                 onClick={() => setSelectedBlog(activeBlogSpotlight.blog)}
-                className={`${styles.bgCard} border border-purple-500/40 rounded-2xl p-4 cursor-pointer transition hover:shadow-md flex items-center justify-between gap-3`}
+                className={`${styles.bgCard} relative overflow-hidden border border-purple-500/40 rounded-2xl p-4 cursor-pointer transition hover:shadow-md flex items-center justify-between gap-3`}
                 style={getCardFrameInlineStyle(activeBlogSpotlight.blog.frameId, shopFrames, theme)}
               >
-                <div className="min-w-0 flex-1">
+                <CardFrameDecor frame={resolveCardFrame(activeBlogSpotlight.blog.frameId, shopFrames)} theme={theme} compact />
+                <div className="relative z-10 min-w-0 flex-1">
                   <div className="text-[11px] font-black text-purple-600 dark:text-purple-300 flex items-center gap-1 mb-0.5">
                     <Icon name="Sparkles" size={13} /> {t('blog.spotlightArticle', { sponsor: activeBlogSpotlight.spot.sponsorId })}
                   </div>
@@ -1015,10 +1019,11 @@ export const BlogView: React.FC<BlogViewProps> = ({
                       <div
                         key={blog.id}
                         onClick={() => setSelectedBlog(blog)}
-                        className={`${styles.bgCard} p-5 rounded-2xl border ${styles.borderMain} hover:border-purple-400 cursor-pointer transition-all hover:shadow-lg group flex flex-col`}
+                        className={`${styles.bgCard} relative overflow-hidden p-5 rounded-2xl border ${styles.borderMain} hover:border-purple-400 cursor-pointer transition-all hover:shadow-lg group flex flex-col`}
                         style={getCardFrameInlineStyle(blog.frameId, shopFrames, theme)}
                       >
-                        <div className="flex items-center gap-2 flex-wrap mb-1">
+                        <CardFrameDecor frame={resolveCardFrame(blog.frameId, shopFrames)} theme={theme} compact />
+                        <div className="relative z-10 flex items-center gap-2 flex-wrap mb-1">
                           {blog.listName && <span className="text-[10px] font-black text-purple-500">{blog.listName}</span>}
                           {blog.isCollaborative && (
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-600 dark:text-purple-300 text-[9px] font-black">
@@ -1028,8 +1033,8 @@ export const BlogView: React.FC<BlogViewProps> = ({
                           )}
                           {blog.challengeTag && <span className="text-[10px] font-black text-amber-500">#{blog.challengeTag}</span>}
                         </div>
-                        <h3 className="font-black text-sm mb-3 line-clamp-2 group-hover:text-purple-600 transition-colors">{blog.title}</h3>
-                        <div className="flex items-center justify-between mt-auto pt-2 gap-2">
+                        <h3 className="relative z-10 font-black text-sm mb-3 line-clamp-2 group-hover:text-purple-600 transition-colors">{blog.title}</h3>
+                        <div className="relative z-10 flex items-center justify-between mt-auto pt-2 gap-2">
                           <div className="flex items-center gap-1.5 text-[10px] text-slate-500 font-bold min-w-0">
                             <div className="flex -space-x-1.5 shrink-0">
                               {getBlogAuthorsList(blog).slice(0, 3).map((aid) => (
@@ -1048,7 +1053,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
                           </div>
                         </div>
                         {renderStickerStrip(blog, true)}
-                        <div className={`flex items-center justify-between gap-2 ${styles.textMuted} pt-3 border-t ${styles.borderMain} mt-3 text-xs font-semibold`}>
+                        <div className={`relative z-10 flex items-center justify-between gap-2 ${styles.textMuted} pt-3 border-t ${styles.borderMain} mt-3 text-xs font-semibold`}>
                           <div className="flex items-center gap-4">
                             <button onClick={(e) => { e.stopPropagation(); handleLikeBlog(blog.id, blog.likes); }} className={`flex items-center gap-1 transition-colors hover:text-pink-400 bg-transparent py-1 border-0 cursor-pointer ${blog.likes && loginUser && blog.likes[loginUser.id] ? 'text-pink-500' : ''}`}>
                               <Icon name="Heart" size={14} className={blog.likes && loginUser && blog.likes[loginUser.id] ? 'fill-current' : ''} /> {(Object.keys(blog.likes || {}).length || 0) > 0 && <span className="tabular-nums">{Object.keys(blog.likes).length}</span>}
