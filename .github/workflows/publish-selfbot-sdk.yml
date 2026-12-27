@@ -63,9 +63,12 @@ jobs:
           elif [[ "$REF_NAME" == selfbot-sdk-v* ]]; then
             npm pkg set "version=${REF_NAME#selfbot-sdk-v}"
           fi
+          if [ "${{ inputs.registry }}" = "npm" ]; then
+            npm pkg set "publishConfig.registry=https://registry.npmjs.org"
+          fi
 
       - name: Install devDependencies
-        run: npm install --no-audit --no-fund --ignore-scripts
+        run: npm install --registry=https://registry.npmjs.org --no-audit --no-fund --ignore-scripts
 
       - name: Verify typecheck, build, tests, and tarball
         run: npm run check
