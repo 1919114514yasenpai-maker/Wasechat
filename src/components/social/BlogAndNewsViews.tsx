@@ -25,6 +25,7 @@ import {
   MAX_BLOG_COLLABORATORS,
 } from '../../lib/social/collaborativeBlog';
 import { useI18n } from '../../lib/i18n/useI18n';
+import { isBetaFeatureEnabled } from '../../lib/constants/appVersion';
 
 export interface BlogWriteViewProps {
   styles: any;
@@ -660,6 +661,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
   blockedUsers,
 }) => {
   const { t, locale } = useI18n();
+  const collaborativeBlogBetaEnabled = isBetaFeatureEnabled('collaborative_blog');
   const visibleBlogs = useMemo(
     () =>
       blogs.filter((b) => {
@@ -708,7 +710,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
     if (selectedBlogList) {
       list = list.filter((b) => b.listName === selectedBlogList);
     }
-    if (blogTab === 'collab') {
+    if (collaborativeBlogBetaEnabled && blogTab === 'collab') {
       list = list.filter((b) => Boolean(b.isCollaborative));
     }
     if (blogTab === 'recommended') {
@@ -720,7 +722,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
       );
     }
     return list;
-  }, [visibleBlogs, blogSearchQuery, selectedBlogList, blogTab]);
+  }, [visibleBlogs, blogSearchQuery, selectedBlogList, blogTab, collaborativeBlogBetaEnabled]);
 
   const renderStickerStrip = (blog: any, compact: boolean) => {
     const entries = getReactionEntries(blog.stickerReactions);
@@ -836,7 +838,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
                     )}
                   </div>
                   <div className="flex items-center gap-2">
-                    {loginUser && canEditBlog(liveSelectedBlog, loginUser.id, authUid, isAdmin) && (
+                    {loginUser && (collaborativeBlogBetaEnabled ? canEditBlog(liveSelectedBlog, loginUser.id, authUid, isAdmin) : (loginUser.id === liveSelectedBlog.u || isAdmin)) && (
                       <button onClick={() => openEditBlog(liveSelectedBlog)} className="px-3 py-1.5 bg-purple-500/10 text-purple-600 dark:text-purple-400 hover:bg-purple-600 hover:text-white rounded-xl text-[11px] font-black transition border-0 cursor-pointer" title={t('blog.editTitle')}>{t('blog.editBtn')}</button>
                     )}
                     {((loginUser && loginUser.id === liveSelectedBlog.u) || isAdmin) && (
@@ -974,7 +976,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
                 {[
                   { id: 'latest', label: t('blog.tabLatest') },
                   { id: 'recommended', label: t('blog.tabRecommended') },
-                  { id: 'collab', label: t('blog.tabCollab') },
+                  ...(collaborativeBlogBetaEnabled ? [{ id: 'collab', label: t('blog.tabCollab') }] : []),
                   { id: 'lists', label: t('blog.tabLists') }
                 ].map((tabItem) => (
                   <button key={tabItem.id} onClick={() => { setBlogTab(tabItem.id as any); setSelectedBlogList(''); }} className={`px-3.5 py-2 text-xs font-black rounded-lg transition whitespace-nowrap ${blogTab === tabItem.id ? 'bg-white dark:bg-slate-700 shadow-sm text-purple-600 dark:text-purple-400' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}>

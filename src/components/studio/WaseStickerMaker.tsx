@@ -6,6 +6,7 @@ import { sanitizeImageSrc, sanitizeMessageText } from '../../lib/security/quantu
 import { callEconomyApi } from '../../lib/social/economyApi';
 import { confirmDialog } from '../../lib/ui/appDialog';
 import { MAX_SHOP_COCREATORS, normalizeShopCoCreators } from '../../lib/social/creatorEconomy';
+import { isBetaFeatureEnabled } from '../../lib/constants/appVersion';
 
 const appId = 'c_68da442d1d346823_migration_html-842';
 const STORAGE_KEY = "wase_sticker_maker_my_stickers";
@@ -876,7 +877,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
       const coverImg = sanitizeImageSrc(await compressStickerImage(rawCover, 320, 80000)) || rawCover;
       const safePrice = Math.max(0, Math.min(100000, parseInt(String(themePrice), 10) || 0));
 
-      const normalizedCo = normalizeShopCoCreators(themeCoCreators, loginUser.id);
+      const normalizedCo = isBetaFeatureEnabled('collaborative_shop') ? normalizeShopCoCreators(themeCoCreators, loginUser.id) : [];
       const applicationData: Record<string, any> = {
         id: 'app_theme_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
         u: loginUser.id,
@@ -957,7 +958,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
       const coverImg = compressedUrls[safeCoverIdx] || compressedUrls[0];
       const safePrice = Math.max(0, Math.min(100000, parseInt(String(packPrice), 10) || 0));
 
-      const normalizedCo = normalizeShopCoCreators(packCoCreators, loginUser.id);
+      const normalizedCo = isBetaFeatureEnabled('collaborative_shop') ? normalizeShopCoCreators(packCoCreators, loginUser.id) : [];
       const applicationData: Record<string, any> = {
         id: 'app_pack_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
         u: loginUser.id,
@@ -1759,7 +1760,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
                       </div>
                     </div>
                   )}
-                  {Object.keys(dbUsers).length > 0 && (() => {
+                  {isBetaFeatureEnabled('collaborative_shop') && Object.keys(dbUsers).length > 0 && (() => {
                     const q = packCoSearch.trim().toLowerCase();
                     const friendSet = new Set<string>(Array.isArray(dbUsers?.[loginUser?.id]?.friends) ? dbUsers[loginUser.id].friends : []);
                     (allFriends || []).forEach((f: any) => {
@@ -2006,7 +2007,7 @@ export default function WaseStickerMaker({ loginUser, setLoginUser, isAdminUser 
                       />
                     </div>
                   </div>
-                  {Object.keys(dbUsers).length > 0 && (() => {
+                  {isBetaFeatureEnabled('collaborative_shop') && Object.keys(dbUsers).length > 0 && (() => {
                     const q = themeCoSearch.trim().toLowerCase();
                     const friendSet = new Set<string>(Array.isArray(dbUsers?.[loginUser?.id]?.friends) ? dbUsers[loginUser.id].friends : []);
                     (allFriends || []).forEach((f: any) => {

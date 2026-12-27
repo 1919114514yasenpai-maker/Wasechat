@@ -1,0 +1,83 @@
+name: Publish Self-Bot SDK
+
+on:
+  push:
+    tags:
+      - 'selfbot-sdk-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional version override (e.g. 0.1.0)'
+        required: false
+        type: string
+      registry:
+        description: 'Target registry (github or npm)'
+        required: false
+        default: 'github'
+        type: choice
+        options:
+          - github
+          - npm
+      package_name:
+        description: 'Optional package name override (defaults to @<owner>/wasechat-selfbot-sdk)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/wasechat-selfbot-sdk
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: ${{ inputs.registry == 'npm' && 'https://registry.npmjs.org' || 'https://npm.pkg.github.com' }}
+
+      - name: Configure package scope, repository, and version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PACKAGE_NAME: ${{ inputs.package_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          OWNER_LOWER="${GITHUB_REPOSITORY_OWNER,,}"
+          if [ -n "$INPUT_PACKAGE_NAME" ]; then
+            npm pkg set "name=${INPUT_PACKAGE_NAME}"
+          else
+            npm pkg set "name=@${OWNER_LOWER}/wasechat-selfbot-sdk"
+          fi
+          npm pkg set "repository.type=git"
+          npm pkg set "repository.url=https://github.com/${GITHUB_REPOSITORY}.git"
+          if [ -n "$INPUT_VERSION" ]; then
+            npm pkg set "version=${INPUT_VERSION}"
+          elif [[ "$REF_NAME" == selfbot-sdk-v* ]]; then
+            npm pkg set "version=${REF_NAME#selfbot-sdk-v}"
+          fi
+
+      - name: Install devDependencies
+        run: npm install --no-audit --no-fund --ignore-scripts
+
+      - name: Verify typecheck, build, tests, and tarball
+        run: npm run check
+
+      - name: Publish to GitHub Packages
+        if: ${{ inputs.registry != 'npm' }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npm run publish:github
+
+      - name: Publish to npmjs.org
+        if: ${{ inputs.registry == 'npm' }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm run publish:npm

@@ -1,5 +1,9 @@
 # 更新履歴 (Changelog)
 
+## v1.0.3.31 (Beta) - 2026-12-26
+- **β版チャネル制限の厳格化**: 一度きりDM、共同ブログ、ショップ共同出品（フレーム・スタンプパック・着せ替え）、Sealed Sender DM送信、DM・プライベートルーム向けBot機能をすべて `beta.html` 専用として `BETA_FEATURES` に登録し、LTS（`index.html`）側のUI・送信・実行経路を無効化しました（受信・開封互換のみ維持）。
+- **Self-Bot SDK パッケージ構成と公開フローの最適化（`packages/wasechat-selfbot-sdk`）**: `NodeNext` ESMビルド、不要なソースマップの削減、サブパス `exports`（`./types` / `./harness` / `./templates`）、`sideEffects: false`・`LICENSE` 同梱、`check` / `publish:github` / `publish:npm` スクリプトおよび GitHub Actions 公開ワークフロー（GitHub Packages / npmjs.org 両対応）を整備しました。
+
 ## v1.0.3.30 (Beta) - 2026-12-26
 - **DM・プライベートルーム向け Bot 機能**: 標準Bot（`/tr` 翻訳・`/calc` 計算・`/dice`/`/choice`/`/coin` 抽選・`/time`/`/count`/`/help`）、カスタムBot（コマンド・キーワードルール・テンプレート変数・ルーム範囲・共有/自分だけ表示）、セルフBot（JavaScript 隔離iframeサンドボックス・テンプレート・ライブテスト実行）を実装しました。
 - **Bot セキュリティ・翻訳プロキシ**: `custom_bots` を所有者本人のみの Firestore ルールで保護・本番反映し、翻訳は認証付きサーバープロキシ（`/api/bot/translate`・固定エンドポイント・レート制限）経由としました。一度きりメッセージ（`viewOnce`）およびBot自身の返信では再発火しません。

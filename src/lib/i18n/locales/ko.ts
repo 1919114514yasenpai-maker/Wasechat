@@ -366,6 +366,11 @@ export const koMessages = {
   'betaFeature.webrtc_calls': '비공개 음성·영상 통화 (WebRTC)',
   'betaFeature.e2ee_push_decrypt': 'DM·개인방 알림의 기기 내 복호화 (E2EE)',
   'betaFeature.session_management': '활성 세션 관리 및 다른 기기에서 실시간 연결 해제',
+  'betaFeature.view_once_dm': '1회 열람 DM 메시지 (열람 즉시 완전 삭제)',
+  'betaFeature.collaborative_blog': '협업 블로그 (다중 작성자 공동 편집·관리)',
+  'betaFeature.collaborative_shop': '상점 공동 출품 (프레임·스티커·테마)',
+  'betaFeature.sealed_sender_dm': 'DM 발신 시 상시 Sealed Sender(발신자 숨김)',
+  'betaFeature.bots_private': 'DM·비공개 방 봇 기능 (기본·커스텀·셀프봇)',
 
   'timeline.all': '전체',
   'timeline.recommended': '추천',

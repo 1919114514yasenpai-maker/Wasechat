@@ -21,6 +21,7 @@ import {
   type ShopFrameItem,
 } from '../../../lib/social/creatorEconomy';
 import { useI18n } from '../../../lib/i18n/useI18n';
+import { isBetaFeatureEnabled } from '../../../lib/constants/appVersion';
 
 export interface StickerReactionSheetProps {
   isOpen: boolean;
@@ -1150,6 +1151,7 @@ export const FrameCreatorModal: React.FC<FrameCreatorModalProps> = ({
   onClose,
 }) => {
   const { t } = useI18n();
+  const collaborativeShopBetaEnabled = isBetaFeatureEnabled('collaborative_shop');
   const [name, setName] = useState('');
   const [icon, setIcon] = useState('🎨');
   const [price, setPrice] = useState(50);
@@ -1273,7 +1275,7 @@ export const FrameCreatorModal: React.FC<FrameCreatorModalProps> = ({
             </div>
           </div>
 
-          {Object.keys(dbUsers).length > 0 && (
+          {collaborativeShopBetaEnabled && Object.keys(dbUsers).length > 0 && (
             <div className={`${styles.bgCardInner} border ${styles.borderMain} rounded-2xl p-3 space-y-2`}>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-black text-indigo-600 dark:text-indigo-300 flex items-center gap-1.5">
@@ -1356,7 +1358,7 @@ export const FrameCreatorModal: React.FC<FrameCreatorModalProps> = ({
             type="button"
             disabled={isBusy || !name.trim() || !loginUser?.id}
             onClick={async () => {
-              const normalizedCo = normalizeShopCoCreators(coCreators, loginUser.id);
+              const normalizedCo = collaborativeShopBetaEnabled ? normalizeShopCoCreators(coCreators, loginUser.id) : [];
               await onCreateFrame({
                 name: name.trim(),
                 icon: icon.trim() || '🎨',

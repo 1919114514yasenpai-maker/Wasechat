@@ -9,7 +9,7 @@ export interface BetaFeatureEntry {
 }
 
 export const APP_BASE_VERSION = '1.0.3';
-export const APP_BETA_BUILD = 30;
+export const APP_BETA_BUILD = 31;
 export const APP_VERSION_LTS = `v${APP_BASE_VERSION} LTS`;
 export const APP_VERSION_BETA = `v${APP_BASE_VERSION}.${APP_BETA_BUILD}`;
 
@@ -53,6 +53,41 @@ export const BETA_FEATURES: readonly BetaFeatureEntry[] = [
     id: 'session_management',
     label: 'アクティブセッション管理・他端末からのリアルタイム切断',
     sinceVersion: 'v1.0.3.11',
+    enabledInBeta: true,
+    enabledInLts: false,
+  },
+  {
+    id: 'view_once_dm',
+    label: '一度きりの表示メッセージ（DM専用・開封後完全削除）',
+    sinceVersion: 'v1.0.3.13',
+    enabledInBeta: true,
+    enabledInLts: false,
+  },
+  {
+    id: 'collaborative_blog',
+    label: '共同ブログ（複数ユーザーでの共同編集・管理）',
+    sinceVersion: 'v1.0.3.13',
+    enabledInBeta: true,
+    enabledInLts: false,
+  },
+  {
+    id: 'collaborative_shop',
+    label: 'ショップ共同出品（フレーム・スタンプ・着せ替え）',
+    sinceVersion: 'v1.0.3.13',
+    enabledInBeta: true,
+    enabledInLts: false,
+  },
+  {
+    id: 'sealed_sender_dm',
+    label: '全DMの常時 Sealed Sender（送信者隠し）送信',
+    sinceVersion: 'v1.0.3.20',
+    enabledInBeta: true,
+    enabledInLts: false,
+  },
+  {
+    id: 'bots_private',
+    label: 'DM・プライベートルーム向け Bot 機能（標準・カスタム・セルフ）',
+    sinceVersion: 'v1.0.3.30',
     enabledInBeta: true,
     enabledInLts: false,
   },

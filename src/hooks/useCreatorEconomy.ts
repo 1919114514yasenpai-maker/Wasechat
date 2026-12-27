@@ -13,6 +13,7 @@ import {
 } from '../lib/social/creatorEconomy';
 import type { PublicCheerTarget } from '../components/social/modals/EcosystemModals';
 import { callEconomyApi } from '../lib/social/economyApi';
+import { isBetaFeatureEnabled } from '../lib/constants/appVersion';
 
 export interface UseCreatorEconomyParams {
   loginUser: any;
@@ -412,7 +413,9 @@ export function useCreatorEconomy({
     if (!tryBeginEconomyOp()) return;
 
     try {
-      const normalizedCoCreators = normalizeShopCoCreators(frameInput.coCreators, loginUser.id);
+      const normalizedCoCreators = isBetaFeatureEnabled('collaborative_shop')
+        ? normalizeShopCoCreators(frameInput.coCreators, loginUser.id)
+        : [];
       const res = await callEconomyApi('frame/create', {
         userId: loginUser.id,
         name: sanitizeMessageText(frameInput.name).trim().slice(0, 48),

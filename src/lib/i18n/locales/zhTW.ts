@@ -366,6 +366,11 @@ export const zhTWMessages = {
   'betaFeature.webrtc_calls': '私人加密語音與視訊通話（WebRTC）',
   'betaFeature.e2ee_push_decrypt': '私訊與私人房間通知的本機端解密（E2EE）',
   'betaFeature.session_management': '工作階段管理與跨裝置即時強制登出',
+  'betaFeature.view_once_dm': '私訊檢視一次訊息（開啟後徹底刪除）',
+  'betaFeature.collaborative_blog': '協作部落格（多人共同編輯與管理）',
+  'betaFeature.collaborative_shop': '商店聯合出品（邊框、貼圖與主題）',
+  'betaFeature.sealed_sender_dm': '私訊傳送預設啟用 Sealed Sender（隱藏寄件者）',
+  'betaFeature.bots_private': '私訊/私密房機器人（標準、自訂與 Self-Bot）',
 
   'timeline.all': '全部',
   'timeline.recommended': '推薦',

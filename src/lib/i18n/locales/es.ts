@@ -366,6 +366,11 @@ export const esMessages = {
   'betaFeature.webrtc_calls': 'Llamadas de voz y vídeo privadas (WebRTC)',
   'betaFeature.e2ee_push_decrypt': 'Descifrado local de notificaciones MD y salas privadas (E2EE)',
   'betaFeature.session_management': 'Gestión de sesiones activas y cierre remoto en tiempo real',
+  'betaFeature.view_once_dm': 'Mensajes DM de una sola vista (borrados al abrir)',
+  'betaFeature.collaborative_blog': 'Blogs colaborativos (edición y gestión entre varios autores)',
+  'betaFeature.collaborative_shop': 'Artículos de tienda en coautoría (marcos, stickers y temas)',
+  'betaFeature.sealed_sender_dm': 'Sealed Sender siempre activo al enviar DM',
+  'betaFeature.bots_private': 'Bots para DM y salas privadas (Estándar, personalizado y Self-Bot)',
 
   'timeline.all': 'Todo',
   'timeline.recommended': 'Para ti',

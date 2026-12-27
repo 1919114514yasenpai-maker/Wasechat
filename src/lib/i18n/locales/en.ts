@@ -366,6 +366,11 @@ export const enMessages = {
   'betaFeature.webrtc_calls': 'Private Voice & Video Calls (WebRTC)',
   'betaFeature.e2ee_push_decrypt': 'On-device E2EE Push Notification Decryption',
   'betaFeature.session_management': 'Active Session Management & Remote Sign-out',
+  'betaFeature.view_once_dm': 'View-once DM Messages (deleted on open)',
+  'betaFeature.collaborative_blog': 'Collaborative Blogs (multi-author editing & management)',
+  'betaFeature.collaborative_shop': 'Co-listed Shop Items (frames, stickers & themes)',
+  'betaFeature.sealed_sender_dm': 'Always-on Sealed Sender for DM Sending',
+  'betaFeature.bots_private': 'DM & Private Room Bots (Standard, Custom & Self-Bots)',
 
   'timeline.all': 'All',
   'timeline.recommended': 'For You',

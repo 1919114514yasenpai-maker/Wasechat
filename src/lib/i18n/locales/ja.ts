@@ -364,6 +364,11 @@ export const jaMessages = {
   'betaFeature.webrtc_calls': 'プライベート音声・ビデオ通話（WebRTC）',
   'betaFeature.e2ee_push_decrypt': 'DM・プライベートルーム通知の端末復号（E2EE）',
   'betaFeature.session_management': 'アクティブセッション管理・他端末からのリアルタイム切断',
+  'betaFeature.view_once_dm': '一度きりの表示メッセージ（DM専用・開封後完全削除）',
+  'betaFeature.collaborative_blog': '共同ブログ（複数ユーザーでの共同編集・管理）',
+  'betaFeature.collaborative_shop': 'ショップ共同出品（フレーム・スタンプ・着せ替え）',
+  'betaFeature.sealed_sender_dm': '全DMの常時 Sealed Sender（送信者隠し）送信',
+  'betaFeature.bots_private': 'DM・プライベートルーム向け Bot 機能（標準・カスタム・セルフ）',
 
   'timeline.all': 'すべて',
   'timeline.recommended': 'おすすめ',

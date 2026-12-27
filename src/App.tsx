@@ -1211,6 +1211,10 @@ export default function App() {
   const disappearingBetaEnabled = isBetaFeatureEnabled('disappearing_messages');
   const webrtcCallsBetaEnabled = isBetaFeatureEnabled('webrtc_calls');
   const sessionMgmtBetaEnabled = isBetaFeatureEnabled('session_management');
+  const viewOnceBetaEnabled = isBetaFeatureEnabled('view_once_dm');
+  const sealedSenderBetaEnabled = isBetaFeatureEnabled('sealed_sender_dm');
+  const botsBetaEnabled = isBetaFeatureEnabled('bots_private');
+  const collaborativeBlogBetaEnabled = isBetaFeatureEnabled('collaborative_blog');
   const hideLastActive = Boolean(hideLastActiveBetaEnabled && loginUser?.hideLastActive);
   const [dmDisappearingMap, setDmDisappearingMap] = useState<Record<string, number>>({});
   const [isSavingDisappearing, setIsSavingDisappearing] = useState(false);
@@ -1657,7 +1661,7 @@ export default function App() {
   });
 
   const bots = useBots({
-    isDbReady,
+    isDbReady: isDbReady && botsBetaEnabled,
     currentUserUid: currentUser?.uid,
     loginUserId: loginUser?.id,
   });
@@ -2466,10 +2470,11 @@ export default function App() {
     const blogKey = await deriveSharedScopeAesKey('blogs');
     const encTitle = await encryptTextWithinLimit(blogKey, params.title, 'blogs', 120);
     const encContent = await encryptTextWithinLimit(blogKey, params.content, 'blogs', 30000);
-    const normalizedCollabs = params.isCollaborative
+    const allowCollab = collaborativeBlogBetaEnabled && Boolean(params.isCollaborative);
+    const normalizedCollabs = allowCollab
       ? normalizeCollaboratorIds(params.collaborators, loginUser.id)
       : [];
-    const collabUids = params.isCollaborative && normalizedCollabs.length > 0
+    const collabUids = allowCollab && normalizedCollabs.length > 0
       ? resolveCollaboratorUids(normalizedCollabs, dbUsers)
       : [];
     await fb.addDoc(getColRef('blogs'), {
@@ -2482,7 +2487,7 @@ export default function App() {
       u: loginUser.id,
       ...(params.frameId ? { frameId: params.frameId.slice(0, 64) } : {}),
       ...(params.challengeTag ? { challengeTag: params.challengeTag.slice(0, 48) } : {}),
-      ...(params.isCollaborative
+      ...(allowCollab
         ? {
             isCollaborative: true,
             collaborators: normalizedCollabs,
@@ -2651,7 +2656,7 @@ export default function App() {
 
     const msgId = generateSecureId('msg');
     const dmMeta = await resolveDmParticipantsAsync(targetRoomId);
-    if (targetRoomId.startsWith('dm_')) {
+    if (sealedSenderBetaEnabled && targetRoomId.startsWith('dm_')) {
       await sendSealedDmEnvelope({
         roomId: targetRoomId,
         msgId,
@@ -2900,8 +2905,8 @@ export default function App() {
         draftId: editingDraftId || undefined,
         frameId: activeBlogFrameId,
         challengeTag: blogChallengeTag,
-        isCollaborative: blogIsCollaborative,
-        collaborators: blogCollaborators,
+        isCollaborative: collaborativeBlogBetaEnabled && blogIsCollaborative,
+        collaborators: collaborativeBlogBetaEnabled ? blogCollaborators : [],
       });
       setBlogTitleInput('');
       setBlogContentInput('');
@@ -2930,7 +2935,7 @@ export default function App() {
       listName: blogListInput.slice(0, 64),
       content: blogContentInput.slice(0, 30000),
       updatedAt: Date.now(),
-      ...(blogIsCollaborative ? { isCollaborative: true, collaborators: blogCollaborators } : {}),
+      ...(collaborativeBlogBetaEnabled && blogIsCollaborative ? { isCollaborative: true, collaborators: blogCollaborators } : {}),
     };
     setBlogDrafts((prev) => {
       const next = [draftItem, ...prev.filter((d) => d.id !== targetId)].slice(0, 30);
@@ -2945,8 +2950,8 @@ export default function App() {
     setBlogTitleInput(draft.title || '');
     setBlogListInput(draft.listName || '');
     setBlogContentInput(draft.content || '');
-    setBlogIsCollaborative(Boolean(draft.isCollaborative));
-    setBlogCollaborators(Array.isArray(draft.collaborators) ? draft.collaborators : []);
+    setBlogIsCollaborative(collaborativeBlogBetaEnabled && Boolean(draft.isCollaborative));
+    setBlogCollaborators(collaborativeBlogBetaEnabled && Array.isArray(draft.collaborators) ? draft.collaborators : []);
     setEditingDraftId(draft.id);
     showToast("下書きを読み込みました");
   };
@@ -2983,8 +2988,8 @@ export default function App() {
     setBlogTitleInput(saved.title || '');
     setBlogListInput(saved.listName || '');
     setBlogContentInput(saved.content || '');
-    setBlogIsCollaborative(Boolean(saved.isCollaborative));
-    setBlogCollaborators(Array.isArray(saved.collaborators) ? saved.collaborators : []);
+    setBlogIsCollaborative(collaborativeBlogBetaEnabled && Boolean(saved.isCollaborative));
+    setBlogCollaborators(collaborativeBlogBetaEnabled && Array.isArray(saved.collaborators) ? saved.collaborators : []);
     showToast("書きかけのブログを復元しました");
   };
 
@@ -3027,7 +3032,7 @@ export default function App() {
       listName: blogListInput.slice(0, 64),
       content: blogContentInput.slice(0, 30000),
       draftId: editingDraftId || undefined,
-      ...(blogIsCollaborative ? { isCollaborative: true, collaborators: blogCollaborators } : {}),
+      ...(collaborativeBlogBetaEnabled && blogIsCollaborative ? { isCollaborative: true, collaborators: blogCollaborators } : {}),
     };
     setScheduledPosts((prev) => {
       const next = [...prev, item].sort((a, b) => a.scheduledAt - b.scheduledAt);
@@ -4020,8 +4025,8 @@ export default function App() {
     const plainImageToSave = chatSelectedImage ? (sanitizeImageSrc(chatSelectedImage) || null) : null;
     const msgId = generateSecureId('msg');
     const dmMeta = await resolveDmParticipantsAsync(room);
-    if (room.startsWith('dm_')) {
-      const sendViewOnce = isViewOncePost;
+    if (sealedSenderBetaEnabled && room.startsWith('dm_')) {
+      const sendViewOnce = viewOnceBetaEnabled && isViewOncePost;
       try {
         await sendSealedDmEnvelope({
           roomId: room,
@@ -4039,7 +4044,7 @@ export default function App() {
       setChatSelectedImage(null);
       setReplyingToMsg(null);
       if (isViewOncePost) setIsViewOncePost(false);
-      if (!sendViewOnce && rawBody) {
+      if (botsBetaEnabled && !sendViewOnce && rawBody) {
         const targetRoom = room;
         const senderId = loginUser.id;
         void bots.runBotsForOutgoingMessage({
@@ -4138,7 +4143,7 @@ export default function App() {
       }
     }
 
-    const sendViewOnce = isViewOncePost && room.startsWith('dm_');
+    const sendViewOnce = viewOnceBetaEnabled && isViewOncePost && room.startsWith('dm_');
     setInput('');
     setChatSelectedImage(null);
     setReplyingToMsg(null);
@@ -4212,7 +4217,7 @@ export default function App() {
       console.warn("Firestore error on message send: using local state fallback", e);
     }
 
-    if (!sendViewOnce && rawBody && isBotEligibleRoom(room)) {
+    if (botsBetaEnabled && !sendViewOnce && rawBody && isBotEligibleRoom(room)) {
       const targetRoom = room;
       const senderId = loginUser.id;
       void bots.runBotsForOutgoingMessage({
@@ -4307,7 +4312,7 @@ export default function App() {
     const isConfidentialRoom =
       room.startsWith('dm_') || (room.startsWith('pri_') && room !== 'private_rooms');
     const dmMeta = await resolveDmParticipantsAsync(room);
-    if (room.startsWith('dm_')) {
+    if (sealedSenderBetaEnabled && room.startsWith('dm_')) {
       setIsStickerMenuOpen(false);
       const msgId = generateSecureId('msg');
       const isImageData =
@@ -4948,11 +4953,10 @@ export default function App() {
 
     try {
       if (targetRoomId.startsWith('dm_')) {
-        await sendSealedDmEnvelope({
+        await publishMessageRecord({
           roomId: targetRoomId,
-          msgId,
           text,
-          dmMeta,
+          isAnonymous: false,
         });
       } else {
         await fb.setDoc(getDocRef('messages', msgId), msgDoc);
@@ -5532,7 +5536,7 @@ export default function App() {
         const blogKey = await deriveSharedScopeAesKey('blogs');
         const encTitle = await encryptTextWithinLimit(blogKey, title, 'blogs', 120);
         const encContent = await encryptTextWithinLimit(blogKey, content, 'blogs', 30000);
-        const canManageCollab = canManageBlogCollaborators(blog, loginUser.id, isAdmin);
+        const canManageCollab = collaborativeBlogBetaEnabled && canManageBlogCollaborators(blog, loginUser.id, isAdmin);
         const updatePayload: Record<string, any> = {
           title: encTitle.value,
           listName: listName || null,
@@ -8384,15 +8388,15 @@ export default function App() {
               }
               onStartPrivateAudioCall={() => { void webrtcCall.startOrJoinPrivateRoomCall(room, 'audio'); }}
               onStartPrivateVideoCall={() => { void webrtcCall.startOrJoinPrivateRoomCall(room, 'video'); }}
-              isViewOncePost={room.startsWith('dm_') ? isViewOncePost : false}
-              setIsViewOncePost={room.startsWith('dm_') ? setIsViewOncePost : undefined}
+              isViewOncePost={viewOnceBetaEnabled && room.startsWith('dm_') ? isViewOncePost : false}
+              setIsViewOncePost={viewOnceBetaEnabled && room.startsWith('dm_') ? setIsViewOncePost : undefined}
               onOpenViewOnceMessage={handleOpenViewOnceMessage}
-              onOpenBotManager={isBotEligibleRoom(room) ? () => setIsBotManagerOpen(true) : undefined}
+              onOpenBotManager={botsBetaEnabled && isBotEligibleRoom(room) ? () => setIsBotManagerOpen(true) : undefined}
             />
             </Suspense>
           )}
 
-          {isBotManagerOpen && isBotEligibleRoom(room) && loginUser?.id && (
+          {botsBetaEnabled && isBotManagerOpen && isBotEligibleRoom(room) && loginUser?.id && (
             <Suspense fallback={null}>
               <BotManagerModal
                 isOpen={isBotManagerOpen}
@@ -8440,10 +8444,10 @@ export default function App() {
                 setBlogFrameId={(id) => handleApplyFrame('blog', id)}
                 blogChallengeTag={blogChallengeTag}
                 setBlogChallengeTag={setBlogChallengeTag}
-                blogIsCollaborative={blogIsCollaborative}
-                setBlogIsCollaborative={setBlogIsCollaborative}
-                blogCollaborators={blogCollaborators}
-                setBlogCollaborators={setBlogCollaborators}
+                blogIsCollaborative={collaborativeBlogBetaEnabled ? blogIsCollaborative : false}
+                setBlogIsCollaborative={collaborativeBlogBetaEnabled ? setBlogIsCollaborative : undefined}
+                blogCollaborators={collaborativeBlogBetaEnabled ? blogCollaborators : []}
+                setBlogCollaborators={collaborativeBlogBetaEnabled ? setBlogCollaborators : undefined}
                 dbUsers={dbUsers}
                 allFriends={allFriends}
               />
@@ -9066,10 +9070,10 @@ export default function App() {
           setEditBlogList={setEditBlogList}
           editBlogContent={editBlogContent}
           setEditBlogContent={setEditBlogContent}
-          editBlogIsCollaborative={editBlogIsCollaborative}
-          setEditBlogIsCollaborative={setEditBlogIsCollaborative}
-          editBlogCollaborators={editBlogCollaborators}
-          setEditBlogCollaborators={setEditBlogCollaborators}
+          editBlogIsCollaborative={collaborativeBlogBetaEnabled ? editBlogIsCollaborative : false}
+          setEditBlogIsCollaborative={collaborativeBlogBetaEnabled ? setEditBlogIsCollaborative : undefined}
+          editBlogCollaborators={collaborativeBlogBetaEnabled ? editBlogCollaborators : []}
+          setEditBlogCollaborators={collaborativeBlogBetaEnabled ? setEditBlogCollaborators : undefined}
           remoteBlogConflict={Boolean(
             editingPostTarget?.kind === 'blog' &&
               hasRemoteBlogUpdate(

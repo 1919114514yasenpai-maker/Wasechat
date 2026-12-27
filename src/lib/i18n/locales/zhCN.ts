@@ -366,6 +366,11 @@ export const zhCNMessages = {
   'betaFeature.webrtc_calls': '私密语音 / 视频通话（WebRTC）',
   'betaFeature.e2ee_push_decrypt': '私信与私密房推送通知本地解密（E2EE）',
   'betaFeature.session_management': '活跃会话管理与跨设备实时断开',
+  'betaFeature.view_once_dm': '私信阅后即删消息（打开后彻底删除）',
+  'betaFeature.collaborative_blog': '协作博客（多人共同编辑与管理）',
+  'betaFeature.collaborative_shop': '商店联合出品（边框、贴纸与主题）',
+  'betaFeature.sealed_sender_dm': '私信发送默认启用 Sealed Sender（隐藏发送者）',
+  'betaFeature.bots_private': '私信/私密群机器人（标准、自定义与 Self-Bot）',
 
   'timeline.all': '全部',
   'timeline.recommended': '推荐',
