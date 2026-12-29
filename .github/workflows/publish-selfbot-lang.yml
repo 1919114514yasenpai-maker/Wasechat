@@ -1,0 +1,160 @@
+name: Publish & Mirror selfbot-lang
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'selfbot-lang-v*'
+    paths:
+      - 'packages/wasechat-selfbot-sdk/src/lang/**'
+      - 'packages/wasechat-selfbot-sdk/tests/lang.test.mjs'
+      - 'packages/wasechat-selfbot-sdk/LICENSE'
+      - 'docs/selfbot-lang.md'
+      - 'docs/selfbot-language-spec.md'
+      - 'scripts/export-selfbot-lang-repo.mjs'
+      - '.github/workflows/publish-selfbot-lang.yml'
+  pull_request:
+    branches:
+      - main
+      - master
+    paths:
+      - 'packages/wasechat-selfbot-sdk/src/lang/**'
+      - 'packages/wasechat-selfbot-sdk/tests/lang.test.mjs'
+      - 'docs/selfbot-lang.md'
+      - 'docs/selfbot-language-spec.md'
+      - 'scripts/export-selfbot-lang-repo.mjs'
+      - '.github/workflows/publish-selfbot-lang.yml'
+  workflow_dispatch:
+    inputs:
+      package_name:
+        description: 'Optional package name override (defaults to selfbot-lang)'
+        required: false
+        type: string
+      version:
+        description: 'Optional version override (e.g. 0.1.0)'
+        required: false
+        type: string
+
+concurrency:
+  group: publish-selfbot-lang-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  export-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Export standalone selfbot-lang repository
+        env:
+          INPUT_PKG_NAME: ${{ inputs.package_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          VAR_PKG_NAME: ${{ vars.SELFBOT_LANG_PACKAGE_NAME }}
+          MIRROR_REPO: ${{ vars.SELFBOT_LANG_MIRROR_REPO }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          PKG_NAME="${INPUT_PKG_NAME:-${VAR_PKG_NAME:-selfbot-lang}}"
+          VERSION="${INPUT_VERSION:-0.1.0}"
+          if [ -z "$INPUT_VERSION" ] && [[ "$REF_NAME" == selfbot-lang-v* ]]; then
+            VERSION="${REF_NAME#selfbot-lang-v}"
+          fi
+          EXTRA_ARGS=()
+          if [ -n "$MIRROR_REPO" ]; then
+            EXTRA_ARGS+=(--repo "$MIRROR_REPO")
+          fi
+          node scripts/export-selfbot-lang-repo.mjs \
+            --out /tmp/selfbot-lang-repo \
+            --name "$PKG_NAME" \
+            --version "$VERSION" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Verify standalone typecheck, build, tests, and tarball
+        working-directory: /tmp/selfbot-lang-repo
+        run: |
+          npm install --registry=https://registry.npmjs.org --no-audit --no-fund --ignore-scripts
+          npm run check
+          rm -rf node_modules dist
+
+      - name: Upload standalone selfbot-lang repository artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: selfbot-lang-repo
+          path: /tmp/selfbot-lang-repo
+          include-hidden-files: true
+          retention-days: 30
+
+  mirror-repo:
+    needs: export-and-verify
+    if: |
+      github.event_name != 'pull_request' &&
+      vars.SELFBOT_LANG_MIRROR_REPO != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download verified selfbot-lang artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: selfbot-lang-repo
+          path: /tmp/selfbot-lang-export
+
+      - name: Mirror exported files to separate GitHub repository
+        env:
+          MIRROR_REPO: ${{ vars.SELFBOT_LANG_MIRROR_REPO }}
+          MIRROR_BRANCH: ${{ vars.SELFBOT_LANG_MIRROR_BRANCH || 'main' }}
+          MIRROR_TOKEN: ${{ secrets.SELFBOT_LANG_MIRROR_TOKEN || secrets.GITHUB_TOKEN }}
+          SOURCE_SHA: ${{ github.sha }}
+          SOURCE_REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$MIRROR_TOKEN" ]; then
+            echo "::error::SELFBOT_LANG_MIRROR_TOKEN secret is required to push to ${MIRROR_REPO}."
+            exit 1
+          fi
+
+          if ! [[ "$MIRROR_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::SELFBOT_LANG_MIRROR_REPO must be in owner/repo format."
+            exit 1
+          fi
+
+          AUTH_B64="$(printf 'x-access-token:%s' "$MIRROR_TOKEN" | base64 | tr -d '\n')"
+          REMOTE_URL="https://github.com/${MIRROR_REPO}.git"
+
+          rm -rf /tmp/mirror-target
+          mkdir -p /tmp/mirror-target
+          if git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" \
+            clone --branch "$MIRROR_BRANCH" --single-branch "$REMOTE_URL" /tmp/mirror-target 2>/dev/null; then
+            echo "Cloned existing branch ${MIRROR_BRANCH} from ${MIRROR_REPO}."
+          else
+            git -C /tmp/mirror-target init -b "$MIRROR_BRANCH"
+            git -C /tmp/mirror-target remote add origin "$REMOTE_URL"
+            echo "Initialized empty repository for branch ${MIRROR_BRANCH}."
+          fi
+
+          # Remove tracked files (keeping .git) so deletions stay in sync cleanly
+          find /tmp/mirror-target -mindepth 1 -maxdepth 1 ! -name '.git' -exec rm -rf {} +
+          cp -a /tmp/selfbot-lang-export/. /tmp/mirror-target/
+
+          cd /tmp/mirror-target
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+
+          if git diff --cached --quiet; then
+            echo "No changes to mirror to ${MIRROR_REPO}."
+            exit 0
+          fi
+
+          git commit -m "Sync selfbot-lang from ${SOURCE_REPO}@${SOURCE_SHA:0:7}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" \
+            push -u origin "HEAD:refs/heads/${MIRROR_BRANCH}"

@@ -3,6 +3,7 @@ import Icon from '../common/Icon';
 import { GoogleIcon } from '../common/UserIdentity';
 import { safeStorage } from '../../lib/storage/storage';
 import { useI18n } from '../../lib/i18n/useI18n';
+import { formatTimeoutRemaining, isUserTimedOut, type TimeoutRecord } from '../../lib/admin/timeoutHelpers';
 
 export interface AccountBannersProps {
   selectedHashTag: string;
@@ -23,6 +24,7 @@ export interface AccountBannersProps {
   onOpenSettingsModal: () => void;
   isLinkPromptDismissed: boolean;
   setIsLinkPromptDismissed: (v: boolean) => void;
+  activeTimeout?: TimeoutRecord | null;
 }
 
 export const AccountBanners: React.FC<AccountBannersProps> = ({
@@ -44,8 +46,17 @@ export const AccountBanners: React.FC<AccountBannersProps> = ({
   onOpenSettingsModal,
   isLinkPromptDismissed,
   setIsLinkPromptDismissed,
+  activeTimeout = null,
 }) => {
   const { t } = useI18n();
+  const [timeoutTick, setTimeoutTick] = React.useState(0);
+  const isTimedOut = isUserTimedOut(activeTimeout, Date.now());
+  React.useEffect(() => {
+    if (!isTimedOut) return;
+    const timer = setInterval(() => setTimeoutTick((v) => v + 1), 1000);
+    return () => clearInterval(timer);
+  }, [isTimedOut]);
+  void timeoutTick;
   const liveSelf = loginUser?.id ? dbUsers?.[loginUser.id] || loginUser : null;
   const resetAt = Number(liveSelf?.avatarResetAt || 0);
   const localAck = loginUser?.id ? Number(safeStorage.getItem('wase_avatar_reset_ack_' + loginUser.id) || 0) : 0;
@@ -54,6 +65,20 @@ export const AccountBanners: React.FC<AccountBannersProps> = ({
 
   return (
     <>
+      {isTimedOut && activeTimeout && (
+        <div
+          role="alert"
+          className="bg-amber-500/15 border-b border-amber-500/40 px-4 py-2 text-xs flex flex-wrap items-center justify-between gap-2 shrink-0 z-40 animate-fadeIn"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Icon name="Clock" size={15} className="text-amber-500 shrink-0" />
+            <span className="font-bold text-amber-700 dark:text-amber-300 leading-snug">
+              一時ミュート中のため、投稿・送信が制限されています（残り {formatTimeoutRemaining(activeTimeout.mutedUntil)}）
+              {activeTimeout.reason ? ` — 理由: ${activeTimeout.reason}` : ''}
+            </span>
+          </div>
+        </div>
+      )}
       {selectedHashTag && (
         <div className="bg-cyan-500/10 border-b border-cyan-500/20 px-4 py-2 flex items-center justify-between text-xs font-bold text-cyan-600 dark:text-cyan-400 shrink-0">
           <span className="flex items-center gap-1.5">

@@ -15,6 +15,12 @@ import { isQaSubmissionDoc, type QaWorkspaceConfig } from '../../lib/workspace/g
 import WorkspaceQaPanel from './WorkspaceQaPanel';
 import { callEconomyApi, isEconomyBackendEnabled } from '../../lib/social/economyApi';
 import type { MaintenanceConfig } from '../common/MaintenanceScreen';
+import {
+  TIMEOUT_PRESETS,
+  formatTimeoutRemaining,
+  isUserTimedOut,
+  type TimeoutRecord,
+} from '../../lib/admin/timeoutHelpers';
 
 export interface AdminControlPanelProps {
   appId: string;
@@ -50,6 +56,8 @@ export interface AdminControlPanelProps {
   banUserIdInput: string;
   setBanUserIdInput: (v: string) => void;
   handleAddBan: (uid: string, shouldBan: boolean, reason?: string) => Promise<boolean>;
+  activeTimeouts?: Record<string, TimeoutRecord>;
+  handleSetUserTimeout?: (uid: string, durationMs: number, reason?: string) => Promise<boolean>;
   newsTitleInput: string;
   setNewsTitleInput: (v: string) => void;
   newsContentInput: string;
@@ -106,6 +114,8 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
   banUserIdInput,
   setBanUserIdInput,
   handleAddBan,
+  activeTimeouts = {},
+  handleSetUserTimeout,
   newsTitleInput,
   setNewsTitleInput,
   newsContentInput,
@@ -136,6 +146,21 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
   const [adminChangeSignal, setAdminChangeSignal] = React.useState(0);
 
   const banSet = React.useMemo(() => new Set(banList), [banList]);
+  const [selectedTimeoutMs, setSelectedTimeoutMs] = React.useState<number>(TIMEOUT_PRESETS[0].durationMs);
+  const [timeoutTick, setTimeoutTick] = React.useState(0);
+  const activeTimeoutList = React.useMemo(
+    () =>
+      Object.values(activeTimeouts)
+        .filter((t) => isUserTimedOut(t, Date.now()))
+        .sort((a, b) => a.mutedUntil - b.mutedUntil),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeTimeouts, timeoutTick]
+  );
+  React.useEffect(() => {
+    if (activeTimeoutList.length === 0) return;
+    const timer = setInterval(() => setTimeoutTick((v) => v + 1), 10_000);
+    return () => clearInterval(timer);
+  }, [activeTimeoutList.length]);
   const adminUidSet = React.useMemo(() => new Set(adminRecords.map((a) => a.id).filter(Boolean)), [adminRecords]);
   const adminUserIdSet = React.useMemo(() => new Set(adminRecords.map((a) => a.userId).filter(Boolean)), [adminRecords]);
 
@@ -431,7 +456,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                       if (ok) setBanUserIdInput('');
                     }
                   }}
-                  placeholder="BANするユーザーID (例: user_123)"
+                  placeholder="ユーザーID (例: user_123)"
                   className={`flex-1 p-2.5 ${styles.bgInput} rounded-xl text-xs font-bold outline-none border focus:border-rose-500`}
                 />
                 <button
@@ -447,19 +472,75 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                 </button>
               </div>
 
-              <div className="border-t border-slate-200 dark:border-slate-800 pt-3">
-                <span className="text-[10px] font-bold text-slate-400 block mb-2">現在BANされている制限ユーザー一覧</span>
-                <div className="space-y-1.5 max-h-24 overflow-y-auto pr-1">
-                  {banList.length === 0 ? (
-                    <div className="text-[10px] text-slate-500 italic px-1">制限中のユーザーはいません。</div>
-                  ) : (
-                    banList.map((bId) => (
-                      <div key={bId} className="flex justify-between items-center text-[11px] bg-red-500/5 border border-red-500/15 p-1.5 rounded-lg">
-                        <span className="font-bold text-red-500">@{bId}</span>
-                        <button onClick={() => handleAddBan(bId, false)} disabled={isPending} className="px-2 py-0.5 bg-green-600 hover:bg-green-700 text-white text-[9px] rounded font-black border-0 cursor-pointer">解除</button>
-                      </div>
-                    ))
-                  )}
+              {handleSetUserTimeout && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    value={selectedTimeoutMs}
+                    onChange={(e) => setSelectedTimeoutMs(Number(e.target.value))}
+                    aria-label="一時ミュート期間"
+                    className={`px-2.5 py-2 ${styles.bgInput} rounded-xl text-[11px] font-bold border outline-none`}
+                  >
+                    {TIMEOUT_PRESETS.map((preset) => (
+                      <option key={preset.durationMs} value={preset.durationMs}>
+                        {preset.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!banUserIdInput.trim()) return;
+                      const ok = await handleSetUserTimeout(banUserIdInput, selectedTimeoutMs);
+                      if (ok) setBanUserIdInput('');
+                    }}
+                    disabled={isPending || !banUserIdInput.trim()}
+                    className="flex-1 min-w-[120px] px-3 py-2 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-[11px] font-black rounded-xl shadow-sm flex items-center justify-center gap-1 border-0 cursor-pointer"
+                  >
+                    <Icon name="Clock" size={13} /> 一時ミュート
+                  </button>
+                </div>
+              )}
+
+              <div className="border-t border-slate-200 dark:border-slate-800 pt-3 space-y-2.5">
+                {activeTimeoutList.length > 0 && (
+                  <div>
+                    <span className="text-[10px] font-bold text-amber-500 block mb-1.5">一時ミュート中のユーザー</span>
+                    <div className="space-y-1.5 max-h-24 overflow-y-auto pr-1">
+                      {activeTimeoutList.map((to) => (
+                        <div key={to.userId} className="flex justify-between items-center gap-2 text-[11px] bg-amber-500/10 border border-amber-500/25 p-1.5 rounded-lg">
+                          <div className="min-w-0 truncate">
+                            <span className="font-bold text-amber-600 dark:text-amber-300">@{to.userId}</span>
+                            <span className="ml-1.5 text-[9.5px] text-slate-500 dark:text-slate-400">
+                              残り {formatTimeoutRemaining(to.mutedUntil)}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleSetUserTimeout?.(to.userId, 0)}
+                            disabled={isPending}
+                            className="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white text-[9px] rounded font-black border-0 cursor-pointer shrink-0"
+                          >
+                            解除
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <div>
+                  <span className="text-[10px] font-bold text-slate-400 block mb-1.5">現在BANされている制限ユーザー一覧</span>
+                  <div className="space-y-1.5 max-h-24 overflow-y-auto pr-1">
+                    {banList.length === 0 ? (
+                      <div className="text-[10px] text-slate-500 italic px-1">制限中のユーザーはいません。</div>
+                    ) : (
+                      banList.map((bId) => (
+                        <div key={bId} className="flex justify-between items-center text-[11px] bg-red-500/5 border border-red-500/15 p-1.5 rounded-lg">
+                          <span className="font-bold text-red-500">@{bId}</span>
+                          <button onClick={() => handleAddBan(bId, false)} disabled={isPending} className="px-2 py-0.5 bg-green-600 hover:bg-green-700 text-white text-[9px] rounded font-black border-0 cursor-pointer">解除</button>
+                        </div>
+                      ))
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
@@ -625,7 +706,22 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                     <div className="font-bold">対象: @{r.targetUser} ({r.targetType})</div>
                     <div className="p-2 bg-white/50 dark:bg-black/20 rounded-lg whitespace-pre-wrap">{r.targetContent}</div>
                     <div className="font-bold text-rose-600 dark:text-rose-400 mt-2">理由: {r.reason}</div>
-                    <div className="mt-2 flex gap-2">
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {handleSetUserTimeout && (
+                        <>
+                          {TIMEOUT_PRESETS.slice(0, 3).map((preset) => (
+                            <button
+                              key={preset.durationMs}
+                              type="button"
+                              onClick={() => handleSetUserTimeout(r.targetUser, preset.durationMs, r.reason)}
+                              disabled={isPending}
+                              className="px-2.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg font-black transition shadow-sm border-0 cursor-pointer"
+                            >
+                              {preset.shortLabel}ミュート
+                            </button>
+                          ))}
+                        </>
+                      )}
                       <button onClick={() => handleAddBan(r.targetUser, true, r.reason)} disabled={isPending} className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-black transition shadow-sm border-0 cursor-pointer">
                         対象ユーザーをBAN
                       </button>
@@ -1169,6 +1265,29 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                             >
                               画像初期化
                             </button>
+                            {handleSetUserTimeout && u.id !== loginUser?.id && !isProtectedAdmin && !isUidAdmin && !isDynAdmin && (() => {
+                              const tRec = activeTimeouts[u.id];
+                              const isMutedNow = isUserTimedOut(tRec, Date.now());
+                              return isMutedNow && tRec ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSetUserTimeout(u.id, 0)}
+                                  disabled={isPending}
+                                  className="px-3 py-1.5 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500 hover:text-white rounded text-[10px] font-black transition border-0 cursor-pointer"
+                                >
+                                  ミュート解除（残{formatTimeoutRemaining(tRec.mutedUntil)}）
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSetUserTimeout(u.id, 10 * 60 * 1000)}
+                                  disabled={isPending}
+                                  className="px-3 py-1.5 bg-amber-500/15 text-amber-600 dark:text-amber-300 hover:bg-amber-500 hover:text-white rounded text-[10px] font-black transition border-0 cursor-pointer"
+                                >
+                                  10分ミュート
+                                </button>
+                              );
+                            })()}
                             {u.id !== loginUser?.id && !isProtectedAdmin && !isUidAdmin && !isDynAdmin && (
                               <button
                                 onClick={() => handleAddBan(u.id, !isUserBanned)}

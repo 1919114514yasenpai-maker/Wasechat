@@ -1,4 +1,6 @@
 
+import { inspectImageMetadata, stripImageMetadata } from './exifStrip';
+
 export type RestoreLevel = 'standard' | 'ultra';
 
 export interface RestoredImageResult {
@@ -113,8 +115,15 @@ export async function saveLocalHdImage(
     let h = img.naturalHeight || img.height;
     if (!w || !h) return;
 
+    const meta = inspectImageMetadata(originalDataUrl);
     let hdDataUrl = originalDataUrl;
-    if (w > maxEdge || h > maxEdge || originalDataUrl.length > 1_800_000) {
+    const mustReencode =
+      w > maxEdge ||
+      h > maxEdge ||
+      originalDataUrl.length > 1_800_000 ||
+      meta.orientation !== 1 ||
+      meta.stripped;
+    if (mustReencode) {
       if (w >= h && w > maxEdge) {
         h = Math.round((h * maxEdge) / w);
         w = maxEdge;
@@ -133,6 +142,7 @@ export async function saveLocalHdImage(
         hdDataUrl = c.toDataURL('image/jpeg', 0.92);
       }
     }
+    hdDataUrl = stripImageMetadata(hdDataUrl).dataUrl;
 
     const db = await openHdCacheDb();
     if (!db) return;

@@ -32,6 +32,7 @@ import type { PollItem, CoinGiftItem } from '../components/chat/modals/PollsGift
 import type { ShopFrameItem } from '../lib/social/creatorEconomy';
 import { QA_WORKSPACE_DOC_ID, type QaWorkspaceConfig } from '../lib/workspace/googleWorkspaceQa';
 import type { MaintenanceConfig } from '../components/common/MaintenanceScreen';
+import { isUserTimedOut, parseTimeoutFromBanDoc, type TimeoutRecord } from '../lib/admin/timeoutHelpers';
 
 export interface UseFirestoreListenersParams {
   isDbReady: boolean;
@@ -60,6 +61,7 @@ export interface UseFirestoreListenersParams {
   blockedUsersRef?: React.MutableRefObject<BlockedUsersMap>;
   setDbUsers: React.Dispatch<React.SetStateAction<any>>;
   setBanList: React.Dispatch<React.SetStateAction<any[]>>;
+  setActiveTimeouts?: React.Dispatch<React.SetStateAction<Record<string, TimeoutRecord>>>;
   setPinnedTweetId: React.Dispatch<React.SetStateAction<any>>;
   setRoom: (r: string) => void;
   showToast: (msg: string) => void;
@@ -462,10 +464,17 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
     if (isAdminUser) {
       u7 = oS('bans', (list) => {
         const bans: any[] = [];
+        const timeouts: Record<string, TimeoutRecord> = {};
+        const now = Date.now();
         list.forEach((d) => {
           if (d.banned) bans.push(d.id);
+          const to = parseTimeoutFromBanDoc(d.id, d);
+          if (to && isUserTimedOut(to, now)) {
+            timeouts[d.id] = to;
+          }
         });
         p.setBanList(bans);
+        p.setActiveTimeouts?.(timeouts);
         safeStorage.setItem('wase_ban_list', JSON.stringify(bans));
       });
     } else if (p.loginUser?.id) {
@@ -473,8 +482,28 @@ export function useFirestoreListeners(p: UseFirestoreListenersParams) {
         u7 = fb.onSnap(
           getDocRef('bans', p.loginUser.id),
           (docSnap: any) => {
-            if (docSnap && docSnap.exists() && docSnap.data()?.banned) {
-              p.setBanList((prev) => (prev.includes(p.loginUser.id) ? prev : [...prev, p.loginUser.id]));
+            if (docSnap && docSnap.exists()) {
+              const data = docSnap.data() || {};
+              if (data.banned) {
+                p.setBanList((prev) => (prev.includes(p.loginUser.id) ? prev : [...prev, p.loginUser.id]));
+              }
+              const to = parseTimeoutFromBanDoc(p.loginUser.id, data);
+              p.setActiveTimeouts?.((prev) => {
+                const next = { ...prev };
+                if (to && isUserTimedOut(to, Date.now())) {
+                  next[p.loginUser.id] = to;
+                } else {
+                  delete next[p.loginUser.id];
+                }
+                return next;
+              });
+            } else {
+              p.setActiveTimeouts?.((prev) => {
+                if (!prev[p.loginUser.id]) return prev;
+                const next = { ...prev };
+                delete next[p.loginUser.id];
+                return next;
+              });
             }
           },
           (err: any) => {

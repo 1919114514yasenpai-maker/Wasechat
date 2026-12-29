@@ -1,3 +1,5 @@
+import { inspectImageMetadata, stripImageMetadata } from './exifStrip';
+
 let cachedSupportsWebp: boolean | null = null;
 
 export const supportsWebpEncoding = (): boolean => {
@@ -60,24 +62,31 @@ export const compressImage = (base64Str: string, isLowData = false): Promise<str
       if (mime === 'image/webp' && compressed.length > base64Str.length) {
         compressed = canvas.toDataURL('image/jpeg', quality);
       }
+      // Defense-in-depth binary strip in case any encoder embeds EXIF/XMP/ICC metadata.
+      const sanitizedCompressed = stripImageMetadata(compressed).dataUrl;
       if (!isLowData) {
         setTimeout(() => {
           import('./imageRestore')
-            .then((m) => m.saveLocalHdImage(compressed, base64Str))
+            .then((m) => m.saveLocalHdImage(sanitizedCompressed, base64Str))
             .catch(() => {});
         }, 400);
       }
-      resolve(compressed);
+      resolve(sanitizedCompressed);
     };
     img.onerror = () => {
-      resolve(base64Str);
+      // Never return unstripped raw bytes even when canvas decoding fails.
+      resolve(stripImageMetadata(base64Str).dataUrl);
     };
   });
 };
 
 export const compressStickerForLimit = (base64Str: string, maxChars = 68000): Promise<string> => {
-  if (!base64Str || !base64Str.startsWith('data:image/') || base64Str.length <= maxChars) {
+  if (!base64Str || !base64Str.startsWith('data:image/')) {
     return Promise.resolve(base64Str);
+  }
+  const meta = inspectImageMetadata(base64Str);
+  if (base64Str.length <= maxChars && meta.orientation === 1) {
+    return Promise.resolve(stripImageMetadata(base64Str).dataUrl);
   }
   return new Promise((resolve) => {
     const img = new Image();
@@ -90,7 +99,7 @@ export const compressStickerForLimit = (base64Str: string, maxChars = 68000): Pr
         { maxDim: 160, mime: 'image/png', quality: 0.9 },
         { maxDim: 140, mime: 'image/jpeg', quality: 0.72 },
       ];
-      let best = base64Str;
+      let best = stripImageMetadata(base64Str).dataUrl;
       for (const att of attempts) {
         let w = img.naturalWidth || img.width || att.maxDim;
         let h = img.naturalHeight || img.height || att.maxDim;
@@ -115,7 +124,7 @@ export const compressStickerForLimit = (base64Str: string, maxChars = 68000): Pr
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(img, 0, 0, w, h);
-        const out = canvas.toDataURL(att.mime, att.quality);
+        const out = stripImageMetadata(canvas.toDataURL(att.mime, att.quality)).dataUrl;
         if (out.length < best.length) best = out;
         if (out.length <= maxChars) {
           resolve(out);
@@ -124,6 +133,6 @@ export const compressStickerForLimit = (base64Str: string, maxChars = 68000): Pr
       }
       resolve(best);
     };
-    img.onerror = () => resolve(base64Str);
+    img.onerror = () => resolve(stripImageMetadata(base64Str).dataUrl);
   });
 };

@@ -300,6 +300,9 @@ export const AppModals: React.FC<any> = (p) => {
     setAvatarResetReasonInput,
     handleAdminResetAvatar,
     handleAddBan,
+    onOpenProfileCard,
+    activeTimeouts,
+    onSetUserTimeout,
     handleToggleTweetPin,
     setSelectedBlog,
     selectedReelTweet,
@@ -377,6 +380,10 @@ export const AppModals: React.FC<any> = (p) => {
     remoteBlogConflict,
     onReloadRemoteBlog,
     handleSaveEditedPost,
+    editBlogNotifyRoomId,
+    setEditBlogNotifyRoomId,
+    blogNotifyRoomOptions,
+    onOpenSubThread,
     isFriendQrModalOpen,
     setIsFriendQrModalOpen,
     friendQrTab,
@@ -996,6 +1003,9 @@ export const AppModals: React.FC<any> = (p) => {
               setRoom('blog_view');
               setProfileTarget(null);
             }}
+            onOpenProfileCard={onOpenProfileCard}
+            activeTimeouts={activeTimeouts}
+            onSetUserTimeout={onSetUserTimeout}
           />
         </Suspense>
       )}
@@ -1390,6 +1400,7 @@ export const AppModals: React.FC<any> = (p) => {
                 readCount={getMessageReadEntries(lineContextMenuMsg, { excludeUserId: lineContextMenuMsg.u, dbUsers }).length}
                 onShowReadReceipts={(m) => setReadReceiptModalMsg(m)}
                 onUpdateMessageDisappearingTtl={handleUpdateMessageDisappearingTtl}
+                onOpenSubThread={onOpenSubThread}
               />
             );
           })()}
@@ -1445,6 +1456,9 @@ export const AppModals: React.FC<any> = (p) => {
             setEditBlogCollaborators={setEditBlogCollaborators}
             remoteBlogConflict={remoteBlogConflict}
             onReloadRemoteBlog={onReloadRemoteBlog}
+            editBlogNotifyRoomId={editBlogNotifyRoomId}
+            setEditBlogNotifyRoomId={setEditBlogNotifyRoomId}
+            notifyRoomOptions={blogNotifyRoomOptions}
             onClose={() => setEditingPostTarget(null)}
             onSave={handleSaveEditedPost}
           />

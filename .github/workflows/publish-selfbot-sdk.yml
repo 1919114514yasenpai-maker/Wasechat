@@ -209,6 +209,49 @@ jobs:
             git push origin "refs/tags/${TAG_NAME}"
           fi
 
+      - name: Attach .tgz package to GitHub Releases (no .npmrc token required for public repos)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RESOLVED_VERSION: ${{ steps.pkg.outputs.version }}
+          PKG_NAME: ${{ steps.pkg.outputs.name }}
+        run: |
+          TARBALL_FILE="$(npm pack --silent | tail -n1)"
+          cp "$TARBALL_FILE" wasechat-selfbot-sdk.tgz
+          TAG_NAME="selfbot-sdk-v${RESOLVED_VERSION}"
+
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "$TARBALL_FILE" wasechat-selfbot-sdk.tgz --clobber
+          else
+            gh release create "$TAG_NAME" "$TARBALL_FILE" wasechat-selfbot-sdk.tgz \
+              --title "Self-Bot SDK v${RESOLVED_VERSION}" \
+              --notes "Install \`${PKG_NAME}@${RESOLVED_VERSION}\` via GitHub Packages or directly with \`npm install https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/wasechat-selfbot-sdk.tgz\`."
+          fi
+
+          if gh release view "selfbot-sdk-latest" >/dev/null 2>&1; then
+            gh release upload "selfbot-sdk-latest" wasechat-selfbot-sdk.tgz --clobber
+          else
+            gh release create "selfbot-sdk-latest" wasechat-selfbot-sdk.tgz \
+              --title "Self-Bot SDK (Latest)" \
+              --notes "Always points to the latest automated Self-Bot SDK build (currently v${RESOLVED_VERSION})."
+          fi
+
+          {
+            echo "### Self-Bot SDK v${RESOLVED_VERSION} Published"
+            echo ""
+            echo "**1. Direct install without .npmrc / PAT (for Public repos):**"
+            echo "\`\`\`bash"
+            echo "npm install https://github.com/${GITHUB_REPOSITORY}/releases/download/selfbot-sdk-latest/wasechat-selfbot-sdk.tgz"
+            echo "\`\`\`"
+            echo ""
+            echo "**2. Install via GitHub Packages:**"
+            echo "\`\`\`bash"
+            echo "npm install ${PKG_NAME}@${RESOLVED_VERSION}"
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          rm -f "$TARBALL_FILE" wasechat-selfbot-sdk.tgz
+
   publish-npm:
     needs: [detect-changes, verify]
     if: |

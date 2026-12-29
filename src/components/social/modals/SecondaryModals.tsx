@@ -6,6 +6,7 @@ import {
 } from '../../../lib/chat/disappearingMessages';
 import { isBetaFeatureEnabled } from '../../../lib/constants/appVersion';
 import OfficialBadge, { isOfficialUserVerified } from '../../common/OfficialBadge';
+import { formatTimeoutRemaining, isUserTimedOut, type TimeoutRecord } from '../../../lib/admin/timeoutHelpers';
 import { sanitizeImageSrc } from '../../../lib/security/quantumCrypto';
 import {
   TimelineLockBadge,
@@ -347,6 +348,9 @@ interface ProfileModalProps {
   onToggleBlockUser?: (targetId: string, shouldBlock?: boolean) => void;
   onToggleTweetPin: (tweetId: string | null) => void;
   onOpenBlog: (blog: any) => void;
+  onOpenProfileCard?: (pUser: any) => void;
+  activeTimeouts?: Record<string, TimeoutRecord>;
+  onSetUserTimeout?: (targetId: string, durationMs: number, reason?: string) => Promise<boolean>;
 }
 
 export const ProfileModal: React.FC<ProfileModalProps> = ({
@@ -390,6 +394,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   onToggleBlockUser,
   onToggleTweetPin,
   onOpenBlog,
+  onOpenProfileCard,
+  activeTimeouts = {},
+  onSetUserTimeout,
 }) => {
   const pUserList = dbUsers[profileTarget];
   const pUser = pUserList || (profileTarget === loginUser?.id ? loginUser : { id: profileTarget });
@@ -678,6 +685,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     >
                       <Icon name="ScanLine" size={12} /> QR読取
                     </button>
+                    {onOpenProfileCard && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenProfileCard(pUser)}
+                        className="px-4 py-1.5 rounded-full text-[10px] font-black bg-fuchsia-500/10 hover:bg-fuchsia-500/20 text-fuchsia-600 dark:text-fuchsia-300 border border-fuchsia-500/30 cursor-pointer flex items-center gap-1"
+                      >
+                        <Icon name="Share2" size={12} /> カード共有
+                      </button>
+                    )}
                   </div>
                 </>
               )
@@ -747,6 +763,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         <Icon name="Ban" size={12} /> {isBlockedByViewer ? 'ブロック解除' : 'ブロック'}
                       </button>
                     )}
+                    {onOpenProfileCard && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenProfileCard(pUser)}
+                        className="px-4 py-1.5 rounded-full text-[10px] font-black bg-fuchsia-500/10 hover:bg-fuchsia-500/20 text-fuchsia-600 dark:text-fuchsia-300 border border-fuchsia-500/30 cursor-pointer flex items-center gap-1"
+                      >
+                        <Icon name="Share2" size={12} /> カード共有
+                      </button>
+                    )}
                   </div>
                 )}
                 {isAdmin && (
@@ -757,6 +782,32 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     >
                       <Icon name="RefreshCw" size={12} /> 初期画像に戻す（理由付き）
                     </button>
+                    {onSetUserTimeout &&
+                      pUser.id !== loginUser?.id &&
+                      !adminUsers.includes(pUser.id) &&
+                      !(pUser.isAdmin || pUser.role === 'admin') && (() => {
+                        const tRec = activeTimeouts[pUser.id];
+                        const isMutedNow = isUserTimedOut(tRec, Date.now());
+                        return isMutedNow && tRec ? (
+                          <button
+                            type="button"
+                            onClick={() => onSetUserTimeout(pUser.id, 0)}
+                            disabled={isPending}
+                            className="px-3 py-1.5 rounded-full text-[10px] font-black bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500 hover:text-white cursor-pointer flex items-center gap-1 transition"
+                          >
+                            <Icon name="Clock" size={12} /> ミュート解除（残{formatTimeoutRemaining(tRec.mutedUntil)}）
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onSetUserTimeout(pUser.id, 10 * 60 * 1000)}
+                            disabled={isPending}
+                            className="px-3 py-1.5 rounded-full text-[10px] font-black bg-orange-500/15 text-orange-600 dark:text-orange-300 border border-orange-500/30 hover:bg-orange-500 hover:text-white cursor-pointer flex items-center gap-1 transition"
+                          >
+                            <Icon name="Clock" size={12} /> 10分ミュート
+                          </button>
+                        );
+                      })()}
                     {pUser.id !== loginUser?.id && !adminUsers.includes(pUser.id) && !(pUser.isAdmin || pUser.role === 'admin') && (
                       <button
                         onClick={() => onAddBan(pUser.id, !banList.includes(pUser.id))}
@@ -987,6 +1038,7 @@ interface LineContextMenuModalProps {
   readCount?: number;
   onShowReadReceipts?: (m: any) => void;
   onUpdateMessageDisappearingTtl?: (m: any, ttlMs: number) => Promise<void> | void;
+  onOpenSubThread?: (m: any) => void;
 }
 
 export const LineContextMenuModal: React.FC<LineContextMenuModalProps> = ({
@@ -1015,6 +1067,7 @@ export const LineContextMenuModal: React.FC<LineContextMenuModalProps> = ({
   readCount = 0,
   onShowReadReceipts,
   onUpdateMessageDisappearingTtl,
+  onOpenSubThread,
 }) => {
   const [showAllReactionEmojis, setShowAllReactionEmojis] = useState(false);
   const [customReactionEmoji, setCustomReactionEmoji] = useState('');
@@ -1270,6 +1323,20 @@ export const LineContextMenuModal: React.FC<LineContextMenuModalProps> = ({
             <span>リプライ</span>
           </button>
 
+          {onOpenSubThread && !isViewOnce && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenSubThread(m);
+              }}
+              className="w-full py-3.5 px-4 text-left hover:bg-white/5 text-indigo-300 hover:text-indigo-200 flex items-center gap-3 bg-transparent border-0 cursor-pointer font-bold text-xs transition-colors"
+            >
+              <Icon name="MessageSquare" size={14} className="text-indigo-400" />
+              <span>スレッドで返信</span>
+            </button>
+          )}
+
           {onShowReadReceipts && (
             <button
               type="button"
@@ -1332,6 +1399,9 @@ interface EditPostModalProps {
   setEditBlogCollaborators?: (ids: string[]) => void;
   remoteBlogConflict?: boolean;
   onReloadRemoteBlog?: () => void;
+  editBlogNotifyRoomId?: string;
+  setEditBlogNotifyRoomId?: (v: string) => void;
+  notifyRoomOptions?: Array<{ id: string; label: string; group: string }>;
   onClose: () => void;
   onSave: () => Promise<void>;
 }
@@ -1361,6 +1431,9 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({
   setEditBlogCollaborators,
   remoteBlogConflict = false,
   onReloadRemoteBlog,
+  editBlogNotifyRoomId = '',
+  setEditBlogNotifyRoomId,
+  notifyRoomOptions = [],
   onClose,
   onSave,
 }) => {
@@ -1547,6 +1620,35 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({
               ))}
             </div>
           ) : null}
+          {setEditBlogNotifyRoomId && notifyRoomOptions.length > 0 && (
+            <div className={`p-3 rounded-2xl border ${styles.borderMain} ${styles.bgCardInner} space-y-1.5`}>
+              <label htmlFor="edit-blog-notify-room" className="text-[11px] font-black flex items-center gap-1.5">
+                <Icon name="Bell" size={13} className="text-indigo-500" />
+                <span>更新時にチャットルームへ通知（任意）</span>
+              </label>
+              <select
+                id="edit-blog-notify-room"
+                value={editBlogNotifyRoomId}
+                onChange={(e) => setEditBlogNotifyRoomId(e.target.value)}
+                className={`w-full px-3 py-2 rounded-xl border text-xs font-bold outline-none ${styles.bgInput} focus:border-indigo-500`}
+              >
+                <option value="">通知しない</option>
+                {['公開ルーム', 'スレッド', 'プライベートルーム', 'DM'].map((groupName) => {
+                  const groupItems = notifyRoomOptions.filter((opt) => opt.group === groupName);
+                  if (groupItems.length === 0) return null;
+                  return (
+                    <optgroup key={groupName} label={groupName}>
+                      {groupItems.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  );
+                })}
+              </select>
+            </div>
+          )}
         </div>
       ) : (
         <div className="space-y-3">

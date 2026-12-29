@@ -54,6 +54,15 @@
           }
         }
       }
+    },
+    "typing": {
+      "$roomId": {
+        ".read": "auth != null",
+        "$uid": {
+          ".write": "auth != null && $uid === auth.uid",
+          ".validate": "!newData.exists() || (newData.hasChildren(['userId', 'updatedAt']) && newData.child('userId').isString() && newData.child('userId').val().length >= 1 && newData.child('userId').val().length <= 48 && (!newData.child('name').exists() || (newData.child('name').isString() && newData.child('name').val().length <= 40)) && newData.child('updatedAt').isNumber() && newData.child('updatedAt').val() <= now + 30000)"
+        }
+      }
     }
   }
 }

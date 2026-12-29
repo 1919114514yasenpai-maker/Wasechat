@@ -43,11 +43,15 @@ import {
 import type { PeerKeyTrustStatus } from '../../lib/security/safetyVerification';
 import { isBetaFeatureEnabled } from '../../lib/constants/appVersion';
 import { lazyWithRetry } from '../../lib/network/lazyWithRetry';
+import { parseBlogWebhookCardMessage } from '../../lib/social/blogWebhookCard';
+import { stripSubThreadPrefix } from '../../lib/chat/subThread';
+import BlogWebhookCard from './BlogWebhookCard';
 
 const PollEmbedCard = lazyWithRetry(() => import('./modals/PollsGiftsModals').then((m) => ({ default: m.PollEmbedCard })));
 const GiftEmbedCard = lazyWithRetry(() => import('./modals/PollsGiftsModals').then((m) => ({ default: m.GiftEmbedCard })));
 const MentionSuggestOverlay = lazyWithRetry(() => import('./modals/MentionsInboxModals').then((m) => ({ default: m.MentionSuggestOverlay })));
 const ReadReceiptModal = lazyWithRetry(() => import('./modals/ReadReceiptModal'));
+const SubThreadDrawer = lazyWithRetry(() => import('./SubThreadDrawer'));
 
 export interface ChatRoomViewProps {
   room: string;
@@ -175,6 +179,16 @@ export interface ChatRoomViewProps {
   setIsViewOncePost?: (v: boolean) => void;
   onOpenViewOnceMessage?: (msg: any) => Promise<{ text: string; img: string | null } | null>;
   onOpenBotManager?: () => void;
+  subThreadRepliesByRootId?: Map<string, any[]>;
+  activeSubThreadRootId?: string | null;
+  onOpenSubThread?: (msg: any) => void;
+  onCloseSubThread?: () => void;
+  onSendSubThreadReply?: (rootMsg: any, text: string) => Promise<void>;
+  onDeleteSubThreadReply?: (msg: any) => void;
+  onOpenBlogFromCard?: (blogId: string, card: any) => void;
+  typingIndicatorText?: string;
+  onChatInputTyping?: (text: string) => void;
+  onChatTypingStop?: () => void;
 }
 
 export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
@@ -293,6 +307,16 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   setIsViewOncePost,
   onOpenViewOnceMessage,
   onOpenBotManager,
+  subThreadRepliesByRootId,
+  activeSubThreadRootId = null,
+  onOpenSubThread,
+  onCloseSubThread,
+  onSendSubThreadReply,
+  onDeleteSubThreadReply,
+  onOpenBlogFromCard,
+  typingIndicatorText = '',
+  onChatInputTyping,
+  onChatTypingStop,
 }) => {
   const { t } = useI18n();
   const [readReceiptModalMsg, setReadReceiptModalMsg] = React.useState<any | null>(null);
@@ -1047,6 +1071,17 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                                       </div>
                                     );
                                   }
+                                  const parsedBlogCard = parseBlogWebhookCardMessage(displayMsgText);
+                                  if (parsedBlogCard) {
+                                    return (
+                                      <BlogWebhookCard
+                                        card={parsedBlogCard}
+                                        isMe={isMe}
+                                        styles={styles}
+                                        onOpenBlog={(blogId, card) => onOpenBlogFromCard?.(blogId, card)}
+                                      />
+                                    );
+                                  }
                                   return (
                                     <div className="space-y-1 min-w-0">
                                       {textMentionsUser(displayMsgText, loginUser?.id) && (
@@ -1143,6 +1178,37 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                         })}
                       </div>
                     )}
+                    {(() => {
+                      const thReplies = subThreadRepliesByRootId?.get(m.id);
+                      if (!thReplies || thReplies.length === 0 || !onOpenSubThread) return null;
+                      const latestReply = thReplies[thReplies.length - 1];
+                      const latestText = stripSubThreadPrefix(getDisplayMessageText(latestReply) || '').trim();
+                      const latestAuthor = latestReply?.isAnonymous
+                        ? '匿名'
+                        : dbUsers?.[latestReply?.u]?.name || latestReply?.u || '';
+                      return (
+                        <div className={`flex mt-1 ${isMe ? 'justify-end' : 'justify-start'}`}>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenSubThread(m);
+                            }}
+                            className={`max-w-[260px] px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition hover:border-indigo-500 ${styles.borderMain} ${
+                              theme === 'dark' ? 'bg-slate-900/75 text-indigo-300' : 'bg-indigo-50/80 text-indigo-700'
+                            }`}
+                          >
+                            <Icon name="MessageSquare" size={12} className="shrink-0 text-indigo-500" />
+                            <span className="font-black shrink-0 tabular-nums">{thReplies.length}件の返信</span>
+                            {latestText && (
+                              <span className={`truncate font-medium ${styles.textMuted}`}>
+                                {latestAuthor ? `${latestAuthor}: ` : ''}{latestText}
+                              </span>
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>
@@ -1589,6 +1655,25 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
             </div>
           )}
 
+          {typingIndicatorText && !replyingToMsg && !chatSelectedImage && !mediaUploadStatus && (
+            <div
+              role="status"
+              aria-live="polite"
+              className={`absolute bottom-full mb-1.5 left-3 sm:left-4 px-2.5 py-1 rounded-full border shadow-sm flex items-center gap-1.5 text-[10.5px] font-bold pointer-events-none z-[42] animate-fadeIn ${
+                theme === 'dark'
+                  ? 'bg-slate-900/90 border-slate-700/80 text-purple-300'
+                  : 'bg-white/90 border-slate-200 text-purple-600'
+              }`}
+            >
+              <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+                <span className="w-1 h-1 rounded-full bg-current animate-bounce" style={{ animationDelay: '0ms' }} />
+                <span className="w-1 h-1 rounded-full bg-current animate-bounce" style={{ animationDelay: '150ms' }} />
+                <span className="w-1 h-1 rounded-full bg-current animate-bounce" style={{ animationDelay: '300ms' }} />
+              </span>
+              <span className="truncate max-w-[240px]">{typingIndicatorText}</span>
+            </div>
+          )}
+
           {chatSelectedImage && !mediaUploadStatus && (
             <div className="absolute bottom-full mb-3 left-2 sm:left-4 p-2 rounded-2xl bg-black/80 flex items-center gap-2 z-[45] shadow-lg">
               <img src={chatSelectedImage} className="max-h-16 rounded-lg pointer-events-none" />
@@ -1768,6 +1853,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
               const val = e.target.value;
               const caret = e.target.selectionStart;
               setInput(val);
+              onChatInputTyping?.(val);
               const active = getActiveMentionQuery(val, caret);
               setMentionContext(active ? { target: 'chat', query: active.query, caret } : null);
             }}
@@ -1777,6 +1863,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
               setMentionContext(active ? { target: 'chat', query: active.query, caret: el.selectionStart } : null);
             }}
             onBlur={() => {
+              onChatTypingStop?.();
               setTimeout(() => {
                 setMentionContext((cur) => (cur?.target === 'chat' ? null : cur));
               }, 150);
@@ -1787,6 +1874,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                 return;
               }
               if (e.key === 'Enter') {
+                onChatTypingStop?.();
                 setMentionContext((cur) => (cur?.target === 'chat' ? null : cur));
                 handleSendMessage();
               }
@@ -1903,6 +1991,35 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
           </div>
         </div>
       )}
+      {activeSubThreadRootId && onCloseSubThread && onSendSubThreadReply && (() => {
+        const rootMsg = visibleRoomMsgs.find((item) => item?.id === activeSubThreadRootId);
+        if (!rootMsg) return null;
+        const replies = subThreadRepliesByRootId?.get(rootMsg.id) || [];
+        return (
+          <Suspense fallback={null}>
+            <SubThreadDrawer
+              rootMessage={rootMsg}
+              replies={replies}
+              room={room}
+              theme={theme}
+              styles={styles}
+              loginUser={loginUser}
+              isAdmin={isAdmin}
+              dbUsers={dbUsers}
+              getDisplayMessageText={getDisplayMessageText}
+              getDisplayMessageImage={(m) => getDisplayMessageImage(m) || ''}
+              renderAvatarBox={(userId, sizeClass, isAnon) => renderAvatarBox(userId, Boolean(isAnon), sizeClass)}
+              renderTextWithLinksAndTags={renderTextWithLinksAndTags}
+              onSendReply={onSendSubThreadReply}
+              onDeleteReply={onDeleteSubThreadReply}
+              onToggleReaction={handleToggleReaction}
+              onOpenBlogCard={onOpenBlogFromCard}
+              onZoomImage={(src) => setZoomedImage(src)}
+              onClose={onCloseSubThread}
+            />
+          </Suspense>
+        );
+      })()}
     </div>
   );
 };

@@ -63,6 +63,9 @@ export interface BlogWriteViewProps {
   setBlogCollaborators?: (ids: string[]) => void;
   dbUsers?: Record<string, any>;
   allFriends?: any[];
+  blogNotifyRoomId?: string;
+  setBlogNotifyRoomId?: (v: string) => void;
+  notifyRoomOptions?: Array<{ id: string; label: string; group: string }>;
 }
 
 export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
@@ -99,6 +102,9 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
   setBlogCollaborators,
   dbUsers = {},
   allFriends = [],
+  blogNotifyRoomId = '',
+  setBlogNotifyRoomId,
+  notifyRoomOptions = [],
 }) => {
   const { t, locale } = useI18n();
   const [showDraftsPanel, setShowDraftsPanel] = useState(false);
@@ -535,6 +541,72 @@ export const BlogWriteView: React.FC<BlogWriteViewProps> = ({
             )}
           </div>
 
+          {setBlogNotifyRoomId && notifyRoomOptions.length > 0 && (
+            <div className={`p-3.5 rounded-2xl border ${styles.borderMain} ${theme === 'dark' ? 'bg-slate-900/50' : 'bg-slate-50'} space-y-2.5`}>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label
+                  htmlFor="blog-notify-room-select"
+                  className="flex items-center gap-2 text-xs font-black"
+                >
+                  <span className={`p-1.5 rounded-lg ${blogNotifyRoomId ? 'bg-indigo-600 text-white' : 'bg-slate-500/15 text-slate-400'}`}>
+                    <Icon name="Bell" size={14} />
+                  </span>
+                  <span>公開時にチャットルームへ自動通知</span>
+                </label>
+                {blogNotifyRoomId && (
+                  <button
+                    type="button"
+                    onClick={() => setBlogNotifyRoomId('')}
+                    className="text-[10px] font-bold text-slate-400 hover:text-rose-500 bg-transparent border-0 cursor-pointer"
+                  >
+                    通知しない
+                  </button>
+                )}
+              </div>
+              <select
+                id="blog-notify-room-select"
+                value={blogNotifyRoomId}
+                onChange={(e) => setBlogNotifyRoomId(e.target.value)}
+                className={`w-full px-3 py-2.5 rounded-xl text-xs font-bold border outline-none ${styles.bgInput} focus:border-indigo-500`}
+              >
+                <option value="">自動通知しない</option>
+                {['公開ルーム', 'スレッド', 'プライベートルーム', 'DM'].map((groupName) => {
+                  const groupItems = notifyRoomOptions.filter((opt) => opt.group === groupName);
+                  if (groupItems.length === 0) return null;
+                  return (
+                    <optgroup key={groupName} label={groupName}>
+                      {groupItems.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  );
+                })}
+              </select>
+              {blogNotifyRoomId && (
+                <div className={`rounded-xl border ${styles.borderMain} ${styles.bgCard} overflow-hidden text-xs`}>
+                  <div className="h-1 bg-gradient-to-r from-indigo-500 via-violet-500 to-fuchsia-500" />
+                  <div className="p-2.5 space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-[10px] font-black text-indigo-500">
+                      <span>新着ブログ公開カード（プレビュー）</span>
+                      <span className={`${styles.textMuted} truncate`}>{blogListInput.trim() || 'ブログ'}</span>
+                    </div>
+                    <div className="font-black text-xs truncate">
+                      {blogTitleInput.trim() || 'タイトルを入力するとここに表示されます'}
+                    </div>
+                    <div className={`text-[10px] ${styles.textMuted} truncate`}>
+                      @{loginUser?.id || 'author'}
+                      {blogIsCollaborative && blogCollaborators.length > 0
+                        ? ` · 共著 ${blogCollaborators.map((c) => `@${c}`).join(', ')}`
+                        : ''}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="flex flex-col sm:flex-row gap-2.5">
             <button
               type="button"
@@ -621,6 +693,7 @@ export interface BlogViewProps {
   onFilterByTag?: (tag: string) => void;
   onOpenUserProfile?: (uid: string) => void;
   blockedUsers?: BlockedUsersMap;
+  onOpenShareOgp?: (blog: any) => void;
 }
 
 export const BlogView: React.FC<BlogViewProps> = ({
@@ -661,6 +734,7 @@ export const BlogView: React.FC<BlogViewProps> = ({
   onFilterByTag,
   onOpenUserProfile,
   blockedUsers,
+  onOpenShareOgp,
 }) => {
   const { t, locale } = useI18n();
   const collaborativeBlogBetaEnabled = isBetaFeatureEnabled('collaborative_blog');
@@ -871,6 +945,15 @@ export const BlogView: React.FC<BlogViewProps> = ({
                   <button onClick={() => onShareBlogToTweet(liveSelectedBlog)} className="min-h-[36px] flex items-center gap-1.5 transition-colors hover:text-emerald-500 bg-transparent py-1 border-0 cursor-pointer">
                     <Icon name="Repeat" size={15} /> {t('blog.shareBtn')}
                   </button>
+                  {onOpenShareOgp && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenShareOgp(liveSelectedBlog)}
+                      className="min-h-[36px] flex items-center gap-1.5 px-2.5 rounded-xl bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 font-black transition-colors border-0 cursor-pointer"
+                    >
+                      <Icon name="Share2" size={14} /> OGP / MD
+                    </button>
+                  )}
                 </div>
                 {onOpenCheerSheet && (
                   <button
@@ -1064,6 +1147,20 @@ export const BlogView: React.FC<BlogViewProps> = ({
                             <button onClick={(e) => { e.stopPropagation(); onShareBlogToTweet(blog); }} className="flex items-center gap-1 transition-colors hover:text-emerald-500 bg-transparent py-1 border-0 cursor-pointer">
                               <Icon name="Repeat" size={14} />
                             </button>
+                            {onOpenShareOgp && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenShareOgp(blog);
+                                }}
+                                className="flex items-center gap-1 transition-colors hover:text-indigo-500 bg-transparent py-1 border-0 cursor-pointer"
+                                title="OGP画像・Markdown出力・共有"
+                                aria-label="OGP画像・Markdown出力・共有"
+                              >
+                                <Icon name="Share2" size={14} />
+                              </button>
+                            )}
                           </div>
                           {onOpenCheerSheet && (
                             <button

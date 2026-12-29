@@ -120,6 +120,7 @@ import {
   extractUserE2eePubKeyList,
   encryptTextWithinLimit,
   encryptImageWithinLimit,
+  decryptE2eeText,
   type StoredE2eeKeyPair,
   type E2eeKeyVaultRecord,
 } from './lib/security/e2ee';
@@ -226,7 +227,29 @@ import { sendSealedEnvelopeToRelay } from './lib/security/sealedSenderApi';
 import { useSealedInbox } from './hooks/useSealedInbox';
 import { useBots } from './hooks/useBots';
 import { isBotEligibleRoom } from './lib/bots/botEngine';
+import {
+  formatBlogWebhookCardMessage,
+  type BlogWebhookAction,
+  type BlogWebhookCardPayload,
+} from './lib/social/blogWebhookCard';
+import { buildBlogOgpShareUrl } from './lib/social/blogExportAndOgp';
+import { inspectImageMetadata } from './lib/media/exifStrip';
+import { useTypingIndicator } from './hooks/useTypingIndicator';
+import {
+  encodeTimeoutReason,
+  formatTimeoutDurationLabel,
+  formatTimeoutRemaining,
+  isUserTimedOut,
+  type TimeoutRecord,
+} from './lib/admin/timeoutHelpers';
+import {
+  formatSubThreadMessage,
+  getSubThreadRootIdFromMessage,
+  groupSubThreadReplies,
+} from './lib/chat/subThread';
 const BotManagerModal = lazyWithRetry(() => import('./components/chat/BotManagerModal'));
+const BlogShareOgpModal = lazyWithRetry(() => import('./components/social/modals/BlogShareOgpModal'));
+const ProfileCardExportModal = lazyWithRetry(() => import('./components/social/modals/ProfileCardExportModal'));
 import { UserAvatarComponent, UserLabel } from './components/common/UserIdentity';
 import Sidebar from './components/layout/Sidebar';
 import TopHeader from './components/layout/TopHeader';
@@ -436,6 +459,8 @@ export default function App() {
   const [allReplies, setAllReplies] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_all_replies'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
   const [allFriends, setAllFriends] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_all_friends'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
   const [banList, setBanList] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_ban_list'); const arr = s ? JSON.parse(s) : []; return Array.isArray(arr) ? arr.filter(Boolean) : []; } catch(e) { return []; } });
+  const [activeTimeouts, setActiveTimeouts] = useState<Record<string, TimeoutRecord>>({});
+  const [profileCardTarget, setProfileCardTarget] = useState<any | null>(null);
   const [hasAdminUidDoc, setHasAdminUidDoc] = useState<boolean>(false);
   const [adminRecords, setAdminRecords] = useState<Array<{ id: string; userId?: string; role?: string; time?: number }>>([]);
   const adminSyncAttemptedUidRef = useRef<string>('');
@@ -577,7 +602,14 @@ export default function App() {
     };
     const reader = new FileReader();
     reader.onload = async (ev: any) => {
-      const comp = await compressImage(ev.target.result, lowDataMode);
+      const rawDataUrl = ev.target.result;
+      try {
+        const meta = inspectImageMetadata(rawDataUrl);
+        if (meta.stripped) {
+          showToast('画像のEXIF・メタデータを自動削除しました');
+        }
+      } catch {}
+      const comp = await compressImage(rawDataUrl, lowDataMode);
       applyTarget(comp);
     };
     reader.readAsDataURL(file);
@@ -748,6 +780,10 @@ export default function App() {
   const [blogTab, setBlogTab] = useState<'latest'|'recommended'|'lists'|'collab'>('latest');
   const [blogIsCollaborative, setBlogIsCollaborative] = useState(false);
   const [blogCollaborators, setBlogCollaborators] = useState<string[]>([]);
+  const [blogNotifyRoomId, setBlogNotifyRoomId] = useState<string>('');
+  const [editBlogNotifyRoomId, setEditBlogNotifyRoomId] = useState<string>('');
+  const [blogShareOgpTarget, setBlogShareOgpTarget] = useState<any | null>(null);
+  const [activeSubThreadRootId, setActiveSubThreadRootId] = useState<string | null>(null);
   const [selectedBlogList, setSelectedBlogList] = useState('');
   const [selectedBlog, setSelectedBlog] = useState<any>(null);
   const [blogDrafts, setBlogDrafts] = useState<BlogDraftItem[]>([]);
@@ -1714,6 +1750,7 @@ export default function App() {
     blockedUsersRef,
     setDbUsers,
     setBanList,
+    setActiveTimeouts,
     setPinnedTweetId,
     setRoom,
     showToast,
@@ -1778,6 +1815,47 @@ export default function App() {
     setReports,
     setBugs,
   });
+
+  const isTypingEligibleRoom =
+    room !== 'public_rooms' &&
+    room !== 'thread_rooms' &&
+    room !== 'private_rooms' &&
+    (room === 'public' ||
+      room === 'public_24h' ||
+      room.startsWith('room_') ||
+      (room.startsWith('pri_') && room !== 'private_rooms') ||
+      room.startsWith('dm_') ||
+      (!!publicRooms[room] && room !== 'public_rooms') ||
+      (!!threadRooms[room] && room !== 'thread_rooms'));
+
+  const blockedUserIdList = useMemo(
+    () =>
+      Object.entries(blockedUsers || {})
+        .filter(([, v]) => Boolean(v))
+        .map(([k]) => k),
+    [blockedUsers]
+  );
+
+  const typingIndicator = useTypingIndicator({
+    roomId: room,
+    enabled: Boolean(isDbReady && loginUser?.id && isTypingEligibleRoom),
+    firebaseUid: fb.auth.currentUser?.uid || currentUser?.uid || null,
+    loginUser,
+    isAnonymousPost,
+    blockedUsers: blockedUserIdList,
+    dbUsers,
+  });
+
+  const checkActiveTimeoutGuard = (): boolean => {
+    if (!loginUser?.id) return false;
+    const rec = activeTimeouts[loginUser.id];
+    if (rec && isUserTimedOut(rec, Date.now())) {
+      const remain = formatTimeoutRemaining(rec.mutedUntil, Date.now());
+      showToast(`一時ミュート中のため発言できません（残り ${remain}）`);
+      return true;
+    }
+    return false;
+  };
 
   const beforeSignOutRef = useRef<(() => Promise<void> | void) | null>(null);
 
@@ -2499,7 +2577,7 @@ export default function App() {
     const collabUids = allowCollab && normalizedCollabs.length > 0
       ? resolveCollaboratorUids(normalizedCollabs, dbUsers)
       : [];
-    await fb.addDoc(getColRef('blogs'), {
+    const createdRef = await fb.addDoc(getColRef('blogs'), {
       title: encTitle.value,
       content: encContent.value,
       listName: (params.listName || '').trim() || null,
@@ -2519,6 +2597,7 @@ export default function App() {
     });
     setSessionMissionProgress((p) => ({ ...p, blogged: true }));
     removeMatchingDraft(params.draftId || null);
+    return String(createdRef?.id || '');
   };
 
   const publishTweetRecord = async (params: {
@@ -2900,7 +2979,128 @@ export default function App() {
     };
   }, [isDbReady, currentUser?.uid, loginUser?.id, bootTier2Ready, scheduledPosts]);
 
+  useEffect(() => {
+    if (!loginUser?.id) {
+      setBlogNotifyRoomId('');
+      return;
+    }
+    try {
+      const saved = safeStorage.getItem(`wase_blog_notify_room:${loginUser.id}`);
+      setBlogNotifyRoomId(typeof saved === 'string' ? saved : '');
+    } catch {
+      setBlogNotifyRoomId('');
+    }
+  }, [loginUser?.id]);
+
+  const handleSetBlogNotifyRoomId = useCallback(
+    (nextRoomId: string) => {
+      setBlogNotifyRoomId(nextRoomId);
+      if (!loginUser?.id) return;
+      try {
+        if (nextRoomId) {
+          safeStorage.setItem(`wase_blog_notify_room:${loginUser.id}`, nextRoomId);
+        } else {
+          safeStorage.removeItem(`wase_blog_notify_room:${loginUser.id}`);
+        }
+      } catch {}
+    },
+    [loginUser?.id]
+  );
+
+  const notifyRoomOfBlog = async (params: {
+    targetRoomId: string;
+    blogId: string;
+    action: BlogWebhookAction;
+    title: string;
+    content: string;
+    listName?: string | null;
+    authorId: string;
+    collaborators?: string[];
+  }) => {
+    const targetRoomId = params.targetRoomId.trim();
+    if (!targetRoomId || !params.blogId) return false;
+    const cardText = formatBlogWebhookCardMessage({
+      id: params.blogId,
+      action: params.action,
+      title: params.title,
+      author: params.authorId,
+      coauthors: params.collaborators || [],
+      category: params.listName || undefined,
+      content: params.content,
+      ts: Date.now(),
+    });
+    await publishMessageRecord({
+      roomId: targetRoomId,
+      text: cardText,
+      isAnonymous: false,
+    });
+    return true;
+  };
+
+  const handleOpenBlogFromCard = async (blogId: string) => {
+    if (!blogId) return;
+    const existing = blogs.find((b) => b?.id === blogId);
+    if (existing) {
+      setSelectedBlog(existing);
+      setRoom('blog_view');
+      return;
+    }
+    try {
+      const snap = await fb.getDoc(getDocRef('blogs', blogId));
+      if (!snap.exists()) {
+        showToast('記事が見つかりませんでした（削除された可能性があります）');
+        return;
+      }
+      const data: any = { id: snap.id, ...(snap.data() || {}) };
+      const blogKey = await deriveSharedScopeAesKey('blogs');
+      const decTitle = isE2eeText(data.title)
+        ? (await decryptE2eeText(blogKey, data.title, 'blogs')) || data.title
+        : data.title;
+      const decContent = isE2eeText(data.content)
+        ? (await decryptE2eeText(blogKey, data.content, 'blogs')) || data.content
+        : data.content;
+      setSelectedBlog({ ...data, title: decTitle, content: decContent });
+      setRoom('blog_view');
+    } catch {
+      showToast('記事の読み込みに失敗しました');
+    }
+  };
+
+  const handledBlogQueryRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isDbReady || !loginUser?.id || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const blogIdParam = params.get('blog')?.trim();
+    if (!blogIdParam || handledBlogQueryRef.current === blogIdParam) return;
+    handledBlogQueryRef.current = blogIdParam;
+    void handleOpenBlogFromCard(blogIdParam);
+  }, [isDbReady, loginUser?.id, blogs.length]);
+
+  const handledProfileQueryRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isDbReady || !loginUser?.id || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const profileIdParam = params.get('profile')?.trim().replace(/^@+/, '');
+    if (!profileIdParam || !/^[a-zA-Z0-9_.-]{1,40}$/.test(profileIdParam)) return;
+    if (handledProfileQueryRef.current === profileIdParam) return;
+    handledProfileQueryRef.current = profileIdParam;
+    setProfileTarget(profileIdParam);
+  }, [isDbReady, loginUser?.id]);
+
+  const handleSendSubThreadReply = async (rootMsg: any, text: string) => {
+    if (checkActiveTimeoutGuard()) return;
+    const trimmed = text.trim();
+    if (!rootMsg?.id || !trimmed) return;
+    const targetRoomId = rootMsg.roomId || room;
+    await publishMessageRecord({
+      roomId: targetRoomId,
+      text: formatSubThreadMessage(rootMsg.id, trimmed),
+      isAnonymous: false,
+    });
+  };
+
   const handleBlogSubmit = async (bypassPolicyWarning: unknown = false) => {
+    if (checkActiveTimeoutGuard()) return;
     const skipPolicyWarn = bypassPolicyWarning === true;
     if (!blogTitleInput.trim() || !blogContentInput.trim()) {
       showToast("タイトルと内容を入力してください");
@@ -2919,11 +3119,16 @@ export default function App() {
     ) {
       return;
     }
+    const pendingTitle = blogTitleInput;
+    const pendingContent = blogContentInput;
+    const pendingList = blogListInput;
+    const pendingCollabs = collaborativeBlogBetaEnabled && blogIsCollaborative ? blogCollaborators : [];
+    const pendingNotifyRoom = blogNotifyRoomId;
     try {
-      await publishBlogRecord({
-        title: blogTitleInput,
-        listName: blogListInput,
-        content: blogContentInput,
+      const createdBlogId = await publishBlogRecord({
+        title: pendingTitle,
+        listName: pendingList,
+        content: pendingContent,
         draftId: editingDraftId || undefined,
         frameId: activeBlogFrameId,
         challengeTag: blogChallengeTag,
@@ -2938,7 +3143,25 @@ export default function App() {
       setBlogCollaborators([]);
       setEditingDraftId(null);
       setRoom('blog_view');
-      showToast("ブログを暗号化して投稿しました 🔒");
+      if (pendingNotifyRoom && createdBlogId) {
+        try {
+          await notifyRoomOfBlog({
+            targetRoomId: pendingNotifyRoom,
+            blogId: createdBlogId,
+            action: 'publish',
+            title: pendingTitle,
+            content: pendingContent,
+            listName: pendingList,
+            authorId: loginUser?.id || '',
+            collaborators: pendingCollabs,
+          });
+          showToast('ブログを公開し、ルームへ通知カードを送信しました');
+        } catch {
+          showToast('ブログは公開しましたが、ルーム通知の送信に失敗しました');
+        }
+      } else {
+        showToast("ブログを暗号化して投稿しました 🔒");
+      }
     } catch {
       showToast("投稿に失敗しました");
     }
@@ -3638,7 +3861,58 @@ export default function App() {
     setChatSearchQuery('');
     setIsMobileChatSearchOpen(false);
     setIsMobileAttachTrayOpen(false);
+    setActiveSubThreadRootId(null);
   }, [room]);
+
+  const blogNotifyRoomOptions = useMemo(() => {
+    if (!loginUser?.id) return [] as Array<{ id: string; label: string; group: string }>;
+    const options: Array<{ id: string; label: string; group: string }> = [];
+    const seen = new Set<string>();
+    Object.entries(publicRooms || {}).forEach(([rId, rName]) => {
+      if (!rId || seen.has(rId)) return;
+      seen.add(rId);
+      options.push({ id: rId, label: String(rName || rId), group: '公開ルーム' });
+    });
+    Object.entries(threadRooms || {}).forEach(([rId, rName]) => {
+      if (!rId || seen.has(rId)) return;
+      seen.add(rId);
+      options.push({ id: rId, label: String(rName || rId), group: 'スレッド' });
+    });
+    (allRoomsList || []).forEach((r: any) => {
+      if (
+        r?.id &&
+        r.isPrivate &&
+        !seen.has(r.id) &&
+        (r.creator === loginUser.id || (Array.isArray(r.members) && r.members.includes(loginUser.id)))
+      ) {
+        seen.add(r.id);
+        options.push({ id: r.id, label: String(r.name || r.id), group: 'プライベートルーム' });
+      }
+    });
+    (allFriends || []).forEach((f: any) => {
+      const peerId = f?.user === loginUser.id ? f?.friend : f?.user;
+      if (!peerId) return;
+      const dmId = 'dm_' + [loginUser.id, peerId].sort().join('_');
+      if (seen.has(dmId)) return;
+      seen.add(dmId);
+      const peerName = dbUsers?.[peerId]?.name || peerId;
+      options.push({ id: dmId, label: `${peerName} (@${peerId})`, group: 'DM' });
+    });
+    return options;
+  }, [loginUser?.id, publicRooms, threadRooms, allRoomsList, allFriends, dbUsers]);
+
+  const subThreadRepliesByRootId = useMemo(() => {
+    const roomClearedAt = clearedRooms[room] || 0;
+    const roomCandidates = allMessages.filter((m) => {
+      if (deletedDocIdSet.has(m.id) || m.roomId !== room) return false;
+      if (!m.isAnonymous && isUserBlocked(blockedUsers, m.u, loginUser?.id)) return false;
+      if (roomClearedAt > 0 && (m.time || 0) <= roomClearedAt) return false;
+      if (threadRooms[m.roomId] && Date.now() - (m.time || 0) >= 24 * 60 * 60 * 1000) return false;
+      if (disappearingBetaEnabled && isMessageExpired(m, disappearingClockTick)) return false;
+      return true;
+    });
+    return groupSubThreadReplies(roomCandidates, getDisplayMessageText);
+  }, [allMessages, deletedDocIdSet, room, clearedRooms, threadRooms, decryptedMessages, blockedUsers, loginUser?.id, disappearingBetaEnabled, disappearingClockTick]);
 
   const pinnedRoomMsg = useMemo(() => {
     return allMessages
@@ -3664,8 +3938,9 @@ export default function App() {
         if (roomClearedAt > 0 && (m.time || 0) <= roomClearedAt) return false;
         if (threadRooms[m.roomId] && Date.now() - (m.time || 0) >= 24 * 60 * 60 * 1000) return false;
         if (disappearingBetaEnabled && isMessageExpired(m, disappearingClockTick)) return false;
+        const dt = getDisplayMessageText(m);
+        if (getSubThreadRootIdFromMessage(m, dt)) return false;
         if (selectedHashTag) {
-          const dt = getDisplayMessageText(m);
           if (!dt || !dt.includes(selectedHashTag)) return false;
         }
         return true;
@@ -4007,6 +4282,8 @@ export default function App() {
 
   const handleSendMessage = async (bypassPolicyWarning: unknown = false) => {
     if (checkNeedsLinkGuard()) return;
+    if (checkActiveTimeoutGuard()) return;
+    void typingIndicator.stopTyping();
     if ((!input.trim() && !chatSelectedImage) || !loginUser) return;
     if (room.startsWith('dm_')) {
       const dmPeer = resolveDmPeerId(room, loginUser.id);
@@ -5405,6 +5682,7 @@ export default function App() {
           ? target.item.editedAt
           : Date.now()
       );
+      setEditBlogNotifyRoomId('');
     }
   };
 
@@ -5604,8 +5882,28 @@ export default function App() {
         if (selectedBlog?.id === blog.id) {
           setSelectedBlog({ ...selectedBlog, ...localPatch });
         }
+        const pendingUpdateNotifyRoom = editBlogNotifyRoomId;
+        setEditBlogNotifyRoomId('');
         setEditingPostTarget(null);
-        showToast('ブログを暗号化して更新しました 🔒');
+        if (pendingUpdateNotifyRoom) {
+          try {
+            await notifyRoomOfBlog({
+              targetRoomId: pendingUpdateNotifyRoom,
+              blogId: blog.id,
+              action: 'update',
+              title,
+              content,
+              listName: listName || null,
+              authorId: blog.u || loginUser.id,
+              collaborators: localPatch.collaborators || getBlogCollaborators(blog),
+            });
+            showToast('ブログを更新し、ルームへ通知カードを送信しました');
+          } catch {
+            showToast('ブログは更新しましたが、ルーム通知の送信に失敗しました');
+          }
+        } else {
+          showToast('ブログを暗号化して更新しました 🔒');
+        }
       }
     } catch (err: any) {
       console.error('Edit post error:', err);
@@ -5641,6 +5939,7 @@ export default function App() {
 
    const handlePostTweet = async (overrideText: any = null, isRT = false, rtImage: string | null = null, bypassPolicyWarning: unknown = false) => {
     if (checkNeedsLinkGuard()) return;
+    if (checkActiveTimeoutGuard()) return;
     const skipPolicyWarn = bypassPolicyWarning === true;
     let textToPost = overrideText || tweetInput;
     if (!overrideText) {
@@ -7261,6 +7560,97 @@ export default function App() {
     }
   };
 
+  const handleSetUserTimeout = async (
+    targetId: string,
+    durationMs: number,
+    reason?: string
+  ): Promise<boolean> => {
+    const cleanId = targetId.trim().replace(/^@+/, '');
+    if (!cleanId) return false;
+    if (!/^[a-zA-Z0-9_\-]+$/.test(cleanId) || cleanId.length > 128) {
+      showToast('ユーザーIDの形式が正しくありません（半角英数字・_・- のみ）');
+      return false;
+    }
+    const isClear = !Number.isFinite(durationMs) || durationMs <= 0;
+    const targetUserRecord = dbUsers[cleanId];
+    const targetAuthUids = Array.from(
+      new Set(
+        [
+          targetUserRecord?.authUid,
+          ...(Array.isArray(targetUserRecord?.authUids) ? targetUserRecord.authUids : []),
+        ].filter(Boolean)
+      )
+    );
+    const isProtectedAdmin = ADMIN_USERS.includes(cleanId);
+    const isTargetAdmin =
+      cleanId === loginUser?.id ||
+      isProtectedAdmin ||
+      adminRecords.some((a) => targetAuthUids.includes(a.id) || a.userId === cleanId) ||
+      targetUserRecord?.isAdmin === true ||
+      targetUserRecord?.role === 'admin';
+    if (!isClear && isTargetAdmin) {
+      showToast(
+        isProtectedAdmin
+          ? '絶対管理者をミュートすることはできません'
+          : '管理者をミュートすることはできません'
+      );
+      return false;
+    }
+    if (!ensureUidOwnershipForWrite(isClear ? '一時ミュート解除' : '一時ミュート設定')) return false;
+    setIsPending(true);
+    try {
+      const now = Date.now();
+      const mutedUntil = isClear ? 0 : now + Math.floor(durationMs);
+      const isAlreadyBanned = banList.includes(cleanId);
+      const payload: Record<string, any> = {
+        banned: isAlreadyBanned,
+        time: now,
+        adminId: loginUser?.id || '',
+        reason: isClear ? '' : encodeTimeoutReason(mutedUntil, reason),
+      };
+      const batch = fb.writeBatch();
+      batch.set(getDocRef('bans', cleanId), payload);
+      targetAuthUids
+        .filter((u): u is string => typeof u === 'string' && u.length > 0 && u.length <= 128 && /^[a-zA-Z0-9_\-]+$/.test(u))
+        .forEach((uid) => {
+          batch.set(getDocRef('bans_uid', uid), payload);
+        });
+      await batch.commit();
+
+      setActiveTimeouts((prev) => {
+        const next = { ...prev };
+        if (isClear) {
+          delete next[cleanId];
+        } else {
+          next[cleanId] = {
+            userId: cleanId,
+            mutedUntil,
+            reason: (reason || '').trim(),
+            adminId: loginUser?.id || '',
+            updatedAt: now,
+          };
+        }
+        return next;
+      });
+      showToast(
+        isClear
+          ? `@${cleanId} の一時ミュートを解除しました`
+          : `@${cleanId} を ${formatTimeoutDurationLabel(durationMs)} 一時ミュートしました`
+      );
+      return true;
+    } catch (e: any) {
+      showToast(
+        formatFirestoreWriteError(
+          e,
+          isClear ? 'ミュート解除に失敗しました。' : '一時ミュート設定に失敗しました。'
+        )
+      );
+      return false;
+    } finally {
+      setIsPending(false);
+    }
+  };
+
   const handleAdminSetOfficialStatus = async (targetUser: any, nextOfficial: boolean) => {
     const targetId = typeof targetUser === 'string' ? targetUser : targetUser?.id;
     if (!targetId || !isAdmin) return;
@@ -7600,6 +7990,7 @@ export default function App() {
   };
 
   const handleSubmitTweetReply = async (t: any, tr: string, bypassPolicyWarning: unknown = false) => {
+    if (checkActiveTimeoutGuard()) return;
     if (!tr || !loginUser) return;
     const skipPolicyWarn = bypassPolicyWarning === true;
     if (
@@ -8220,6 +8611,7 @@ export default function App() {
           onOpenSettingsModal={() => setIsSettingsOpen(true)}
           isLinkPromptDismissed={isLinkPromptDismissed}
           setIsLinkPromptDismissed={setIsLinkPromptDismissed}
+          activeTimeout={loginUser?.id ? activeTimeouts[loginUser.id] || null : null}
         />
 
         <div className="flex-1 overflow-hidden relative min-h-0 w-full flex flex-col">
@@ -8437,6 +8829,18 @@ export default function App() {
               setIsViewOncePost={viewOnceBetaEnabled && room.startsWith('dm_') ? setIsViewOncePost : undefined}
               onOpenViewOnceMessage={handleOpenViewOnceMessage}
               onOpenBotManager={botsBetaEnabled && isBotEligibleRoom(room) ? () => setIsBotManagerOpen(true) : undefined}
+              subThreadRepliesByRootId={subThreadRepliesByRootId}
+              activeSubThreadRootId={activeSubThreadRootId}
+              onOpenSubThread={(msg) => setActiveSubThreadRootId(msg?.id || null)}
+              onCloseSubThread={() => setActiveSubThreadRootId(null)}
+              onSendSubThreadReply={handleSendSubThreadReply}
+              onDeleteSubThreadReply={(msg) => setConfirmDeleteTarget(msg)}
+              onOpenBlogFromCard={(blogId, _card: BlogWebhookCardPayload) => {
+                void handleOpenBlogFromCard(blogId);
+              }}
+              typingIndicatorText={typingIndicator.typingIndicatorText}
+              onChatInputTyping={typingIndicator.notifyTyping}
+              onChatTypingStop={() => { void typingIndicator.stopTyping(); }}
             />
             </Suspense>
           )}
@@ -8495,6 +8899,9 @@ export default function App() {
                 setBlogCollaborators={collaborativeBlogBetaEnabled ? setBlogCollaborators : undefined}
                 dbUsers={dbUsers}
                 allFriends={allFriends}
+                blogNotifyRoomId={blogNotifyRoomId}
+                setBlogNotifyRoomId={handleSetBlogNotifyRoomId}
+                notifyRoomOptions={blogNotifyRoomOptions}
               />
             </Suspense>
           )}
@@ -8550,6 +8957,7 @@ export default function App() {
                 onFilterByTag={(tag) => setBlogSearchQuery(tag)}
                 onOpenUserProfile={(uid) => setProfileTarget(uid)}
                 blockedUsers={blockedUsers}
+                onOpenShareOgp={(blog) => setBlogShareOgpTarget(blog)}
               />
             </Suspense>
           )}
@@ -8771,6 +9179,8 @@ export default function App() {
                 banUserIdInput={banUserIdInput}
                 setBanUserIdInput={setBanUserIdInput}
                 handleAddBan={handleAddBan}
+                activeTimeouts={activeTimeouts}
+                handleSetUserTimeout={handleSetUserTimeout}
                 newsTitleInput={newsTitleInput}
                 setNewsTitleInput={setNewsTitleInput}
                 newsContentInput={newsContentInput}
@@ -9045,6 +9455,9 @@ export default function App() {
           setAvatarResetReasonInput={setAvatarResetReasonInput}
           handleAdminResetAvatar={handleAdminResetAvatar}
           handleAddBan={handleAddBan}
+          onOpenProfileCard={(pUser: any) => setProfileCardTarget(pUser)}
+          activeTimeouts={activeTimeouts}
+          onSetUserTimeout={handleSetUserTimeout}
           handleToggleTweetPin={handleToggleTweetPin}
           setSelectedBlog={setSelectedBlog}
           selectedReelTweet={selectedReelTweet}
@@ -9142,6 +9555,10 @@ export default function App() {
             showToast('最新の内容を読み込みました');
           }}
           handleSaveEditedPost={handleSaveEditedPost}
+          editBlogNotifyRoomId={editBlogNotifyRoomId}
+          setEditBlogNotifyRoomId={setEditBlogNotifyRoomId}
+          blogNotifyRoomOptions={blogNotifyRoomOptions}
+          onOpenSubThread={(m: any) => setActiveSubThreadRootId(m?.id || null)}
           isFriendQrModalOpen={isFriendQrModalOpen}
           setIsFriendQrModalOpen={setIsFriendQrModalOpen}
           friendQrTab={friendQrTab}
@@ -9306,6 +9723,63 @@ export default function App() {
           onToggleMinimized={webrtcCall.toggleMinimized}
         />
       )}
+
+      <Suspense fallback={null}>
+        {blogShareOgpTarget && (
+          <BlogShareOgpModal
+            isOpen={Boolean(blogShareOgpTarget)}
+            blog={blogShareOgpTarget}
+            styles={styles}
+            onClose={() => setBlogShareOgpTarget(null)}
+            showToast={showToast}
+            onShareToTweet={(blog) => {
+              const origin = typeof window !== 'undefined' ? window.location.origin : '';
+              const shareUrl = buildBlogOgpShareUrl(
+                {
+                  id: blog.id,
+                  title: blog.title,
+                  content: blog.content,
+                  u: blog.u,
+                  listName: blog.listName || null,
+                  challengeTag: blog.challengeTag || null,
+                  time: blog.time,
+                  editedAt: blog.editedAt,
+                  isCollaborative: Boolean(blog.isCollaborative),
+                  collaborators: getBlogCollaborators(blog),
+                },
+                origin
+              );
+              handlePostTweet(
+                `♻️ @${blog.u} のブログをシェア:\n${blog.title}${shareUrl ? `\n${shareUrl}` : ''}\n#ブログ`,
+                true,
+                null
+              );
+              showToast('タイムラインにブログをシェアしました');
+            }}
+          />
+        )}
+        {profileCardTarget && (
+          <ProfileCardExportModal
+            isOpen={Boolean(profileCardTarget)}
+            user={profileCardTarget}
+            blogs={blogs}
+            tweets={tweets}
+            dbUsers={dbUsers}
+            adminUsers={ADMIN_USERS}
+            styles={styles}
+            onClose={() => setProfileCardTarget(null)}
+            showToast={showToast}
+            onShareToTweet={(shareUrl, cardData) => {
+              handlePostTweet(
+                `🪪 ${cardData.displayName} (@${cardData.id}) のプロフィールカード\n公開ブログ ${cardData.blogCount}記事 / コイン ${cardData.coins.toLocaleString('ja-JP')}WC\n${shareUrl}`,
+                true,
+                null
+              );
+              showToast('タイムラインにプロフィールカードをシェアしました');
+            }}
+          />
+        )}
+      </Suspense>
 
       <AppDialogHost styles={styles} theme={theme} />
     </div>

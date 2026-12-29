@@ -40,6 +40,7 @@ jobs:
           VITE_CLOUDFLARE_VIDEO_URL: ${{ vars.VITE_CLOUDFLARE_VIDEO_URL || secrets.VITE_CLOUDFLARE_VIDEO_URL || '' }}
           VITE_ECONOMY_API_URL: ${{ vars.VITE_ECONOMY_API_URL || secrets.VITE_ECONOMY_API_URL || '' }}
           VITE_FIREBASE_DATABASE_ID: ${{ vars.VITE_FIREBASE_DATABASE_ID || '(default)' }}
+          VITE_FIREBASE_DATABASE_URL: ${{ vars.VITE_FIREBASE_DATABASE_URL || secrets.VITE_FIREBASE_DATABASE_URL || '' }}
 
       - name: Verify Firebase Credentials
         run: |

@@ -291,7 +291,12 @@ export const BugReportModal: React.FC<BugReportModalProps> = ({
           const compressed = await compressImage(base64);
           setBugReportImage(compressed);
         } catch {
-          setBugReportImage(base64);
+          try {
+            const { stripImageMetadata } = await import('../../../lib/media/exifStrip');
+            setBugReportImage(stripImageMetadata(base64).dataUrl);
+          } catch {
+            setBugReportImage('');
+          }
         }
       }
     };

@@ -15,13 +15,23 @@ WaseChat のセルフBot開発基盤と、**複数サービス共通で使える
 - **v1 / v2 ランタイム契約 & ハーネス (`./types`, `./harness`, `./templates`)**:
   - `SelfBotMsg`, `SelfBotCtx`, `SelfBotCompiler`, `createMockSelfBotContext`, `runSelfBotHandler`, `SELFBOT_LANG_TEMPLATES`, `SELF_BOT_TEMPLATES`
 
-## インストール（GitHub Packages / npm）
+## インストール（GitHub Releases / GitHub Packages / npm）
 
-GitHub Packages からインストールする場合、利用側の `.npmrc` に以下を追加してください（`<OWNER>` はリポジトリ所有者のユーザー名・Org名に置き換え）。
+### 方法 1: `.npmrc`・トークン不要でインストール（Public リポジトリ推奨）
+
+GitHub Actions が生成する GitHub Release の `.tgz` を直接指定すると、認証設定なしでそのままインストールできます（`<OWNER>/<REPO>` はリポジトリ名に置き換え）。
+
+```bash
+npm install https://github.com/<OWNER>/<REPO>/releases/download/selfbot-sdk-latest/wasechat-selfbot-sdk.tgz
+```
+
+### 方法 2: GitHub Packages からインストール
+
+GitHub Packages (`npm.pkg.github.com`) は Public パッケージであっても利用時に `read:packages` 権限のトークン認証が必須です。未設定のまま `npm install @<OWNER>/wasechat-selfbot-sdk` を実行すると `npmjs.org` を参照して `E404` になります。利用側の `~/.npmrc` に以下を設定してください。
 
 ```ini
 @<OWNER>:registry=https://npm.pkg.github.com
-//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
+//npm.pkg.github.com/:_authToken=<read:packages 権限の GitHub PAT>
 ```
 
 ```bash

@@ -1,4 +1,4 @@
-name: Deploy to Firebase on merge (Hosting and Firestore Rules)
+name: Deploy to Firebase on merge (Hosting, Firestore and RTDB Rules)
 
 on:
   push:
@@ -44,6 +44,10 @@ jobs:
           VITE_CLOUDFLARE_VIDEO_URL: ${{ vars.VITE_CLOUDFLARE_VIDEO_URL || secrets.VITE_CLOUDFLARE_VIDEO_URL || '' }}
           VITE_ECONOMY_API_URL: ${{ vars.VITE_ECONOMY_API_URL || secrets.VITE_ECONOMY_API_URL || '' }}
           VITE_FIREBASE_DATABASE_ID: ${{ vars.VITE_FIREBASE_DATABASE_ID || '(default)' }}
+          VITE_FIREBASE_DATABASE_URL: ${{ vars.VITE_FIREBASE_DATABASE_URL || secrets.VITE_FIREBASE_DATABASE_URL || '' }}
+
+      - name: Validate Realtime Database rules JSON
+        run: node -e "const r = JSON.parse(require('fs').readFileSync('database.rules.json','utf8')); if (!r || typeof r.rules !== 'object') { throw new Error('Invalid database.rules.json'); }"
 
       - name: Verify Firebase Credentials
         run: |
@@ -55,11 +59,11 @@ jobs:
         env:
           FIREBASE_SECRET: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_WASECHAT_C6D1F || secrets.FIREBASE_SERVICE_ACCOUNT }}
 
-      - name: Deploy to Firebase (Hosting and Firestore Rules)
+      - name: Deploy to Firebase (Hosting, Firestore and RTDB Rules)
         run: |
           echo "$FIREBASE_SECRET" > "$RUNNER_TEMP/gcp-key.json"
           export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/gcp-key.json"
-          npx --yes firebase-tools deploy --only hosting,firestore:rules,firestore:indexes --project wasechat-c6d1f --non-interactive
+          npx --yes firebase-tools deploy --only hosting,firestore:rules,firestore:indexes,database --project wasechat-c6d1f --non-interactive
         env:
           FIREBASE_SECRET: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_WASECHAT_C6D1F || secrets.FIREBASE_SERVICE_ACCOUNT }}
 
