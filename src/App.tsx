@@ -1664,6 +1664,7 @@ export default function App() {
 
   const webrtcCall = useWebRtcCall({
     enabled: webrtcCallsBetaEnabled,
+    lowDataMode,
     activeRoomId: room,
     loginUser,
     currentFbUid,
@@ -9869,6 +9870,8 @@ export default function App() {
           callDurationMs={webrtcCall.callDurationMs}
           quality={webrtcCall.quality}
           endReasonText={webrtcCall.endReasonText}
+          lowDataMode={lowDataMode}
+          onToggleLowDataMode={toggleLowDataMode}
           onAcceptIncoming={(modeOverride) => { void webrtcCall.acceptIncomingCall(modeOverride); }}
           onRejectIncoming={() => { void webrtcCall.rejectIncomingCall(); }}
           onEndCall={() => { void webrtcCall.endCurrentCall('ended'); }}

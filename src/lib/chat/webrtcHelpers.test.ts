@@ -2,12 +2,16 @@ import {
   CALL_STALE_RINGING_MS,
   buildIceServers,
   buildMediaConstraints,
+  buildRtcConfig,
+  buildScreenShareConstraints,
   classifyCallQuality,
   extractAllKnownUserUids,
   extractPreferredPeerUid,
   formatCallDuration,
   generateCallId,
   generateSignalId,
+  getCallEncodingBudget,
+  getSenderEncodingTuning,
   isCallTerminalStatus,
   isCallableRoomId,
   isIncomingCallFresh,
@@ -34,18 +38,25 @@ describe('webrtcHelpers', () => {
     expect(turn.credential).toBe('secret');
   });
 
-  test('buildMediaConstraints enables voice DSP and HD video with audio fallback', () => {
-    const audio = buildMediaConstraints('audio');
-    expect(audio.video).toBe(false);
-    expect((audio.audio as MediaTrackConstraints).echoCancellation).toBe(true);
-    expect((audio.audio as MediaTrackConstraints).noiseSuppression).toBe(true);
+  test('buildMediaConstraints adapts audio/video quality cleanly for low-data and performance modes', () => {
+    const audioPerf = buildMediaConstraints('audio', 'user', false, false);
+    expect(audioPerf.video).toBe(false);
+    expect((audioPerf.audio as MediaTrackConstraints).echoCancellation).toBe(true);
+    expect((audioPerf.audio as MediaTrackConstraints).noiseSuppression).toBe(true);
+    expect((audioPerf.audio as MediaTrackConstraints).sampleRate).toBe(48_000);
 
-    const video = buildMediaConstraints('video', 'environment');
-    expect(typeof video.video).toBe('object');
-    expect((video.video as MediaTrackConstraints).facingMode).toEqual({ ideal: 'environment' });
-    expect((video.video as MediaTrackConstraints).width).toEqual({ ideal: 1280, max: 1920 });
+    const videoPerf = buildMediaConstraints('video', 'environment', false, false);
+    expect(typeof videoPerf.video).toBe('object');
+    expect((videoPerf.video as MediaTrackConstraints).facingMode).toEqual({ ideal: 'environment' });
+    expect((videoPerf.video as MediaTrackConstraints).width).toEqual({ ideal: 1920, max: 1920 });
+    expect((videoPerf.video as MediaTrackConstraints).frameRate).toEqual({ ideal: 30, max: 60 });
 
-    const fallback = buildMediaConstraints('video', 'user', true);
+    const videoLow = buildMediaConstraints('video', 'user', false, true);
+    expect((videoLow.audio as MediaTrackConstraints).sampleRate).toBe(24_000);
+    expect((videoLow.video as MediaTrackConstraints).width).toEqual({ ideal: 426, max: 640 });
+    expect((videoLow.video as MediaTrackConstraints).frameRate).toEqual({ ideal: 12, max: 15 });
+
+    const fallback = buildMediaConstraints('video', 'user', true, false);
     expect(fallback.video).toBe(false);
   });
 
@@ -83,25 +94,37 @@ describe('webrtcHelpers', () => {
     expect(classifyCallQuality({ rttMs: 480, packetLossPct: 12.3 }).level).toBe('poor');
   });
 
-  test('preferHighQualityOpusInSdp boosts Opus bitrate and enables FEC/DTX', () => {
+  test('preferHighQualityOpusInSdp tunes Opus for performance when off and 16kbps DTX when lowDataMode is on', () => {
     const rawSdp = [
       'v=0',
       'm=audio 9 UDP/TLS/RTP/SAVPF 111',
       'a=rtpmap:111 opus/48000/2',
-      'a=fmtp:111 minptime=10',
+      'a=fmtp:111 minptime=10;useinbandfec=1',
       '',
     ].join('\r\n');
-    const tuned = preferHighQualityOpusInSdp(rawSdp);
-    expect(tuned).toContain('maxaveragebitrate=64000');
-    expect(tuned).toContain('useinbandfec=1');
-    expect(tuned).toContain('usedtx=1');
+    const tunedPerf = preferHighQualityOpusInSdp(rawSdp, false);
+    expect(tunedPerf).toContain('maxaveragebitrate=96000');
+    expect(tunedPerf).toContain('useinbandfec=1');
+    expect(tunedPerf).toContain('usedtx=0');
+    expect(tunedPerf).toContain('minptime=10');
+
+    const tunedLowData = preferHighQualityOpusInSdp(rawSdp, true);
+    expect(tunedLowData).toContain('maxaveragebitrate=16000');
+    expect(tunedLowData).toContain('useinbandfec=1');
+    expect(tunedLowData).toContain('usedtx=1');
+    expect(tunedLowData).toContain('minptime=20');
 
     const noFmtp = [
       'v=0',
       'a=rtpmap:111 opus/48000/2',
       '',
     ].join('\r\n');
-    expect(preferHighQualityOpusInSdp(noFmtp)).toContain('a=fmtp:111 minptime=10;useinbandfec=1;usedtx=1;maxaveragebitrate=64000');
+    expect(preferHighQualityOpusInSdp(noFmtp, false)).toContain(
+      'a=fmtp:111 minptime=10;useinbandfec=1;usedtx=0;maxaveragebitrate=96000'
+    );
+    expect(preferHighQualityOpusInSdp(noFmtp, true)).toContain(
+      'a=fmtp:111 minptime=20;useinbandfec=1;usedtx=1;maxaveragebitrate=16000'
+    );
   });
 
   test('shouldCreateOfferDeterministically avoids glare and room/uid helpers work', () => {
@@ -135,5 +158,33 @@ describe('webrtcHelpers', () => {
     });
     expect(rtdbNormalized?.participantUids).toEqual(['u1', 'u2']);
     expect(rtdbNormalized?.mode).toBe('video');
+  });
+
+  test('lowDataMode vs performance budgets tune ICE pool, screen share, and RTCRtpSender parameters', () => {
+    const lowBudget = getCallEncodingBudget(true);
+    const perfBudget = getCallEncodingBudget(false);
+    expect(lowBudget.profile).toBe('low_data');
+    expect(perfBudget.profile).toBe('performance');
+    expect(lowBudget.audioMaxBitrateBps).toBe(16_000);
+    expect(perfBudget.audioMaxBitrateBps).toBe(96_000);
+    expect(lowBudget.videoMaxBitrateBps).toBe(150_000);
+    expect(perfBudget.videoMaxBitrateBps).toBe(2_500_000);
+    expect(lowBudget.signalingTimeoutMs).toBeGreaterThan(perfBudget.signalingTimeoutMs);
+
+    expect(buildRtcConfig({}, true).iceCandidatePoolSize).toBe(1);
+    expect(buildRtcConfig({}, false).iceCandidatePoolSize).toBe(6);
+
+    const lowScreen = buildScreenShareConstraints(true).video as MediaTrackConstraints;
+    const perfScreen = buildScreenShareConstraints(false).video as MediaTrackConstraints;
+    expect(lowScreen.frameRate).toEqual({ ideal: 8, max: 12 });
+    expect(perfScreen.frameRate).toEqual({ ideal: 30, max: 60 });
+
+    const lowCamSender = getSenderEncodingTuning('video', true, false);
+    const perfCamSender = getSenderEncodingTuning('video', false, false);
+    expect(lowCamSender.maxBitrate).toBe(150_000);
+    expect(lowCamSender.scaleResolutionDownBy).toBe(1.5);
+    expect(lowCamSender.degradationPreference).toBe('maintain-framerate');
+    expect(perfCamSender.maxBitrate).toBe(2_500_000);
+    expect(perfCamSender.scaleResolutionDownBy).toBe(1.0);
   });
 });

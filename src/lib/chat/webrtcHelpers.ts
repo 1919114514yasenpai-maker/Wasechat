@@ -167,28 +167,142 @@ export function readRuntimeTurnConfig(): TurnEnvConfig {
   }
 }
 
-export function buildRtcConfig(envConfig?: TurnEnvConfig): RTCConfiguration {
+export type CallQualityProfile = 'low_data' | 'performance';
+
+export interface CallEncodingBudget {
+  profile: CallQualityProfile;
+  audioSampleRate: number;
+  audioMaxBitrateBps: number;
+  opusMaxAverageBitrateBps: number;
+  opusUseDtx: boolean;
+  opusMinPtimeMs: number;
+  videoIdealWidth: number;
+  videoMaxWidth: number;
+  videoIdealHeight: number;
+  videoMaxHeight: number;
+  videoIdealFramerate: number;
+  videoMaxFramerate: number;
+  videoMaxBitrateBps: number;
+  videoScaleResolutionDownBy: number;
+  videoDegradationPreference: 'maintain-framerate' | 'maintain-resolution' | 'balanced';
+  screenIdealWidth: number;
+  screenMaxWidth: number;
+  screenIdealHeight: number;
+  screenMaxHeight: number;
+  screenIdealFramerate: number;
+  screenMaxFramerate: number;
+  screenMaxBitrateBps: number;
+  iceCandidatePoolSize: number;
+  signalingTimeoutMs: number;
+  statsIntervalMs: number;
+}
+
+export function resolveCallQualityProfile(lowDataMode = false): CallQualityProfile {
+  return lowDataMode ? 'low_data' : 'performance';
+}
+
+export function getCallEncodingBudget(lowDataMode = false): CallEncodingBudget {
+  if (lowDataMode) {
+    return {
+      profile: 'low_data',
+      audioSampleRate: 24_000,
+      audioMaxBitrateBps: 16_000,
+      opusMaxAverageBitrateBps: 16_000,
+      opusUseDtx: true,
+      opusMinPtimeMs: 20,
+      videoIdealWidth: 426,
+      videoMaxWidth: 640,
+      videoIdealHeight: 240,
+      videoMaxHeight: 360,
+      videoIdealFramerate: 12,
+      videoMaxFramerate: 15,
+      videoMaxBitrateBps: 150_000,
+      videoScaleResolutionDownBy: 1.5,
+      videoDegradationPreference: 'maintain-framerate',
+      screenIdealWidth: 1280,
+      screenMaxWidth: 1280,
+      screenIdealHeight: 720,
+      screenMaxHeight: 720,
+      screenIdealFramerate: 8,
+      screenMaxFramerate: 12,
+      screenMaxBitrateBps: 250_000,
+      iceCandidatePoolSize: 1,
+      signalingTimeoutMs: 8_000,
+      statsIntervalMs: 4_000,
+    };
+  }
+  return {
+    profile: 'performance',
+    audioSampleRate: 48_000,
+    audioMaxBitrateBps: 96_000,
+    opusMaxAverageBitrateBps: 96_000,
+    opusUseDtx: false,
+    opusMinPtimeMs: 10,
+    videoIdealWidth: 1920,
+    videoMaxWidth: 1920,
+    videoIdealHeight: 1080,
+    videoMaxHeight: 1080,
+    videoIdealFramerate: 30,
+    videoMaxFramerate: 60,
+    videoMaxBitrateBps: 2_500_000,
+    videoScaleResolutionDownBy: 1.0,
+    videoDegradationPreference: 'balanced',
+    screenIdealWidth: 1920,
+    screenMaxWidth: 2560,
+    screenIdealHeight: 1080,
+    screenMaxHeight: 1440,
+    screenIdealFramerate: 30,
+    screenMaxFramerate: 60,
+    screenMaxBitrateBps: 4_000_000,
+    iceCandidatePoolSize: 6,
+    signalingTimeoutMs: CALL_SIGNAL_TIMEOUT_MS,
+    statsIntervalMs: 1_500,
+  };
+}
+
+export function buildRtcConfig(envConfig?: TurnEnvConfig, lowDataMode = false): RTCConfiguration {
+  const budget = getCallEncodingBudget(lowDataMode);
   return {
     iceServers: buildIceServers(envConfig ?? readRuntimeTurnConfig()),
-    iceCandidatePoolSize: 4,
+    iceCandidatePoolSize: budget.iceCandidatePoolSize,
     bundlePolicy: 'max-bundle',
     rtcpMuxPolicy: 'require',
+  };
+}
+
+export function buildAudioTrackConstraints(lowDataMode = false): MediaTrackConstraints {
+  const budget = getCallEncodingBudget(lowDataMode);
+  return {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+    channelCount: 1,
+    sampleRate: budget.audioSampleRate,
+    sampleSize: 16,
+  };
+}
+
+export function buildVideoTrackConstraints(
+  facingMode: 'user' | 'environment' = 'user',
+  lowDataMode = false,
+  exactFacing = false
+): MediaTrackConstraints {
+  const budget = getCallEncodingBudget(lowDataMode);
+  return {
+    facingMode: exactFacing ? { exact: facingMode } : { ideal: facingMode },
+    width: { ideal: budget.videoIdealWidth, max: budget.videoMaxWidth },
+    height: { ideal: budget.videoIdealHeight, max: budget.videoMaxHeight },
+    frameRate: { ideal: budget.videoIdealFramerate, max: budget.videoMaxFramerate },
   };
 }
 
 export function buildMediaConstraints(
   mode: CallMode,
   facingMode: 'user' | 'environment' = 'user',
-  audioOnlyFallback = false
+  audioOnlyFallback = false,
+  lowDataMode = false
 ): MediaStreamConstraints {
-  const audio: MediaTrackConstraints = {
-    echoCancellation: true,
-    noiseSuppression: true,
-    autoGainControl: true,
-    channelCount: 1,
-    sampleRate: 48_000,
-    sampleSize: 16,
-  };
+  const audio = buildAudioTrackConstraints(lowDataMode);
 
   if (mode === 'audio' || audioOnlyFallback) {
     return { audio, video: false };
@@ -196,21 +310,17 @@ export function buildMediaConstraints(
 
   return {
     audio,
-    video: {
-      facingMode: { ideal: facingMode },
-      width: { ideal: 1280, max: 1920 },
-      height: { ideal: 720, max: 1080 },
-      frameRate: { ideal: 30, max: 30 },
-    },
+    video: buildVideoTrackConstraints(facingMode, lowDataMode, false),
   };
 }
 
-export function buildScreenShareConstraints(): DisplayMediaStreamOptions {
+export function buildScreenShareConstraints(lowDataMode = false): DisplayMediaStreamOptions {
+  const budget = getCallEncodingBudget(lowDataMode);
   return {
     video: {
-      width: { ideal: 1920, max: 2560 },
-      height: { ideal: 1080, max: 1440 },
-      frameRate: { ideal: 30, max: 60 },
+      width: { ideal: budget.screenIdealWidth, max: budget.screenMaxWidth },
+      height: { ideal: budget.screenIdealHeight, max: budget.screenMaxHeight },
+      frameRate: { ideal: budget.screenIdealFramerate, max: budget.screenMaxFramerate },
     },
     audio: false,
   };
@@ -350,8 +460,34 @@ export function extractAllKnownUserUids(userDoc: any): string[] {
   return Array.from(set);
 }
 
-export function preferHighQualityOpusInSdp(sdp: string): string {
+function upsertFmtpParams(rawParams: string, overrides: Array<[string, string]>): string {
+  const parts = rawParams
+    .split(';')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  for (const [key, val] of overrides) {
+    const keyLower = key.toLowerCase();
+    const idx = parts.findIndex((p) => p.toLowerCase().startsWith(`${keyLower}=`));
+    const entry = `${key}=${val}`;
+    if (idx >= 0) {
+      parts[idx] = entry;
+    } else {
+      parts.push(entry);
+    }
+  }
+  return parts.join(';');
+}
+
+export function preferHighQualityOpusInSdp(sdp: string, lowDataMode = false): string {
   if (!sdp || typeof sdp !== 'string') return sdp;
+  const budget = getCallEncodingBudget(lowDataMode);
+  const overrides: Array<[string, string]> = [
+    ['minptime', String(budget.opusMinPtimeMs)],
+    ['useinbandfec', '1'],
+    ['usedtx', budget.opusUseDtx ? '1' : '0'],
+    ['maxaveragebitrate', String(budget.opusMaxAverageBitrateBps)],
+  ];
+
   const lines = sdp.split('\r\n');
   let opusPayload: string | null = null;
   for (const line of lines) {
@@ -368,27 +504,53 @@ export function preferHighQualityOpusInSdp(sdp: string): string {
   const nextLines = lines.map((line) => {
     if (!line.startsWith(fmtpPrefix)) return line;
     foundFmtp = true;
-    const params = line.slice(fmtpPrefix.length);
-    const additions: string[] = [];
-    if (!/maxaveragebitrate=/i.test(params)) additions.push('maxaveragebitrate=64000');
-    if (!/useinbandfec=/i.test(params)) additions.push('useinbandfec=1');
-    if (!/usedtx=/i.test(params)) additions.push('usedtx=1');
-    if (additions.length === 0) return line;
-    const sep = params.trim().endsWith(';') || params.trim().length === 0 ? '' : ';';
-    return `${fmtpPrefix}${params}${sep}${additions.join(';')}`;
+    const updated = upsertFmtpParams(line.slice(fmtpPrefix.length), overrides);
+    return `${fmtpPrefix}${updated}`;
   });
 
   if (!foundFmtp) {
     const rtpmapIdx = nextLines.findIndex((l) => l.startsWith(`a=rtpmap:${opusPayload} `));
     if (rtpmapIdx >= 0) {
-      nextLines.splice(
-        rtpmapIdx + 1,
-        0,
-        `${fmtpPrefix}minptime=10;useinbandfec=1;usedtx=1;maxaveragebitrate=64000`
-      );
+      nextLines.splice(rtpmapIdx + 1, 0, `${fmtpPrefix}${upsertFmtpParams('', overrides)}`);
     }
   }
   return nextLines.join('\r\n');
+}
+
+export function getSenderEncodingTuning(
+  kind: 'audio' | 'video',
+  lowDataMode = false,
+  isScreenSharing = false
+): {
+  maxBitrate: number;
+  maxFramerate?: number;
+  scaleResolutionDownBy?: number;
+  degradationPreference?: 'maintain-framerate' | 'maintain-resolution' | 'balanced';
+  priority: 'high' | 'medium' | 'low';
+} {
+  const budget = getCallEncodingBudget(lowDataMode);
+  if (kind === 'audio') {
+    return {
+      maxBitrate: budget.audioMaxBitrateBps,
+      priority: 'high',
+    };
+  }
+  if (isScreenSharing) {
+    return {
+      maxBitrate: budget.screenMaxBitrateBps,
+      maxFramerate: budget.screenMaxFramerate,
+      scaleResolutionDownBy: 1.0,
+      degradationPreference: 'maintain-resolution',
+      priority: lowDataMode ? 'low' : 'medium',
+    };
+  }
+  return {
+    maxBitrate: budget.videoMaxBitrateBps,
+    maxFramerate: budget.videoMaxFramerate,
+    scaleResolutionDownBy: budget.videoScaleResolutionDownBy,
+    degradationPreference: budget.videoDegradationPreference,
+    priority: lowDataMode ? 'low' : 'medium',
+  };
 }
 
 export function createRingtoneController(): {

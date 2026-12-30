@@ -19,10 +19,10 @@ WaseChat のセルフBot開発基盤と、**複数サービス共通で使える
 
 ### 方法 1: `.npmrc`・トークン不要でインストール（Public リポジトリ推奨）
 
-GitHub Actions が生成する GitHub Release の `.tgz` を直接指定すると、認証設定なしでそのままインストールできます（`<OWNER>/<REPO>` はリポジトリ名に置き換え）。
+GitHub Actions が `selfbot-lang` リポジトリ側に生成する GitHub Release の `.tgz` を直接指定すると、認証設定なしでそのままインストールできます（`<OWNER>` はオーナー名に置き換え）。
 
 ```bash
-npm install https://github.com/<OWNER>/<REPO>/releases/download/selfbot-sdk-latest/wasechat-selfbot-sdk.tgz
+npm install https://github.com/<OWNER>/selfbot-lang/releases/download/selfbot-sdk-latest/wasechat-selfbot-sdk.tgz
 ```
 
 ### 方法 2: GitHub Packages からインストール
@@ -125,8 +125,9 @@ console.log(validateSelfBotCode('ctx.reply("hello");')); // { ok: true }
    - 公開済みバージョンと重複する場合は自動でパッチ番号（例: `0.1.0` → `0.1.1`）を繰り上げるため、毎回の `package.json` 手動更新は不要です（`selfbot-sdk-v*` タグの push や Actions 手動実行にも対応）。
 2. **npmjs.org（任意）**:
    - リポジトリ Secrets に `NPM_TOKEN` を登録し、手動実行で `registry: npm` / `both` を選ぶか、Variables に `SELFBOT_SDK_PUBLISH_NPM=true`（必要なら `SELFBOT_SDK_NPM_PACKAGE_NAME`）を設定すると自動公開されます。
-3. **別 GitHub リポジトリへの自動 `git push`（任意）**:
-   - Variables に `SELFBOT_SDK_MIRROR_REPO`（例: `<owner>/selfbot-sdk`）と Secrets に `SELFBOT_SDK_MIRROR_TOKEN`（push 権限のある PAT）を設定すると、`packages/wasechat-selfbot-sdk` の内容が別リポジトリの `main` へも自動 push されます。
+3. **別 GitHub リポジトリ（`selfbot-lang`）への GitHub Release 作成・自動 `git push`**:
+   - Secrets に `SELFBOT_LANG_MIRROR_TOKEN`（または `SELFBOT_SDK_MIRROR_TOKEN`、対象リポジトリの `contents: write` 権限のある PAT）を設定すると、SDK の `.tgz` リリースが Wasechat ではなく `<owner>/selfbot-lang`（`SELFBOT_SDK_RELEASE_REPO` / `SELFBOT_LANG_MIRROR_REPO` で変更可）へ自動作成されます。
+   - Variables に `SELFBOT_SDK_MIRROR_REPO`（例: `<owner>/selfbot-sdk`）を設定すると、`packages/wasechat-selfbot-sdk` のソース自体も別リポジトリへ自動 push されます。
 
 ## ライセンス
 

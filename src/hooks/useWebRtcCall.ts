@@ -4,21 +4,24 @@ import { getDocRef } from '../lib/firebase/refs';
 import {
   CALL_MAX_PRIVATE_PEERS,
   CALL_RING_TIMEOUT_MS,
-  CALL_SIGNAL_TIMEOUT_MS,
   CallMode,
   CallPeerPresence,
   CallQualityMetrics,
   WebRtcCallRecord,
   WebRtcSignalRecord,
+  buildAudioTrackConstraints,
   buildMediaConstraints,
   buildRtcConfig,
   buildScreenShareConstraints,
+  buildVideoTrackConstraints,
   classifyCallQuality,
   createRingtoneController,
   extractAllKnownUserUids,
   extractPreferredPeerUid,
   generateCallId,
   generateSignalId,
+  getCallEncodingBudget,
+  getSenderEncodingTuning,
   isCallTerminalStatus,
   isIncomingCallFresh,
   isValidIceCandidatePayload,
@@ -51,6 +54,7 @@ export interface RemotePeerMedia {
 
 export interface UseWebRtcCallOptions {
   enabled: boolean;
+  lowDataMode?: boolean;
   activeRoomId: string;
   loginUser: any;
   currentFbUid: string;
@@ -184,6 +188,7 @@ function attachSpeakingMonitor(
 
 export function useWebRtcCall({
   enabled,
+  lowDataMode = false,
   activeRoomId,
   loginUser,
   currentFbUid,
@@ -240,6 +245,7 @@ export function useWebRtcCall({
   const isCameraEnabledRef = useRef(false);
   const isScreenSharingRef = useRef(false);
   const facingModeRef = useRef<'user' | 'environment'>('user');
+  const lowDataModeRef = useRef<boolean>(Boolean(lowDataMode));
 
   const callAttemptTokenRef = useRef<number>(0);
   const hasSeenRemoteCallDocRef = useRef<boolean>(false);
@@ -251,6 +257,7 @@ export function useWebRtcCall({
   useEffect(() => { isCameraEnabledRef.current = isCameraEnabled; }, [isCameraEnabled]);
   useEffect(() => { isScreenSharingRef.current = isScreenSharing; }, [isScreenSharing]);
   useEffect(() => { facingModeRef.current = facingMode; }, [facingMode]);
+  useEffect(() => { lowDataModeRef.current = Boolean(lowDataMode); }, [lowDataMode]);
 
   const stopRingtone = useCallback(() => {
     ringtoneRef.current.stop();
@@ -508,7 +515,7 @@ export function useWebRtcCall({
       try {
         await withSignalingTimeout(
           rtdbOps.set(`webrtc/signals/${callId}/${targetUid}/${sigId}`, docData),
-          CALL_SIGNAL_TIMEOUT_MS,
+          getCallEncodingBudget(lowDataModeRef.current).signalingTimeoutMs,
           'RTDB signal send'
         );
       } catch (err) {
@@ -538,7 +545,7 @@ export function useWebRtcCall({
             [`activePeers/${loginUser.id}`]: nextMine,
             updatedAt: Date.now(),
           }),
-          CALL_SIGNAL_TIMEOUT_MS,
+          getCallEncodingBudget(lowDataModeRef.current).signalingTimeoutMs,
           'RTDB presence update'
         );
       } catch {}
@@ -552,8 +559,24 @@ export function useWebRtcCall({
         showToast(translate('call.errUnsupported'));
         return null;
       }
+      const isLowData = lowDataModeRef.current;
+      const applyTrackHints = (targetStream: MediaStream) => {
+        targetStream.getAudioTracks().forEach((track) => {
+          try {
+            if ('contentHint' in track) track.contentHint = 'speech';
+          } catch {}
+        });
+        targetStream.getVideoTracks().forEach((track) => {
+          try {
+            if ('contentHint' in track) track.contentHint = 'motion';
+          } catch {}
+        });
+      };
       try {
-        const stream = await navigator.mediaDevices.getUserMedia(buildMediaConstraints(mode, targetFacing, false));
+        const stream = await navigator.mediaDevices.getUserMedia(
+          buildMediaConstraints(mode, targetFacing, false, isLowData)
+        );
+        applyTrackHints(stream);
         setLocalStream(stream);
         localStreamRef.current = stream;
         const hasVideo = stream.getVideoTracks().length > 0;
@@ -568,7 +591,10 @@ export function useWebRtcCall({
       } catch (err: any) {
         if (mode === 'video') {
           try {
-            const audioStream = await navigator.mediaDevices.getUserMedia(buildMediaConstraints('audio', targetFacing, true));
+            const audioStream = await navigator.mediaDevices.getUserMedia(
+              buildMediaConstraints('audio', targetFacing, true, isLowData)
+            );
+            applyTrackHints(audioStream);
             setLocalStream(audioStream);
             localStreamRef.current = audioStream;
             setIsMicEnabled(true);
@@ -596,24 +622,84 @@ export function useWebRtcCall({
   );
 
   const tuneSenderQuality = useCallback(async (pc: RTCPeerConnection) => {
+    const isLowData = lowDataModeRef.current;
+    const screenActive = isScreenSharingRef.current;
     try {
       const senders = pc.getSenders();
       for (const sender of senders) {
         if (!sender.track) continue;
+        const kind = sender.track.kind === 'video' ? 'video' : sender.track.kind === 'audio' ? 'audio' : null;
+        if (!kind) continue;
+        const tuning = getSenderEncodingTuning(kind, isLowData, kind === 'video' && screenActive);
         const params = sender.getParameters();
         if (!params.encodings || params.encodings.length === 0) {
           params.encodings = [{}];
         }
-        if (sender.track.kind === 'video') {
-          params.encodings[0].maxBitrate = 1_800_000;
-          params.encodings[0].maxFramerate = 30;
-        } else if (sender.track.kind === 'audio') {
-          params.encodings[0].maxBitrate = 64_000;
+        const enc = params.encodings[0] as any;
+        enc.maxBitrate = tuning.maxBitrate;
+        if (kind === 'video') {
+          if (tuning.maxFramerate !== undefined) enc.maxFramerate = tuning.maxFramerate;
+          if (tuning.scaleResolutionDownBy !== undefined) {
+            enc.scaleResolutionDownBy = tuning.scaleResolutionDownBy;
+          }
+          if (tuning.degradationPreference) {
+            (params as any).degradationPreference = tuning.degradationPreference;
+          }
         }
-        await sender.setParameters(params).catch(() => {});
+        enc.priority = tuning.priority;
+        enc.networkPriority = tuning.priority;
+
+        try {
+          await sender.setParameters(params);
+        } catch {
+          try {
+            const fallbackParams = sender.getParameters();
+            if (!fallbackParams.encodings || fallbackParams.encodings.length === 0) {
+              fallbackParams.encodings = [{}];
+            }
+            fallbackParams.encodings[0].maxBitrate = tuning.maxBitrate;
+            if (kind === 'video') {
+              if (tuning.maxFramerate !== undefined) {
+                fallbackParams.encodings[0].maxFramerate = tuning.maxFramerate;
+              }
+              if (tuning.scaleResolutionDownBy !== undefined) {
+                fallbackParams.encodings[0].scaleResolutionDownBy = tuning.scaleResolutionDownBy;
+              }
+            }
+            await sender.setParameters(fallbackParams).catch(() => {});
+          } catch {}
+        }
       }
     } catch {}
   }, []);
+
+  useEffect(() => {
+    const isLowData = Boolean(lowDataMode);
+    lowDataModeRef.current = isLowData;
+    const stream = localStreamRef.current;
+    if (stream) {
+      const audioConstraints = buildAudioTrackConstraints(isLowData);
+      stream.getAudioTracks().forEach((track) => {
+        void track.applyConstraints(audioConstraints).catch(() => {});
+      });
+      if (isScreenSharingRef.current) {
+        const screenConstraints = buildScreenShareConstraints(isLowData).video;
+        if (screenConstraints && typeof screenConstraints === 'object') {
+          stream.getVideoTracks().forEach((track) => {
+            void track.applyConstraints(screenConstraints).catch(() => {});
+          });
+        }
+      } else {
+        const videoConstraints = buildVideoTrackConstraints(facingModeRef.current, isLowData, false);
+        stream.getVideoTracks().forEach((track) => {
+          void track.applyConstraints(videoConstraints).catch(() => {});
+        });
+      }
+    }
+    peerConnectionsRef.current.forEach((pc) => {
+      void tuneSenderQuality(pc);
+    });
+  }, [lowDataMode, tuneSenderQuality]);
 
   const startDurationAndStatsLoops = useCallback(() => {
     if (!connectedAtRef.current) {
@@ -627,6 +713,7 @@ export function useWebRtcCall({
       }, 1000);
     }
     if (statsIntervalRef.current === null) {
+      const pollMs = getCallEncodingBudget(lowDataModeRef.current).statsIntervalMs;
       statsIntervalRef.current = window.setInterval(async () => {
         const firstPc = Array.from(peerConnectionsRef.current.values())[0];
         if (!firstPc) return;
@@ -664,7 +751,7 @@ export function useWebRtcCall({
 
           setQuality(classifyCallQuality({ rttMs, packetLossPct, kbps }));
         } catch {}
-      }, 2000);
+      }, pollMs);
     }
   }, []);
 
@@ -673,7 +760,7 @@ export function useWebRtcCall({
       const existing = peerConnectionsRef.current.get(remoteUid);
       if (existing) return existing;
 
-      const pc = new RTCPeerConnection(buildRtcConfig());
+      const pc = new RTCPeerConnection(buildRtcConfig(undefined, lowDataModeRef.current));
       peerConnectionsRef.current.set(remoteUid, pc);
 
       const stream = localStreamRef.current;
@@ -751,7 +838,7 @@ export function useWebRtcCall({
               if (shouldCreateOfferDeterministically(currentFbUid, remoteUid) || active.callerUid === currentFbUid) {
                 try {
                   const restartOffer = await livePc.createOffer({ iceRestart: true });
-                  const tunedSdp = preferHighQualityOpusInSdp(restartOffer.sdp || '');
+                  const tunedSdp = preferHighQualityOpusInSdp(restartOffer.sdp || '', lowDataModeRef.current);
                   await livePc.setLocalDescription({ type: 'offer', sdp: tunedSdp });
                   await sendSignal(callId, 'offer', remoteUid, { sdp: tunedSdp });
                 } catch {}
@@ -778,7 +865,7 @@ export function useWebRtcCall({
           offerToReceiveAudio: true,
           offerToReceiveVideo: true,
         });
-        const tunedSdp = preferHighQualityOpusInSdp(offer.sdp || '');
+        const tunedSdp = preferHighQualityOpusInSdp(offer.sdp || '', lowDataModeRef.current);
         await pc.setLocalDescription({ type: 'offer', sdp: tunedSdp });
         await sendSignal(callId, 'offer', remoteUid, { sdp: tunedSdp });
       } catch (err) {
@@ -819,7 +906,7 @@ export function useWebRtcCall({
           await pc.setRemoteDescription({ type: 'offer', sdp: sig.sdp });
           await flushPendingCandidates(sig.senderUid, pc);
           const answer = await pc.createAnswer();
-          const tunedSdp = preferHighQualityOpusInSdp(answer.sdp || '');
+          const tunedSdp = preferHighQualityOpusInSdp(answer.sdp || '', lowDataModeRef.current);
           await pc.setLocalDescription({ type: 'answer', sdp: tunedSdp });
           await sendSignal(callId, 'answer', sig.senderUid, { sdp: tunedSdp });
           void tuneSenderQuality(pc);
@@ -1025,7 +1112,7 @@ export function useWebRtcCall({
                 endedBy: loginUser?.id || '',
                 updatedAt: now,
               }),
-              CALL_SIGNAL_TIMEOUT_MS,
+              getCallEncodingBudget(lowDataModeRef.current).signalingTimeoutMs,
               'RTDB end call'
             ).catch(() => {});
             window.setTimeout(() => {
@@ -1220,7 +1307,7 @@ export function useWebRtcCall({
       try {
         await withSignalingTimeout(
           rtdbOps.set(`webrtc/calls/${callId}`, rtdbCallPayload),
-          CALL_SIGNAL_TIMEOUT_MS,
+          getCallEncodingBudget(lowDataModeRef.current).signalingTimeoutMs,
           'RTDB call create'
         );
         const inboxEntry: RtdbInboxEntry = {
@@ -1234,7 +1321,7 @@ export function useWebRtcCall({
         await Promise.all(
           calleeUids.map(async (uid) => {
             const path = `webrtc/inbox/${uid}/${callId}`;
-            await withSignalingTimeout(rtdbOps.set(path, inboxEntry), CALL_SIGNAL_TIMEOUT_MS, 'RTDB inbox write');
+            await withSignalingTimeout(rtdbOps.set(path, inboxEntry), getCallEncodingBudget(lowDataModeRef.current).signalingTimeoutMs, 'RTDB inbox write');
             registerDisconnectRemove(path);
           })
         );
@@ -1382,7 +1469,7 @@ export function useWebRtcCall({
               [`activePeers/${loginUser.id}`]: myPresence,
               updatedAt: joinedAt,
             }),
-            CALL_SIGNAL_TIMEOUT_MS,
+            getCallEncodingBudget(lowDataModeRef.current).signalingTimeoutMs,
             'RTDB room join'
           );
           await withSignalingTimeout(
@@ -1390,7 +1477,7 @@ export function useWebRtcCall({
               peerCount: Object.keys(nextPeers).length,
               updatedAt: joinedAt,
             }),
-            CALL_SIGNAL_TIMEOUT_MS,
+            getCallEncodingBudget(lowDataModeRef.current).signalingTimeoutMs,
             'RTDB room pointer update'
           );
           registerDisconnectRemove(`webrtc/calls/${existingCall.id}/activePeers/${loginUser.id}`);
@@ -1529,7 +1616,7 @@ export function useWebRtcCall({
             createdAt: now,
             updatedAt: now,
           }),
-          CALL_SIGNAL_TIMEOUT_MS,
+          getCallEncodingBudget(lowDataModeRef.current).signalingTimeoutMs,
           'RTDB private call create'
         );
         await withSignalingTimeout(
@@ -1541,7 +1628,7 @@ export function useWebRtcCall({
             peerCount: 1,
             updatedAt: now,
           }),
-          CALL_SIGNAL_TIMEOUT_MS,
+          getCallEncodingBudget(lowDataModeRef.current).signalingTimeoutMs,
           'RTDB room pointer create'
         );
         registerDisconnectRemove(`webrtc/calls/${callId}/activePeers/${loginUser.id}`);
@@ -1667,7 +1754,7 @@ export function useWebRtcCall({
             answeredAt: now,
             updatedAt: now,
           }),
-          CALL_SIGNAL_TIMEOUT_MS,
+          getCallEncodingBudget(lowDataModeRef.current).signalingTimeoutMs,
           'RTDB accept call'
         );
         registerDisconnectRemove(`webrtc/calls/${target.id}/activePeers/${loginUser.id}`);
@@ -1752,16 +1839,14 @@ export function useWebRtcCall({
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return;
     try {
       const camStream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: facingModeRef.current },
-          width: { ideal: 1280, max: 1920 },
-          height: { ideal: 720, max: 1080 },
-          frameRate: { ideal: 30, max: 30 },
-        },
+        video: buildVideoTrackConstraints(facingModeRef.current, lowDataModeRef.current, false),
         audio: false,
       });
       const newTrack = camStream.getVideoTracks()[0];
       if (!newTrack) return;
+      try {
+        if ('contentHint' in newTrack) newTrack.contentHint = 'motion';
+      } catch {}
 
       const oldTracks = stream.getVideoTracks();
       oldTracks.forEach((t) => {
@@ -1772,13 +1857,15 @@ export function useWebRtcCall({
       setLocalStream(new MediaStream(stream.getTracks()));
       setIsCameraEnabled(true);
       setIsScreenSharing(false);
+      isScreenSharingRef.current = false;
 
       peerConnectionsRef.current.forEach((pc, peerUid) => {
         const videoSender = pc.getSenders().find((s) => s.track?.kind === 'video');
         if (videoSender) {
-          void videoSender.replaceTrack(newTrack);
+          void videoSender.replaceTrack(newTrack).then(() => tuneSenderQuality(pc));
         } else {
           pc.addTrack(newTrack, stream);
+          void tuneSenderQuality(pc);
           const call = activeCallRef.current;
           if (call) {
             void createAndSendOffer(call.id, peerUid);
@@ -1790,7 +1877,7 @@ export function useWebRtcCall({
     } catch {
       showToast(translate('call.errCamStart'));
     }
-  }, [createAndSendOffer, showToast, updateMyPeerPresence]);
+  }, [createAndSendOffer, showToast, tuneSenderQuality, updateMyPeerPresence]);
 
   const switchCamera = useCallback(async () => {
     const stream = localStreamRef.current;
@@ -1798,16 +1885,14 @@ export function useWebRtcCall({
     const nextFacing = facingModeRef.current === 'user' ? 'environment' : 'user';
     try {
       const camStream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { exact: nextFacing },
-          width: { ideal: 1280, max: 1920 },
-          height: { ideal: 720, max: 1080 },
-          frameRate: { ideal: 30, max: 30 },
-        },
+        video: buildVideoTrackConstraints(nextFacing, lowDataModeRef.current, true),
         audio: false,
       });
       const newTrack = camStream.getVideoTracks()[0];
       if (!newTrack) return;
+      try {
+        if ('contentHint' in newTrack) newTrack.contentHint = 'motion';
+      } catch {}
 
       stream.getVideoTracks().forEach((t) => {
         stream.removeTrack(t);
@@ -1820,12 +1905,14 @@ export function useWebRtcCall({
 
       peerConnectionsRef.current.forEach((pc) => {
         const videoSender = pc.getSenders().find((s) => s.track?.kind === 'video');
-        if (videoSender) void videoSender.replaceTrack(newTrack);
+        if (videoSender) {
+          void videoSender.replaceTrack(newTrack).then(() => tuneSenderQuality(pc));
+        }
       });
     } catch {
       showToast(translate('call.errCamSwitch'));
     }
-  }, [showToast]);
+  }, [showToast, tuneSenderQuality]);
 
   const stopScreenShareInternal = useCallback(async () => {
     if (screenStreamRef.current) {
@@ -1837,6 +1924,8 @@ export function useWebRtcCall({
     const stream = localStreamRef.current;
     const backup = cameraTrackBackupRef.current;
     cameraTrackBackupRef.current = null;
+    isScreenSharingRef.current = false;
+    setIsScreenSharing(false);
 
     if (stream) {
       stream.getVideoTracks().forEach((t) => stream.removeTrack(t));
@@ -1844,7 +1933,9 @@ export function useWebRtcCall({
         stream.addTrack(backup);
         peerConnectionsRef.current.forEach((pc) => {
           const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-          if (sender) void sender.replaceTrack(backup);
+          if (sender) {
+            void sender.replaceTrack(backup).then(() => tuneSenderQuality(pc));
+          }
         });
         setIsCameraEnabled(backup.enabled);
       } else {
@@ -1852,12 +1943,11 @@ export function useWebRtcCall({
       }
       setLocalStream(new MediaStream(stream.getTracks()));
     }
-    setIsScreenSharing(false);
     void updateMyPeerPresence({
       screenSharing: false,
       videoEnabled: Boolean(backup && backup.readyState === 'live' && backup.enabled),
     });
-  }, [updateMyPeerPresence]);
+  }, [tuneSenderQuality, updateMyPeerPresence]);
 
   const toggleScreenShare = useCallback(async () => {
     if (isScreenSharingRef.current) {
@@ -1873,10 +1963,13 @@ export function useWebRtcCall({
 
     try {
       const displayStream: MediaStream = await (navigator.mediaDevices as any).getDisplayMedia(
-        buildScreenShareConstraints()
+        buildScreenShareConstraints(lowDataModeRef.current)
       );
       const screenTrack = displayStream.getVideoTracks()[0];
       if (!screenTrack) return;
+      try {
+        if ('contentHint' in screenTrack) screenTrack.contentHint = 'detail';
+      } catch {}
 
       screenStreamRef.current = displayStream;
       const currentCam = stream.getVideoTracks()[0] || null;
@@ -1886,6 +1979,7 @@ export function useWebRtcCall({
       }
       stream.addTrack(screenTrack);
       setLocalStream(new MediaStream(stream.getTracks()));
+      isScreenSharingRef.current = true;
       setIsScreenSharing(true);
       setIsCameraEnabled(true);
 
@@ -1896,9 +1990,10 @@ export function useWebRtcCall({
       peerConnectionsRef.current.forEach((pc, peerUid) => {
         const videoSender = pc.getSenders().find((s) => s.track?.kind === 'video');
         if (videoSender) {
-          void videoSender.replaceTrack(screenTrack);
+          void videoSender.replaceTrack(screenTrack).then(() => tuneSenderQuality(pc));
         } else {
           pc.addTrack(screenTrack, stream);
+          void tuneSenderQuality(pc);
           const call = activeCallRef.current;
           if (call) void createAndSendOffer(call.id, peerUid);
         }
@@ -1910,7 +2005,7 @@ export function useWebRtcCall({
         showToast(translate('call.errScreenFailed'));
       }
     }
-  }, [createAndSendOffer, showToast, stopScreenShareInternal, updateMyPeerPresence]);
+  }, [createAndSendOffer, showToast, stopScreenShareInternal, tuneSenderQuality, updateMyPeerPresence]);
 
   const toggleSpeakerMuted = useCallback(() => {
     setIsSpeakerMuted((prev) => !prev);
@@ -2002,7 +2097,7 @@ export function useWebRtcCall({
         try {
           const callSnap = await withSignalingTimeout(
             rtdbOps.get(`webrtc/calls/${latestFresh.id}`),
-            CALL_SIGNAL_TIMEOUT_MS,
+            getCallEncodingBudget(lowDataModeRef.current).signalingTimeoutMs,
             'RTDB incoming call get'
           );
           if (!callSnap.exists()) {
@@ -2093,7 +2188,7 @@ export function useWebRtcCall({
         try {
           const callSnap = await withSignalingTimeout(
             rtdbOps.get(`webrtc/calls/${ptr.callId}`),
-            CALL_SIGNAL_TIMEOUT_MS,
+            getCallEncodingBudget(lowDataModeRef.current).signalingTimeoutMs,
             'RTDB room call get'
           );
           if (!callSnap.exists()) {

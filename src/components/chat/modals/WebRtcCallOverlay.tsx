@@ -30,6 +30,8 @@ export interface WebRtcCallOverlayProps {
   quality: CallQualityMetrics;
   endReasonText: string;
   isPreparingMedia?: boolean;
+  lowDataMode?: boolean;
+  onToggleLowDataMode?: () => void;
   onAcceptIncoming: (modeOverride?: CallMode) => void;
   onRejectIncoming: () => void;
   onEndCall: () => void;
@@ -112,6 +114,8 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
   quality,
   endReasonText,
   isPreparingMedia = false,
+  lowDataMode = false,
+  onToggleLowDataMode,
   onAcceptIncoming,
   onRejectIncoming,
   onEndCall,
@@ -313,6 +317,20 @@ export const WebRtcCallOverlay: React.FC<WebRtcCallOverlayProps> = ({
               <Icon name="Lock" size={10} />
               <span>DTLS-SRTP</span>
             </span>
+            <button
+              type="button"
+              onClick={onToggleLowDataMode}
+              disabled={!onToggleLowDataMode}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-black shrink-0 transition ${
+                lowDataMode
+                  ? 'bg-amber-500/20 border-amber-400/40 text-amber-200 hover:bg-amber-500/30'
+                  : 'bg-sky-500/20 border-sky-400/40 text-sky-200 hover:bg-sky-500/30'
+              } ${onToggleLowDataMode ? 'cursor-pointer' : 'cursor-default'}`}
+              title={lowDataMode ? t('call.modeLowDataTitle') : t('call.modePerformanceTitle')}
+            >
+              <Icon name={lowDataMode ? 'Zap' : 'Activity'} size={10} />
+              <span>{lowDataMode ? t('call.modeLowData') : t('call.modePerformance')}</span>
+            </button>
           </div>
           <div className="flex items-center gap-2 mt-0.5 text-[11px] font-bold text-slate-300">
             <span className="tabular-nums">{statusText}</span>
