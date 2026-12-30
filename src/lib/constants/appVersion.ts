@@ -9,7 +9,7 @@ export interface BetaFeatureEntry {
 }
 
 export const APP_BASE_VERSION = '1.0.3';
-export const APP_BETA_BUILD = 40;
+export const APP_BETA_BUILD = 41;
 export const APP_VERSION_LTS = `v${APP_BASE_VERSION} LTS`;
 export const APP_VERSION_BETA = `v${APP_BASE_VERSION}.${APP_BETA_BUILD}`;
 
@@ -30,7 +30,7 @@ export const BETA_FEATURES: readonly BetaFeatureEntry[] = [
   },
   {
     id: 'disappearing_messages',
-    label: '消滅メッセージ（Signal方式）',
+    label: '消滅メッセージ',
     sinceVersion: 'v1.0.3',
     enabledInBeta: true,
     enabledInLts: true,
@@ -79,7 +79,7 @@ export const BETA_FEATURES: readonly BetaFeatureEntry[] = [
   },
   {
     id: 'sealed_sender_dm',
-    label: '全DMの常時 Sealed Sender（送信者隠し）送信',
+    label: '全DMの常時 送信者隠し（匿名中継）送信',
     sinceVersion: 'v1.0.3.20',
     enabledInBeta: true,
     enabledInLts: false,

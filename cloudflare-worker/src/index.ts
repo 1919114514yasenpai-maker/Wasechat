@@ -21,6 +21,7 @@ interface KVNamespace {
 interface ChallengePayload {
   challenge: string;
   userId?: string;
+  callerUid?: string;
   rpId: string;
   origin: string;
   type: 'register' | 'authenticate';
@@ -34,6 +35,8 @@ const RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT_MAX_REQ = 30;
 const ML_DSA_65_PK_BYTES = 1952;
 const ML_DSA_65_SIG_BYTES = 3309;
+const WEAK_SECRET_PLACEHOLDER_REGEX =
+  /change_me|changeme|placeholder|example|dummy|your[_-]?secret|test[_-]?secret|my_.*_secret/i;
 
 const DEFAULT_TRUSTED_ORIGINS = [
   'https://wasechat-c6d1f.web.app',
@@ -49,8 +52,13 @@ const consumedNonces = new Map<string, number>();
 const ipRateLimits = new Map<string, { count: number; resetAt: number }>();
 
 function getEffectiveSecret(env: Env): string | null {
-  const secret = env.PASSKEY_HMAC_SECRET;
-  if (secret && secret.length >= 16) {
+  const secret = typeof env.PASSKEY_HMAC_SECRET === 'string' ? env.PASSKEY_HMAC_SECRET.trim() : '';
+  if (
+    secret.length >= 16 &&
+    secret.length <= 512 &&
+    !WEAK_SECRET_PLACEHOLDER_REGEX.test(secret) &&
+    new Set(secret).size >= 8
+  ) {
     return secret;
   }
   return null;
@@ -376,6 +384,115 @@ async function lookupAuthoritativePasskeyInFirestore(
         : '';
   if (!targetUid) throw new Error('ユーザーにFirebase UIDが未割り当てです');
   return { authoritativePasskey, targetUid };
+}
+
+let cachedWorkerFirebaseJwks: { keys: any[]; expMs: number } | null = null;
+
+async function getWorkerFirebasePublicJwks(forceRefresh = false): Promise<any[]> {
+  const now = Date.now();
+  if (!forceRefresh && cachedWorkerFirebaseJwks && cachedWorkerFirebaseJwks.expMs > now && cachedWorkerFirebaseJwks.keys.length > 0) {
+    return cachedWorkerFirebaseJwks.keys;
+  }
+  const resp = await fetchWithTimeout('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com');
+  if (!resp.ok) {
+    throw new Error(`Firebase公開鍵の取得に失敗しました (${resp.status})`);
+  }
+  const cacheHeader = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheHeader.match(/max-age=(\d+)/i);
+  const ttlMs = maxAgeMatch ? Math.max(60_000, Number(maxAgeMatch[1]) * 1000) : 3600_000;
+  const data = (await resp.json()) as { keys?: any[] };
+  const keys = Array.isArray(data?.keys) ? data.keys : [];
+  cachedWorkerFirebaseJwks = { keys, expMs: now + ttlMs };
+  return keys;
+}
+
+async function verifyWorkerFirebaseIdToken(
+  idToken: string,
+  expectedProjectId = 'wasechat-c6d1f'
+): Promise<{ uid: string; signInProvider?: string }> {
+  if (!idToken || typeof idToken !== 'string' || idToken.length > 16384) {
+    throw new Error('Firebase認証トークンが指定されていません');
+  }
+  const parts = idToken.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Firebase認証トークン形式が不正です');
+  }
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = JSON.parse(new TextDecoder().decode(base64UrlToBytes(headerB64)));
+  const payload = JSON.parse(new TextDecoder().decode(base64UrlToBytes(payloadB64)));
+  if (header?.alg !== 'RS256' || !header?.kid) {
+    throw new Error('サポートされていないトークン署名方式です');
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload?.aud !== expectedProjectId || payload?.iss !== `https://securetoken.google.com/${expectedProjectId}`) {
+    throw new Error('トークンの対象プロジェクト(aud/iss)が一致しません');
+  }
+  if (typeof payload?.sub !== 'string' || !payload.sub || payload.sub.length > 128) {
+    throw new Error('トークンのユーザーID(sub)が不正です');
+  }
+  if (typeof payload?.exp !== 'number' || payload.exp <= nowSec || typeof payload?.iat !== 'number' || payload.iat > nowSec + 300) {
+    throw new Error('Firebase認証トークンの有効期限または時刻が不正です');
+  }
+  let jwks = await getWorkerFirebasePublicJwks(false);
+  let jwk = jwks.find((k: any) => k?.kid === header.kid);
+  if (!jwk) {
+    jwks = await getWorkerFirebasePublicJwks(true);
+    jwk = jwks.find((k: any) => k?.kid === header.kid);
+  }
+  if (!jwk) {
+    throw new Error('一致するFirebase公開鍵が見つかりません');
+  }
+  const cryptoKey = await crypto.subtle.importKey(
+    'jwk',
+    jwk,
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['verify']
+  );
+  const ok = await crypto.subtle.verify(
+    { name: 'RSASSA-PKCS1-v1_5' },
+    cryptoKey,
+    base64UrlToBytes(sigB64) as BufferSource,
+    new TextEncoder().encode(`${headerB64}.${payloadB64}`) as BufferSource
+  );
+  if (!ok) {
+    throw new Error('Firebase認証トークンの署名検証に失敗しました');
+  }
+  return {
+    uid: payload.sub,
+    signInProvider: typeof payload?.firebase?.sign_in_provider === 'string' ? payload.firebase.sign_in_provider : undefined
+  };
+}
+
+async function verifyWorkerUserOwnership(
+  env: Env,
+  idToken: string,
+  userId: string,
+  callerUid: string
+): Promise<'ok' | 'not_found' | 'forbidden'> {
+  const sa = parseFirebaseServiceAccount(env);
+  let userDoc: Record<string, any> | null = null;
+  if (sa) {
+    userDoc = await fetchFirestorePublicDoc(sa, 'users', userId).catch(() => null);
+  } else {
+    const projectId = (env.FIREBASE_PROJECT_ID || 'wasechat-c6d1f').trim();
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/artifacts/${FIREBASE_APP_ID}/public/data/users/${encodeURIComponent(userId)}`;
+    const resp = await fetchWithTimeout(url, { headers: { Authorization: `Bearer ${idToken}` } }).catch(() => null);
+    if (resp && resp.ok) {
+      const docJson = (await resp.json().catch(() => null)) as any;
+      if (docJson?.fields) {
+        userDoc = {};
+        for (const [k, v] of Object.entries(docJson.fields)) {
+          userDoc[k] = decodeFirestoreValue(v);
+        }
+      }
+    }
+  }
+  if (!userDoc) return 'not_found';
+  const matches =
+    userDoc.authUid === callerUid ||
+    (Array.isArray(userDoc.authUids) && userDoc.authUids.includes(callerUid));
+  return matches ? 'ok' : 'forbidden';
 }
 
 async function createFirebaseCustomToken(
@@ -719,6 +836,22 @@ export default {
       }
 
       if (request.method === 'POST' && path.endsWith('/register/options')) {
+        const authHeader = String(request.headers.get('Authorization') || '').trim();
+        if (!authHeader.toLowerCase().startsWith('bearer ')) {
+          return jsonResponse({ error: 'パスキーの登録にはFirebase認証トークンが必要です' }, 401, headers);
+        }
+        const idToken = authHeader.slice(7).trim();
+        const projectId = (env.FIREBASE_PROJECT_ID || 'wasechat-c6d1f').trim();
+        let caller: { uid: string; signInProvider?: string };
+        try {
+          caller = await verifyWorkerFirebaseIdToken(idToken, projectId);
+        } catch {
+          return jsonResponse({ error: '認証トークンが無効です' }, 401, headers);
+        }
+        if (!caller.uid || caller.signInProvider === 'anonymous') {
+          return jsonResponse({ error: '匿名セッションからはパスキーを登録できません' }, 403, headers);
+        }
+
         const body = await readJsonLimited(request);
         const userId = String(body.userId || '').trim();
         const userName = String(body.userName || userId).trim().slice(0, 64);
@@ -735,6 +868,14 @@ export default {
           return jsonResponse({ error: 'RP ID がオリジンと一致しません' }, 400, headers);
         }
 
+        const ownership = await verifyWorkerUserOwnership(env, idToken, userId, caller.uid);
+        if (ownership === 'not_found') {
+          return jsonResponse({ error: '対象ユーザーが見つかりません' }, 404, headers);
+        }
+        if (ownership === 'forbidden') {
+          return jsonResponse({ error: '対象アカウントの所有権を確認できませんでした' }, 403, headers);
+        }
+
         const rawAttachment = body.authenticatorAttachment;
         const authenticatorAttachment =
           rawAttachment === 'platform' || rawAttachment === 'cross-platform'
@@ -745,7 +886,7 @@ export default {
         const nonce = randomBase64Url(16);
         const exp = Date.now() + CHALLENGE_TTL_MS;
         const challengeToken = await signChallengeToken(
-          { challenge, userId, rpId, origin, type: 'register', exp, nonce },
+          { challenge, userId, callerUid: caller.uid, rpId, origin, type: 'register', exp, nonce },
           secret
         );
 
@@ -785,14 +926,34 @@ export default {
       }
 
       if (request.method === 'POST' && path.endsWith('/register/verify')) {
+        const authHeader = String(request.headers.get('Authorization') || '').trim();
+        if (!authHeader.toLowerCase().startsWith('bearer ')) {
+          return jsonResponse({ error: 'パスキーの登録検証にはFirebase認証トークンが必要です' }, 401, headers);
+        }
+        const projectId = (env.FIREBASE_PROJECT_ID || 'wasechat-c6d1f').trim();
+        let caller: { uid: string; signInProvider?: string };
+        try {
+          caller = await verifyWorkerFirebaseIdToken(authHeader.slice(7).trim(), projectId);
+        } catch {
+          return jsonResponse({ error: '認証トークンが無効です' }, 401, headers);
+        }
+        if (!caller.uid || caller.signInProvider === 'anonymous') {
+          return jsonResponse({ error: '匿名セッションからはパスキーを登録できません' }, 403, headers);
+        }
+
         const body = await readJsonLimited(request);
         const { challengeToken, credential, label, pqPublicKey, pqAlgorithm } = body;
         const payload = await verifyChallengeToken(challengeToken, secret);
         if (payload.type !== 'register') return jsonResponse({ error: '不正なチャレンジ種別です' }, 400, headers);
+        if (!payload.callerUid || payload.callerUid !== caller.uid) {
+          return jsonResponse({ error: 'チャレンジトークンの認証アカウントが一致しません' }, 403, headers);
+        }
         if (!payload.origin || !isOriginAllowed(payload.origin, env)) {
           return jsonResponse({ error: '許可されていないオリジンです' }, 403, headers);
         }
-        if (reqOrigin && reqOrigin !== payload.origin) {
+        const bodyOrigin = String(body.origin || '').trim();
+        const effectiveOrigin = reqOrigin || bodyOrigin;
+        if (!effectiveOrigin || (reqOrigin && reqOrigin !== payload.origin) || (bodyOrigin && bodyOrigin !== payload.origin)) {
           return jsonResponse({ error: 'オリジン不一致のため拒否されました' }, 403, headers);
         }
 
@@ -944,7 +1105,9 @@ export default {
         if (!payload.origin || !isOriginAllowed(payload.origin, env)) {
           return jsonResponse({ error: '許可されていないオリジンです' }, 403, headers);
         }
-        if (reqOrigin && reqOrigin !== payload.origin) {
+        const bodyOrigin = String(body.origin || '').trim();
+        const effectiveOrigin = reqOrigin || bodyOrigin;
+        if (!effectiveOrigin || (reqOrigin && reqOrigin !== payload.origin) || (bodyOrigin && bodyOrigin !== payload.origin)) {
           return jsonResponse({ error: 'オリジン不一致のため拒否されました' }, 403, headers);
         }
 

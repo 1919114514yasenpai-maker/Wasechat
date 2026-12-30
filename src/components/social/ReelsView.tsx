@@ -17,6 +17,8 @@ import {
 import CardFrameDecor from './CardFrameDecor';
 
 import { isUserBlocked, type BlockedUsersMap } from '../../lib/social/blockHelpers';
+import { formatSpoilerPreview, parseSpoilerImageText } from '../../lib/chat/spoiler';
+import { useI18n } from '../../lib/i18n/useI18n';
 
 export interface ReelsViewProps {
   tweets: any[];
@@ -55,6 +57,7 @@ const ReelsView: React.FC<ReelsViewProps> = ({
   theme = 'dark',
   blockedUsers,
 }) => {
+  const { t: tr } = useI18n();
   const [filterMode, setFilterMode] = useState<'all' | 'following'>('all');
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -156,8 +159,12 @@ const ReelsView: React.FC<ReelsViewProps> = ({
             <div ref={containerRef} className="snap-container pb-4 space-y-6">
               {visibleReels.map((t, idx) => {
                 const reelKey = `reel_${t.id}`;
+                const spoilerKey = `reel_spoiler_${t.id}`;
+                const { isSpoilerImage, bodyText: reelBodyText } = parseSpoilerImageText(t.t);
+                const maskedReelCaption = formatSpoilerPreview(reelBodyText, tr('spoiler.previewLabel'));
                 const isInWindow = Math.abs(idx - activeSlideIdx) <= 2;
                 const isReelRevealed = !lowDataMode || !!revealedImageIds[reelKey];
+                const isSpoilerRevealed = !isSpoilerImage || !!revealedImageIds[spoilerKey];
                 const safeReelImg = isInWindow ? sanitizeImageSrc(t.img) : null;
                 const reelKb = isInWindow ? estimateDataUrlKb(safeReelImg) : null;
                 const reelFrame = resolveCardFrame(t.frameId, shopFrames);
@@ -173,6 +180,8 @@ const ReelsView: React.FC<ReelsViewProps> = ({
                     onClick={() => {
                       if (!isReelRevealed) {
                         setRevealedImageIds((prev) => ({ ...prev, [reelKey]: true }));
+                      } else if (!isSpoilerRevealed) {
+                        setRevealedImageIds((prev) => ({ ...prev, [spoilerKey]: true }));
                       } else {
                         setSelectedReelTweet(t);
                       }
@@ -194,14 +203,29 @@ const ReelsView: React.FC<ReelsViewProps> = ({
                     )}
                     {isInWindow && safeReelImg ? (
                       isReelRevealed ? (
-                        <img
-                          src={safeReelImg}
-                          loading="lazy"
-                          decoding="async"
-                          className="absolute inset-0 w-full h-full object-contain md:object-cover group-hover:scale-[1.02] transition duration-500"
-                          referrerPolicy="no-referrer"
-                          alt={t.t || '画像リール'}
-                        />
+                        <>
+                          <img
+                            src={safeReelImg}
+                            loading="lazy"
+                            decoding="async"
+                            className={`absolute inset-0 w-full h-full object-contain md:object-cover transition duration-500 ${
+                              !isSpoilerRevealed ? 'blur-2xl scale-105 brightness-75' : 'group-hover:scale-[1.02]'
+                            }`}
+                            referrerPolicy="no-referrer"
+                            alt={maskedReelCaption || '画像リール'}
+                          />
+                          {!isSpoilerRevealed && (
+                            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 bg-slate-950/35 text-white p-4 text-center select-none pointer-events-none">
+                              <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-black/75 border border-white/25 text-xs font-black shadow-lg">
+                                <Icon name="EyeOff" size={14} />
+                                <span>{tr('spoiler.imageBadge')}</span>
+                              </span>
+                              <span className="text-[11px] font-bold text-white/90 drop-shadow">
+                                {tr('spoiler.tapToRevealImage')}
+                              </span>
+                            </div>
+                          )}
+                        </>
                       ) : (
                         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-900/95 text-slate-200 px-6 text-center">
                           <div className="p-3 rounded-2xl bg-purple-500/20 text-purple-300">
@@ -238,7 +262,7 @@ const ReelsView: React.FC<ReelsViewProps> = ({
                           </div>
                         </div>
                       </div>
-                      <p className="text-white text-sm font-bold truncate drop-shadow-md">{t.t || '画像のみ'}</p>
+                      <p className="text-white text-sm font-bold truncate drop-shadow-md">{maskedReelCaption || '画像のみ'}</p>
                       {(likeCount > 0 || cheerTotal > 0 || reactions.length > 0) && (
                         <div className="flex items-center gap-3 text-[11px] font-bold text-white/85 tabular-nums">
                           {likeCount > 0 && (

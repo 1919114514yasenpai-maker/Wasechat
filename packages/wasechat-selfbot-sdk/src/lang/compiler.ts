@@ -5,9 +5,17 @@ import {
   type ProgramNode,
   type StmtNode,
 } from './ast.js';
-import { FORBIDDEN_PROPERTIES } from './builtins.js';
+import { compileSafeRegex, FORBIDDEN_PROPERTIES } from './builtins.js';
 import { parseBotScript } from './parser.js';
-import type { SelfBotCompileResult, SelfBotCompiler } from '../types.js';
+import type { SelfBotCompileResult, SelfBotCompiler, SelfBotDiagnostic } from '../types.js';
+
+class SafeCompileError extends Error {
+  diagnostic: SelfBotDiagnostic;
+  constructor(message: string, line = 1, column = 1) {
+    super(message);
+    this.diagnostic = { line, column, message };
+  }
+}
 
 export const SELF_BOT_LANG_NAME = 'selfbot-lang';
 export const SELFBOT_LANG_HEADER_PREFIX = '#!selfbot-lang';
@@ -325,6 +333,9 @@ function emitStmt(stmt: StmtNode, indent: string): string {
         return `${indent}if (${checkExpr}) {\n${emitBlock(stmt.body, indent + '  ')}\n${indent}}`;
       }
       if (trig.kind === 'regex') {
+        if (!compileSafeRegex(trig.pattern)) {
+          throw new SafeCompileError(`安全でない、または無効な正規表現パターンです: ${trig.pattern}`);
+        }
         const varDecl = trig.captureVar ? `const ${safeVarName(trig.captureVar)} = Array.from(__rxMatch);\n${indent}  ` : '';
         return `${indent}{\n${indent}  const __rxMatch = new RegExp(${JSON.stringify(trig.pattern)}, 'i').exec(__text);\n${indent}  if (__rxMatch) {\n${indent}    ${varDecl}${emitBlock(stmt.body, indent + '    ')}\n${indent}  }\n${indent}}`;
       }
@@ -424,12 +435,22 @@ export function compileSelfBotLangToJs(source: string): SelfBotCompileResult {
   if (!parsed.ok) {
     return { ok: false, diagnostics: 'diagnostics' in parsed ? parsed.diagnostics : [] };
   }
-  return {
-    ok: true,
-    target: 'js',
-    output: compileBotScriptProgram(parsed.program),
-    diagnostics: [],
-  };
+  try {
+    return {
+      ok: true,
+      target: 'js',
+      output: compileBotScriptProgram(parsed.program),
+      diagnostics: [],
+    };
+  } catch (err) {
+    if (err instanceof SafeCompileError) {
+      return { ok: false, diagnostics: [err.diagnostic] };
+    }
+    return {
+      ok: false,
+      diagnostics: [{ line: 1, column: 1, message: err instanceof Error ? err.message : 'コンパイルエラー' }],
+    };
+  }
 }
 
 export const compileBotScriptToJs = compileSelfBotLangToJs;

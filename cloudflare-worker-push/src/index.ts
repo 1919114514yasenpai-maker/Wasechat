@@ -439,6 +439,14 @@ function checkRateLimit(ip: string): boolean {
       if (now > v.resetAt) ipRateLimits.delete(k);
     }
   }
+  if (ipRateLimits.size >= 5000) {
+    const excess = ipRateLimits.size - 4500;
+    let removed = 0;
+    for (const k of ipRateLimits.keys()) {
+      ipRateLimits.delete(k);
+      if (++removed >= excess) break;
+    }
+  }
   const cur = ipRateLimits.get(ip);
   if (!cur || now > cur.resetAt) {
     ipRateLimits.set(ip, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
@@ -840,13 +848,12 @@ export default {
         }
         const keyCheck = await validateVapidKeypair(env.VAPID_PUBLIC_KEY || '', env.VAPID_PRIVATE_KEY || '');
         let saTokenOk = false;
-        let saError = '';
         if (sa) {
           try {
             await getServiceAccountAccessToken(sa);
             saTokenOk = true;
           } catch (e: any) {
-            saError = stripControlChars(e?.message || 'Service account token failed', 120);
+            console.warn('[PUSH WORKER] health SA token check failed:', e?.message);
           }
         }
         return jsonResponse(
@@ -856,11 +863,8 @@ export default {
             vapidConfigured,
             vapidKeyValid: keyCheck.valid,
             ...(keyCheck.publicKey ? { vapidPublicKey: keyCheck.publicKey } : {}),
-            ...(keyCheck.error ? { vapidKeyError: keyCheck.error } : {}),
-            vapidSubject: normalizeVapidSubject(env.VAPID_SUBJECT),
             saConfigured: Boolean(sa),
             saTokenOk,
-            ...(saError ? { saError } : {}),
           },
           200,
           headers
@@ -956,7 +960,7 @@ export default {
         } else {
           const idTok = authHeader.slice(7).trim();
           const userDocUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/artifacts/${encodeURIComponent(appId)}/public/data/users/${encodeURIComponent(cleanTargetId)}`;
-          const userResp = await fetch(userDocUrl, { headers: { Authorization: `Bearer ${idTok}` } }).catch(() => null);
+          const userResp = await fetchWithTimeout(userDocUrl, { headers: { Authorization: `Bearer ${idTok}` } }, 8000).catch(() => null);
           if (!userResp || !userResp.ok) {
             return jsonResponse({ error: '購読先アカウントの所有権を検証できませんでした' }, 403, headers);
           }
@@ -994,7 +998,7 @@ export default {
             {
               ok: false,
               pushStatus: result.status,
-              error: `Push service returned ${result.status}${result.reason ? `: ${result.reason}` : ''}`,
+              error: 'Push配信に失敗しました',
             },
             502,
             headers
@@ -1246,7 +1250,7 @@ export default {
             deliveredCount: 0,
             failedCount,
             expiredCount: expiredEndpoints.size,
-            error: failureDetails[0] || 'Push delivery failed',
+            error: 'Push配信に失敗しました',
           },
           502,
           headers
@@ -1260,7 +1264,7 @@ export default {
     } catch (err: any) {
       console.warn('[PUSH WORKER] send failed:', err?.message);
       return jsonResponse(
-        { ok: false, error: stripControlChars(err?.message || 'Push送信に失敗しました', 180) },
+        { ok: false, error: 'Push送信に失敗しました' },
         400,
         headers
       );

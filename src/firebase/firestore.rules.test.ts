@@ -2093,5 +2093,54 @@ describe('Wasechat Security Fortress Rules', () => {
     // Owner Alice can delete her bot
     await assertSucceeds(aliceDb.doc(botRef).delete());
   });
+
+  it('Payload [43] - Should deny reactions on non-public tweets and expired QR token claims', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(`${rootPath}/users/alice`).set({ id: 'alice', authUid: 'alice_uid', time: 0 });
+      await db.doc(`${rootPath}/users/bob`).set({ id: 'bob', authUid: 'bob_uid', time: 0 });
+      await db.doc(`${rootPath}/timeline/tw_private_1`).set({
+        id: 'tw_private_1',
+        u: 'alice',
+        t: 'Followers only',
+        visibility: 'followers',
+        time: Date.now(),
+        likes: {},
+        stickerReactions: {},
+      });
+      await db.doc(`${rootPath}/friend_qr_tokens/fqr_expired_1`).set({
+        token: 'fqr_expired_1',
+        ownerId: 'alice',
+        ownerUid: 'alice_uid',
+        status: 'active',
+        createdAt: 1000,
+        expiresAt: 2000,
+      });
+    });
+
+    const bobDb = testEnv.authenticatedContext('bob_uid').firestore();
+
+    // Non-follower Bob cannot toggle likes or stickerReactions on Alice's followers-only tweet
+    await assertFails(
+      bobDb.doc(`${rootPath}/timeline/tw_private_1`).update({
+        'likes.bob': true,
+      })
+    );
+    await assertFails(
+      bobDb.doc(`${rootPath}/timeline/tw_private_1`).update({
+        'stickerReactions.bob': { emoji: '👍' },
+      })
+    );
+
+    // Bob cannot claim an expired friend QR token
+    await assertFails(
+      bobDb.doc(`${rootPath}/friend_qr_tokens/fqr_expired_1`).update({
+        status: 'used',
+        usedBy: 'bob',
+        usedByUid: 'bob_uid',
+        usedAt: Date.now(),
+      })
+    );
+  });
 });
 

@@ -1,5 +1,7 @@
 import React from 'react';
 import OfficialBadge, { isOfficialUserVerified } from '../../components/common/OfficialBadge';
+import { SpoilerText } from '../../components/common/SpoilerContent';
+import { splitSpoilerSegments } from '../chat/spoiler';
 import { sanitizeMessageText, sanitizeSafeUrl } from '../security/quantumCrypto';
 
 export function highlightSearchText(text: string, searchQuery: string, inverse: boolean): React.ReactNode {
@@ -43,30 +45,25 @@ export interface RichTextRenderOptions {
   onOpenProfile: (uid: string) => void;
 }
 
-export function renderRichTextWithLinksAndTags({
-  text,
-  inverse = false,
-  searchQuery,
-  dbUsers,
-  loginUserId,
-  primaryTextStyle,
-  onSelectHashtag,
-  onOpenProfile,
-}: RichTextRenderOptions): React.ReactNode {
-  if (!text) return '';
-  const sanitizedText = sanitizeMessageText(text);
-  const parts = sanitizedText.split(
+function renderInlineSegment(
+  segmentText: string,
+  keyPrefix: string,
+  opts: Omit<RichTextRenderOptions, 'text'>
+): React.ReactNode {
+  const { inverse = false, searchQuery, dbUsers, loginUserId, primaryTextStyle, onSelectHashtag, onOpenProfile } = opts;
+  const parts = segmentText.split(
     /(\[[^\]]+\]\(https?:\/\/[^\s]+\)|https?:\/\/[^\s]+|#[\w\u3040-\u309f\u30a0-\u30ff\uff00-\uff9f\u4e00-\u9faf]+|@[a-zA-Z0-9_\-]{1,48})/g
   );
 
   return parts.map((part, i) => {
+    const key = `${keyPrefix}-${i}`;
     if (part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s]+)\)/)) {
       const match = part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s]+)\)/);
       const safeUrl = match ? sanitizeSafeUrl(match[2]) : null;
       if (match && safeUrl) {
         return (
           <a
-            key={i}
+            key={key}
             href={safeUrl}
             target="_blank"
             rel="noopener noreferrer"
@@ -83,7 +80,7 @@ export function renderRichTextWithLinksAndTags({
       if (safeUrl) {
         return (
           <a
-            key={i}
+            key={key}
             href={safeUrl}
             target="_blank"
             rel="noopener noreferrer"
@@ -98,7 +95,7 @@ export function renderRichTextWithLinksAndTags({
     if (part.match(/^#/)) {
       return (
         <button
-          key={i}
+          key={key}
           type="button"
           onClick={(e) => {
             e.stopPropagation();
@@ -121,7 +118,7 @@ export function renderRichTextWithLinksAndTags({
         const isSelfMention = uid === loginUserId;
         return (
           <button
-            key={i}
+            key={key}
             type="button"
             onClick={(e) => {
               e.stopPropagation();
@@ -145,6 +142,36 @@ export function renderRichTextWithLinksAndTags({
         );
       }
     }
-    return <span key={i}>{highlightSearchText(part, searchQuery, inverse)}</span>;
+    return <span key={key}>{highlightSearchText(part, searchQuery, inverse)}</span>;
+  });
+}
+
+export function renderRichTextWithLinksAndTags({
+  text,
+  inverse = false,
+  searchQuery,
+  dbUsers,
+  loginUserId,
+  primaryTextStyle,
+  onSelectHashtag,
+  onOpenProfile,
+}: RichTextRenderOptions): React.ReactNode {
+  if (!text) return '';
+  const sanitizedText = sanitizeMessageText(text);
+  const inlineOpts = { inverse, searchQuery, dbUsers, loginUserId, primaryTextStyle, onSelectHashtag, onOpenProfile };
+  const segments = splitSpoilerSegments(sanitizedText);
+  if (segments.length === 1 && !segments[0].spoiler) {
+    return renderInlineSegment(sanitizedText, 'seg0', inlineOpts);
+  }
+  return segments.map((seg, sIdx) => {
+    const inner = renderInlineSegment(seg.text, `seg${sIdx}`, inlineOpts);
+    if (seg.spoiler) {
+      return (
+        <SpoilerText key={`sp-${sIdx}`} inverse={inverse}>
+          {inner}
+        </SpoilerText>
+      );
+    }
+    return <React.Fragment key={`pl-${sIdx}`}>{inner}</React.Fragment>;
   });
 }

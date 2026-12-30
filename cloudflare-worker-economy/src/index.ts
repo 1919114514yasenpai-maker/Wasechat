@@ -35,6 +35,14 @@ function checkRateLimit(ip: string): boolean {
       if (now > v.resetAt) ipRateLimits.delete(k);
     }
   }
+  if (ipRateLimits.size >= 5000) {
+    const excess = ipRateLimits.size - 4500;
+    let removed = 0;
+    for (const k of ipRateLimits.keys()) {
+      ipRateLimits.delete(k);
+      if (++removed >= excess) break;
+    }
+  }
   const cur = ipRateLimits.get(ip);
   if (!cur || now > cur.resetAt) {
     ipRateLimits.set(ip, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
@@ -177,6 +185,7 @@ async function getAccessToken(sa: EconomyServiceAccount): Promise<string> {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${encodeURIComponent(jwt)}`,
+    signal: AbortSignal.timeout(8000),
   });
   const data = (await resp.json().catch(() => null)) as any;
   if (!resp.ok || !data?.access_token) {

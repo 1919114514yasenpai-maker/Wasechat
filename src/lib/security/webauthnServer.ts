@@ -6,11 +6,23 @@ const ML_DSA_65_SIG_BYTES = 3309;
 export interface ChallengePayload {
   challenge: string;
   userId?: string;
+  callerUid?: string;
   rpId: string;
   origin: string;
   type: 'register' | 'authenticate';
   exp: number;
   nonce: string;
+}
+
+const WEAK_SECRET_PLACEHOLDER_REGEX =
+  /change_me|changeme|placeholder|example|dummy|your[_-]?secret|test[_-]?secret|my_.*_secret/i;
+
+export function isStrongHmacSecret(secret: unknown): secret is string {
+  if (typeof secret !== 'string') return false;
+  const trimmed = secret.trim();
+  if (trimmed.length < 16 || trimmed.length > 512) return false;
+  if (WEAK_SECRET_PLACEHOLDER_REGEX.test(trimmed)) return false;
+  return new Set(trimmed).size >= 8;
 }
 
 export function stripControlChars(input: unknown, maxLen = 256): string {

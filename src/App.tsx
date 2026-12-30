@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback, Suspense } from 'react';
 import { fb, getAppCheckToken } from './firebase/firebase';
-import { getAppVersionLabel, isBetaFeatureEnabled } from './lib/constants/appVersion';
+import { getAppVersionLabel, isBetaChannel, isBetaFeatureEnabled } from './lib/constants/appVersion';
 import {
   buildMessageExpiresAt,
   computeUpdatedMessageExpiresAt,
@@ -42,7 +42,20 @@ import {
   type QaWorkspaceConfig,
 } from './lib/workspace/googleWorkspaceQa';
 import { lazyWithRetry } from './lib/network/lazyWithRetry';
+import {
+  buildDeveloperSnapshot,
+  detectRoomTypeLabel,
+  inspectLocalStorageKeys,
+  loadDeveloperSettings,
+  recordDevEvent,
+  resetDeveloperSettings,
+  saveDeveloperSettings,
+  type DeveloperSettings,
+} from './lib/dev/developerMode';
 const AppSettingsModal = lazyWithRetry(() => import('./components/settings/AppSettingsModal'));
+const DeveloperPanelModal = lazyWithRetry(() => import('./components/settings/DeveloperPanelModal'));
+const VoiceCallTestModal = lazyWithRetry(() => import('./components/settings/VoiceCallTestModal'));
+const DevPerfOverlay = lazyWithRetry(() => import('./components/common/DevPerfOverlay'));
 const AdminControlPanel = lazyWithRetry(() => import('./components/admin/AdminControlPanel'));
 const ShopView = lazyWithRetry(() => import('./components/social/ShopView'));
 const BlogWriteView = lazyWithRetry(() =>
@@ -247,6 +260,11 @@ import {
   getSubThreadRootIdFromMessage,
   groupSubThreadReplies,
 } from './lib/chat/subThread';
+import {
+  encodeSpoilerImageText,
+  formatSpoilerPreview,
+  parseSpoilerImageText,
+} from './lib/chat/spoiler';
 const BotManagerModal = lazyWithRetry(() => import('./components/chat/BotManagerModal'));
 const BlogShareOgpModal = lazyWithRetry(() => import('./components/social/modals/BlogShareOgpModal'));
 const ProfileCardExportModal = lazyWithRetry(() => import('./components/social/modals/ProfileCardExportModal'));
@@ -271,7 +289,7 @@ const detectInitialLowDataMode = (): boolean => {
 };
 
 export default function App() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [isDbReady, setIsDbReady] = useState(false);
   const [bootTier2Ready, setBootTier2Ready] = useState(false);
   const [initialLoadSettled, setInitialLoadSettled] = useState(false);
@@ -419,6 +437,34 @@ export default function App() {
 
   const [allMessages, setAllMessages] = useState<any[]>(() => { try { const s = safeStorage.getItem('wase_all_messages'); const arr = s ? JSON.parse(s) : []; return (Array.isArray(arr) && arr.length > 0) ? arr.filter((m: any) => Boolean(m) && m.viewOnce !== true) : []; } catch(e) { return []; } });
   const [lowDataMode, setLowDataMode] = useState<boolean>(() => detectInitialLowDataMode());
+  const [devSettings, setDevSettings] = useState<DeveloperSettings>(() => loadDeveloperSettings());
+  const [isDevPanelOpen, setIsDevPanelOpen] = useState<boolean>(false);
+  const [voiceCallTestTab, setVoiceCallTestTab] = useState<'network' | 'webrtc' | null>(null);
+  const handleUpdateDevSettings = useCallback((patch: Partial<DeveloperSettings>) => {
+    setDevSettings((prev) => {
+      const next = saveDeveloperSettings({ ...prev, ...patch });
+      if (!next.enabled) {
+        setIsDevPanelOpen(false);
+      }
+      if (patch.enabled !== undefined) {
+        recordDevEvent('dev', `Developer mode ${next.enabled ? 'ON' : 'OFF'}`);
+      } else {
+        recordDevEvent('dev', `Updated dev options: ${Object.keys(patch).join(', ')}`);
+      }
+      return next;
+    });
+  }, []);
+  const handleResetDevSettings = useCallback(() => {
+    const next = resetDeveloperSettings();
+    setDevSettings(next);
+    setIsDevPanelOpen(false);
+    recordDevEvent('dev', 'Developer settings reset');
+    showToast('開発者向け設定を初期化しました');
+  }, []);
+  useEffect(() => {
+    if (!devSettings.enabled) return;
+    recordDevEvent('room', `View → ${room}`);
+  }, [room, devSettings.enabled]);
   useEffect(() => {
     if (!initialLoadSettled || lowDataMode) return;
     let cancelled = false;
@@ -843,6 +889,14 @@ export default function App() {
     } catch(e) { return 3000; }
   });
   const [chatSelectedImage, setChatSelectedImage] = useState<string | null>(null);
+  const [chatImageSpoiler, setChatImageSpoiler] = useState(false);
+  const [tweetImageSpoiler, setTweetImageSpoiler] = useState(false);
+  useEffect(() => {
+    if (!chatSelectedImage && chatImageSpoiler) setChatImageSpoiler(false);
+  }, [chatSelectedImage, chatImageSpoiler]);
+  useEffect(() => {
+    if (!selectedImage && tweetImageSpoiler) setTweetImageSpoiler(false);
+  }, [selectedImage, tweetImageSpoiler]);
   const [selectedReelTweet, setSelectedReelTweet] = useState<any | null>(null); 
   const [zoomedImage, setZoomedImage] = useState<string | null>(null);
 
@@ -2652,7 +2706,7 @@ export default function App() {
         recipientIds: mentionedIds,
         type: 'mention_tweet',
         sourceId: newTweet.id,
-        excerpt: params.text,
+        excerpt: formatSpoilerPreview(params.text, t('spoiler.previewLabel')),
         isAnonymous: params.isAnonymous,
       });
     }
@@ -2845,7 +2899,8 @@ export default function App() {
       persistMessagesLight(next, safeStorage);
       return next;
     });
-    triggerPushForMessage(msgDoc, isConfidentialRoom ? undefined : plainTextToSave);
+    const spoilerSafePreview = formatSpoilerPreview(plainTextToSave, t('spoiler.previewLabel'));
+    triggerPushForMessage(msgDoc, isConfidentialRoom ? undefined : spoilerSafePreview);
     const mentionedIds = extractMentionUserIds(plainTextToSave);
     if (mentionedIds.length > 0) {
       const allowedRecipients = mentionedIds.filter((targetId) => {
@@ -2869,7 +2924,7 @@ export default function App() {
           sourceId: msgDoc.id,
           roomId: targetRoomId,
           roomName: resolveRoomDisplayName(targetRoomId),
-          excerpt: isConfidentialRoom ? '🔒 新着の非公開メッセージ' : plainTextToSave,
+          excerpt: isConfidentialRoom ? '🔒 新着の非公開メッセージ' : spoilerSafePreview,
           isAnonymous: params.isAnonymous,
         });
       }
@@ -3311,12 +3366,16 @@ export default function App() {
       });
     }
     if (tags.length > 0) textToPost += ` ${tags.map((t) => `#${t}`).join(' ')}`;
-    textToPost = sanitizeMessageText(textToPost);
-    if (!textToPost.trim() && !selectedImage) {
+    const rawTweetBody = sanitizeMessageText(textToPost);
+    if (!rawTweetBody.trim() && !selectedImage) {
       showToast("投稿内容または画像を入力してください");
       return;
     }
-    if (textToPost.length > 200) {
+    const encodedTweetText = encodeSpoilerImageText(
+      rawTweetBody,
+      Boolean(selectedImage && tweetImageSpoiler)
+    );
+    if (encodedTweetText.length > 200) {
       showToast("文字数が多すぎます");
       return;
     }
@@ -3325,9 +3384,9 @@ export default function App() {
       return;
     }
     if (
-      textToPost.trim() &&
+      rawTweetBody.trim() &&
       !guardPolicyViolation(
-        textToPost,
+        rawTweetBody,
         { context: 'tweet', targetLabel: 'つぶやき予約投稿', bypassWarning: bypassPolicyWarning === true },
         () => handleScheduleTweet(scheduledAt, true)
       )
@@ -3340,7 +3399,7 @@ export default function App() {
       scheduledAt,
       createdAt: Date.now(),
       status: 'pending',
-      text: textToPost,
+      text: encodedTweetText,
       img: selectedImage ? sanitizeImageSrc(selectedImage) : null,
       visibility: isAnonymousPost ? 'public' : tweetPostVisibility,
       isAnonymous: isAnonymousPost,
@@ -3354,6 +3413,7 @@ export default function App() {
     setTweetHashtagInput('');
     setTweetHashtags([]);
     setSelectedImage(null);
+    setTweetImageSpoiler(false);
     setIsTweetScheduleOpen(false);
     setIsTweetFormOpen(false);
     showToast(`⏰ ${new Date(scheduledAt).toLocaleString('ja-JP')} に投稿を予約しました`);
@@ -3400,10 +3460,18 @@ export default function App() {
       return;
     }
     const activeReply = replyingToMsg && replyingToMsg.roomId === room ? replyingToMsg : null;
-    const replyPrefix = activeReply
-      ? `>> @${activeReply.u}「${activeReply.preview.replace(/[「」\r\n]/g, ' ').slice(0, 40)}」\n`
+    const safeReplyPreview = activeReply
+      ? formatSpoilerPreview(activeReply.preview, t('spoiler.previewLabel')).replace(/[「」\r\n]/g, ' ').slice(0, 40)
       : '';
-    const plainTextToSave = (replyPrefix + rawBody).slice(0, 1000);
+    const replyPrefix = activeReply
+      ? `>> @${activeReply.u}「${safeReplyPreview}」\n`
+      : '';
+    const schedImg = chatSelectedImage ? sanitizeImageSrc(chatSelectedImage) : null;
+    const isSpoilerImg = Boolean(schedImg && chatImageSpoiler);
+    const plainTextToSave = encodeSpoilerImageText(
+      (replyPrefix + rawBody).slice(0, isSpoilerImg ? 984 : 1000),
+      isSpoilerImg
+    );
     const roomLabel = resolveRoomDisplayName(room);
     const item: ScheduledPostItem = {
       id: generateSecureId('sched'),
@@ -3414,7 +3482,7 @@ export default function App() {
       roomId: room,
       roomLabel,
       text: plainTextToSave,
-      img: chatSelectedImage ? sanitizeImageSrc(chatSelectedImage) : null,
+      img: schedImg,
       isAnonymous: isAnonymousPost,
     };
     setScheduledPosts((prev) => {
@@ -3424,6 +3492,7 @@ export default function App() {
     });
     setInput('');
     setChatSelectedImage(null);
+    setChatImageSpoiler(false);
     setReplyingToMsg(null);
     setIsChatScheduleOpen(false);
     showToast(`⏰ ${new Date(scheduledAt).toLocaleString('ja-JP')} に「${roomLabel}」へ予約しました`);
@@ -4317,11 +4386,18 @@ export default function App() {
       return;
     }
     const activeReply = replyingToMsg && replyingToMsg.roomId === room ? replyingToMsg : null;
-    const replyPrefix = activeReply
-      ? `>> @${activeReply.u}「${activeReply.preview.replace(/[「」\r\n]/g, ' ').slice(0, 40)}」\n`
+    const safeReplyPreview = activeReply
+      ? formatSpoilerPreview(activeReply.preview, t('spoiler.previewLabel')).replace(/[「」\r\n]/g, ' ').slice(0, 40)
       : '';
-    const plainTextToSave = (replyPrefix + rawBody).slice(0, 1000);
+    const replyPrefix = activeReply
+      ? `>> @${activeReply.u}「${safeReplyPreview}」\n`
+      : '';
     const plainImageToSave = chatSelectedImage ? (sanitizeImageSrc(chatSelectedImage) || null) : null;
+    const isSpoilerImg = Boolean(plainImageToSave && chatImageSpoiler);
+    const plainTextToSave = encodeSpoilerImageText(
+      (replyPrefix + rawBody).slice(0, isSpoilerImg ? 984 : 1000),
+      isSpoilerImg
+    );
     const msgId = generateSecureId('msg');
     const dmMeta = await resolveDmParticipantsAsync(room);
     if (sealedSenderBetaEnabled && room.startsWith('dm_')) {
@@ -4341,6 +4417,7 @@ export default function App() {
       }
       setInput('');
       setChatSelectedImage(null);
+      setChatImageSpoiler(false);
       setReplyingToMsg(null);
       if (isViewOncePost) setIsViewOncePost(false);
       if (botsBetaEnabled && !sendViewOnce && rawBody) {
@@ -4445,6 +4522,7 @@ export default function App() {
     const sendViewOnce = viewOnceBetaEnabled && isViewOncePost && room.startsWith('dm_');
     setInput('');
     setChatSelectedImage(null);
+    setChatImageSpoiler(false);
     setReplyingToMsg(null);
     if (isViewOncePost) setIsViewOncePost(false);
 
@@ -4483,7 +4561,8 @@ export default function App() {
 
     try { 
       await fb.setDoc(getDocRef('messages', msgDoc.id), msgDoc); 
-      triggerPushForMessage(msgDoc, isConfidentialRoom ? undefined : plainTextToSave);
+      const spoilerSafePreview = formatSpoilerPreview(plainTextToSave, t('spoiler.previewLabel'));
+      triggerPushForMessage(msgDoc, isConfidentialRoom ? undefined : spoilerSafePreview);
       const mentionedIds = extractMentionUserIds(plainTextToSave);
       if (mentionedIds.length > 0) {
         const allowedRecipients = mentionedIds.filter((targetId) => {
@@ -4507,7 +4586,7 @@ export default function App() {
             sourceId: msgDoc.id,
             roomId: room,
             roomName: resolveRoomDisplayName(room),
-            excerpt: isConfidentialRoom ? '🔒 新着の非公開メッセージ' : plainTextToSave,
+            excerpt: isConfidentialRoom ? '🔒 新着の非公開メッセージ' : spoilerSafePreview,
             isAnonymous: isAnonymousPost,
           });
         }
@@ -4918,9 +4997,12 @@ export default function App() {
     const bmId = computeBookmarkDocId(loginUser.id, targetType, item.id);
     const isAnon = Boolean(item.isAnonymous);
     const safeAuthor = !isAnon && item.u && /^[a-zA-Z0-9_\-]{1,48}$/.test(item.u) ? item.u : 'anon';
-    const rawText = sanitizeMessageText(
-      targetType === 'message' ? getDisplayMessageText(item) : String(item.t || '')
-    ).trim();
+    const rawText = formatSpoilerPreview(
+      sanitizeMessageText(
+        targetType === 'message' ? getDisplayMessageText(item) : String(item.t || '')
+      ).trim(),
+      t('spoiler.previewLabel')
+    );
     const previewText = rawText
       ? rawText.slice(0, 480)
       : item.isSticker
@@ -5665,9 +5747,9 @@ export default function App() {
     if (!loginUser) return showToast('ログインしていません');
     setEditingPostTarget(target);
     if (target.kind === 'message') {
-      setEditPostText(getDisplayMessageText(target.item) || '');
+      setEditPostText(parseSpoilerImageText(getDisplayMessageText(target.item) || '').bodyText);
     } else if (target.kind === 'tweet') {
-      setEditPostText(target.item.t || '');
+      setEditPostText(parseSpoilerImageText(target.item.t || '').bodyText);
       setEditPostVisibility(getEffectiveTweetVisibility(target.item, dbUsers));
     } else if (target.kind === 'reply') {
       setEditPostText(target.item.t || '');
@@ -5726,7 +5808,9 @@ export default function App() {
     try {
       if (editingPostTarget.kind === 'message') {
         const msg = editingPostTarget.item;
-        const cleanText = sanitizeMessageText(editPostText).trim();
+        const hadSpoilerImg = Boolean(msg.img && parseSpoilerImageText(getDisplayMessageText(msg)).isSpoilerImage);
+        const cleanBody = sanitizeMessageText(editPostText).trim();
+        const cleanText = encodeSpoilerImageText(cleanBody, hadSpoilerImg).slice(0, 1000);
         if (!cleanText && !msg.img) {
           showToast('メッセージ本文を入力してください');
           setIsPending(false);
@@ -5776,7 +5860,9 @@ export default function App() {
         showToast('メッセージを編集しました ✏️');
       } else if (editingPostTarget.kind === 'tweet') {
         const tweet = editingPostTarget.item;
-        const cleanText = sanitizeMessageText(editPostText).trim().slice(0, 200);
+        const hadSpoilerImg = Boolean(tweet.img && parseSpoilerImageText(tweet.t).isSpoilerImage);
+        const cleanBody = sanitizeMessageText(editPostText).trim();
+        const cleanText = encodeSpoilerImageText(cleanBody, hadSpoilerImg).slice(0, 200);
         if (!cleanText && !tweet.img) {
           showToast('投稿内容を入力してください');
           setIsPending(false);
@@ -5957,14 +6043,18 @@ export default function App() {
         textToPost += ` ${tags.map(t => `#${t}`).join(' ')}`;
       }
     }
-    textToPost = sanitizeMessageText(textToPost);
-    if ((!textToPost.trim() && !selectedImage) || !loginUser) return;
+    const rawTweetText = sanitizeMessageText(textToPost);
+    if ((!rawTweetText.trim() && !selectedImage) || !loginUser) return;
+    textToPost = encodeSpoilerImageText(
+      rawTweetText,
+      Boolean(!overrideText && selectedImage && tweetImageSpoiler)
+    );
     if (textToPost.length > 200) return showToast("文字数が多すぎます");
     if (
-      textToPost.trim() &&
+      rawTweetText.trim() &&
       !isRT &&
       !guardPolicyViolation(
-        textToPost,
+        rawTweetText,
         {
           context: 'tweet',
           targetLabel: 'つぶやき投稿',
@@ -6011,6 +6101,7 @@ export default function App() {
       setTweetHashtags([]); 
       setTweetChallengeTag(null);
       setSelectedImage(null); 
+      setTweetImageSpoiler(false);
       setIsTweetFormOpen(false); 
     }
     showToast(
@@ -6045,7 +6136,7 @@ export default function App() {
             recipientIds: mentionedIds,
             type: 'mention_tweet',
             sourceId: newTweet.id,
-            excerpt: textToPost,
+            excerpt: formatSpoilerPreview(textToPost, t('spoiler.previewLabel')),
             isAnonymous: isAnonymousPost,
           });
         }
@@ -8300,10 +8391,25 @@ export default function App() {
           getLocalPasskeys={getLocalPasskeys}
           showToast={showToast}
           setActivePolicyDoc={setActivePolicyDoc}
+          onOpenNetworkTest={() => setVoiceCallTestTab('network')}
           modals={
-            <Suspense fallback={null}>
-              <AuthOverlays {...authOverlaysProps} />
-            </Suspense>
+            <>
+              <Suspense fallback={null}>
+                <AuthOverlays {...authOverlaysProps} />
+              </Suspense>
+              {voiceCallTestTab !== null && (
+                <Suspense fallback={null}>
+                  <VoiceCallTestModal
+                    theme={theme}
+                    styles={styles}
+                    customCardStyle={getCustomInlineStyle('card')}
+                    initialTab={voiceCallTestTab}
+                    onCopyText={handleCopyE2eeText}
+                    onClose={() => setVoiceCallTestTab(null)}
+                  />
+                </Suspense>
+              )}
+            </>
           }
         />
       </Suspense>
@@ -8341,6 +8447,33 @@ export default function App() {
       />
     </Suspense>
   );
+
+  const getCurrentDevSnapshot = () => {
+    const storageStats = inspectLocalStorageKeys();
+    return buildDeveloperSnapshot({
+      appVersion: getAppVersionLabel(),
+      channel: isBetaChannel() ? 'beta' : 'lts',
+      locale,
+      theme,
+      lowDataMode,
+      room,
+      roomType: detectRoomTypeLabel(room),
+      messageCount: visibleRoomMsgs.length,
+      userId: loginUser?.id || null,
+      authMode: !currentUser ? 'signed_out' : currentUser.isAnonymous ? 'anonymous' : 'signed_in',
+      authProviders: Array.isArray(currentUser?.providerData)
+        ? currentUser.providerData.map((p: any) => String(p?.providerId || '')).filter(Boolean)
+        : [],
+      e2eeStatus: e2eeAutoSyncStatus,
+      hasLocalE2eeKey: Boolean(myE2eeKeyPair?.pubB64),
+      storageKeyCount: storageStats.entries.length,
+      storageTotalBytes: storageStats.totalBytes,
+      swState:
+        typeof navigator !== 'undefined' && navigator.serviceWorker?.controller
+          ? 'controlled'
+          : 'none',
+    });
+  };
 
   const appSettingsSharedProps = {
     theme,
@@ -8456,6 +8589,23 @@ export default function App() {
     onRevokeAllOtherSessions: sessionManager.revokeAllOtherSessions,
     qaWorkspaceConfig,
     myQaQuestions,
+    devSettings,
+    onUpdateDevSettings: handleUpdateDevSettings,
+    onResetDevSettings: handleResetDevSettings,
+    onOpenDevPanel: () => {
+      setIsSettingsOpen(false);
+      setIsDevPanelOpen(true);
+    },
+    onOpenVoiceCallTest: (tab: 'network' | 'webrtc' = 'network') => {
+      setIsSettingsOpen(false);
+      setIsDevPanelOpen(false);
+      setVoiceCallTestTab(tab);
+    },
+    onCopyDevSnapshot: () => {
+      const snap = getCurrentDevSnapshot();
+      handleCopyE2eeText(JSON.stringify(snap, null, 2), '開発者向け環境情報');
+      recordDevEvent('dev', 'Copied diagnostics snapshot');
+    },
     onSubmitQaQuestion: async (payload: { email: string; category: string; questionBody: string }) => {
       const cleanBody = String(payload.questionBody || '').trim();
       if (!cleanBody) {
@@ -8803,6 +8953,8 @@ export default function App() {
               mediaUploadStatus={mediaUploadStatus}
               chatSelectedImage={chatSelectedImage}
               setChatSelectedImage={setChatSelectedImage}
+              chatImageSpoiler={chatImageSpoiler}
+              setChatImageSpoiler={setChatImageSpoiler}
               mentionContext={mentionContext}
               setMentionContext={setMentionContext}
               mentionCandidates={mentionCandidates}
@@ -8841,6 +8993,9 @@ export default function App() {
               typingIndicatorText={typingIndicator.typingIndicatorText}
               onChatInputTyping={typingIndicator.notifyTyping}
               onChatTypingStop={() => { void typingIndicator.stopTyping(); }}
+              showDevRoomInfo={Boolean(devSettings.enabled && devSettings.showRoomInfo)}
+              showDevMessageIds={Boolean(devSettings.enabled && devSettings.showMessageIds)}
+              onCopyDevText={handleCopyE2eeText}
             />
             </Suspense>
           )}
@@ -9351,6 +9506,8 @@ export default function App() {
           mediaUploadStatus={mediaUploadStatus}
           selectedImage={selectedImage}
           setSelectedImage={setSelectedImage}
+          tweetImageSpoiler={tweetImageSpoiler}
+          setTweetImageSpoiler={setTweetImageSpoiler}
           handleMediaFileSelect={handleMediaFileSelect}
           isAnonymousPost={isAnonymousPost}
           setIsAnonymousPost={setIsAnonymousPost}
@@ -9780,6 +9937,46 @@ export default function App() {
           />
         )}
       </Suspense>
+
+      {devSettings.enabled && devSettings.showPerfOverlay && (
+        <Suspense fallback={null}>
+          <DevPerfOverlay
+            room={room}
+            onOpenPanel={() => setIsDevPanelOpen(true)}
+          />
+        </Suspense>
+      )}
+
+      {devSettings.enabled && isDevPanelOpen && (
+        <Suspense fallback={null}>
+          <DeveloperPanelModal
+            theme={theme}
+            styles={styles}
+            customCardStyle={getCustomInlineStyle('card')}
+            snapshot={getCurrentDevSnapshot()}
+            onCopyText={handleCopyE2eeText}
+            onShowToast={showToast}
+            onOpenVoiceCallTest={(tab: 'network' | 'webrtc' = 'network') => {
+              setIsDevPanelOpen(false);
+              setVoiceCallTestTab(tab);
+            }}
+            onClose={() => setIsDevPanelOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {voiceCallTestTab !== null && (
+        <Suspense fallback={null}>
+          <VoiceCallTestModal
+            theme={theme}
+            styles={styles}
+            customCardStyle={getCustomInlineStyle('card')}
+            initialTab={voiceCallTestTab}
+            onCopyText={handleCopyE2eeText}
+            onClose={() => setVoiceCallTestTab(null)}
+          />
+        </Suspense>
+      )}
 
       <AppDialogHost styles={styles} theme={theme} />
     </div>

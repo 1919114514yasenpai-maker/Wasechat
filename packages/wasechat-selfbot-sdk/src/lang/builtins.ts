@@ -13,12 +13,47 @@ export function compileSafeRegex(pattern: string): RegExp | null {
   if (typeof pattern !== 'string' || pattern.length === 0 || pattern.length > 120) {
     return null;
   }
-  // Reject groups followed by quantifiers when the group itself contains quantifiers or alternation.
-  if (/\((?:[^()\\]|\\.)*[+*?](?:[^()\\]|\\.)*\)[+*{]/.test(pattern)) {
-    return null;
-  }
   if (/([+*?])\1/.test(pattern)) {
     return null;
+  }
+  // Linear-time group scan to reject nested quantifiers or alternation inside quantified groups.
+  const stack: Array<{ hasRiskyInner: boolean }> = [];
+  let inCharClass = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === '[' && !inCharClass) {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === ']' && inCharClass) {
+      inCharClass = false;
+      continue;
+    }
+    if (inCharClass) continue;
+    if (ch === '(') {
+      stack.push({ hasRiskyInner: false });
+    } else if (ch === '|' || ch === '+' || ch === '*' || ch === '?' || ch === '{') {
+      const top = stack[stack.length - 1];
+      if (top) {
+        top.hasRiskyInner = true;
+      }
+    } else if (ch === ')') {
+      const group = stack.pop();
+      if (!group) continue;
+      const next = pattern[i + 1];
+      const quantified = next === '+' || next === '*' || next === '{';
+      if (quantified && group.hasRiskyInner) {
+        return null;
+      }
+      const parent = stack[stack.length - 1];
+      if (parent && (group.hasRiskyInner || quantified)) {
+        parent.hasRiskyInner = true;
+      }
+    }
   }
   try {
     return new RegExp(pattern, 'i');

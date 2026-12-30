@@ -27,6 +27,9 @@ import {
 import type { BookmarkItem } from '../../lib/social/bookmarkHelpers';
 import type { PublicCheerTarget } from './modals/EcosystemModals';
 import { lazyWithRetry } from '../../lib/network/lazyWithRetry';
+import { useI18n } from '../../lib/i18n/useI18n';
+import { SpoilerImage } from '../common/SpoilerContent';
+import { formatSpoilerPreview, parseSpoilerImageText } from '../../lib/chat/spoiler';
 
 const MentionSuggestOverlay = lazyWithRetry(() =>
   import('../chat/modals/MentionsInboxModals').then((m) => ({ default: m.MentionSuggestOverlay }))
@@ -127,18 +130,20 @@ export const TweetCard: React.FC<TweetCardProps> = ({
   onSubmitReply,
   onBlockUser,
 }) => {
+  const { t: tr } = useI18n();
   const [revealPolicyFlagged, setRevealPolicyFlagged] = React.useState(false);
   if (!t) return null;
+  const { isSpoilerImage, bodyText: tweetBodyText } = parseSpoilerImageText(t.t);
   const likes = t.likes ? Object.keys(t.likes) : [];
   const isLiked = likes.includes(loginUser?.id);
   const isAnon = !!t.isAnonymous;
   const isMe = t.u === loginUser?.id;
-  const isMentioningMe = textMentionsUser(t.t, loginUser?.id);
+  const isMentioningMe = textMentionsUser(tweetBodyText, loginUser?.id);
   const policyFlag = React.useMemo(() => {
-    if (isMe || t.isSticker || !t.t) return null;
-    const res = detectPolicyViolation(t.t, { context: 'tweet' });
+    if (isMe || t.isSticker || !tweetBodyText) return null;
+    const res = detectPolicyViolation(tweetBodyText, { context: 'tweet' });
     return res.shouldBlock ? res : null;
-  }, [isMe, t.isSticker, t.t]);
+  }, [isMe, t.isSticker, tweetBodyText]);
   const cardFrame = t.frameId ? resolveCardFrame(t.frameId, shopFrames) : null;
   const cardFrameStyle = cardFrame ? getCardFrameInlineStyle(cardFrame.id, shopFrames, theme) : undefined;
   const stickerEntries = getReactionEntries(t.stickerReactions);
@@ -188,11 +193,11 @@ export const TweetCard: React.FC<TweetCardProps> = ({
             <Icon name="Pin" size={14} className={isPinned ? 'fill-current' : ''} />
           </button>
         )}
-        {t.t && (
+        {tweetBodyText && (
           <button
             onClick={(e) => {
               e.stopPropagation();
-              navigator.clipboard.writeText(t.t);
+              navigator.clipboard.writeText(tweetBodyText);
               showToast('テキストをコピーしました');
             }}
             className="p-1.5 text-slate-400 hover:text-purple-500 bg-transparent border-0 cursor-pointer transition-colors"
@@ -328,7 +333,7 @@ export const TweetCard: React.FC<TweetCardProps> = ({
                     targetType: 'tweet',
                     targetId: t.id,
                     authorId: t.u,
-                    title: t.t || '投稿',
+                    title: formatSpoilerPreview(t.t, tr('spoiler.previewLabel')) || '投稿',
                     currentCheerTotal: cheerTotal,
                   });
                 }}
@@ -398,7 +403,7 @@ export const TweetCard: React.FC<TweetCardProps> = ({
           </div>
         ) : (
           <p className="text-[13px] md:text-sm whitespace-pre-wrap leading-relaxed break-all mb-4 tracking-wide pl-1 text-slate-800 dark:text-slate-200">
-            {renderTextWithLinksAndTags(t.t)}
+            {renderTextWithLinksAndTags(tweetBodyText)}
           </p>
         )}
         {sanitizeImageSrc(t.img) && (() => {
@@ -406,24 +411,13 @@ export const TweetCard: React.FC<TweetCardProps> = ({
           const isRevealed = !lowDataMode || !!revealedImageIds[t.id];
           const kb = estimateDataUrlKb(safeImg);
           return isRevealed ? (
-            <div
-              onClick={(e) => {
-                e.stopPropagation();
-                onZoomImage(safeImg);
-              }}
-              className={`w-full overflow-hidden rounded-xl border ${styles.borderMain} bg-black/5 mb-4 max-h-[380px] flex items-center justify-center cursor-zoom-in group/zoom relative`}
-            >
-              <img
-                src={safeImg}
-                loading="lazy"
-                decoding="async"
-                className="w-full h-auto max-h-[380px] object-contain rounded-xl transition duration-300 group-hover/zoom:scale-[1.01]"
-                referrerPolicy="no-referrer"
-              />
-              <div className="absolute top-3 right-3 bg-black/60 backdrop-blur-xs text-white p-2 rounded-full opacity-0 group-hover/zoom:opacity-100 transition duration-200 pointer-events-none shadow-md">
-                <Icon name="Maximize2" size={14} />
-              </div>
-            </div>
+            <SpoilerImage
+              src={safeImg}
+              isSpoiler={isSpoilerImage}
+              imgClassName="w-full h-auto max-h-[380px] object-contain rounded-xl transition duration-300"
+              containerClassName={`w-full overflow-hidden rounded-xl border ${styles.borderMain} bg-black/5 mb-4 max-h-[380px] flex items-center justify-center relative`}
+              onZoomImage={onZoomImage}
+            />
           ) : (
             <button
               type="button"

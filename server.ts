@@ -12,7 +12,7 @@ import {
   fetchFirestorePublicDoc,
   fetchFirestorePublicDocWithToken,
   getGoogleDatastoreAccessToken,
-  isAllowedWebAuthnOrigin,
+  isStrongHmacSecret,
   isValidBase64Url,
   listFirestorePublicCollectionPage,
   parseAuthData,
@@ -33,6 +33,7 @@ import {
   verifyWebAuthnAssertionSignature
 } from "./src/lib/security/webauthnServer.ts";
 import { handleEconomyAction } from "./cloudflare-worker-economy/src/economy.ts";
+import { handleMcpHttpRequest } from "./cloudflare-worker-mcp/src/mcp.ts";
 import { handleSealedSend } from "./cloudflare-worker/src/sealed.ts";
 import {
   buildAuthoritativePushContent,
@@ -50,12 +51,12 @@ import {
   userDocMatchesUid
 } from "./src/lib/security/pushValidation.ts";
 import {
-  buildBlogOgpSvg,
-  escapeHtml,
-  normalizeOgpTheme,
-  sanitizePlainText
-} from "./src/lib/social/blogExportAndOgp.ts";
-import { buildProfileCardSvg } from "./src/lib/social/profileCardExport.ts";
+  checkApiRateLimit,
+  createUidRateLimiter,
+  isTrustedServerOrigin,
+} from "./server/rateLimit.ts";
+import { registerNettestRoutes } from "./server/nettestRoutes.ts";
+import { registerOgpShareRoutes } from "./server/ogpShareRoutes.ts";
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -65,21 +66,19 @@ app.set("trust proxy", 1);
 app.use(compression({ threshold: 1024 }));
 app.use(express.json({ limit: "256kb" }));
 
-function isTrustedServerOrigin(origin: string): boolean {
-  if (!origin) return false;
-  if (isAllowedWebAuthnOrigin(origin)) return true;
-  const appUrl = (process.env.APP_URL || "").trim();
-  if (appUrl) {
-    try {
-      if (new URL(appUrl).origin === origin) return true;
-    } catch {}
-  }
-  return false;
-}
-
 app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-DNS-Prefetch-Control", "off");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+  res.setHeader(
+    "Permissions-Policy",
+    "camera=(self), microphone=(self), geolocation=(), payment=(), usb=(), interest-cohort=()"
+  );
+  const proto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
+  if (req.secure || proto === "https") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
   if (req.path.startsWith("/api/")) {
     res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
@@ -95,9 +94,9 @@ app.use((req, res, next) => {
       res.setHeader("Access-Control-Allow-Origin", origin);
       res.setHeader(
         "Access-Control-Allow-Headers",
-        "Content-Type, Authorization, X-Firebase-AppCheck, X-Video-Filename, X-Video-Visibility, X-Video-Room-Id, X-Video-Peer-Id, X-Video-Participant-Uids, Range"
+        "Content-Type, Authorization, X-Firebase-AppCheck, X-Video-Filename, X-Video-Visibility, X-Video-Room-Id, X-Video-Peer-Id, X-Video-Participant-Uids, Mcp-Session-Id, Mcp-Protocol-Version, Range"
       );
-      res.setHeader("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges");
+      res.setHeader("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, Mcp-Session-Id");
       res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS");
       res.setHeader("Access-Control-Max-Age", "600");
     } else if (req.path.startsWith("/api/")) {
@@ -109,33 +108,6 @@ app.use((req, res, next) => {
   }
   next();
 });
-
-const apiRateLimits = new Map<string, { count: number; resetAt: number }>();
-function checkApiRateLimit(req: any, bucket: string, maxReq: number, windowMs = 60_000): boolean {
-  const now = Date.now();
-  if (apiRateLimits.size > 4000) {
-    for (const [k, v] of apiRateLimits.entries()) {
-      if (now > v.resetAt) apiRateLimits.delete(k);
-    }
-    if (apiRateLimits.size > 8000) {
-      let toDrop = apiRateLimits.size - 8000;
-      for (const k of apiRateLimits.keys()) {
-        if (toDrop-- <= 0) break;
-        apiRateLimits.delete(k);
-      }
-    }
-  }
-  const ip = String(req.ip || req.socket?.remoteAddress || "unknown").trim();
-  const key = `${bucket}:${ip}`;
-  const cur = apiRateLimits.get(key);
-  if (!cur || now > cur.resetAt) {
-    apiRateLimits.set(key, { count: 1, resetAt: now + windowMs });
-    return true;
-  }
-  if (cur.count >= maxReq) return false;
-  cur.count += 1;
-  return true;
-}
 
 const vapidPublicKey = (process.env.VAPID_PUBLIC_KEY || "").trim();
 const vapidPrivateKey = (process.env.VAPID_PRIVATE_KEY || "").trim();
@@ -159,6 +131,8 @@ app.get("/api/vapid-config", (_req, res) => {
   res.json({ publicKey: vapidPublicKey, configured: webPushConfigured });
 });
 
+registerNettestRoutes(app);
+
 app.get("/sw.js", (_req, res) => {
   res.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0");
   const swPath = path.join(process.cwd(), process.env.NODE_ENV !== "production" ? "public/sw.js" : "dist/sw.js");
@@ -175,308 +149,7 @@ app.get(["/privacy", "/privacy/"], (_req, res) => {
   res.sendFile(filePath);
 });
 
-function resolvePublicBaseUrl(req: any): string {
-  const envAppUrl = (process.env.APP_URL || "").trim().replace(/\/+$/, "");
-  if (envAppUrl) {
-    try {
-      const u = new URL(envAppUrl);
-      if (u.protocol === "https:" || u.protocol === "http:") {
-        return u.origin;
-      }
-    } catch {}
-  }
-  const protoRaw = String(req.headers["x-forwarded-proto"] || req.protocol || "https").split(",")[0].trim().toLowerCase();
-  const proto = protoRaw === "http" ? "http" : "https";
-  const hostRaw = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
-  const safeHost = /^[a-zA-Z0-9.:-]+$/.test(hostRaw) ? hostRaw : "localhost:3000";
-  return `${proto}://${safeHost}`;
-}
-
-app.get("/api/ogp/blog", (req: any, res: any) => {
-  if (!checkApiRateLimit(req, "ogp-blog", 120)) {
-    return res.status(429).type("text/plain").send("Too many requests");
-  }
-  const title = sanitizePlainText(String(req.query?.title || "Wasechat Blog"), 90) || "Wasechat Blog";
-  const author = sanitizePlainText(String(req.query?.author || "anonymous"), 40).replace(/^@+/, "") || "anonymous";
-  const coauthorsRaw = sanitizePlainText(String(req.query?.coauthors || ""), 180);
-  const coauthorNames = coauthorsRaw
-    ? coauthorsRaw.split(",").map((s) => s.trim().replace(/^@+/, "")).filter(Boolean).slice(0, 6)
-    : [];
-  const category = sanitizePlainText(String(req.query?.category || ""), 36);
-  const challengeTag = sanitizePlainText(String(req.query?.tag || ""), 32).replace(/^#+/, "");
-  const dateParam = sanitizePlainText(String(req.query?.date || ""), 20);
-  const excerpt = sanitizePlainText(String(req.query?.excerpt || ""), 120);
-  const theme = normalizeOgpTheme(req.query?.theme);
-
-  let ts = Date.now();
-  if (/^\d{4}\.\d{2}\.\d{2}$/.test(dateParam)) {
-    const parsed = Date.parse(dateParam.replace(/\./g, "-") + "T00:00:00Z");
-    if (Number.isFinite(parsed)) ts = parsed;
-  }
-
-  const svg = buildBlogOgpSvg({
-    title,
-    u: author,
-    authorName: author,
-    coauthorNames,
-    listName: category || null,
-    challengeTag: challengeTag || null,
-    content: excerpt,
-    time: ts,
-    theme,
-  });
-
-  res.setHeader("Content-Type", "image/svg+xml; charset=utf-8");
-  res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'");
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Cache-Control", "public, max-age=3600, s-maxage=86400");
-  return res.status(200).send(svg);
-});
-
-app.get("/share/blog", (req: any, res: any) => {
-  if (!checkApiRateLimit(req, "share-blog", 120)) {
-    return res.status(429).type("text/plain").send("Too many requests");
-  }
-  const baseUrl = resolvePublicBaseUrl(req);
-  const id = sanitizePlainText(String(req.query?.id || ""), 80).replace(/[^a-zA-Z0-9_-]/g, "");
-  const title = sanitizePlainText(String(req.query?.title || "Wasechat Blog"), 90) || "Wasechat Blog";
-  const author = sanitizePlainText(String(req.query?.author || "anonymous"), 40).replace(/^@+/, "") || "anonymous";
-  const coauthorsRaw = sanitizePlainText(String(req.query?.coauthors || ""), 180);
-  const coauthors = coauthorsRaw
-    ? coauthorsRaw.split(",").map((s) => s.trim().replace(/^@+/, "")).filter(Boolean).slice(0, 6)
-    : [];
-  const category = sanitizePlainText(String(req.query?.category || ""), 36);
-  const tag = sanitizePlainText(String(req.query?.tag || ""), 32).replace(/^#+/, "");
-  const dateParam = sanitizePlainText(String(req.query?.date || ""), 20);
-  const excerpt = sanitizePlainText(String(req.query?.excerpt || ""), 150) || `${title} — @${author}`;
-  const theme = normalizeOgpTheme(req.query?.theme);
-
-  const imgParams = new URLSearchParams();
-  if (id) imgParams.set("id", id);
-  imgParams.set("title", title);
-  imgParams.set("author", author);
-  if (coauthors.length > 0) imgParams.set("coauthors", coauthors.join(","));
-  if (category) imgParams.set("category", category);
-  if (tag) imgParams.set("tag", tag);
-  if (dateParam) imgParams.set("date", dateParam);
-  if (excerpt) imgParams.set("excerpt", excerpt.slice(0, 110));
-  imgParams.set("theme", theme);
-
-  const ogImageUrl = `${baseUrl}/api/ogp/blog?${imgParams.toString()}`;
-  const shareUrl = `${baseUrl}/share/blog?${imgParams.toString()}`;
-  const appTargetUrl = id ? `${baseUrl}/?blog=${encodeURIComponent(id)}` : `${baseUrl}/`;
-  const authorListText = [`@${author}`, ...coauthors.map((c) => `@${c}`)].join(", ");
-  const fullTitle = `${title} | Wasechat Blog`;
-  const description = excerpt.slice(0, 160);
-
-  const jsonLd = JSON.stringify({
-    "@context": "https://schema.org",
-    "@type": "BlogPosting",
-    headline: title,
-    description,
-    image: ogImageUrl,
-    url: shareUrl,
-    author: [`@${author}`, ...coauthors.map((c) => `@${c}`)].map((name) => ({
-      "@type": "Person",
-      name,
-    })),
-    ...(category ? { articleSection: category } : {}),
-    publisher: { "@type": "Organization", name: "Wasechat" },
-  }).replace(/</g, "\\u003c");
-
-  const html = `<!doctype html>
-<html lang="ja">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${escapeHtml(fullTitle)}</title>
-  <meta name="description" content="${escapeHtml(description)}" />
-  <link rel="canonical" href="${escapeHtml(shareUrl)}" />
-  <meta property="og:type" content="article" />
-  <meta property="og:site_name" content="Wasechat Blog" />
-  <meta property="og:title" content="${escapeHtml(title)}" />
-  <meta property="og:description" content="${escapeHtml(description)}" />
-  <meta property="og:url" content="${escapeHtml(shareUrl)}" />
-  <meta property="og:image" content="${escapeHtml(ogImageUrl)}" />
-  <meta property="og:image:type" content="image/svg+xml" />
-  <meta property="og:image:width" content="1200" />
-  <meta property="og:image:height" content="630" />
-  <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="${escapeHtml(title)}" />
-  <meta name="twitter:description" content="${escapeHtml(description)}" />
-  <meta name="twitter:image" content="${escapeHtml(ogImageUrl)}" />
-  <script type="application/ld+json">${jsonLd}</script>
-  <style>
-    body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif;background:#0b1120;color:#f8fafc;}
-    .card{max-width:720px;width:100%;background:#13162b;border:1px solid rgba(167,139,250,.28);border-radius:24px;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.4);}
-    .preview{display:block;width:100%;height:auto;border-bottom:1px solid rgba(148,163,184,.18);}
-    .body{padding:24px;}
-    .meta{font-size:13px;color:#94a3b8;margin-bottom:8px;}
-    h1{font-size:22px;line-height:1.35;margin:0 0 12px;}
-    p{font-size:14px;line-height:1.7;color:#cbd5e1;margin:0 0 20px;}
-    .btn{display:inline-block;background:#7c3aed;color:#fff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 22px;border-radius:12px;}
-  </style>
-</head>
-<body>
-  <main class="card">
-    <img class="preview" src="${escapeHtml(ogImageUrl)}" alt="${escapeHtml(title)}" width="1200" height="630" />
-    <div class="body">
-      <div class="meta">${escapeHtml(authorListText)}${category ? ` · ${escapeHtml(category)}` : ""}${dateParam ? ` · ${escapeHtml(dateParam)}` : ""}</div>
-      <h1>${escapeHtml(title)}</h1>
-      <p>${escapeHtml(description)}</p>
-      <a class="btn" href="${escapeHtml(appTargetUrl)}">Wasechatで記事を開く</a>
-    </div>
-  </main>
-</body>
-</html>`;
-
-  res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.setHeader("Cache-Control", "public, max-age=300");
-  res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'");
-  return res.status(200).send(html);
-});
-
-function parseSafeQueryCount(raw: unknown): number {
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n < 0) return 0;
-  return Math.min(99_999_999, Math.floor(n));
-}
-
-app.get("/api/ogp/profile", (req: any, res: any) => {
-  if (!checkApiRateLimit(req, "ogp-profile", 120)) {
-    return res.status(429).type("text/plain").send("Too many requests");
-  }
-  const id = sanitizePlainText(String(req.query?.id || "user"), 40).replace(/[^a-zA-Z0-9_.-]/g, "") || "user";
-  const displayName = sanitizePlainText(String(req.query?.name || id), 48) || id;
-  const statusMsg = sanitizePlainText(String(req.query?.bio || ""), 120);
-  const badgesRaw = sanitizePlainText(String(req.query?.badges || ""), 140);
-  const badges = badgesRaw
-    ? badgesRaw.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 4)
-    : [];
-  const theme = normalizeOgpTheme(req.query?.theme);
-
-  const svg = buildProfileCardSvg({
-    id,
-    displayName,
-    statusMsg,
-    badges,
-    coins: parseSafeQueryCount(req.query?.coins),
-    ownedItemsCount: parseSafeQueryCount(req.query?.items),
-    cheerTotal: parseSafeQueryCount(req.query?.cheers),
-    blogCount: parseSafeQueryCount(req.query?.blogs),
-    tweetCount: parseSafeQueryCount(req.query?.tweets),
-    followersCount: parseSafeQueryCount(req.query?.followers),
-    theme,
-  });
-
-  res.setHeader("Content-Type", "image/svg+xml; charset=utf-8");
-  res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'");
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Cache-Control", "public, max-age=3600, s-maxage=86400");
-  return res.status(200).send(svg);
-});
-
-app.get("/share/profile", (req: any, res: any) => {
-  if (!checkApiRateLimit(req, "share-profile", 120)) {
-    return res.status(429).type("text/plain").send("Too many requests");
-  }
-  const baseUrl = resolvePublicBaseUrl(req);
-  const id = sanitizePlainText(String(req.query?.id || "user"), 40).replace(/[^a-zA-Z0-9_.-]/g, "") || "user";
-  const displayName = sanitizePlainText(String(req.query?.name || id), 48) || id;
-  const statusMsg = sanitizePlainText(String(req.query?.bio || ""), 120);
-  const badgesRaw = sanitizePlainText(String(req.query?.badges || ""), 140);
-  const badges = badgesRaw
-    ? badgesRaw.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 4)
-    : [];
-  const coins = parseSafeQueryCount(req.query?.coins);
-  const items = parseSafeQueryCount(req.query?.items);
-  const cheers = parseSafeQueryCount(req.query?.cheers);
-  const blogs = parseSafeQueryCount(req.query?.blogs);
-  const tweets = parseSafeQueryCount(req.query?.tweets);
-  const followers = parseSafeQueryCount(req.query?.followers);
-  const theme = normalizeOgpTheme(req.query?.theme);
-
-  const imgParams = new URLSearchParams();
-  imgParams.set("id", id);
-  if (displayName !== id) imgParams.set("name", displayName);
-  if (statusMsg) imgParams.set("bio", statusMsg.slice(0, 100));
-  if (badges.length > 0) imgParams.set("badges", badges.join(","));
-  if (coins > 0) imgParams.set("coins", String(coins));
-  if (items > 0) imgParams.set("items", String(items));
-  if (cheers > 0) imgParams.set("cheers", String(cheers));
-  if (blogs > 0) imgParams.set("blogs", String(blogs));
-  if (tweets > 0) imgParams.set("tweets", String(tweets));
-  if (followers > 0) imgParams.set("followers", String(followers));
-  imgParams.set("theme", theme);
-
-  const ogImageUrl = `${baseUrl}/api/ogp/profile?${imgParams.toString()}`;
-  const shareUrl = `${baseUrl}/share/profile?${imgParams.toString()}`;
-  const appTargetUrl = `${baseUrl}/?profile=${encodeURIComponent(id)}`;
-  const fullTitle = `${displayName} (@${id}) | Wasechat`;
-  const summaryStats = `公開ブログ ${blogs}記事 · コイン ${coins.toLocaleString("ja-JP")}WC · 応援獲得 ${cheers.toLocaleString("ja-JP")}WC · フォロワー ${followers}人`;
-  const description = (statusMsg ? `${statusMsg} / ${summaryStats}` : summaryStats).slice(0, 160);
-
-  const jsonLd = JSON.stringify({
-    "@context": "https://schema.org",
-    "@type": "Person",
-    name: displayName,
-    alternateName: `@${id}`,
-    description,
-    image: ogImageUrl,
-    url: shareUrl,
-  }).replace(/</g, "\\u003c");
-
-  const html = `<!doctype html>
-<html lang="ja">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${escapeHtml(fullTitle)}</title>
-  <meta name="description" content="${escapeHtml(description)}" />
-  <link rel="canonical" href="${escapeHtml(shareUrl)}" />
-  <meta property="og:type" content="profile" />
-  <meta property="og:site_name" content="Wasechat" />
-  <meta property="og:title" content="${escapeHtml(fullTitle)}" />
-  <meta property="og:description" content="${escapeHtml(description)}" />
-  <meta property="og:url" content="${escapeHtml(shareUrl)}" />
-  <meta property="og:image" content="${escapeHtml(ogImageUrl)}" />
-  <meta property="og:image:type" content="image/svg+xml" />
-  <meta property="og:image:width" content="1200" />
-  <meta property="og:image:height" content="630" />
-  <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="${escapeHtml(fullTitle)}" />
-  <meta name="twitter:description" content="${escapeHtml(description)}" />
-  <meta name="twitter:image" content="${escapeHtml(ogImageUrl)}" />
-  <script type="application/ld+json">${jsonLd}</script>
-  <style>
-    body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif;background:#0b1120;color:#f8fafc;}
-    .card{max-width:720px;width:100%;background:#13162b;border:1px solid rgba(167,139,250,.28);border-radius:24px;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.4);}
-    .preview{display:block;width:100%;height:auto;border-bottom:1px solid rgba(148,163,184,.18);}
-    .body{padding:24px;}
-    .meta{font-size:13px;color:#a78bfa;font-weight:700;margin-bottom:6px;}
-    h1{font-size:22px;line-height:1.35;margin:0 0 10px;}
-    p{font-size:14px;line-height:1.7;color:#cbd5e1;margin:0 0 20px;}
-    .btn{display:inline-block;background:#7c3aed;color:#fff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 22px;border-radius:12px;}
-  </style>
-</head>
-<body>
-  <main class="card">
-    <img class="preview" src="${escapeHtml(ogImageUrl)}" alt="${escapeHtml(fullTitle)}" width="1200" height="630" />
-    <div class="body">
-      <div class="meta">@${escapeHtml(id)}${badges.length > 0 ? ` · ${escapeHtml(badges.join(" / "))}` : ""}</div>
-      <h1>${escapeHtml(displayName)}</h1>
-      <p>${escapeHtml(description)}</p>
-      <a class="btn" href="${escapeHtml(appTargetUrl)}">Wasechatでプロフィールを見る</a>
-    </div>
-  </main>
-</body>
-</html>`;
-
-  res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.setHeader("Cache-Control", "public, max-age=300");
-  res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'");
-  return res.status(200).send(html);
-});
+registerOgpShareRoutes(app);
 
 app.post("/api/send-push", async (req: any, res: any) => {
   res.set("Cache-Control", "private, max-age=0, s-maxage=0, no-cache, no-store");
@@ -501,8 +174,19 @@ app.post("/api/send-push", async (req: any, res: any) => {
 
   const { subscription, title, body, delay, tag, url, roomId, targetUserId, senderUserId, messageId } = req.body || {};
   const hasExplicitSub = subscription !== undefined && subscription !== null;
-  if (hasExplicitSub && (typeof subscription !== "object" || !isSafePushEndpoint(subscription.endpoint))) {
-    return res.status(400).json({ error: "許可されていない、または不正なPushサブスクリプションエンドポイントです" });
+  if (hasExplicitSub) {
+    const p256dh = typeof subscription?.keys?.p256dh === "string" ? subscription.keys.p256dh.trim() : "";
+    const authKey = typeof subscription?.keys?.auth === "string" ? subscription.keys.auth.trim() : "";
+    if (
+      typeof subscription !== "object" ||
+      !isSafePushEndpoint(subscription.endpoint) ||
+      p256dh.length < 16 ||
+      p256dh.length > 512 ||
+      authKey.length < 8 ||
+      authKey.length > 256
+    ) {
+      return res.status(400).json({ error: "許可されていない、または不正なPushサブスクリプションエンドポイントです" });
+    }
   }
 
   const cleanTargetId = typeof targetUserId === "string" ? targetUserId.trim() : "";
@@ -739,15 +423,15 @@ app.post("/api/send-push", async (req: any, res: any) => {
 });
 
 const PASSKEY_HMAC_SECRET_RAW = process.env.PASSKEY_HMAC_SECRET;
-const PASSKEY_SECRET_CONFIGURED = Boolean(PASSKEY_HMAC_SECRET_RAW && PASSKEY_HMAC_SECRET_RAW.length >= 16);
-const PASSKEY_HMAC_SECRET = PASSKEY_SECRET_CONFIGURED ? (PASSKEY_HMAC_SECRET_RAW as string) : randomBase64Url(32);
+const PASSKEY_SECRET_CONFIGURED = isStrongHmacSecret(PASSKEY_HMAC_SECRET_RAW);
+const PASSKEY_HMAC_SECRET = PASSKEY_SECRET_CONFIGURED ? (PASSKEY_HMAC_SECRET_RAW as string).trim() : randomBase64Url(32);
 const PASSKEY_CHALLENGE_TTL_MS = 2 * 60 * 1000;
 const issuedChallengeNonces = new Map<string, number>();
 const passkeyUserFailures = new Map<string, { count: number; lockedUntil: number }>();
 
 app.use("/api/passkey", (req: any, res: any, next: any) => {
   if (!PASSKEY_SECRET_CONFIGURED && !String(req.path || "").endsWith("/health")) {
-    console.error("[PASSKEY] PASSKEY_HMAC_SECRET is missing or shorter than 16 characters; passkey endpoints are disabled");
+    console.error("[PASSKEY] PASSKEY_HMAC_SECRET is missing, weak, or shorter than 16 characters; passkey endpoints are disabled");
     return res.status(503).json({ error: "サーバー設定エラー: PASSKEY_HMAC_SECRET が未設定です" });
   }
   if (!checkApiRateLimit(req, "passkey", 30)) {
@@ -762,16 +446,79 @@ function pruneIssuedNonces(now: number) {
       if (now > exp) issuedChallengeNonces.delete(k);
     }
   }
+  if (issuedChallengeNonces.size >= 5000) {
+    const excess = issuedChallengeNonces.size - 4500;
+    let removed = 0;
+    for (const k of issuedChallengeNonces.keys()) {
+      issuedChallengeNonces.delete(k);
+      if (++removed >= excess) break;
+    }
+  }
 }
 
-async function proxyToCloudflarePasskey(endpointPath: string, method: string, body?: any, originHeader?: string) {
+function prunePasskeyUserFailures(now: number) {
+  if (passkeyUserFailures.size > 2000) {
+    for (const [k, v] of passkeyUserFailures.entries()) {
+      if (v.lockedUntil > 0 && now > v.lockedUntil) {
+        passkeyUserFailures.delete(k);
+      }
+    }
+  }
+  if (passkeyUserFailures.size >= 5000) {
+    const excess = passkeyUserFailures.size - 4500;
+    let removed = 0;
+    for (const k of passkeyUserFailures.keys()) {
+      passkeyUserFailures.delete(k);
+      if (++removed >= excess) break;
+    }
+  }
+}
+
+function isAllowedPasskeyProxyUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol === "http:") {
+      return host === "localhost" || host === "127.0.0.1";
+    }
+    if (parsed.protocol !== "https:") return false;
+    if (
+      host === "localhost" ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal") ||
+      host === "metadata.google.internal" ||
+      /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ||
+      host.includes(":")
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function proxyToCloudflarePasskey(
+  endpointPath: string,
+  method: string,
+  body?: any,
+  originHeader?: string,
+  authHeader?: string
+) {
   const cfUrl = (process.env.CLOUDFLARE_PASSKEY_URL || "").trim().replace(/\/+$/, "");
   if (!cfUrl) return null;
+  if (!isAllowedPasskeyProxyUrl(cfUrl)) {
+    console.warn("[PASSKEY] Ignoring invalid CLOUDFLARE_PASSKEY_URL scheme/format");
+    return null;
+  }
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (originHeader) headers["Origin"] = originHeader;
+  if (authHeader) headers["Authorization"] = authHeader;
   const resp = await fetch(`${cfUrl}${endpointPath}`, {
     method,
     headers,
+    redirect: "error",
     body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(8000)
   });
@@ -797,9 +544,28 @@ app.get("/api/passkey/health", async (_req, res) => {
 app.post("/api/passkey/register/options", async (req: any, res: any) => {
   res.set("Cache-Control", "no-store");
   try {
-    const reqOrigin = String(req.headers.origin || req.body?.origin || "").trim();
-    const proxied = await proxyToCloudflarePasskey("/register/options", "POST", req.body, reqOrigin);
+    const headerOrigin = String(req.headers.origin || "").trim();
+    const reqOrigin = headerOrigin || String(req.body?.origin || "").trim();
+    if (headerOrigin && !isTrustedServerOrigin(headerOrigin)) {
+      return res.status(403).json({ error: "許可されていないオリジンです" });
+    }
+    const authHeader = String(req.headers.authorization || "").trim();
+    const proxied = await proxyToCloudflarePasskey("/register/options", "POST", req.body, reqOrigin, authHeader);
     if (proxied) return res.status(proxied.status).json(proxied.data);
+
+    if (!authHeader.toLowerCase().startsWith("bearer ")) {
+      return res.status(401).json({ error: "パスキーの登録にはFirebase認証トークンが必要です" });
+    }
+    const idToken = authHeader.slice(7).trim();
+    let decodedToken: { uid: string; signInProvider?: string };
+    try {
+      decodedToken = await verifyFirebaseIdToken(idToken, "wasechat-c6d1f");
+    } catch {
+      return res.status(401).json({ error: "認証トークンが無効です" });
+    }
+    if (!decodedToken.uid || decodedToken.signInProvider === "anonymous") {
+      return res.status(403).json({ error: "匿名セッションからはパスキーを登録できません。ログイン後にお試しください。" });
+    }
 
     const userId = String(req.body?.userId || "").trim();
     const userName = String(req.body?.userName || userId).trim().slice(0, 64);
@@ -813,6 +579,21 @@ app.post("/api/passkey/register/options", async (req: any, res: any) => {
     if (req.body?.rpId && String(req.body.rpId) !== rpId) {
       return res.status(400).json({ error: "RP ID がオリジンと一致しません" });
     }
+
+    const sa = parseFirebaseServiceAccount(process.env as any);
+    const appCheckHeader = typeof req.headers["x-firebase-appcheck"] === "string"
+      ? req.headers["x-firebase-appcheck"].trim()
+      : "";
+    const targetUserDoc = sa
+      ? await fetchFirestorePublicDoc(sa, "users", userId).catch(() => null)
+      : await fetchFirestorePublicDocWithToken("wasechat-c6d1f", idToken, "users", userId, appCheckHeader).catch(() => null);
+    if (!targetUserDoc) {
+      return res.status(404).json({ error: "対象ユーザーが見つかりません" });
+    }
+    if (!userDocMatchesUid(targetUserDoc, decodedToken.uid)) {
+      return res.status(403).json({ error: "対象アカウントの所有権を確認できませんでした" });
+    }
+
     const rawAttachment = req.body?.authenticatorAttachment;
     const authenticatorAttachment =
       rawAttachment === "platform" || rawAttachment === "cross-platform"
@@ -826,7 +607,7 @@ app.post("/api/passkey/register/options", async (req: any, res: any) => {
     const exp = now + PASSKEY_CHALLENGE_TTL_MS;
     issuedChallengeNonces.set(nonce, exp);
     const challengeToken = await signChallengeToken(
-      { challenge, userId, rpId, origin: reqOrigin, type: "register", exp, nonce },
+      { challenge, userId, callerUid: decodedToken.uid, rpId, origin: reqOrigin, type: "register", exp, nonce },
       PASSKEY_HMAC_SECRET
     );
 
@@ -863,18 +644,37 @@ app.post("/api/passkey/register/verify", async (req: any, res: any) => {
   res.set("Cache-Control", "no-store");
   try {
     const reqOrigin = String(req.headers.origin || "").trim();
-    const proxied = await proxyToCloudflarePasskey("/register/verify", "POST", req.body, reqOrigin);
+    const authHeader = String(req.headers.authorization || "").trim();
+    const proxied = await proxyToCloudflarePasskey("/register/verify", "POST", req.body, reqOrigin, authHeader);
     if (proxied) return res.status(proxied.status).json(proxied.data);
+
+    if (!authHeader.toLowerCase().startsWith("bearer ")) {
+      return res.status(401).json({ error: "パスキーの登録検証にはFirebase認証トークンが必要です" });
+    }
+    let decodedToken: { uid: string; signInProvider?: string };
+    try {
+      decodedToken = await verifyFirebaseIdToken(authHeader.slice(7).trim(), "wasechat-c6d1f");
+    } catch {
+      return res.status(401).json({ error: "認証トークンが無効です" });
+    }
+    if (!decodedToken.uid || decodedToken.signInProvider === "anonymous") {
+      return res.status(403).json({ error: "匿名セッションからはパスキーを登録できません" });
+    }
 
     const { challengeToken, credential, label, pqPublicKey, pqAlgorithm } = req.body || {};
     const payload = await verifyChallengeToken(challengeToken, PASSKEY_HMAC_SECRET);
     if (payload.type !== "register") {
       return res.status(400).json({ error: "Invalid challenge type" });
     }
+    if (!payload.callerUid || payload.callerUid !== decodedToken.uid) {
+      return res.status(403).json({ error: "チャレンジトークンの認証アカウントが一致しません" });
+    }
     if (!payload.origin || !isTrustedServerOrigin(payload.origin)) {
       return res.status(403).json({ error: "許可されていないオリジンです" });
     }
-    if (reqOrigin && reqOrigin !== payload.origin) {
+    const bodyOrigin = String(req.body?.origin || "").trim();
+    const effectiveOrigin = reqOrigin || bodyOrigin;
+    if (!effectiveOrigin || (reqOrigin && reqOrigin !== payload.origin) || (bodyOrigin && bodyOrigin !== payload.origin)) {
       return res.status(403).json({ error: "オリジン不一致のため拒否されました" });
     }
     if (!issuedChallengeNonces.has(payload.nonce)) {
@@ -952,7 +752,11 @@ app.post("/api/passkey/register/verify", async (req: any, res: any) => {
 app.post("/api/passkey/login/options", async (req: any, res: any) => {
   res.set("Cache-Control", "no-store");
   try {
-    const reqOrigin = String(req.headers.origin || req.body?.origin || "").trim();
+    const headerOrigin = String(req.headers.origin || "").trim();
+    const reqOrigin = headerOrigin || String(req.body?.origin || "").trim();
+    if (headerOrigin && !isTrustedServerOrigin(headerOrigin)) {
+      return res.status(403).json({ error: "許可されていないオリジンです" });
+    }
     const proxied = await proxyToCloudflarePasskey("/login/options", "POST", req.body, reqOrigin);
     if (proxied) return res.status(proxied.status).json(proxied.data);
 
@@ -1013,11 +817,13 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
     }
     const recordFailure = () => {
       if (!trimmedUserId) return;
+      const failNow = Date.now();
+      prunePasskeyUserFailures(failNow);
       const cur = passkeyUserFailures.get(trimmedUserId) || { count: 0, lockedUntil: 0 };
       const nextCount = cur.count + 1;
       passkeyUserFailures.set(trimmedUserId, {
         count: nextCount,
-        lockedUntil: nextCount >= 5 ? Date.now() + 60_000 : 0
+        lockedUntil: nextCount >= 5 ? failNow + 60_000 : 0
       });
     };
 
@@ -1028,7 +834,9 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
     if (!payload.origin || !isTrustedServerOrigin(payload.origin)) {
       return res.status(403).json({ error: "許可されていないオリジンです" });
     }
-    if (reqOrigin && reqOrigin !== payload.origin) {
+    const bodyOrigin = String(req.body?.origin || "").trim();
+    const effectiveOrigin = reqOrigin || bodyOrigin;
+    if (!effectiveOrigin || (reqOrigin && reqOrigin !== payload.origin) || (bodyOrigin && bodyOrigin !== payload.origin)) {
       return res.status(403).json({ error: "オリジン不一致のため拒否されました" });
     }
     if (!issuedChallengeNonces.has(payload.nonce)) {
@@ -1126,6 +934,10 @@ app.post("/api/passkey/login/verify", async (req: any, res: any) => {
 });
 
 app.post("/api/economy/*", express.json({ limit: "32kb" }), async (req: any, res: any) => {
+  res.set("Cache-Control", "private, max-age=0, s-maxage=0, no-cache, no-store");
+  if (!checkApiRateLimit(req, "economy", 60)) {
+    return res.status(429).json({ error: "リクエスト回数が上限に達しました。1分後に再試行してください。" });
+  }
   try {
     const sa = parseFirebaseServiceAccount(process.env as any);
     if (!sa) {
@@ -1150,6 +962,10 @@ app.post("/api/economy/*", express.json({ limit: "32kb" }), async (req: any, res
 });
 
 app.post("/api/sealed/send", express.json({ limit: "180kb" }), async (req: any, res: any) => {
+  res.set("Cache-Control", "private, max-age=0, s-maxage=0, no-cache, no-store");
+  if (!checkApiRateLimit(req, "sealed-send", 30)) {
+    return res.status(429).json({ error: "送信回数が上限に達しました。1分後に再試行してください。" });
+  }
   try {
     const sa = parseFirebaseServiceAccount(process.env as any);
     if (!sa) {
@@ -1171,25 +987,65 @@ app.post("/api/sealed/send", express.json({ limit: "180kb" }), async (req: any, 
   }
 });
 
-const botTranslateUidLimits = new Map<string, { count: number; resetAt: number }>();
-const ALLOWED_BOT_TRANSLATE_LANGS = new Set(["ja", "en", "fr", "zh", "zh-CN", "zh-TW", "ko", "es"]);
+app.all(["/api/mcp", "/api/mcp/*"], async (req: any, res: any) => {
+  res.set("Cache-Control", "private, max-age=0, s-maxage=0, no-cache, no-store");
+  if (!checkApiRateLimit(req, "mcp", 60)) {
+    return res.status(429).json({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32000, message: "リクエスト回数が上限に達しました。1分後に再試行してください。" },
+    });
+  }
+  try {
+    const sa = parseFirebaseServiceAccount(process.env as any);
+    const subPath = req.path === "/api/mcp/health" ? "/health" : "/mcp";
+    const rawBody =
+      req.method === "POST"
+        ? req.body !== undefined && req.body !== null && typeof req.body === "object"
+          ? JSON.stringify(req.body)
+          : typeof req.body === "string"
+            ? req.body
+            : ""
+        : "";
 
-function checkBotTranslateUidLimit(uid: string, maxReq = 20): boolean {
-  const now = Date.now();
-  if (botTranslateUidLimits.size > 2000) {
-    for (const [k, v] of botTranslateUidLimits.entries()) {
-      if (now > v.resetAt) botTranslateUidLimits.delete(k);
+    const result = await handleMcpHttpRequest({
+      method: req.method,
+      path: subPath,
+      headers: {
+        authorization: typeof req.headers.authorization === "string" ? req.headers.authorization : null,
+        appCheck: typeof req.headers["x-firebase-appcheck"] === "string" ? req.headers["x-firebase-appcheck"] : null,
+        sessionId: typeof req.headers["mcp-session-id"] === "string" ? req.headers["mcp-session-id"] : null,
+      },
+      rawBody,
+      config: {
+        appId: "c_68da442d1d346823_migration_html-842",
+        projectId: sa?.projectId || "wasechat-c6d1f",
+        sa,
+        getAccessToken: (s) => getGoogleDatastoreAccessToken(s),
+        mcpAccessToken: process.env.MCP_ACCESS_TOKEN,
+        mcpServiceUserId: process.env.MCP_SERVICE_USER_ID,
+        requireAuthForAll: String(process.env.MCP_REQUIRE_AUTH || "").toLowerCase() === "true",
+      },
+    });
+    for (const [k, v] of Object.entries(result.headers)) {
+      res.setHeader(k, v);
     }
+    if (result.body === null) {
+      return res.status(result.status).end();
+    }
+    return res.status(result.status).json(result.body);
+  } catch (err: any) {
+    console.warn("[MCP] Request failed:", err?.message);
+    return res.status(500).json({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32603, message: "MCP サーバー処理中にエラーが発生しました" },
+    });
   }
-  const cur = botTranslateUidLimits.get(uid);
-  if (!cur || now > cur.resetAt) {
-    botTranslateUidLimits.set(uid, { count: 1, resetAt: now + 60_000 });
-    return true;
-  }
-  if (cur.count >= maxReq) return false;
-  cur.count += 1;
-  return true;
-}
+});
+
+const ALLOWED_BOT_TRANSLATE_LANGS = new Set(["ja", "en", "fr", "zh", "zh-CN", "zh-TW", "ko", "es"]);
+const checkBotTranslateUidLimit = createUidRateLimiter(60_000);
 
 app.post("/api/bot/translate", async (req: any, res: any) => {
   res.set("Cache-Control", "private, max-age=0, s-maxage=0, no-cache, no-store");
@@ -1263,23 +1119,7 @@ app.post("/api/bot/translate", async (req: any, res: any) => {
   }
 });
 
-const githubIssueUidLimits = new Map<string, { count: number; resetAt: number }>();
-function checkGithubIssueUidLimit(uid: string, maxReq = 10): boolean {
-  const now = Date.now();
-  if (githubIssueUidLimits.size > 2000) {
-    for (const [k, v] of githubIssueUidLimits.entries()) {
-      if (now > v.resetAt) githubIssueUidLimits.delete(k);
-    }
-  }
-  const cur = githubIssueUidLimits.get(uid);
-  if (!cur || now > cur.resetAt) {
-    githubIssueUidLimits.set(uid, { count: 1, resetAt: now + 5 * 60_000 });
-    return true;
-  }
-  if (cur.count >= maxReq) return false;
-  cur.count += 1;
-  return true;
-}
+const checkGithubIssueUidLimit = createUidRateLimiter(5 * 60_000);
 
 app.post("/api/github-bug-issue", async (req: any, res: any) => {
   res.set("Cache-Control", "private, max-age=0, s-maxage=0, no-cache, no-store");
@@ -1296,7 +1136,8 @@ app.post("/api/github-bug-issue", async (req: any, res: any) => {
   try {
     decodedToken = await verifyFirebaseIdToken(idToken, "wasechat-c6d1f");
   } catch (authErr: any) {
-    return res.status(401).json({ error: authErr?.message || "認証トークンが無効です" });
+    console.warn("[GITHUB ISSUE] Auth failed:", authErr?.message);
+    return res.status(401).json({ error: "認証トークンが無効です" });
   }
 
   if (decodedToken.signInProvider === "anonymous") {
@@ -1454,7 +1295,8 @@ app.post("/api/admin/sync-uid", async (req: any, res: any) => {
   try {
     decodedToken = await verifyFirebaseIdToken(authHeader.slice(7).trim(), "wasechat-c6d1f");
   } catch (authErr: any) {
-    return res.status(401).json({ error: authErr?.message || "認証トークンが無効です" });
+    console.warn("[ADMIN SYNC] Auth failed:", authErr?.message);
+    return res.status(401).json({ error: "認証トークンが無効です" });
   }
   if (!decodedToken.uid || decodedToken.signInProvider === "anonymous") {
     return res.json({ synced: false, isAdmin: false });
@@ -1527,7 +1369,8 @@ app.post("/api/account/link-sync", async (req: any, res: any) => {
   try {
     decodedToken = await verifyFirebaseIdToken(authHeader.slice(7).trim(), "wasechat-c6d1f");
   } catch (authErr: any) {
-    return res.status(401).json({ error: authErr?.message || "認証トークンが無効です" });
+    console.warn("[ACCOUNT LINK] Auth failed:", authErr?.message);
+    return res.status(401).json({ error: "認証トークンが無効です" });
   }
   if (!decodedToken.uid || decodedToken.signInProvider === "anonymous") {
     return res.status(403).json({ error: "匿名セッションからのアカウント連携はできません。Googleまたはメールで認証してください。" });
@@ -1777,7 +1620,8 @@ app.post("/api/account/migrate-private", async (req: any, res: any) => {
   try {
     decodedToken = await verifyFirebaseIdToken(authHeader.slice(7).trim(), "wasechat-c6d1f");
   } catch (authErr: any) {
-    return res.status(401).json({ error: authErr?.message || "認証トークンが無効です" });
+    console.warn("[MIGRATE PRIVATE] Auth failed:", authErr?.message);
+    return res.status(401).json({ error: "認証トークンが無効です" });
   }
   if (!decodedToken.uid || decodedToken.signInProvider === "anonymous") {
     return res.status(403).json({ error: "匿名セッションからはデータ移行を実行できません" });
@@ -1962,7 +1806,8 @@ app.post("/api/admin/migrate-legacy-secrets", async (req: any, res: any) => {
   try {
     decodedToken = await verifyFirebaseIdToken(authHeader.slice(7).trim(), "wasechat-c6d1f");
   } catch (authErr: any) {
-    return res.status(401).json({ error: authErr?.message || "認証トークンが無効です" });
+    console.warn("[ADMIN MIGRATE SECRETS] Auth failed:", authErr?.message);
+    return res.status(401).json({ error: "認証トークンが無効です" });
   }
   if (!decodedToken.uid || decodedToken.signInProvider === "anonymous") {
     return res.status(403).json({ error: "管理者権限が必要です" });
@@ -2177,6 +2022,12 @@ if (!isFirebaseFunction) {
       });
     } else {
       const distPath = path.join(process.cwd(), "dist");
+      const setHtmlCsp = (res: any) => {
+        res.setHeader(
+          "Content-Security-Policy",
+          "default-src 'self'; script-src 'self' https://apis.google.com https://www.gstatic.com https://www.google.com https://www.recaptcha.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; font-src 'self' data:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebasedatabase.app https://*.firebaseapp.com https://*.web.app https://*.workers.dev https://script.google.com https://script.googleusercontent.com https://www.google.com https://www.gstatic.com https://www.recaptcha.net wss://*.firebaseio.com wss://*.firebasedatabase.app; frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://www.google.com https://www.recaptcha.net; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests;"
+        );
+      };
       app.use(
         express.static(distPath, {
           maxAge: "1y",
@@ -2184,6 +2035,7 @@ if (!isFirebaseFunction) {
           setHeaders(res, filePath) {
             if (filePath.endsWith(".html") || filePath.endsWith("sw.js") || filePath.endsWith("manifest.json")) {
               res.setHeader("Cache-Control", "no-cache");
+              if (filePath.endsWith(".html")) setHtmlCsp(res);
             } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
               res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
             }
@@ -2192,14 +2044,17 @@ if (!isFirebaseFunction) {
       );
       app.get(["/terms", "/terms.html"], (req, res) => {
         res.setHeader("Cache-Control", "no-cache");
+        setHtmlCsp(res);
         res.sendFile(path.join(distPath, "terms.html"));
       });
       app.get(["/privacy", "/privacy.html"], (req, res) => {
         res.setHeader("Cache-Control", "no-cache");
+        setHtmlCsp(res);
         res.sendFile(path.join(distPath, "privacy.html"));
       });
       app.get(["/beta", "/beta.html"], (req, res) => {
         res.setHeader("Cache-Control", "no-cache");
+        setHtmlCsp(res);
         res.sendFile(path.join(distPath, "beta.html"));
       });
       app.use((req, res, next) => {
@@ -2215,6 +2070,7 @@ if (!isFirebaseFunction) {
       });
       app.get("*", (req, res) => {
         res.setHeader("Cache-Control", "no-cache");
+        setHtmlCsp(res);
         res.sendFile(path.join(distPath, "index.html"));
       });
     }

@@ -15,6 +15,8 @@ import type { BookmarkItem, BookmarkListItem } from '../../lib/social/bookmarkHe
 import { isUserBlocked, type BlockedUsersMap } from '../../lib/social/blockHelpers';
 import { lazyWithRetry } from '../../lib/network/lazyWithRetry';
 import { useI18n } from '../../lib/i18n/useI18n';
+import { SpoilerImage } from '../common/SpoilerContent';
+import { parseSpoilerImageText } from '../../lib/chat/spoiler';
 
 const ReelsView = lazyWithRetry(() => import('./ReelsView'));
 
@@ -504,26 +506,29 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                                 </button>
                               </div>
 
-                              {bm.previewText && (
-                                <p className="text-[13px] md:text-sm whitespace-pre-wrap leading-relaxed break-all tracking-wide text-slate-800 dark:text-slate-200">
-                                  {renderTextWithLinksAndTags(liveTweet?.t || bm.previewText)}
-                                </p>
-                              )}
-
-                              {sanitizeImageSrc(liveTweet?.img || bm.previewImg) && (
-                                <div
-                                  onClick={() => setZoomedImage(sanitizeImageSrc(liveTweet?.img || bm.previewImg))}
-                                  className={`w-full overflow-hidden rounded-xl border ${styles.borderMain} bg-black/5 max-h-[320px] flex items-center justify-center cursor-zoom-in`}
-                                >
-                                  <img
-                                    src={sanitizeImageSrc(liveTweet?.img || bm.previewImg)!}
-                                    loading="lazy"
-                                    decoding="async"
-                                    className="w-full h-auto max-h-[320px] object-contain"
-                                    referrerPolicy="no-referrer"
-                                  />
-                                </div>
-                              )}
+                              {(() => {
+                                const rawBmText = liveTweet?.t || bm.previewText || '';
+                                const parsedBm = parseSpoilerImageText(rawBmText);
+                                const safeBmImg = sanitizeImageSrc(liveTweet?.img || bm.previewImg);
+                                return (
+                                  <>
+                                    {parsedBm.bodyText && (
+                                      <p className="text-[13px] md:text-sm whitespace-pre-wrap leading-relaxed break-all tracking-wide text-slate-800 dark:text-slate-200">
+                                        {renderTextWithLinksAndTags(parsedBm.bodyText)}
+                                      </p>
+                                    )}
+                                    {safeBmImg && (
+                                      <SpoilerImage
+                                        src={safeBmImg}
+                                        isSpoiler={parsedBm.isSpoilerImage}
+                                        imgClassName="w-full h-auto max-h-[320px] object-contain"
+                                        containerClassName={`w-full overflow-hidden rounded-xl border ${styles.borderMain} bg-black/5 max-h-[320px] flex items-center justify-center relative`}
+                                        onZoomImage={(src) => setZoomedImage(src)}
+                                      />
+                                    )}
+                                  </>
+                                );
+                              })()}
 
                               {bm.note && (
                                 <div className={`text-xs ${styles.textMuted} pl-3 border-l-2 border-purple-500/60 leading-relaxed`}>

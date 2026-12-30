@@ -8,6 +8,7 @@ import { hashNewInput } from '../../lib/security/passwordHash';
 import { generateSecureId, sanitizeImageSrc, sanitizeMessageText } from '../../lib/security/quantumCrypto';
 import { generateRecoveryPassphrase } from '../../lib/security/e2ee';
 import { extractSingleReactionEmoji, parseQuotedReplyMessage } from '../../lib/chat/roomHelpers';
+import { formatSpoilerPreview } from '../../lib/chat/spoiler';
 import { getMessageReadEntries } from '../../lib/chat/readReceiptHelpers';
 import {
   canViewTweet,
@@ -196,6 +197,8 @@ export const AppModals: React.FC<any> = (p) => {
     mediaUploadStatus,
     selectedImage,
     setSelectedImage,
+    tweetImageSpoiler,
+    setTweetImageSpoiler,
     handleMediaFileSelect,
     isAnonymousPost,
     setIsAnonymousPost,
@@ -538,6 +541,8 @@ export const AppModals: React.FC<any> = (p) => {
             mediaUploadStatus={mediaUploadStatus}
             selectedImage={selectedImage}
             setSelectedImage={setSelectedImage}
+            tweetImageSpoiler={tweetImageSpoiler}
+            setTweetImageSpoiler={setTweetImageSpoiler}
             handleMediaFileSelect={handleMediaFileSelect}
             isAnonymousPost={isAnonymousPost}
             setIsAnonymousPost={setIsAnonymousPost}
@@ -1411,7 +1416,7 @@ export const AppModals: React.FC<any> = (p) => {
         const liveMsg = (allMessages || []).find((item: any) => item?.id === readReceiptModalMsg.id) || readReceiptModalMsg;
         const preview = liveMsg.isSticker
           ? '[スタンプ]'
-          : getDisplayMessageText(liveMsg) ||
+          : formatSpoilerPreview(getDisplayMessageText(liveMsg), '[ネタバレ]') ||
             (getDisplayMessageImage(liveMsg) ? '[画像・メディア]' : '');
         return (
           <Suspense fallback={null}>

@@ -403,11 +403,15 @@ export function renderBotTemplate(
     .slice(0, MAX_BOT_REPLY_LENGTH);
 }
 
-function isSafeRegexPattern(pattern: string): boolean {
+export function isSafeRegexPattern(pattern: string): boolean {
   if (!pattern || pattern.length > 80) return false;
-  // Reject nested quantifiers to guard against catastrophic backtracking (ReDoS).
+  // Reject nested quantifiers, quantified alternations, and backreferences to guard against ReDoS.
   if (/(\+|\*|\{[0-9,]+\})\s*\)(\+|\*|\{[0-9,]+\})/.test(pattern)) return false;
   if (/\([^)]*(\+|\*|\{[0-9,]+\})[^)]*\)\s*(\+|\*|\?|\{[0-9,]+\})/.test(pattern)) return false;
+  if (/\([^)]*\|[^)]*\)\s*(\+|\*|\?|\{[0-9,]+\})/.test(pattern)) return false;
+  if (/\\[1-9]/.test(pattern)) return false;
+  const quantifierMatches = pattern.match(/(?<!\\)(\+|\*|\{[0-9,]+\})/g);
+  if (quantifierMatches && quantifierMatches.length > 6) return false;
   return true;
 }
 

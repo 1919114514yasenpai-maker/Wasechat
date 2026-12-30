@@ -5,6 +5,7 @@ import { safeStorage } from '../lib/storage/storage';
 import { isRoomMutedForUser } from '../lib/chat/roomHelpers';
 import { extractMentionUserIds } from '../lib/chat/mentionHelpers';
 import { isE2eeText, isE2eeImage } from '../lib/security/e2ee';
+import { formatSpoilerPreview } from '../lib/chat/spoiler';
 import {
   VAPID_PUBLIC_KEY,
   urlBase64ToUint8Array,
@@ -518,10 +519,11 @@ export function usePushNotifications({
         displayText = '🔒 プライベートルームに新着メッセージが届きました';
       }
     } else {
-      const resolvedBody = typeof plainTextOverride === 'string' ? plainTextOverride : String(msgDoc.t || '');
+      const rawResolved = typeof plainTextOverride === 'string' ? plainTextOverride : String(msgDoc.t || '');
+      const resolvedBody = isE2eeText(rawResolved) ? '' : formatSpoilerPreview(rawResolved, '[ネタバレ]');
       displayText = msgDoc.isSticker
         ? 'スタンプを送信しました 🎨'
-        : resolvedBody && !isE2eeText(resolvedBody)
+        : resolvedBody
         ? resolvedBody
         : '画像を送信しました 📷';
     }

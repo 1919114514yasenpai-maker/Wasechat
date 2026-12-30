@@ -714,14 +714,16 @@ service cloud.firestore {
                          ownsCustomId(appId, incoming().u) &&
                          !isBannedUser(appId, incoming().u);
         allow update: if isSignedIn() && !isBannedUid(appId, request.auth.uid) && isValidId(tweetId) && isValidTweet(incoming()) && (
-          (incoming().diff(existing()).affectedKeys().hasOnly(['likes']) &&
+          (isReadableTweet(appId, existing()) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['likes']) &&
            incoming().id == existing().id &&
            incoming().u == existing().u &&
            incoming().time == existing().time &&
            (!('likes' in existing()) || existing().likes == null
              ? incoming().likes.size() <= 1
              : incoming().likes.diff(existing().likes).affectedKeys().size() <= 1)) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['stickerReactions']) &&
+          (isReadableTweet(appId, existing()) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['stickerReactions']) &&
            incoming().id == existing().id &&
            incoming().u == existing().u &&
            incoming().time == existing().time &&
@@ -1025,6 +1027,7 @@ service cloud.firestore {
            incoming().status == 'revoked' &&
            incoming().diff(existing()).affectedKeys().hasOnly(['status'])) ||
           (existing().status == 'active' &&
+           request.time.toMillis() <= existing().expiresAt &&
            existing().ownerUid != request.auth.uid &&
            incoming().status == 'used' &&
            'usedBy' in incoming() &&

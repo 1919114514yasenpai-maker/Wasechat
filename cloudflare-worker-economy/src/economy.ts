@@ -590,7 +590,8 @@ export async function handleEconomyAction(
   try {
     verified = await verifyIdTokenForEconomy(authHeader.slice(7).trim(), deps.sa.projectId);
   } catch (err: any) {
-    return { status: 401, body: { error: err?.message || '認証トークン検証に失敗しました。' } };
+    console.warn('[ECONOMY] Auth failed:', err?.message);
+    return { status: 401, body: { error: '認証トークンが無効です。' } };
   }
   if (verified.signInProvider === 'anonymous') {
     return { status: 403, body: { error: '匿名セッションではこの操作を実行できません。' } };

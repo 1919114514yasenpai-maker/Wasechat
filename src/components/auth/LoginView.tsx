@@ -34,6 +34,7 @@ export interface LoginViewProps {
   getLocalPasskeys: () => PasskeyInfo[];
   showToast: (msg: string) => void;
   setActivePolicyDoc: (doc: 'terms' | 'privacy') => void;
+  onOpenNetworkTest?: () => void;
   modals: React.ReactNode;
 }
 
@@ -63,6 +64,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   getLocalPasskeys,
   showToast,
   setActivePolicyDoc,
+  onOpenNetworkTest,
   modals,
 }) => {
   const { t, locale } = useI18n();
@@ -337,6 +339,23 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </a>
           {t('login.termsSuffix')}
         </div>
+
+        {onOpenNetworkTest && (
+          <div className="mt-3 pt-3 border-t border-slate-200/80 dark:border-slate-700/60 flex justify-center">
+            <button
+              type="button"
+              onClick={onOpenNetworkTest}
+              className={`px-3.5 py-1.5 rounded-xl border text-[11px] font-black cursor-pointer flex items-center gap-1.5 transition ${
+                theme === 'dark'
+                  ? 'bg-slate-800/80 hover:bg-slate-700/90 border-slate-700 text-sky-400'
+                  : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-sky-700'
+              }`}
+            >
+              <Icon name="Wifi" size={13} />
+              <span>{t('netTest.launcherTitle')}</span>
+            </button>
+          </div>
+        )}
       </div>
 
       <section

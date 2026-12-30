@@ -1233,7 +1233,7 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <span className="flex items-center gap-2 text-xs font-black text-sky-600 dark:text-sky-400">
                   <Icon name="Timer" size={15} />
-                  <span>消滅メッセージ（Signal方式）</span>
+                  <span>消滅メッセージ</span>
                 </span>
                 <span
                   className={`text-[10px] font-black px-2 py-0.5 rounded-full ${

@@ -4,6 +4,7 @@ import OfficialBadge, { isOfficialUserVerified } from '../common/OfficialBadge';
 import { isUserBlocked, type BlockedUsersMap } from '../../lib/social/blockHelpers';
 import { isViewOnceMessage } from '../../lib/chat/viewOnceMessage';
 import { useI18n } from '../../lib/i18n/useI18n';
+import { formatSpoilerPreview } from '../../lib/chat/spoiler';
 
 export interface TalksHubViewProps {
   room: string;
@@ -433,7 +434,7 @@ const TalksHubView: React.FC<TalksHubViewProps> = ({
                       : latestMsg
                       ? (() => {
                           if (isViewOnceMessage(latestMsg)) return t('talks.viewOncePreview');
-                          const dt = getDisplayMessageText(latestMsg);
+                          const dt = formatSpoilerPreview(getDisplayMessageText(latestMsg), t('spoiler.previewLabel'));
                           if (dt && dt.startsWith('__custom_emoji__')) return t('talks.customEmoji');
                           if (dt === '__custom_sticker__' || latestMsg.isSticker) return t('talks.sticker');
                           if (dt) return dt;

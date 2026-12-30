@@ -295,6 +295,15 @@ async function tryDecryptPushCipher(data, roomId) {
   return null;
 }
 
+function sanitizeNotificationText(raw, maxLen, fallback) {
+  const cleaned = String(raw || '')
+    .replace(/[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return fallback;
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+}
+
 self.addEventListener('push', (event) => {
   let data = { title: 'Wasechat', body: '新着通知があります！', url: '/' };
   if (event.data) {
@@ -306,11 +315,12 @@ self.addEventListener('push', (event) => {
   }
 
   const iconUrl = self.location.origin + '/pwa_icon_512.jpg';
+  const safeTitle = sanitizeNotificationText(data.title, 120, 'Wasechat');
   const timeBucket = Math.floor(Date.now() / 20000);
   const stableTag =
     (typeof data.tag === 'string' && data.tag.trim())
-      ? data.tag.trim()
-      : 'wasechat-' + hashPushKey(String(data.title || '') + '|' + String(data.body || '')) + '-' + timeBucket;
+      ? data.tag.trim().slice(0, 128)
+      : 'wasechat-' + hashPushKey(safeTitle + '|' + String(data.body || '')) + '-' + timeBucket;
 
   const rawRoomId = sanitizeRoomId(data.roomId);
   const targetUrl = sanitizeNotificationUrl(data.url, rawRoomId);
@@ -322,9 +332,10 @@ self.addEventListener('push', (event) => {
         const decryptedBody = await tryDecryptPushCipher(data, rawRoomId);
         if (decryptedBody) resolvedBody = decryptedBody;
       } catch {}
+      const safeBody = sanitizeNotificationText(resolvedBody, 280, '新着通知があります！');
 
       const options = {
-        body: resolvedBody,
+        body: safeBody,
         icon: iconUrl,
         badge: iconUrl,
         tag: stableTag,
@@ -337,11 +348,11 @@ self.addEventListener('push', (event) => {
       };
 
       try {
-        await self.registration.showNotification(data.title, options);
+        await self.registration.showNotification(safeTitle, options);
       } catch (err) {
         console.error("Safely caught showNotification error, retrying with minimalist configuration:", err);
-        await self.registration.showNotification(data.title, {
-          body: resolvedBody,
+        await self.registration.showNotification(safeTitle, {
+          body: safeBody,
           icon: iconUrl,
           tag: stableTag,
           data: {

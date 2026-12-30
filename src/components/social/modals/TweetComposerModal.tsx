@@ -23,6 +23,8 @@ import {
   type MentionCandidate,
 } from '../../../lib/chat/mentionHelpers';
 import { lazyWithRetry } from '../../../lib/network/lazyWithRetry';
+import { useI18n } from '../../../lib/i18n/useI18n';
+import { wrapSelectionWithSpoiler } from '../../../lib/chat/spoiler';
 
 const MentionSuggestOverlay = lazyWithRetry(() =>
   import('../../chat/modals/MentionsInboxModals').then((m) => ({ default: m.MentionSuggestOverlay }))
@@ -52,6 +54,8 @@ export interface TweetComposerModalProps {
   mediaUploadStatus: string;
   selectedImage: string | null;
   setSelectedImage: (v: string | null) => void;
+  tweetImageSpoiler?: boolean;
+  setTweetImageSpoiler?: (v: boolean) => void;
   handleMediaFileSelect: (file: File | undefined | null, target: 'chat' | 'timeline') => void;
   isAnonymousPost: boolean;
   setIsAnonymousPost: (v: boolean) => void;
@@ -102,6 +106,8 @@ export const TweetComposerModal: React.FC<TweetComposerModalProps> = ({
   mediaUploadStatus,
   selectedImage,
   setSelectedImage,
+  tweetImageSpoiler = false,
+  setTweetImageSpoiler,
   handleMediaFileSelect,
   isAnonymousPost,
   setIsAnonymousPost,
@@ -127,6 +133,7 @@ export const TweetComposerModal: React.FC<TweetComposerModalProps> = ({
   setActiveStickerTab,
   handlePostTweetSticker,
 }) => {
+  const { t } = useI18n();
   const weeklyChallenge = getCurrentWeeklyChallenge();
   const unlockedFramesMap = new Map<string, ShopFrameItem>();
   [...DEFAULT_CARD_FRAMES, ...shopFrames].forEach((f) => {
@@ -237,9 +244,43 @@ export const TweetComposerModal: React.FC<TweetComposerModalProps> = ({
           </div>
         )}
         {selectedImage && !mediaUploadStatus && (
-          <div className="relative inline-block ml-16 mb-4 mt-2">
-            <img src={selectedImage} className="max-h-28 rounded-xl" />
-            <button onClick={() => setSelectedImage(null)} className="absolute -top-2 -right-2 bg-red-500 text-white p-1 rounded-full"><Icon name="X" size={10} /></button>
+          <div className="ml-16 mb-4 mt-2 inline-flex items-center gap-2.5 p-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-black/5 dark:bg-white/5">
+            <div className="relative overflow-hidden rounded-xl">
+              <img
+                src={selectedImage}
+                className={`max-h-28 rounded-xl transition duration-200 ${
+                  tweetImageSpoiler ? 'blur-md brightness-75 scale-105' : ''
+                }`}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5 pr-1">
+              {setTweetImageSpoiler && (
+                <button
+                  type="button"
+                  onClick={() => setTweetImageSpoiler(!tweetImageSpoiler)}
+                  aria-pressed={tweetImageSpoiler}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black border cursor-pointer flex items-center gap-1 transition ${
+                    tweetImageSpoiler
+                      ? 'bg-purple-600 border-purple-500 text-white shadow-sm'
+                      : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-200 hover:border-purple-400'
+                  }`}
+                >
+                  <Icon name={tweetImageSpoiler ? 'EyeOff' : 'Eye'} size={12} />
+                  <span>{t('spoiler.imageToggle')}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedImage(null);
+                  setTweetImageSpoiler?.(false);
+                }}
+                className="self-start px-2.5 py-1 rounded-xl bg-rose-500/15 hover:bg-rose-500 text-rose-500 hover:text-white text-[11px] font-black border-0 cursor-pointer flex items-center gap-1 transition"
+              >
+                <Icon name="X" size={11} />
+                <span>削除</span>
+              </button>
+            </div>
           </div>
         )}
         {!isAnonymousPost ? (
@@ -413,6 +454,30 @@ export const TweetComposerModal: React.FC<TweetComposerModalProps> = ({
             <button onClick={() => fileInputRef.current?.click()} className={`p-2.5 ${theme === 'dark' ? 'text-slate-300 hover:bg-white/5' : 'text-slate-605 hover:bg-slate-100'} rounded-xl`} title="画像を追加">
               <Icon name="Image" size={18} />
               <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={(e: any) => { const file = e.target.files?.[0]; if (file) { handleMediaFileSelect(file, 'timeline'); } e.target.value = ''; }} />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const el = tweetTextAreaRef.current;
+                const start = el?.selectionStart ?? tweetInput.length;
+                const end = el?.selectionEnd ?? tweetInput.length;
+                const { nextText, nextStart, nextEnd } = wrapSelectionWithSpoiler(tweetInput, start, end);
+                setTweetInput(nextText.slice(0, 140));
+                requestAnimationFrame(() => {
+                  const target = tweetTextAreaRef.current;
+                  if (target) {
+                    target.focus();
+                    target.setSelectionRange(Math.min(nextStart, 140), Math.min(nextEnd, 140));
+                  }
+                });
+              }}
+              title={t('spoiler.wrapBtn')}
+              aria-label={t('spoiler.wrapBtn')}
+              className={`px-2.5 py-2 rounded-xl text-xs font-mono font-black border-0 cursor-pointer transition ${
+                theme === 'dark' ? 'text-slate-300 hover:bg-white/5' : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              ||
             </button>
             <button
               type="button"

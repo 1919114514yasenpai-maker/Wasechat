@@ -44,7 +44,8 @@ async function fetchGoogleJwks(forceRefresh = false): Promise<JsonWebKey[]> {
     return cachedJwks.keys;
   }
   const resp = await fetch(
-    'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'
+    'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com',
+    { signal: AbortSignal.timeout(8000) }
   );
   if (!resp.ok) throw new Error('公開鍵の取得に失敗しました');
   const data = (await resp.json()) as { keys?: JsonWebKey[] };
@@ -60,6 +61,7 @@ export async function verifySenderIdTokenInMemory(
   const raw = String(authHeader || '').trim();
   if (!raw.startsWith('Bearer ')) throw new Error('認証トークンが必要です');
   const token = raw.slice(7).trim();
+  if (!token || token.length > 16384) throw new Error('トークン長が不正です');
   const parts = token.split('.');
   if (parts.length !== 3) throw new Error('トークン形式が不正です');
 
@@ -111,6 +113,14 @@ function allowSenderRate(hashedKey: string, maxPerMin = 30): boolean {
   if (senderRateLimits.size > 4000) {
     for (const [k, v] of Array.from(senderRateLimits.entries())) {
       if (now > v.resetAt) senderRateLimits.delete(k);
+    }
+  }
+  if (senderRateLimits.size >= 8000) {
+    const excess = senderRateLimits.size - 7000;
+    let removed = 0;
+    for (const k of senderRateLimits.keys()) {
+      senderRateLimits.delete(k);
+      if (++removed >= excess) break;
     }
   }
   const cur = senderRateLimits.get(hashedKey);
@@ -183,6 +193,7 @@ export async function handleSealedSend(
         createdBucket: { integerValue: String(createdBucket) },
       },
     }),
+    signal: AbortSignal.timeout(8000),
   });
 
   if (!firestoreResp.ok) {

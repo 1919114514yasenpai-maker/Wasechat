@@ -49,13 +49,10 @@ export function isValidSessionId(sessionId: unknown): sessionId is string {
 export function generateDeviceSessionId(): string {
   const bytes = new Uint8Array(16);
   const cryptoObj = typeof globalThis !== 'undefined' ? (globalThis as any).crypto : undefined;
-  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
-    cryptoObj.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i++) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
+  if (!cryptoObj || typeof cryptoObj.getRandomValues !== 'function') {
+    throw new Error('Secure random generator is unavailable');
   }
+  cryptoObj.getRandomValues(bytes);
   const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   return `sess_${hex}`;
 }

@@ -37,6 +37,7 @@ import SafetyFaqSection from './SafetyFaqSection';
 import { LanguageSelector } from '../common/LanguageSelector';
 import { useI18n } from '../../lib/i18n/useI18n';
 import type { TranslationKey } from '../../lib/i18n';
+import type { DeveloperSettings } from '../../lib/dev/developerMode';
 
 const GoogleIcon = ({ size = 18 }: { size?: number }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" className="shrink-0">
@@ -129,6 +130,12 @@ export interface AppSettingsModalProps {
   isRevokingAllOthers?: boolean;
   onRevokeSession?: (sessionId: string) => Promise<boolean>;
   onRevokeAllOtherSessions?: () => Promise<number>;
+  devSettings?: DeveloperSettings;
+  onUpdateDevSettings?: (patch: Partial<DeveloperSettings>) => void;
+  onResetDevSettings?: () => void;
+  onOpenDevPanel?: () => void;
+  onCopyDevSnapshot?: () => void;
+  onOpenVoiceCallTest?: (tab?: 'network' | 'webrtc') => void;
 }
 
 export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
@@ -209,6 +216,12 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   isRevokingAllOthers = false,
   onRevokeSession,
   onRevokeAllOtherSessions,
+  devSettings,
+  onUpdateDevSettings,
+  onResetDevSettings,
+  onOpenDevPanel,
+  onCopyDevSnapshot,
+  onOpenVoiceCallTest,
 }) => {
   const { t, locale } = useI18n();
   const blockedIds = React.useMemo(() => getBlockedUserIds(blockedUsersMap), [blockedUsersMap]);
@@ -1061,6 +1074,173 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
               </span>
               <Icon name="ChevronRight" size={16} className="text-slate-400" />
             </button>
+
+            {onOpenVoiceCallTest && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenVoiceCallTest('network')}
+                  className={`w-full p-3.5 rounded-2xl flex justify-between items-center text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-sky-400 hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-sky-700 hover:bg-slate-200'} cursor-pointer`}
+                >
+                  <span className="flex items-center gap-2 truncate">
+                    <Icon name="Wifi" size={16} /> {t('netTest.launcherTitle')}
+                  </span>
+                  <Icon name="ChevronRight" size={16} className="text-slate-400 shrink-0" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenVoiceCallTest('webrtc')}
+                  className={`w-full p-3.5 rounded-2xl flex justify-between items-center text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-emerald-400 hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-emerald-700 hover:bg-slate-200'} cursor-pointer`}
+                >
+                  <span className="flex items-center gap-2 truncate">
+                    <Icon name="PhoneCall" size={16} /> {t('netTest.tabWebrtc')}
+                  </span>
+                  <Icon name="ChevronRight" size={16} className="text-slate-400 shrink-0" />
+                </button>
+              </div>
+            )}
+
+            {devSettings && onUpdateDevSettings && (
+              <div className={`w-full p-4 rounded-2xl flex flex-col gap-3 text-sm font-black border transition ${theme === 'dark' ? 'bg-slate-800/70 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400">
+                      <Icon name="Terminal" size={16} /> {t('dev.settingsTitle')}
+                    </span>
+                    <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                      {t('dev.settingsDesc')}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={devSettings.enabled}
+                    aria-label={t('dev.settingsTitle')}
+                    onClick={() => onUpdateDevSettings({ enabled: !devSettings.enabled })}
+                    className={`w-12 h-7 rounded-full border-0 cursor-pointer relative transition shrink-0 ${
+                      devSettings.enabled ? 'bg-emerald-600' : 'bg-slate-400/50 dark:bg-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-1 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                        devSettings.enabled ? 'left-6' : 'left-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {devSettings.enabled && (
+                  <div className="pt-2.5 border-t border-slate-200/80 dark:border-slate-700/80 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-black">{t('dev.showMessageIds')}</div>
+                        <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                          {t('dev.showMessageIdsDesc')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={devSettings.showMessageIds}
+                        onClick={() => onUpdateDevSettings({ showMessageIds: !devSettings.showMessageIds })}
+                        className={`w-10 h-6 rounded-full border-0 cursor-pointer relative transition shrink-0 ${
+                          devSettings.showMessageIds ? 'bg-emerald-600' : 'bg-slate-400/50 dark:bg-slate-600'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                            devSettings.showMessageIds ? 'left-[18px]' : 'left-0.5'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-black">{t('dev.showRoomInfo')}</div>
+                        <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                          {t('dev.showRoomInfoDesc')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={devSettings.showRoomInfo}
+                        onClick={() => onUpdateDevSettings({ showRoomInfo: !devSettings.showRoomInfo })}
+                        className={`w-10 h-6 rounded-full border-0 cursor-pointer relative transition shrink-0 ${
+                          devSettings.showRoomInfo ? 'bg-emerald-600' : 'bg-slate-400/50 dark:bg-slate-600'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                            devSettings.showRoomInfo ? 'left-[18px]' : 'left-0.5'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-black">{t('dev.showPerfOverlay')}</div>
+                        <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                          {t('dev.showPerfOverlayDesc')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={devSettings.showPerfOverlay}
+                        onClick={() => onUpdateDevSettings({ showPerfOverlay: !devSettings.showPerfOverlay })}
+                        className={`w-10 h-6 rounded-full border-0 cursor-pointer relative transition shrink-0 ${
+                          devSettings.showPerfOverlay ? 'bg-emerald-600' : 'bg-slate-400/50 dark:bg-slate-600'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                            devSettings.showPerfOverlay ? 'left-[18px]' : 'left-0.5'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      {onOpenDevPanel && (
+                        <button
+                          type="button"
+                          onClick={onOpenDevPanel}
+                          className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black border-0 cursor-pointer flex items-center justify-center gap-1.5 transition"
+                        >
+                          <Icon name="Code2" size={13} />
+                          <span>{t('dev.openPanel')}</span>
+                        </button>
+                      )}
+                      {onCopyDevSnapshot && (
+                        <button
+                          type="button"
+                          onClick={onCopyDevSnapshot}
+                          className={`py-2 px-3 rounded-xl border text-[11px] font-black cursor-pointer flex items-center justify-center gap-1.5 transition ${styles.bgInput} ${styles.borderMain}`}
+                        >
+                          <Icon name="Copy" size={13} />
+                          <span>{t('dev.copySnapshot')}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {onResetDevSettings && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={onResetDevSettings}
+                          className="text-[10px] font-bold text-slate-400 hover:text-rose-500 bg-transparent border-0 p-0 cursor-pointer"
+                        >
+                          {t('dev.resetSettings')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className={`w-full p-4 rounded-2xl flex flex-col gap-3 text-sm font-black border ${theme === 'dark' ? 'bg-slate-800/70 border-slate-700 text-white' : 'bg-slate-100 border-slate-200 text-slate-800'}`}>
               <div className="flex items-center justify-between gap-2">

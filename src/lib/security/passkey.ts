@@ -118,19 +118,32 @@ export async function registerPasskey(
     throw new Error('このブラウザまたは端末はパスキーに対応していません。');
   }
 
+  if (typeof (fb.auth as any)?.authStateReady === 'function') {
+    await (fb.auth as any).authStateReady().catch(() => {});
+  }
+  const currentUser = fb.auth.currentUser;
+  if (!currentUser || currentUser.isAnonymous) {
+    throw new Error('パスキーの登録にはGoogleまたはメール等での本ログインが必要です。');
+  }
+  const idToken = await currentUser.getIdToken();
+
   const attachmentMode: PasskeyAttachmentMode = options?.attachment || 'all';
   const requestedAttachment =
     attachmentMode === 'platform' || attachmentMode === 'cross-platform'
       ? attachmentMode
       : undefined;
 
-  const optionsResp = await postPasskeyApi<any>('/register/options', {
-    userId,
-    userName: userName || userId,
-    rpId: window.location.hostname,
-    origin: window.location.origin,
-    ...(requestedAttachment ? { authenticatorAttachment: requestedAttachment } : {})
-  });
+  const optionsResp = await postPasskeyApi<any>(
+    '/register/options',
+    {
+      userId,
+      userName: userName || userId,
+      rpId: window.location.hostname,
+      origin: window.location.origin,
+      ...(requestedAttachment ? { authenticatorAttachment: requestedAttachment } : {})
+    },
+    idToken
+  );
 
   const serverSel = optionsResp.authenticatorSelection || {};
   const authenticatorSelection: AuthenticatorSelectionCriteria = {
@@ -199,24 +212,28 @@ export async function registerPasskey(
 
   const pqIdentity = await generateAndStorePqPasskeyIdentity(credentialId);
 
-  const verifyResp = await postPasskeyApi<any>('/register/verify', {
-    challengeToken: optionsResp.challengeToken,
-    origin: window.location.origin,
-    label: label || 'Cloudflare 耐量子PQC パスキー',
-    pqPublicKey: pqIdentity.pqPublicKey,
-    pqAlgorithm: pqIdentity.pqAlgorithm,
-    credential: {
-      id: credentialId,
-      rawId: credentialId,
-      type: credential.type,
-      response: {
-        clientDataJSON: bufferToBase64Url(attestationRes.clientDataJSON),
-        attestationObject: bufferToBase64Url(attestationRes.attestationObject),
-        publicKey: publicKeyB64,
-        publicKeyAlgorithm
+  const verifyResp = await postPasskeyApi<any>(
+    '/register/verify',
+    {
+      challengeToken: optionsResp.challengeToken,
+      origin: window.location.origin,
+      label: label || 'Cloudflare 耐量子PQC パスキー',
+      pqPublicKey: pqIdentity.pqPublicKey,
+      pqAlgorithm: pqIdentity.pqAlgorithm,
+      credential: {
+        id: credentialId,
+        rawId: credentialId,
+        type: credential.type,
+        response: {
+          clientDataJSON: bufferToBase64Url(attestationRes.clientDataJSON),
+          attestationObject: bufferToBase64Url(attestationRes.attestationObject),
+          publicKey: publicKeyB64,
+          publicKeyAlgorithm
+        }
       }
-    }
-  });
+    },
+    idToken
+  );
 
   if (!verifyResp?.verified) {
     throw new Error('パスキー発行サーバーでの登録検証に失敗しました。');

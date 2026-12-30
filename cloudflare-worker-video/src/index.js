@@ -151,7 +151,9 @@ async function getFirebaseJwks(forceRefresh = false) {
 }
 
 async function verifyFirebaseIdToken(idToken, projectId) {
-  const parts = String(idToken || "").split(".");
+  const token = String(idToken || "").trim();
+  if (!token || token.length > 16384) throw new Error("Invalid ID token length");
+  const parts = token.split(".");
   if (parts.length !== 3) throw new Error("Invalid ID token format");
   const [headerB64, payloadB64, sigB64] = parts;
   let header;
@@ -167,9 +169,9 @@ async function verifyFirebaseIdToken(idToken, projectId) {
   if (header.alg !== "RS256" || !header.kid) throw new Error("Unsupported token algorithm");
   if (payload.aud !== projectId) throw new Error("Token audience mismatch");
   if (payload.iss !== `https://securetoken.google.com/${projectId}`) throw new Error("Token issuer mismatch");
-  if (typeof payload.sub !== "string" || !payload.sub) throw new Error("Missing subject");
+  if (typeof payload.sub !== "string" || !payload.sub || payload.sub.length > 128) throw new Error("Missing subject");
   if (typeof payload.exp !== "number" || payload.exp <= nowSec) throw new Error("Token expired");
-  if (typeof payload.iat === "number" && payload.iat > nowSec + 300) throw new Error("Invalid token issue time");
+  if (typeof payload.iat !== "number" || payload.iat > nowSec + 300) throw new Error("Invalid token issue time");
 
   let keys = await getFirebaseJwks(false);
   let jwk = keys.find((k) => k.kid === header.kid);

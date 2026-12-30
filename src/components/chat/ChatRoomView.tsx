@@ -46,6 +46,12 @@ import { lazyWithRetry } from '../../lib/network/lazyWithRetry';
 import { parseBlogWebhookCardMessage } from '../../lib/social/blogWebhookCard';
 import { stripSubThreadPrefix } from '../../lib/chat/subThread';
 import BlogWebhookCard from './BlogWebhookCard';
+import { SpoilerImage } from '../common/SpoilerContent';
+import {
+  formatSpoilerPreview,
+  parseSpoilerImageText,
+  wrapSelectionWithSpoiler,
+} from '../../lib/chat/spoiler';
 
 const PollEmbedCard = lazyWithRetry(() => import('./modals/PollsGiftsModals').then((m) => ({ default: m.PollEmbedCard })));
 const GiftEmbedCard = lazyWithRetry(() => import('./modals/PollsGiftsModals').then((m) => ({ default: m.GiftEmbedCard })));
@@ -159,6 +165,8 @@ export interface ChatRoomViewProps {
   mediaUploadStatus: string | null;
   chatSelectedImage: string | null;
   setChatSelectedImage: (v: string | null) => void;
+  chatImageSpoiler?: boolean;
+  setChatImageSpoiler?: (v: boolean) => void;
   mentionContext: { target: string; query: string; caret: number } | null;
   setMentionContext: React.Dispatch<React.SetStateAction<{ target: string; query: string; caret: number } | null>>;
   mentionCandidates: MentionCandidate[];
@@ -189,6 +197,9 @@ export interface ChatRoomViewProps {
   typingIndicatorText?: string;
   onChatInputTyping?: (text: string) => void;
   onChatTypingStop?: () => void;
+  showDevRoomInfo?: boolean;
+  showDevMessageIds?: boolean;
+  onCopyDevText?: (text: string, label: string) => void;
 }
 
 export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
@@ -287,6 +298,8 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   mediaUploadStatus,
   chatSelectedImage,
   setChatSelectedImage,
+  chatImageSpoiler = false,
+  setChatImageSpoiler,
   mentionContext,
   setMentionContext,
   mentionCandidates,
@@ -317,6 +330,9 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   typingIndicatorText = '',
   onChatInputTyping,
   onChatTypingStop,
+  showDevRoomInfo = false,
+  showDevMessageIds = false,
+  onCopyDevText,
 }) => {
   const { t } = useI18n();
   const [readReceiptModalMsg, setReadReceiptModalMsg] = React.useState<any | null>(null);
@@ -596,6 +612,29 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
         );
       })()}
 
+      {showDevRoomInfo && (
+        <div
+          className={`px-2.5 sm:px-4 py-1 border-b text-[10px] font-mono font-bold flex flex-wrap items-center gap-x-3 gap-y-0.5 ${
+            theme === 'dark'
+              ? 'bg-slate-950/90 border-emerald-900/50 text-emerald-300'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => onCopyDevText?.(room, 'ルームID')}
+            className="bg-transparent border-0 p-0 text-inherit font-mono font-bold cursor-pointer hover:underline flex items-center gap-1"
+            title="ルームIDをコピー"
+          >
+            <Icon name="Terminal" size={10} />
+            <span>room:{room}</span>
+          </button>
+          <span className="opacity-80">mode:{currentRoomE2eeState.mode || 'public'}</span>
+          <span className="opacity-80">msgs:{visibleRoomMsgs.length}</span>
+          <span className="opacity-80">e2ee:{currentRoomE2eeState.active ? 'on' : 'off'}</span>
+        </div>
+      )}
+
       <div
         className={`border-b ${styles.borderMain} ${styles.bgCard} px-2.5 sm:px-4 py-1.5 sm:py-2 ${
           isMobileChatSearchOpen || chatSearchQuery.trim().length > 0 ? 'flex' : 'hidden sm:flex'
@@ -685,7 +724,8 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
             const timeStr = new Date(m.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             const isPrivateChatScope = room.startsWith('dm_') || (room.startsWith('pri_') && room !== 'private_rooms');
             const isMsgEncrypted = isPrivateChatScope && (isE2eeText(m.t) || isE2eeImage(m.img)) && !decryptedMessages[m.id]?.legacyWeak;
-            const displayMsgText = getDisplayMessageText(m);
+            const rawDisplayMsgText = getDisplayMessageText(m);
+            const { isSpoilerImage, bodyText: displayMsgText } = parseSpoilerImageText(rawDisplayMsgText);
             const imgSrc = getDisplayMessageImage(m);
             const isImageRevealed = !lowDataMode || !!revealedImageIds[m.id];
 
@@ -818,7 +858,9 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                             if (diffX > 60 && Math.abs(diffY) < 40) {
                               e.stopPropagation();
                               const isVo = isViewOnceMessage(m);
-                              const previewText = isVo ? t('talks.viewOncePreview') : getDisplayMessageText(m);
+                              const previewText = isVo
+                                ? t('talks.viewOncePreview')
+                                : formatSpoilerPreview(getDisplayMessageText(m), t('spoiler.previewLabel'));
                               const snippet = previewText.length > 30 ? previewText.slice(0, 30) + '...' : previewText;
                               setReplyingToMsg({
                                 id: m.id,
@@ -969,21 +1011,13 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                               )}
                               {imgSrc &&
                                 (isImageRevealed ? (
-                                  <div
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setZoomedImage(imgSrc);
-                                    }}
-                                    className="relative inline-block cursor-zoom-in overflow-hidden rounded-xl max-w-full"
-                                  >
-                                    <img
-                                      src={imgSrc}
-                                      loading="lazy"
-                                      decoding="async"
-                                      className="max-w-full max-h-48 object-contain select-none transition duration-200 hover:opacity-95"
-                                      referrerPolicy="no-referrer"
-                                    />
-                                  </div>
+                                  <SpoilerImage
+                                    src={imgSrc}
+                                    isSpoiler={isSpoilerImage}
+                                    imgClassName="max-w-full max-h-48 object-contain select-none transition duration-200 hover:opacity-95"
+                                    containerClassName="relative inline-block overflow-hidden rounded-xl max-w-full"
+                                    onZoomImage={setZoomedImage}
+                                  />
                                 ) : (
                                   <button
                                     type="button"
@@ -1028,7 +1062,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                                               isMe ? 'text-white/75' : 'text-slate-500 dark:text-slate-300'
                                             }`}
                                           >
-                                            {parsedReply.quotedPreview}
+                                            {formatSpoilerPreview(parsedReply.quotedPreview, t('spoiler.previewLabel'))}
                                           </div>
                                         </div>
                                         {parsedReply.bodyText && (
@@ -1149,6 +1183,19 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                           <span>{timeStr}</span>
                           {m.editedAt && <span className="text-[8px] opacity-75">(編集済)</span>}
                         </span>
+                        {showDevMessageIds && m.id && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onCopyDevText?.(String(m.id), 'メッセージID');
+                            }}
+                            title={`ID: ${String(m.id)} / time: ${String(m.time || '')}`}
+                            className="mt-0.5 px-1 py-0.5 rounded bg-slate-500/15 hover:bg-emerald-500/20 text-[8.5px] font-mono text-slate-500 dark:text-emerald-300 border-0 cursor-pointer leading-none transition"
+                          >
+                            #{String(m.id).slice(0, 8)}·{typeof m.time === 'number' ? m.time % 100000 : ''}
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -1182,7 +1229,10 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                       const thReplies = subThreadRepliesByRootId?.get(m.id);
                       if (!thReplies || thReplies.length === 0 || !onOpenSubThread) return null;
                       const latestReply = thReplies[thReplies.length - 1];
-                      const latestText = stripSubThreadPrefix(getDisplayMessageText(latestReply) || '').trim();
+                      const latestText = formatSpoilerPreview(
+                        stripSubThreadPrefix(getDisplayMessageText(latestReply) || '').trim(),
+                        t('spoiler.previewLabel')
+                      );
                       const latestAuthor = latestReply?.isAnonymous
                         ? '匿名'
                         : dbUsers?.[latestReply?.u]?.name || latestReply?.u || '';
@@ -1506,6 +1556,28 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                 <span className="text-[10px] font-black">{t('chat.viewOnceToggle')}</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => {
+                setIsMobileAttachTrayOpen(false);
+                const el = chatMessageInputRef.current;
+                const start = el?.selectionStart ?? input.length;
+                const end = el?.selectionEnd ?? input.length;
+                const { nextText, nextStart, nextEnd } = wrapSelectionWithSpoiler(input, start, end);
+                setInput(nextText.slice(0, 1000));
+                requestAnimationFrame(() => {
+                  const target = chatMessageInputRef.current;
+                  if (target) {
+                    target.focus();
+                    target.setSelectionRange(Math.min(nextStart, 1000), Math.min(nextEnd, 1000));
+                  }
+                });
+              }}
+              className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl border-0 cursor-pointer active:scale-95 transition bg-slate-500/10 text-slate-700 dark:text-slate-200"
+            >
+              <span className="text-[13px] font-mono font-black leading-[18px]">||</span>
+              <span className="text-[10px] font-black">{t('spoiler.imageToggleShort')}</span>
+            </button>
           </div>
         )}
 
@@ -1675,10 +1747,37 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
           )}
 
           {chatSelectedImage && !mediaUploadStatus && (
-            <div className="absolute bottom-full mb-3 left-2 sm:left-4 p-2 rounded-2xl bg-black/80 flex items-center gap-2 z-[45] shadow-lg">
-              <img src={chatSelectedImage} className="max-h-16 rounded-lg pointer-events-none" />
+            <div className="absolute bottom-full mb-3 left-2 sm:left-4 p-2 rounded-2xl bg-black/85 border border-white/10 flex items-center gap-2 z-[45] shadow-lg">
+              <div className="relative overflow-hidden rounded-lg">
+                <img
+                  src={chatSelectedImage}
+                  className={`max-h-16 rounded-lg pointer-events-none transition duration-200 ${
+                    chatImageSpoiler ? 'blur-md brightness-75 scale-105' : ''
+                  }`}
+                />
+              </div>
+              {setChatImageSpoiler && (
+                <button
+                  type="button"
+                  onClick={() => setChatImageSpoiler(!chatImageSpoiler)}
+                  aria-pressed={chatImageSpoiler}
+                  title={t('spoiler.imageToggle')}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black border cursor-pointer flex items-center gap-1 transition ${
+                    chatImageSpoiler
+                      ? 'bg-purple-600 border-purple-400 text-white shadow-sm'
+                      : 'bg-white/10 border-white/20 text-slate-200 hover:bg-white/20'
+                  }`}
+                >
+                  <Icon name={chatImageSpoiler ? 'EyeOff' : 'Eye'} size={12} />
+                  <span>{t('spoiler.imageToggleShort')}</span>
+                </button>
+              )}
               <button
-                onClick={() => setChatSelectedImage(null)}
+                type="button"
+                onClick={() => {
+                  setChatSelectedImage(null);
+                  setChatImageSpoiler?.(false);
+                }}
                 className="p-1 bg-rose-500 text-white rounded-full hover:bg-rose-600 border-0 cursor-pointer flex"
               >
                 <Icon name="X" size={10} />
@@ -1742,6 +1841,29 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
             title="画像送信"
           >
             <Icon name="Image" size={17} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const el = chatMessageInputRef.current;
+              const start = el?.selectionStart ?? input.length;
+              const end = el?.selectionEnd ?? input.length;
+              const { nextText, nextStart, nextEnd } = wrapSelectionWithSpoiler(input, start, end);
+              setInput(nextText.slice(0, 1000));
+              requestAnimationFrame(() => {
+                const target = chatMessageInputRef.current;
+                if (target) {
+                  target.focus();
+                  target.setSelectionRange(Math.min(nextStart, 1000), Math.min(nextEnd, 1000));
+                }
+              });
+            }}
+            className="hidden sm:inline-flex items-center justify-center px-2 py-1.5 rounded-xl text-slate-500 hover:text-purple-500 hover:bg-black/5 dark:hover:bg-white/5 bg-transparent border-0 cursor-pointer shrink-0 font-mono text-xs font-black"
+            title={t('spoiler.wrapBtn')}
+            aria-label={t('spoiler.wrapBtn')}
+          >
+            ||
           </button>
 
           {isPollGiftRoom && (
@@ -1925,7 +2047,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                 ? t('talks.viewOncePreview')
                 : liveReadReceiptMsg.isSticker
                 ? '[スタンプ]'
-                : getDisplayMessageText(liveReadReceiptMsg) ||
+                : formatSpoilerPreview(getDisplayMessageText(liveReadReceiptMsg), t('spoiler.previewLabel')) ||
                   (getDisplayMessageImage(liveReadReceiptMsg) ? '[画像・メディア]' : '')
             }
             dbUsers={dbUsers}

@@ -4,6 +4,8 @@ import { sanitizeImageSrc } from '../../lib/security/quantumCrypto';
 import { stripSubThreadPrefix } from '../../lib/chat/subThread';
 import { parseBlogWebhookCardMessage } from '../../lib/social/blogWebhookCard';
 import BlogWebhookCard from './BlogWebhookCard';
+import { SpoilerImage } from '../common/SpoilerContent';
+import { parseSpoilerImageText } from '../../lib/chat/spoiler';
 
 export interface SubThreadDrawerProps {
   rootMessage: any;
@@ -61,7 +63,8 @@ export const SubThreadDrawer: React.FC<SubThreadDrawerProps> = ({
 
   if (!rootMessage) return null;
 
-  const rootText = stripSubThreadPrefix(getDisplayMessageText(rootMessage));
+  const rawRootText = stripSubThreadPrefix(getDisplayMessageText(rootMessage));
+  const { isSpoilerImage: isRootSpoilerImg, bodyText: rootText } = parseSpoilerImageText(rawRootText);
   const rootImg = sanitizeImageSrc(getDisplayMessageImage(rootMessage));
   const rootCard = parseBlogWebhookCardMessage(rootText);
   const rootAuthorLabel = rootMessage.isAnonymous
@@ -137,12 +140,12 @@ export const SubThreadDrawer: React.FC<SubThreadDrawerProps> = ({
               ) : (
                 <>
                   {rootImg && (
-                    <img
+                    <SpoilerImage
                       src={rootImg}
-                      alt=""
-                      onClick={() => onZoomImage?.(rootImg)}
-                      className="max-w-full max-h-48 rounded-xl object-contain cursor-zoom-in"
-                      referrerPolicy="no-referrer"
+                      isSpoiler={isRootSpoilerImg}
+                      imgClassName="max-w-full max-h-48 object-contain"
+                      containerClassName="relative inline-block overflow-hidden rounded-xl max-w-full"
+                      onZoomImage={(src) => onZoomImage?.(src)}
                     />
                   )}
                   {rootText && (
@@ -164,7 +167,7 @@ export const SubThreadDrawer: React.FC<SubThreadDrawerProps> = ({
             <div className="space-y-3.5">
               {replies.map((rep) => {
                 const rawText = getDisplayMessageText(rep);
-                const bodyText = stripSubThreadPrefix(rawText);
+                const { isSpoilerImage: isRepSpoilerImg, bodyText } = parseSpoilerImageText(stripSubThreadPrefix(rawText));
                 const repImg = sanitizeImageSrc(getDisplayMessageImage(rep));
                 const isMe = Boolean(loginUser?.id && rep.u === loginUser.id);
                 const authorName = rep.isAnonymous ? '匿名' : dbUsers?.[rep.u]?.name || rep.u;
@@ -211,12 +214,12 @@ export const SubThreadDrawer: React.FC<SubThreadDrawerProps> = ({
                         </div>
                       </div>
                       {repImg && (
-                        <img
+                        <SpoilerImage
                           src={repImg}
-                          alt=""
-                          onClick={() => onZoomImage?.(repImg)}
-                          className="max-w-full max-h-40 rounded-xl object-contain cursor-zoom-in"
-                          referrerPolicy="no-referrer"
+                          isSpoiler={isRepSpoilerImg}
+                          imgClassName="max-w-full max-h-40 object-contain"
+                          containerClassName="relative inline-block overflow-hidden rounded-xl max-w-full"
+                          onZoomImage={(src) => onZoomImage?.(src)}
                         />
                       )}
                       {bodyText && (

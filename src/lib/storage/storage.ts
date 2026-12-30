@@ -3,7 +3,6 @@ import { idbSet, idbGet, idbRemove } from './idbCache';
 
 const COOKIE_SYNC_KEYS = [
   'wase_login_user',
-  'wase_device_seal_v1',
   'wasechat_theme',
   'wasechat_language',
   'wase_cookie_consent',
@@ -71,6 +70,8 @@ export const safeStorage = {
 
     if (COOKIE_SYNC_KEYS.includes(k) || k.startsWith('wase_linked_')) {
       safeCookie.setItem(k, v, 60);
+    } else if (k === 'wase_device_seal_v1') {
+      safeCookie.removeItem(k);
     }
   },
   removeItem: (k: string): void => {

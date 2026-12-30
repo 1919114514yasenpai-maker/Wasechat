@@ -475,16 +475,13 @@ export function generateRandomSharedSecret(): string {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
   let out = 'wsq_';
   const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
-  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
-    const arr = new Uint8Array(24);
-    cryptoObj.getRandomValues(arr);
-    for (let i = 0; i < arr.length; i++) {
-      out += chars[arr[i] % chars.length];
-    }
-    return out;
+  if (!cryptoObj || typeof cryptoObj.getRandomValues !== 'function') {
+    throw new Error('Secure random generator is unavailable');
   }
-  for (let i = 0; i < 24; i++) {
-    out += chars[Math.floor(Math.random() * chars.length)];
+  const arr = new Uint8Array(24);
+  cryptoObj.getRandomValues(arr);
+  for (let i = 0; i < arr.length; i++) {
+    out += chars[arr[i] % chars.length];
   }
   return out;
 }
